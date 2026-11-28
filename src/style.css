@@ -6490,7 +6490,7 @@ body {
 /* Mobile Landscape (max-height: 500px, e.g. 844x390) */
 @media (max-height: 500px) {
   .vm-minimap {
-    top: max(42px, calc(env(safe-area-inset-top) + 36px));
+    top: max(72px, calc(env(safe-area-inset-top) + 66px));
     left: max(8px, env(safe-area-inset-left));
     bottom: auto;
     right: auto;
