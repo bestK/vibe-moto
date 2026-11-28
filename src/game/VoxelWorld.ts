@@ -969,6 +969,8 @@ export class VoxelWorldVisual {
         const inst = this.meshes.get(spec.id)!;
         inst.geometry = this.pixelBoxGeo;
         inst.material = this.pixelMats.get(spec.id)!;
+        inst.castShadow = false;
+        inst.receiveShadow = false;
       }
       return;
     }
@@ -976,6 +978,8 @@ export class VoxelWorldVisual {
     const hqMats = this.getHqBlockMaterials();
     for (const spec of BLOCK_SPECS) {
       const inst = this.meshes.get(spec.id)!;
+      inst.castShadow = true;
+      inst.receiveShadow = true;
       switch (spec.id) {
         case 5:
           inst.geometry = bank.archPillar.geometry;

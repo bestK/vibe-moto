@@ -217,6 +217,11 @@ const CAR_COLORS = [
   0xe63946, 0x2a9d8f, 0xf4c44e, 0x3f84c7, 0xf78c4f, 0x8b5cf6, 0x46c97a, 0xe8edf2,
 ];
 
+// Art-of-Rally desaturated vintage-modern automotive lacquer palette for HQ mode
+const CAR_COLORS_HQ = [
+  0xebe4d6, 0xc7543c, 0x4b7862, 0x456b8e, 0xd89d3e, 0x8a3842, 0x464d59, 0x6c7c4e,
+];
+
 const BIOME_FOG = [
   new THREE.Color('#c8e4f5'), // 0 Coastal sky-horizon
   new THREE.Color('#b6dec9'), // 1 Pine highland
@@ -224,11 +229,25 @@ const BIOME_FOG = [
   new THREE.Color('#475285'), // 3 Twilight neon ridge
 ];
 
+const BIOME_FOG_HQ = [
+  new THREE.Color('#e8d1ba'), // 0 Golden-hour coastal warm mist
+  new THREE.Color('#cfd8ce'), // 1 Alpine sunlit highland mist
+  new THREE.Color('#e6bd9a'), // 2 Warm Mediterranean terracotta canyon
+  new THREE.Color('#5a6284'), // 3 Atmospheric twilight ridge
+];
+
 const BIOME_TERRAIN_TINT = [
   new THREE.Color('#84b565'), // sunlit coastal meadow
   new THREE.Color('#5a9e60'), // lush highland pine valley
   new THREE.Color('#d48455'), // warm terracotta canyon mesa
   new THREE.Color('#4b5d8a'), // cool indigo twilight ridge
+];
+
+const BIOME_TERRAIN_HQ = [
+  new THREE.Color('#708c4f'), // Art-of-Rally sunlit Mediterranean olive-meadow
+  new THREE.Color('#4e784b'), // rich alpine spruce valley
+  new THREE.Color('#c48458'), // warm sunlit sandstone mesa
+  new THREE.Color('#4d5c78'), // moody twilight coastal ridge
 ];
 
 interface WeatherDrop {
@@ -305,6 +324,8 @@ export class WorldRenderer {
   private readonly pixelCarBodyMat: THREE.Material;
   private readonly pixelTruckCabGeo: THREE.BufferGeometry;
   private readonly pixelTruckCabMat: THREE.Material;
+  private readonly pixelInterceptorGeo: THREE.BufferGeometry;
+  private readonly pixelInterceptorMat: THREE.Material;
   private readonly pixelCrateGeo: THREE.BufferGeometry;
   private readonly pixelCrateMat: THREE.Material;
   private readonly pixelResCrystalGeo: THREE.BufferGeometry;
@@ -529,14 +550,16 @@ export class WorldRenderer {
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      alpha: false, // opaque backbuffer avoids full-screen compositor alpha blending!
-      antialias: false, // crisp pixel-art edges + higher FPS!
+      alpha: false,
+      antialias: true, // smooth crisp edges for Art-of-Rally stylized cinema!
       stencil: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
     this.fog = new THREE.Fog('#9cd3f0', 112, QUALITY_PROFILES[this.qualityTier].maxFogFar);
@@ -584,13 +607,26 @@ export class WorldRenderer {
     this.skyDomeBlend.visible = false;
     this.scene.add(this.skyDomeBlend);
 
-    // Crisp Neo-Arcadia studio & arcade lighting (smoothly modulated by WeatherSystem)
-    this.hemiLight = new THREE.HemisphereLight('#b6e0ff', '#4a5b50', 1.18);
+    // Golden-Hour Coastal Art-of-Rally lighting with real soft directional shadows
+    this.hemiLight = new THREE.HemisphereLight('#94c2eb', '#5e4e3f', 0.96);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff1d4', 1.78);
-    this.sunLight.position.set(18, 42, -90);
+    this.sunLight = new THREE.DirectionalLight('#ffe1b5', 2.15);
+    this.sunLight.position.set(-48, 38, 28);
+    this.sunLight.target.position.set(0, 0, -18);
+    this.sunLight.castShadow = true;
+    const shadowRes = this.isCoarsePointer ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
+    this.sunLight.shadow.camera.near = 6;
+    this.sunLight.shadow.camera.far = 165;
+    this.sunLight.shadow.camera.left = -46;
+    this.sunLight.shadow.camera.right = 46;
+    this.sunLight.shadow.camera.top = 46;
+    this.sunLight.shadow.camera.bottom = -46;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.045;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     // Sliding ribbon meshes (road, curbs, terrain shoulders) with dual HQ PBR & Pixel materials
     this.roadGeo = this.createRibbonGeometry(ROAD_SLICES);
@@ -598,12 +634,14 @@ export class WorldRenderer {
     this.hqRoadMat = new THREE.MeshStandardMaterial({
       map: hqAtlas.roadMap,
       roughnessMap: hqAtlas.roadRoughnessMap,
-      roughness: 0.84,
-      metalness: 0.08,
+      roughness: 0.94,
+      metalness: 0.02,
+      envMapIntensity: 0.35,
       color: 0xffffff,
     });
     this.roadMesh = new THREE.Mesh(this.roadGeo, this.hqRoadMat);
     this.roadMesh.frustumCulled = false;
+    this.roadMesh.receiveShadow = true;
     this.scene.add(this.roadMesh);
 
     // Local bike soft conical headlight beam for low-visibility weather (Storm, Fog, Snow, Sunset)
@@ -672,12 +710,14 @@ export class WorldRenderer {
       map: hqAtlas.terrainMap,
       color: this.smoothTerrainTint,
       vertexColors: true,
-      roughness: 0.88,
-      metalness: 0.02,
+      roughness: 0.95,
+      metalness: 0.0,
+      envMapIntensity: 0.25,
     });
     this.infiniteTerrainGeo = this.createInfiniteTerrainGeometry(INF_TERRAIN_N, INF_TERRAIN_CELL);
     this.infiniteTerrainMesh = new THREE.Mesh(this.infiniteTerrainGeo, this.hqTerrainMat);
     this.infiniteTerrainMesh.frustumCulled = false;
+    this.infiniteTerrainMesh.receiveShadow = true;
     this.scene.add(this.infiniteTerrainMesh);
 
     // Minecraft-style Voxel World renderer + On-Foot 3D Character + Parked Bike Beacon
@@ -1322,9 +1362,12 @@ export class WorldRenderer {
       ],
       true
     );
+    const interceptorMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this.pixelInterceptorGeo = interceptorGeo;
+    this.pixelInterceptorMat = interceptorMat;
     this.interceptorInst = this.makeInstanced(
       interceptorGeo,
-      new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+      interceptorMat,
       4
     );
 
@@ -1794,7 +1837,7 @@ export class WorldRenderer {
       }
     }
 
-    // 2. Smooth finite-difference normals for sunlit mountain ridges & valleys
+    // 2. Smooth finite-difference normals + painterly Art-of-Rally slope cliff rock shading!
     const twoCell = INF_TERRAIN_CELL * 2.0;
     for (let iz = 0; iz <= cells; iz++) {
       const izPrev = iz > 0 ? iz - 1 : 0;
@@ -1812,10 +1855,19 @@ export class WorldRenderer {
         const ny = twoCell;
         const nz = hF - hB;
         const inv = 1.0 / Math.hypot(nx, ny, nz);
+        const nNormY = ny * inv;
         const idx = (iz * side + ix) * 3;
         normArr[idx] = nx * inv;
-        normArr[idx + 1] = ny * inv;
+        normArr[idx + 1] = nNormY;
         normArr[idx + 2] = nz * inv;
+
+        // Steep slopes naturally reveal warm sunlit Mediterranean limestone/sandstone cliff rock!
+        if (nNormY < 0.945) {
+          const rockT = Math.min(1, (0.945 - nNormY) / 0.16);
+          colArr[idx] = colArr[idx] * (1 - rockT) + 1.12 * rockT;
+          colArr[idx + 1] = colArr[idx + 1] * (1 - rockT) + 0.94 * rockT;
+          colArr[idx + 2] = colArr[idx + 2] * (1 - rockT) + 0.78 * rockT;
+        }
       }
     }
 
@@ -1983,16 +2035,39 @@ export class WorldRenderer {
     const useHqModels = bank !== null;
     this.hqModelsApplied = useHqModels;
 
-    // 1. Tone mapping & procedural studio IBL
+    // 1. Tone mapping, real soft PCF shadows & balanced studio IBL
     if (isHq) {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.12;
+      this.renderer.toneMappingExposure = 1.02;
+      this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
+      this.sunLight.position.set(-48, 38, 28);
       this.scene.environment = this.hqEnvMap;
     } else {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.toneMappingExposure = 1.0;
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+      this.sunLight.position.set(18, 42, -90);
       this.scene.environment = null;
     }
+
+    // Shadow casting & receiving on instanced trees, rocks, traffic, crates & curbs
+    this.curbLMesh.receiveShadow = isHq;
+    this.curbRMesh.receiveShadow = isHq;
+    this.pineInst.castShadow = useHqModels;
+    this.pineInst.receiveShadow = useHqModels;
+    this.wildPineInst.castShadow = useHqModels;
+    this.palmInst.castShadow = useHqModels;
+    this.rockInst.castShadow = useHqModels;
+    this.rockInst.receiveShadow = useHqModels;
+    this.wildRockInst.castShadow = useHqModels;
+    this.carBodyInst.castShadow = useHqModels;
+    this.carBodyInst.receiveShadow = useHqModels;
+    this.truckCabInst.castShadow = useHqModels;
+    this.truckCabInst.receiveShadow = useHqModels;
+    this.crateInst.castShadow = useHqModels;
+    this.resCrystalInst.castShadow = useHqModels;
 
     // 2. Smooth 512x512 PBR vs classic pixel road, curbs, terrain & sky domes
     this.roadMesh.material = isHq ? this.hqRoadMat : this.pixelRoadMat;
@@ -2053,6 +2128,11 @@ export class WorldRenderer {
       this.truckCabInst.material = bank.truck.material;
       this.truckRearInst.visible = false;
       this.truckCargoInst.visible = false;
+
+      this.interceptorInst.geometry = bank.police.geometry;
+      this.interceptorInst.material = bank.police.material;
+      this.interceptorInst.castShadow = true;
+      this.interceptorInst.receiveShadow = true;
     } else {
       this.carBodyInst.geometry = this.pixelCarBodyGeo;
       this.carBodyInst.material = this.pixelCarBodyMat;
@@ -2064,6 +2144,11 @@ export class WorldRenderer {
       this.truckCabInst.material = this.pixelTruckCabMat;
       this.truckRearInst.visible = true;
       this.truckCargoInst.visible = true;
+
+      this.interceptorInst.geometry = this.pixelInterceptorGeo;
+      this.interceptorInst.material = this.pixelInterceptorMat;
+      this.interceptorInst.castShadow = false;
+      this.interceptorInst.receiveShadow = false;
     }
 
     // 5. Highway powerup crates & open-world resource crystals
@@ -2415,32 +2500,44 @@ export class WorldRenderer {
       this.skyDomeMat.color.setHex(0xffffff);
     }
 
-    // Fog color & visibility depth (smoothly capped to match active quality tier horizon)
+    // Fog color & visibility depth (Art-of-Rally golden coastal mist in HQ mode)
+    const isHq = this.visualStyle === 'hq';
     const tierFogMax = QUALITY_PROFILES[this.qualityTier].maxFogFar;
-    this._targetFogColor.copy(w.fogColor).lerp(BIOME_FOG[biome], w.fogBlendBiome);
+    const biomeFog = isHq ? BIOME_FOG_HQ[biome] : BIOME_FOG[biome];
+    this._targetFogColor.copy(w.fogColor).lerp(biomeFog, isHq ? Math.max(0.72, w.fogBlendBiome) : w.fogBlendBiome);
     if (flash > 0.01) {
       this._targetFogColor.lerp(this._flashColor, flash * 0.55);
     }
     this.smoothFogColor.lerp(this._targetFogColor, rate);
     this.fog.color.copy(this.smoothFogColor);
-    this.fog.near = Math.min(w.fogNear, tierFogMax * 0.42);
+    this.fog.near = Math.min(w.fogNear, tierFogMax * 0.44);
     this.fog.far = Math.min(w.fogFar, tierFogMax);
 
-    // Terrain & wet/frosted road color grading (synced on both pixel & HQ PBR materials)
-    this._targetTerrainColor.copy(BIOME_TERRAIN_TINT[biome]).lerp(w.terrainTint, w.terrainBlend);
+    // Terrain & road color grading (rich painterly olive/sandstone in HQ mode)
+    const biomeTerr = isHq ? BIOME_TERRAIN_HQ[biome] : BIOME_TERRAIN_TINT[biome];
+    this._targetTerrainColor.copy(biomeTerr).lerp(w.terrainTint, isHq ? w.terrainBlend * 0.55 : w.terrainBlend);
     this.smoothTerrainTint.lerp(this._targetTerrainColor, rate);
     this.pixelTerrainMat.color.copy(this.smoothTerrainTint);
     this.hqTerrainMat.color.copy(this.smoothTerrainTint);
     this.pixelRoadMat.color.copy(w.roadTint);
     this.hqRoadMat.color.copy(w.roadTint);
 
-    // Directional sunlight + hemisphere ambient lighting (warm sunlit Neo-Arcadia studio boost in HQ PBR)
-    const isHq = this.visualStyle === 'hq';
+    // Directional golden-hour sunlight + cool atmospheric sky hemisphere fill (high cinema contrast!)
     this.sunLight.color.copy(w.sunColor);
-    this.sunLight.intensity = (w.sunIntensity + flash * 1.75) * (isHq ? 1.16 : 1.0);
+    if (isHq) {
+      this._tmpColor.setHex(0xffd79e);
+      this.sunLight.color.lerp(this._tmpColor, 0.52);
+    }
+    this.sunLight.intensity = (w.sunIntensity + flash * 1.75) * (isHq ? 1.48 : 1.0);
     this.hemiLight.color.copy(w.hemiSky);
     this.hemiLight.groundColor.copy(w.hemiGround);
-    this.hemiLight.intensity = (w.hemiIntensity + flash * 0.95) * (isHq ? 0.96 : 1.0);
+    if (isHq) {
+      this._tmpColor.setHex(0x88b4e0);
+      this.hemiLight.color.lerp(this._tmpColor, 0.42);
+      this._tmpColor.setHex(0x524232);
+      this.hemiLight.groundColor.lerp(this._tmpColor, 0.58);
+    }
+    this.hemiLight.intensity = (w.hemiIntensity + flash * 0.95) * (isHq ? 0.62 : 1.0);
 
     this.lastWeatherLampBoost = w.lampBoost;
   }
@@ -3396,7 +3493,8 @@ export class WorldRenderer {
       this.carLightsInst.setMatrixAt(used, this._m4);
 
       const isPolice = car.type === 3;
-      this._tmpColor.setHex(isPolice ? 0x1a1e2e : CAR_COLORS[car.colorIdx % CAR_COLORS.length]);
+      const palette = this.hqModelsApplied ? CAR_COLORS_HQ : CAR_COLORS;
+      this._tmpColor.setHex(isPolice ? 0x1e2433 : palette[car.colorIdx % palette.length]);
       this.carBodyInst.setColorAt(used, this._tmpColor);
 
       // Cabin with pickup scale support

@@ -18,15 +18,16 @@ import {
 import { getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas, getPixelAtlas } from './PixelTextures';
 import {
-  cloneHqCharacterPart,
   cloneHqDeliveryBox,
+  cloneHqHumanCharacter,
   cloneHqSuperbike,
-  createHqCharacterMaterials,
+  poseHqHumanRiding,
   updateHqCharacterMaterials,
   type HqAssetBank,
-  type HqCharacterMatSet,
   type HqCharacterPalette,
+  type HqHumanRig,
 } from './HqAssets';
+import { getHqAtlas } from './HqTextures';
 import { BIKE_PALETTES, BOT_PALETTE, BikePalette, RiderRenderState, WeaponType } from './types';
 
 const MEITUAN_PALETTE: BikePalette = {
@@ -324,6 +325,20 @@ const _shadowMat = new THREE.MeshBasicMaterial({
   opacity: 0.48,
   depthWrite: false,
 });
+let _hqShadowMat: THREE.MeshBasicMaterial | null = null;
+function getHqBikeShadowMat(): THREE.MeshBasicMaterial {
+  if (!_hqShadowMat) {
+    _hqShadowMat = new THREE.MeshBasicMaterial({
+      map: getHqAtlas().radialShadowMap,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+  }
+  return _hqShadowMat;
+}
 const _brakeOnMat = new THREE.MeshBasicMaterial({ color: 0xff4d6d });
 const _flameMat = new THREE.MeshBasicMaterial({
   vertexColors: true,
@@ -395,19 +410,17 @@ export class BikeVisual {
   private activeAccentColor = '#ffbe3b';
   private shadowEnabled = true;
 
-  // High-Quality Blender sculpted superbike + sculpted rider state
+  // High-Quality CC0 Kenney motorcycle + real rigged Quaternius human rider
   private hqEnabled = false;
   private hqBank: HqAssetBank | null = null;
   private hqBikeGroup: THREE.Group | null = null;
+  private hqForkNode: THREE.Object3D | null = null;
+  private hqFrontWheelNode: THREE.Object3D | null = null;
+  private hqRearWheelNode: THREE.Object3D | null = null;
   private hqPrimaryMats: THREE.MeshStandardMaterial[] = [];
   private hqAccentMats: THREE.MeshStandardMaterial[] = [];
   private readonly hqOwnedMats = new Set<THREE.Material>();
-  private hqCharMats: HqCharacterMatSet | null = null;
-  private hqTorsoGroup: THREE.Group | null = null;
-  private hqArmL: THREE.Group | null = null;
-  private hqArmR: THREE.Group | null = null;
-  private hqLegL: THREE.Group | null = null;
-  private hqLegR: THREE.Group | null = null;
+  private hqHumanRig: HqHumanRig | null = null;
   private hqDeliveryPod: {
     group: THREE.Group;
     bodyMat: THREE.MeshStandardMaterial;
@@ -648,6 +661,9 @@ export class BikeVisual {
         this.currentPrimaryHex,
         this.currentAccentHex
       );
+      this.hqForkNode = (this.hqBikeGroup.userData.forkNode as THREE.Object3D | null) ?? null;
+      this.hqFrontWheelNode = (this.hqBikeGroup.userData.frontWheelNode as THREE.Object3D | null) ?? null;
+      this.hqRearWheelNode = (this.hqBikeGroup.userData.rearWheelNode as THREE.Object3D | null) ?? null;
       this.hqPrimaryMats = [];
       this.hqAccentMats = [];
       const seenPrimary = new Set<THREE.Material>();
@@ -679,44 +695,23 @@ export class BikeVisual {
       this.bikePivot.add(this.hqBikeGroup);
     }
 
-    // Lazily mount sculpted Blender PBR rider rig (torso + helmet, arms, legs, delivery pod)
-    if (active && !this.hqTorsoGroup && this.hqBank) {
-      this.hqCharMats = createHqCharacterMaterials(this.currentCharPalette);
-      for (const m of this.hqCharMats.all) {
+    // Lazily mount real rigged Quaternius stylized human rider & thermal delivery pod
+    if (active && !this.hqHumanRig && this.hqBank) {
+      this.hqHumanRig = cloneHqHumanCharacter(this.hqBank, this.currentCharPalette);
+      for (const m of this.hqHumanRig.mats.all) {
         this.hqOwnedMats.add(m);
       }
-
-      this.hqTorsoGroup = cloneHqCharacterPart(this.hqBank.riderTorsoScene, this.hqCharMats);
-      this.hqTorsoGroup.position.set(0, -0.02, 0.04);
-      this.hqTorsoGroup.rotation.x = -0.44;
-      this.torsoGroup.add(this.hqTorsoGroup);
-
-      this.hqArmL = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
-      this.hqArmL.position.set(0, 0.02, 0.04);
-      this.hqArmL.rotation.set(1.02, 0, -0.06);
-      this.leftArmPivot.add(this.hqArmL);
-
-      this.hqArmR = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
-      this.hqArmR.position.set(0, 0.02, 0.04);
-      this.hqArmR.rotation.set(1.02, 0, 0.06);
-      this.rightArmPivot.add(this.hqArmR);
-
-      this.hqLegL = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
-      this.hqLegL.position.set(-0.04, 0.02, -0.02);
-      this.hqLegL.rotation.set(0.56, 0, -0.08);
-      this.leftLegPivot.add(this.hqLegL);
-
-      this.hqLegR = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
-      this.hqLegR.position.set(0.04, 0.02, -0.02);
-      this.hqLegR.rotation.set(0.56, 0, 0.08);
-      this.rightLegPivot.add(this.hqLegR);
+      // Natural seated human proportions straddling Kenney motorcycle saddle
+      this.hqHumanRig.root.scale.setScalar(0.84);
+      this.hqHumanRig.root.position.set(0, -0.68, 0.22);
+      this.riderGroup.add(this.hqHumanRig.root);
 
       this.hqDeliveryPod = cloneHqDeliveryBox(
         this.hqBank,
         this.currentPrimaryHex,
         this.currentAccentHex
       );
-      this.hqDeliveryPod.group.position.set(0, 1.18, 0.84);
+      this.hqDeliveryPod.group.position.set(0, 1.12, 0.86);
       this.hqDeliveryPod.group.visible = false;
       this.hqOwnedMats.add(this.hqDeliveryPod.bodyMat);
       this.hqOwnedMats.add(this.hqDeliveryPod.accentMat);
@@ -729,18 +724,19 @@ export class BikeVisual {
         this.syncHqBikeColors();
       }
     }
-    if (this.hqTorsoGroup) this.hqTorsoGroup.visible = active;
-    if (this.hqArmL) this.hqArmL.visible = active;
-    if (this.hqArmR) this.hqArmR.visible = active;
-    if (this.hqLegL) this.hqLegL.visible = active;
-    if (this.hqLegR) this.hqLegR.visible = active;
+    if (this.hqHumanRig) {
+      this.hqHumanRig.root.visible = active;
+    }
+
+    // Soft radial contact shadow in HQ mode (kills ugly dark grey rectangle!)
+    this.shadowMesh.material = active ? getHqBikeShadowMat() : _shadowMat;
 
     const isDelivery = this.deliveryRole === 'meituan' || this.deliveryRole === 'eleme';
     if (this.hqDeliveryPod) {
       this.hqDeliveryPod.group.visible = active && isDelivery;
     }
 
-    // Hide classic blocky bike & voxel rider meshes when Blender sculpted PBR mode is active
+    // Hide classic blocky bike & voxel rider meshes when CC0 PBR mode is active
     this.bikeBodyMesh.visible = !active;
     this.frontForkGroup.visible = !active;
     this.rearWheel.visible = !active;
@@ -756,10 +752,9 @@ export class BikeVisual {
       this.legRMesh.visible = false;
     }
 
-    // Align nitro exhaust flames & brake light overlay with the sculpted tail & dual titanium pipes
     if (active) {
-      this.nitroFlameMesh.position.set(0, 0.62, 0.96);
-      this.brakeGlowMesh.position.set(0, 0.95, 0.99);
+      this.nitroFlameMesh.position.set(0, 0.44, 1.04);
+      this.brakeGlowMesh.position.set(0, 0.78, 1.02);
     } else {
       this.nitroFlameMesh.position.set(0, 0.48, 1.12);
       this.brakeGlowMesh.position.set(0, 0.84, 1.03);
@@ -767,23 +762,27 @@ export class BikeVisual {
   }
 
   private syncHqBikeColors(): void {
+    const tmp = new THREE.Color();
+    const hsl = { h: 0, s: 0, l: 0 };
+    const filmic = (hex: number, satScale: number, maxL: number) => {
+      tmp.setHex(hex).getHSL(hsl);
+      tmp.setHSL(hsl.h, Math.min(0.72, hsl.s * satScale), Math.max(0.14, Math.min(maxL, hsl.l * 0.94)));
+      return tmp;
+    };
+    const pCol = filmic(this.currentPrimaryHex, 0.82, 0.74).clone();
+    const aCol = filmic(this.currentAccentHex, 0.78, 0.72).clone();
     for (let i = 0; i < this.hqPrimaryMats.length; i++) {
-      this.hqPrimaryMats[i].color.setHex(this.currentPrimaryHex);
+      this.hqPrimaryMats[i].color.copy(pCol);
     }
     for (let i = 0; i < this.hqAccentMats.length; i++) {
-      const m = this.hqAccentMats[i];
-      m.color.setHex(this.currentAccentHex);
-      if (m.emissive) {
-        m.emissive.setHex(this.currentAccentHex);
-      }
+      this.hqAccentMats[i].color.copy(aCol);
     }
-    if (this.hqCharMats) {
-      updateHqCharacterMaterials(this.hqCharMats, this.currentCharPalette);
+    if (this.hqHumanRig) {
+      updateHqCharacterMaterials(this.hqHumanRig.mats, this.currentCharPalette);
     }
     if (this.hqDeliveryPod) {
-      this.hqDeliveryPod.bodyMat.color.setHex(this.currentPrimaryHex);
-      this.hqDeliveryPod.accentMat.color.setHex(this.currentAccentHex);
-      this.hqDeliveryPod.accentMat.emissive.setHex(this.currentAccentHex);
+      this.hqDeliveryPod.bodyMat.color.copy(pCol);
+      this.hqDeliveryPod.accentMat.color.copy(aCol);
     }
   }
 
@@ -936,19 +935,7 @@ export class BikeVisual {
     this.setPalette(state.colorIdx, state.isBot, role, state.avatarIdx, this.cachedPeerSkin);
     const enraged = Boolean(state.enraged);
 
-    // Enraged glowing red/amber visor flash for delivery riders (both Pixel & HQ visor!)
-    if (this.hqCharMats && (role === 'meituan' || role === 'eleme')) {
-      if (enraged) {
-        const enragedHex = Math.floor(timeSec * 12) % 2 === 0 ? 0xff1e42 : 0xff9f1c;
-        this.hqCharMats.visor.color.setHex(enragedHex);
-        this.hqCharMats.visor.emissive.setHex(enragedHex);
-        this.hqCharMats.visor.emissiveIntensity = 1.6;
-      } else {
-        this.hqCharMats.visor.color.setHex(this.currentCharPalette.visor);
-        this.hqCharMats.visor.emissive.setHex(this.currentCharPalette.visor);
-        this.hqCharMats.visor.emissiveIntensity = 0.25;
-      }
-    }
+    // Enraged glowing red/amber visor flash for delivery riders
     if (this.deliveryVisorMesh.visible) {
       if (enraged) {
         this.deliveryVisorMesh.material =
@@ -978,12 +965,16 @@ export class BikeVisual {
       this.shadowMesh.position.y = Math.max(0.03, 0.04 - airY);
     }
 
-    // Wheels spin forward
+    // Wheels spin forward (both Pixel & Kenney HQ wheels!)
     this.frontWheel.rotation.x = -state.wheelAngle;
     this.rearWheel.rotation.x = -state.wheelAngle;
+    if (this.hqFrontWheelNode) this.hqFrontWheelNode.rotation.x = -state.wheelAngle;
+    if (this.hqRearWheelNode) this.hqRearWheelNode.rotation.x = -state.wheelAngle;
 
     // Front steering matches lean gently
-    this.frontForkGroup.rotation.y = state.onFoot ? 0.34 : -state.lean * 0.35;
+    const steerY = state.onFoot ? 0.34 : -state.lean * 0.35;
+    this.frontForkGroup.rotation.y = steerY;
+    if (this.hqForkNode) this.hqForkNode.rotation.y = steerY * 0.65;
 
     // Brake light glow mesh only draws when actively braking
     this.brakeGlowMesh.visible = !state.onFoot && state.braking;
@@ -1064,6 +1055,10 @@ export class BikeVisual {
       this.riderGroup.position.set(state.lean * 0.24, 0.84 - speedTuck * 0.06, 0.26);
       this.riderGroup.rotation.set(0, 0, -state.lean * 0.25);
       this.torsoGroup.rotation.x = -speedTuck * 0.22;
+
+      if (hqOn && this.hqHumanRig) {
+        poseHqHumanRiding(this.hqHumanRig, speedTuck, state.weapon, state.attackSide, state.attackPhase);
+      }
 
       this.updateCombatLimbs(state.weapon, state.attackSide, state.attackPhase);
     }

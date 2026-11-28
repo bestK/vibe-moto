@@ -8,13 +8,14 @@ import {
   getCustomSkinVersion,
 } from './CustomAvatarSystem';
 import {
-  cloneHqCharacterPart,
-  createHqCharacterMaterials,
+  cloneHqHumanCharacter,
+  poseHqHumanWalking,
   updateHqCharacterMaterials,
   type HqAssetBank,
-  type HqCharacterMatSet,
   type HqCharacterPalette,
+  type HqHumanRig,
 } from './HqAssets';
+import { getHqAtlas } from './HqTextures';
 import { getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas } from './PixelTextures';
 import { BLOCK_SPEC_BY_ID, BlockType } from './VoxelWorld';
@@ -47,6 +48,20 @@ const _sharedCharShadowMat = new THREE.MeshBasicMaterial({
   opacity: 0.44,
   depthWrite: false,
 });
+let _sharedHqCharShadowMat: THREE.MeshBasicMaterial | null = null;
+function getSharedHqCharShadowMat(): THREE.MeshBasicMaterial {
+  if (!_sharedHqCharShadowMat) {
+    _sharedHqCharShadowMat = new THREE.MeshBasicMaterial({
+      map: getHqAtlas().radialShadowMap,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+  }
+  return _sharedHqCharShadowMat;
+}
 
 function getSharedCharGeos() {
   if (_sharedCharGeos) return _sharedCharGeos;
@@ -78,6 +93,7 @@ export class PlayerCharacterVisual {
   readonly root = new THREE.Group();
   readonly fpHandGroup = new THREE.Group();
 
+  private readonly shadowMesh: THREE.Mesh;
   private readonly bodyPivot = new THREE.Group();
   private readonly upperMesh: THREE.Mesh;
   private readonly floatMesh: THREE.Mesh;
@@ -105,16 +121,10 @@ export class PlayerCharacterVisual {
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
 
-  // High-Quality Blender sculpted PBR character rig
+  // High-Quality CC0 Quaternius rigged stylized human character
   private hqEnabled = false;
   private hqBank: HqAssetBank | null = null;
-  private hqCharMats: HqCharacterMatSet | null = null;
-  private hqTorsoGroup: THREE.Group | null = null;
-  private hqArmL: THREE.Group | null = null;
-  private hqArmR: THREE.Group | null = null;
-  private hqLegL: THREE.Group | null = null;
-  private hqLegR: THREE.Group | null = null;
-  private hqFpArm: THREE.Group | null = null;
+  private hqHumanRig: HqHumanRig | null = null;
   private currentCharPalette: HqCharacterPalette = {
     jacket: 0x232838,
     accent: 0x38e2d4,
@@ -149,9 +159,9 @@ export class PlayerCharacterVisual {
     const bMat = getSharedBasicVertexMat();
     const geos = getSharedCharGeos();
 
-    const shadow = new THREE.Mesh(geos.shadow, _sharedCharShadowMat);
-    shadow.position.y = 0.04;
-    this.root.add(shadow);
+    this.shadowMesh = new THREE.Mesh(geos.shadow, _sharedCharShadowMat);
+    this.shadowMesh.position.y = 0.04;
+    this.root.add(this.shadowMesh);
 
     this.root.add(this.bodyPivot);
 
@@ -234,46 +244,23 @@ export class PlayerCharacterVisual {
     this.hqEnabled = enabled;
     const active = this.hqEnabled && this.hqBank !== null;
 
-    if (active && !this.hqTorsoGroup && this.hqBank) {
-      this.hqCharMats = createHqCharacterMaterials(this.currentCharPalette);
-
-      this.hqTorsoGroup = cloneHqCharacterPart(this.hqBank.riderTorsoScene, this.hqCharMats);
-      this.hqTorsoGroup.position.set(0, 0.72, 0);
-      this.bodyPivot.add(this.hqTorsoGroup);
-
-      this.hqArmL = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
-      this.hqArmL.position.set(0, 0.02, 0);
-      this.leftArmPivot.add(this.hqArmL);
-
-      this.hqArmR = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
-      this.hqArmR.position.set(0, 0.02, 0);
-      this.rightArmPivot.add(this.hqArmR);
-
-      this.hqLegL = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
-      this.hqLegL.position.set(0, 0.02, 0);
-      this.leftLegPivot.add(this.hqLegL);
-
-      this.hqLegR = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
-      this.hqLegR.position.set(0, 0.02, 0);
-      this.rightLegPivot.add(this.hqLegR);
-
-      this.hqFpArm = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
-      this.hqFpArm.position.set(0.46, -0.44, -0.22);
-      this.hqFpArm.rotation.set(1.42, -0.22, 0.14);
-      this.fpHandGroup.add(this.hqFpArm);
+    if (active && !this.hqHumanRig && this.hqBank) {
+      this.hqHumanRig = cloneHqHumanCharacter(this.hqBank, this.currentCharPalette);
+      this.root.add(this.hqHumanRig.root);
     }
 
-    if (this.hqTorsoGroup) this.hqTorsoGroup.visible = active;
-    if (this.hqArmL) this.hqArmL.visible = active;
-    if (this.hqArmR) this.hqArmR.visible = active;
-    if (this.hqLegL) this.hqLegL.visible = active;
-    if (this.hqLegR) this.hqLegR.visible = active;
-    if (this.hqFpArm) this.hqFpArm.visible = active;
-    if (active && this.hqCharMats) {
-      updateHqCharacterMaterials(this.hqCharMats, this.currentCharPalette);
+    if (this.hqHumanRig) {
+      this.hqHumanRig.root.visible = active;
+      if (active) {
+        updateHqCharacterMaterials(this.hqHumanRig.mats, this.currentCharPalette);
+      }
     }
 
-    // Hide classic boxy voxel character meshes when sculpted Blender PBR character is active
+    // Soft radial contact shadow in HQ mode (kills dark grey square!)
+    this.shadowMesh.material = active ? getSharedHqCharShadowMat() : _sharedCharShadowMat;
+    this.shadowMesh.scale.setScalar(active ? 1.35 : 1.0);
+
+    // Hide classic blocky voxel character meshes when real rigged CC0 human is active
     this.upperMesh.visible = !active;
     this.floatMesh.visible = !active && this.hasFloatingMarks;
     this.armL.visible = !active;
@@ -282,21 +269,15 @@ export class PlayerCharacterVisual {
     this.legR.visible = !active;
     this.bootL.visible = !active;
     this.bootR.visible = !active;
+    this.heldBlockMesh.visible = !active;
     this.fpArmMesh.visible = !active;
 
-    // Upgrade held block & FP held block to beveled PBR geometry in HQ mode
     const geos = getSharedCharGeos();
     if (active && this.hqBank) {
-      this.heldBlockMesh.geometry = this.hqBank.archBlockGeo;
-      this.heldBlockMesh.scale.setScalar(0.28);
-      this.heldBlockMesh.material = this.hqHeldBlockMat;
       this.fpBlockMesh.geometry = this.hqBank.archBlockGeo;
       this.fpBlockMesh.scale.setScalar(0.24);
       this.fpBlockMesh.material = this.hqFpBlockMat;
     } else {
-      this.heldBlockMesh.geometry = geos.heldBlock;
-      this.heldBlockMesh.scale.setScalar(1);
-      this.heldBlockMesh.material = this.heldBlockMat;
       this.fpBlockMesh.geometry = geos.fpBlock;
       this.fpBlockMesh.scale.setScalar(1);
       this.fpBlockMesh.material = this.fpBlockMat;
@@ -342,8 +323,8 @@ export class PlayerCharacterVisual {
       pants: pantsHex,
       boots: bootsHex,
     };
-    if (this.hqCharMats) {
-      updateHqCharacterMaterials(this.hqCharMats, this.currentCharPalette);
+    if (this.hqHumanRig) {
+      updateHqCharacterMaterials(this.hqHumanRig.mats, this.currentCharPalette);
     }
   }
 
@@ -450,6 +431,10 @@ export class PlayerCharacterVisual {
       this.floatMesh.position.y = 1.46 + Math.sin(timeSec * 5.2) * 0.055;
     }
 
+    if (this.hqEnabled && this.hqHumanRig) {
+      poseHqHumanWalking(this.hqHumanRig, walkPhase, moveSpeed, swingTimer);
+    }
+
     // First-person hand bob & punch
     this.fpHandGroup.visible = firstPerson;
     if (firstPerson) {
@@ -470,13 +455,6 @@ export class PlayerCharacterVisual {
         -0.38 - fpBobY,
         -0.52 - actionPunch * 0.1
       );
-      if (this.hqFpArm) {
-        this.hqFpArm.position.set(
-          0.46 + fpBobX - actionPunch * 0.06,
-          -0.44 - fpBobY,
-          -0.22 - actionPunch * 0.1
-        );
-      }
     }
   }
 
@@ -489,9 +467,9 @@ export class PlayerCharacterVisual {
     this.fpArmMat.dispose();
     this.fpBlockMat.dispose();
     this.hqFpBlockMat.dispose();
-    if (this.hqCharMats) {
-      for (const m of this.hqCharMats.all) m.dispose();
-      this.hqCharMats = null;
+    if (this.hqHumanRig) {
+      for (const m of this.hqHumanRig.mats.all) m.dispose();
+      this.hqHumanRig = null;
     }
     if (this.plateTex) {
       this.plateTex.dispose();

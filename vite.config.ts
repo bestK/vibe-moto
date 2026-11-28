@@ -11,6 +11,7 @@ export default defineConfig({
       'three/examples/jsm/loaders/GLTFLoader.js',
       'three/examples/jsm/environments/RoomEnvironment.js',
       'three/examples/jsm/utils/BufferGeometryUtils.js',
+      'three/examples/jsm/utils/SkeletonUtils.js',
     ],
   },
   server: {

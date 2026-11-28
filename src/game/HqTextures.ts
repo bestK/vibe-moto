@@ -14,6 +14,7 @@ export interface HqTextureAtlas {
   roadRoughnessMap: THREE.CanvasTexture;
   terrainMap: THREE.CanvasTexture;
   curbMap: THREE.CanvasTexture;
+  radialShadowMap: THREE.CanvasTexture;
   boostPadMap: THREE.CanvasTexture;
   billboardMaps: THREE.CanvasTexture[];
   lapArchMap: THREE.CanvasTexture;
@@ -154,18 +155,18 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
       const edgeDist = Math.min(u, 1 - u);
       const shoulderShade = edgeDist < 0.06 ? (0.06 - edgeDist) / 0.06 : 0;
 
-      // Base satin-dark cool slate asphalt (Neo-Arcadia studio highway look)
-      const grain = (macro - 0.5) * 14 + (fine - 0.5) * 10 + (micro - 0.5) * 8;
-      const wearDark = tireWear * 11 + shoulderShade * 7;
+      // Base warm satin-matte tarmac asphalt (Art-of-Rally coastal highway look — zero plastic glare!)
+      const grain = (macro - 0.5) * 14 + (fine - 0.5) * 10 + (micro - 0.5) * 9;
+      const wearDark = tireWear * 10 + shoulderShade * 8;
 
-      const r = clampByte(44 + grain - wearDark);
-      const g = clampByte(49 + grain - wearDark);
-      const b = clampByte(62 + grain * 1.08 - wearDark * 0.88);
+      const r = clampByte(56 + grain - wearDark);
+      const g = clampByte(57 + grain - wearDark);
+      const b = clampByte(63 + grain * 0.96 - wearDark * 0.92);
 
-      // Roughness: asphalt ~0.74, glossy tire tracks polished down to ~0.34, micro variation
+      // Roughness: tactile dry tarmac ~0.88, subtly worn tire tracks ~0.72 (eliminates harsh plastic sheen!)
       const roughNorm = Math.max(
-        0.24,
-        Math.min(0.92, 0.74 - tireWear * 0.38 + (fine - 0.5) * 0.14 + (micro - 0.5) * 0.08 + shoulderShade * 0.1)
+        0.68,
+        Math.min(0.96, 0.88 - tireWear * 0.14 + (fine - 0.5) * 0.08 + (micro - 0.5) * 0.06 + shoulderShade * 0.05)
       );
       const roughByte = clampByte(roughNorm * 255);
 
@@ -478,16 +479,16 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
   > = {
     clear: {
       stops: [
-        [0.0, '#12468a'],
-        [0.18, '#1e68b8'],
-        [0.38, '#459be0'],
-        [0.54, '#8acff5'],
-        [0.64, '#d9f0fc'],
-        [0.68, '#fff4dc'],
-        [0.72, '#86a9bf'],
-        [1.0, '#2a4154'],
+        [0.0, '#214d82'],
+        [0.18, '#366da6'],
+        [0.38, '#6699c4'],
+        [0.54, '#a6c4d8'],
+        [0.62, '#e2cdb5'],
+        [0.67, '#f5d2a4'],
+        [0.72, '#a79e96'],
+        [1.0, '#464d59'],
       ],
-      horizonGlow: 'rgba(255, 243, 212, 0.36)',
+      horizonGlow: 'rgba(248, 206, 152, 0.48)',
       sun: {
         x: 256,
         y: 112,
@@ -718,35 +719,45 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
   return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
+function createRadialShadowTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeSmoothCanvas(128, 128);
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  g.addColorStop(0.0, 'rgba(18, 22, 30, 0.62)');
+  g.addColorStop(0.45, 'rgba(18, 22, 30, 0.36)');
+  g.addColorStop(0.78, 'rgba(18, 22, 30, 0.10)');
+  g.addColorStop(1.0, 'rgba(18, 22, 30, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
+}
+
 function createBoostPadTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(256, 512);
-  // Dark carbon base with subtle cyan edge rails
+  // Subtle warm dark tarmac pad with refined amber-gold racing chevrons
   const bg = ctx.createLinearGradient(0, 0, 256, 0);
-  bg.addColorStop(0, '#0f172a');
-  bg.addColorStop(0.5, '#17233a');
-  bg.addColorStop(1, '#0f172a');
+  bg.addColorStop(0, '#252a34');
+  bg.addColorStop(0.5, '#313744');
+  bg.addColorStop(1, '#252a34');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 256, 512);
 
-  // Side neon guide rails
-  ctx.fillStyle = '#00f5d4';
-  ctx.fillRect(10, 0, 10, 512);
-  ctx.fillRect(236, 0, 10, 512);
+  ctx.fillStyle = '#e5a94c';
+  ctx.fillRect(10, 0, 8, 512);
+  ctx.fillRect(238, 0, 8, 512);
 
-  // 3 sleek glowing aerodynamic speed chevrons
   for (let i = 0; i < 3; i++) {
     const cy = 96 + i * 155;
     ctx.save();
-    ctx.shadowColor = i === 0 ? '#ffd166' : '#00f5d4';
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = i === 0 ? '#ffd166' : '#00f5d4';
+    ctx.shadowColor = 'rgba(242, 180, 74, 0.45)';
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = i === 0 ? '#f6d27a' : '#e5a94c';
     ctx.beginPath();
-    ctx.moveTo(128, cy - 42);
-    ctx.lineTo(216, cy + 28);
-    ctx.lineTo(216, cy + 68);
+    ctx.moveTo(128, cy - 38);
+    ctx.lineTo(208, cy + 26);
+    ctx.lineTo(208, cy + 62);
     ctx.lineTo(128, cy - 2);
-    ctx.lineTo(40, cy + 68);
-    ctx.lineTo(40, cy + 28);
+    ctx.lineTo(48, cy + 62);
+    ctx.lineTo(48, cy + 26);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -758,47 +769,41 @@ function createBoostPadTexture(): THREE.CanvasTexture {
 function createHqBillboardTexture(
   title: string,
   subtitle: string,
-  accentA: string,
-  accentB: string
+  bgTop: string,
+  bgBot: string,
+  stripe: string,
+  ink: string
 ): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(512, 256);
   const grad = ctx.createLinearGradient(0, 0, 512, 256);
-  grad.addColorStop(0, '#0c1324');
-  grad.addColorStop(0.55, '#172542');
-  grad.addColorStop(1, '#0d1528');
+  grad.addColorStop(0, bgTop);
+  grad.addColorStop(1, bgBot);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 256);
 
-  // Diagonal modern graphic ribbon
-  const rib = ctx.createLinearGradient(0, 0, 512, 0);
-  rib.addColorStop(0, accentA);
-  rib.addColorStop(1, accentB);
-  ctx.fillStyle = rib;
-  ctx.fillRect(0, 0, 512, 16);
-  ctx.fillRect(0, 240, 512, 16);
-
-  ctx.globalAlpha = 0.18;
+  // Vintage-modern European rally poster stripe & subtle border frame
+  ctx.fillStyle = stripe;
+  ctx.fillRect(0, 0, 512, 18);
+  ctx.fillRect(0, 238, 512, 18);
+  ctx.globalAlpha = 0.16;
   ctx.beginPath();
-  ctx.moveTo(330, 0);
-  ctx.lineTo(460, 0);
-  ctx.lineTo(390, 256);
-  ctx.lineTo(260, 256);
+  ctx.moveTo(340, 0);
+  ctx.lineTo(468, 0);
+  ctx.lineTo(400, 256);
+  ctx.lineTo(272, 256);
   ctx.closePath();
   ctx.fill();
   ctx.globalAlpha = 1;
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = accentA;
-  ctx.shadowBlur = 16;
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 58px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+  ctx.fillStyle = ink;
+  ctx.font = '800 54px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
   ctx.fillText(title, 256, 108);
 
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = accentB;
-  ctx.font = '700 28px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
-  ctx.fillText(subtitle, 256, 178);
+  ctx.fillStyle = stripe;
+  ctx.font = '700 26px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+  ctx.fillText(subtitle, 256, 174);
 
   return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
@@ -1017,12 +1022,13 @@ export function getHqAtlas(): HqTextureAtlas {
   const { roadMap, roadRoughnessMap } = createRoadTextures();
   const terrainMap = createTerrainTexture();
   const curbMap = createCurbTexture();
+  const radialShadowMap = createRadialShadowTexture();
   const boostPadMap = createBoostPadTexture();
   const billboardMaps = [
-    createHqBillboardTexture('NITRO X', 'NEO-ARCADIA TURBO', '#00f5d4', '#ffd166'),
-    createHqBillboardTexture('VIBE MOTO', 'OPEN WORLD CIRCUIT', '#ff4d6d', '#ffd166'),
-    createHqBillboardTexture('CYBER FUEL', 'HYPER CHARGE 98#', '#38bdf8', '#00f5d4'),
-    createHqBillboardTexture('APEX GP', 'BLENDER PBR EDITION', '#a855f7', '#38bdf8'),
+    createHqBillboardTexture('ROUTE 99', 'COASTAL RALLY STAGE', '#f3ede0', '#e5dbc7', '#c84b31', '#1e2736'),
+    createHqBillboardTexture('VIBE MOTO', 'GRAND PRIX CIRCUIT', '#1f2c3f', '#2b3b52', '#e5a94c', '#f7f3ea'),
+    createHqBillboardTexture('SOLARIS OIL', 'HIGHWAY PERFORMANCE', '#ebe4d5', '#ddd3be', '#2d6a4f', '#1c2430'),
+    createHqBillboardTexture('ALPINE GP', 'GOLDEN HOUR TOUR', '#2b3240', '#1d232e', '#d97742', '#f5efe4'),
   ];
   const lapArchMap = createHqLapArchTexture();
   const gasSignMap = createHqGasSignTexture();
@@ -1042,6 +1048,7 @@ export function getHqAtlas(): HqTextureAtlas {
     roadRoughnessMap,
     terrainMap,
     curbMap,
+    radialShadowMap,
     boostPadMap,
     billboardMaps,
     lapArchMap,
