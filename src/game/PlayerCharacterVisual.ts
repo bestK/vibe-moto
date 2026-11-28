@@ -7,6 +7,14 @@ import {
   getCustomSkinKey,
   getCustomSkinVersion,
 } from './CustomAvatarSystem';
+import {
+  cloneHqCharacterPart,
+  createHqCharacterMaterials,
+  updateHqCharacterMaterials,
+  type HqAssetBank,
+  type HqCharacterMatSet,
+  type HqCharacterPalette,
+} from './HqAssets';
 import { getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas } from './PixelTextures';
 import { BLOCK_SPEC_BY_ID, BlockType } from './VoxelWorld';
@@ -81,17 +89,41 @@ export class PlayerCharacterVisual {
   private readonly armR: THREE.Mesh;
   private readonly legL: THREE.Mesh;
   private readonly legR: THREE.Mesh;
+  private readonly bootL: THREE.Mesh;
+  private readonly bootR: THREE.Mesh;
   private readonly armMat: THREE.MeshLambertMaterial;
   private readonly legMat: THREE.MeshLambertMaterial;
   private readonly bootMat: THREE.MeshLambertMaterial;
   private readonly heldBlockMesh: THREE.Mesh;
   private readonly heldBlockMat: THREE.MeshLambertMaterial;
+  private readonly hqHeldBlockMat: THREE.MeshStandardMaterial;
 
   // First-person held block & forearm attached to camera
   private readonly fpBlockMesh: THREE.Mesh;
   private readonly fpBlockMat: THREE.MeshLambertMaterial;
+  private readonly hqFpBlockMat: THREE.MeshStandardMaterial;
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
+
+  // High-Quality Blender sculpted PBR character rig
+  private hqEnabled = false;
+  private hqBank: HqAssetBank | null = null;
+  private hqCharMats: HqCharacterMatSet | null = null;
+  private hqTorsoGroup: THREE.Group | null = null;
+  private hqArmL: THREE.Group | null = null;
+  private hqArmR: THREE.Group | null = null;
+  private hqLegL: THREE.Group | null = null;
+  private hqLegR: THREE.Group | null = null;
+  private hqFpArm: THREE.Group | null = null;
+  private currentCharPalette: HqCharacterPalette = {
+    jacket: 0x232838,
+    accent: 0x38e2d4,
+    trim: 0x181c28,
+    helmet: 0x00a8ff,
+    visor: 0x00f5d4,
+    pants: 0x1a2030,
+    boots: 0x111520,
+  };
 
   // Optional floating nameplate sprite (lazily allocated for remote walking players)
   private plateCanvas: HTMLCanvasElement | null = null;
@@ -150,6 +182,12 @@ export class PlayerCharacterVisual {
     this.bodyPivot.add(this.rightArmPivot);
 
     this.heldBlockMat = new THREE.MeshLambertMaterial({ color: BLOCK_SPEC_BY_ID[3].particleHex });
+    this.hqHeldBlockMat = new THREE.MeshStandardMaterial({
+      color: BLOCK_SPEC_BY_ID[3].particleHex,
+      roughness: 0.42,
+      metalness: 0.12,
+      envMapIntensity: 1.1,
+    });
     this.heldBlockMesh = new THREE.Mesh(geos.heldBlock, this.heldBlockMat);
     this.heldBlockMesh.position.set(0.02, -0.48, -0.18);
     this.rightArmPivot.add(this.heldBlockMesh);
@@ -157,13 +195,15 @@ export class PlayerCharacterVisual {
     this.leftLegPivot.position.set(-0.14, 0.68, 0);
     this.legL = new THREE.Mesh(geos.leg, this.legMat);
     this.leftLegPivot.add(this.legL);
-    this.leftLegPivot.add(new THREE.Mesh(geos.boot, this.bootMat));
+    this.bootL = new THREE.Mesh(geos.boot, this.bootMat);
+    this.leftLegPivot.add(this.bootL);
     this.bodyPivot.add(this.leftLegPivot);
 
     this.rightLegPivot.position.set(0.14, 0.68, 0);
     this.legR = new THREE.Mesh(geos.leg, this.legMat);
     this.rightLegPivot.add(this.legR);
-    this.rightLegPivot.add(new THREE.Mesh(geos.boot, this.bootMat));
+    this.bootR = new THREE.Mesh(geos.boot, this.bootMat);
+    this.rightLegPivot.add(this.bootR);
     this.bodyPivot.add(this.rightLegPivot);
 
     // First-person held block viewmodel (bottom-right of camera)
@@ -174,11 +214,93 @@ export class PlayerCharacterVisual {
     this.fpHandGroup.add(this.fpArmMesh);
 
     this.fpBlockMat = new THREE.MeshLambertMaterial({ color: BLOCK_SPEC_BY_ID[3].particleHex });
+    this.hqFpBlockMat = new THREE.MeshStandardMaterial({
+      color: BLOCK_SPEC_BY_ID[3].particleHex,
+      roughness: 0.42,
+      metalness: 0.12,
+      envMapIntensity: 1.1,
+    });
     this.fpBlockMesh = new THREE.Mesh(geos.fpBlock, this.fpBlockMat);
     this.fpBlockMesh.position.set(0.36, -0.26, -0.68);
     this.fpBlockMesh.rotation.set(0.22, 0.55, 0.08);
     this.fpHandGroup.add(this.fpBlockMesh);
     this.fpHandGroup.visible = false;
+  }
+
+  setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
+    if (bank !== undefined) {
+      this.hqBank = bank;
+    }
+    this.hqEnabled = enabled;
+    const active = this.hqEnabled && this.hqBank !== null;
+
+    if (active && !this.hqTorsoGroup && this.hqBank) {
+      this.hqCharMats = createHqCharacterMaterials(this.currentCharPalette);
+
+      this.hqTorsoGroup = cloneHqCharacterPart(this.hqBank.riderTorsoScene, this.hqCharMats);
+      this.hqTorsoGroup.position.set(0, 0.72, 0);
+      this.bodyPivot.add(this.hqTorsoGroup);
+
+      this.hqArmL = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
+      this.hqArmL.position.set(0, 0.02, 0);
+      this.leftArmPivot.add(this.hqArmL);
+
+      this.hqArmR = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
+      this.hqArmR.position.set(0, 0.02, 0);
+      this.rightArmPivot.add(this.hqArmR);
+
+      this.hqLegL = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
+      this.hqLegL.position.set(0, 0.02, 0);
+      this.leftLegPivot.add(this.hqLegL);
+
+      this.hqLegR = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
+      this.hqLegR.position.set(0, 0.02, 0);
+      this.rightLegPivot.add(this.hqLegR);
+
+      this.hqFpArm = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
+      this.hqFpArm.position.set(0.46, -0.44, -0.22);
+      this.hqFpArm.rotation.set(1.42, -0.22, 0.14);
+      this.fpHandGroup.add(this.hqFpArm);
+    }
+
+    if (this.hqTorsoGroup) this.hqTorsoGroup.visible = active;
+    if (this.hqArmL) this.hqArmL.visible = active;
+    if (this.hqArmR) this.hqArmR.visible = active;
+    if (this.hqLegL) this.hqLegL.visible = active;
+    if (this.hqLegR) this.hqLegR.visible = active;
+    if (this.hqFpArm) this.hqFpArm.visible = active;
+    if (active && this.hqCharMats) {
+      updateHqCharacterMaterials(this.hqCharMats, this.currentCharPalette);
+    }
+
+    // Hide classic boxy voxel character meshes when sculpted Blender PBR character is active
+    this.upperMesh.visible = !active;
+    this.floatMesh.visible = !active && this.hasFloatingMarks;
+    this.armL.visible = !active;
+    this.armR.visible = !active;
+    this.legL.visible = !active;
+    this.legR.visible = !active;
+    this.bootL.visible = !active;
+    this.bootR.visible = !active;
+    this.fpArmMesh.visible = !active;
+
+    // Upgrade held block & FP held block to beveled PBR geometry in HQ mode
+    const geos = getSharedCharGeos();
+    if (active && this.hqBank) {
+      this.heldBlockMesh.geometry = this.hqBank.archBlockGeo;
+      this.heldBlockMesh.scale.setScalar(0.28);
+      this.heldBlockMesh.material = this.hqHeldBlockMat;
+      this.fpBlockMesh.geometry = this.hqBank.archBlockGeo;
+      this.fpBlockMesh.scale.setScalar(0.24);
+      this.fpBlockMesh.material = this.hqFpBlockMat;
+    } else {
+      this.heldBlockMesh.geometry = geos.heldBlock;
+      this.heldBlockMesh.scale.setScalar(1);
+      this.heldBlockMesh.material = this.heldBlockMat;
+      this.fpBlockMesh.geometry = geos.fpBlock;
+      this.fpBlockMesh.scale.setScalar(1);
+      this.fpBlockMesh.material = this.fpBlockMat;
+    }
   }
 
   setAvatar(avatarIdx: number, customSkin?: CustomAvatarSkin | null): void {
@@ -190,9 +312,10 @@ export class PlayerCharacterVisual {
       ? buildCustomAvatarCharacterModel(customSkin)
       : getAvatarCharacterModel(avatarIdx);
     this.upperMesh.geometry = model.upperNoArmsGeo;
+    const hqOn = this.hqEnabled && this.hqBank !== null;
     if (model.floatGeo) {
       this.floatMesh.geometry = model.floatGeo;
-      this.floatMesh.visible = true;
+      this.floatMesh.visible = !hqOn;
       this.floatMesh.position.y = 1.46;
     } else {
       this.floatMesh.visible = false;
@@ -203,10 +326,25 @@ export class PlayerCharacterVisual {
     const jacketHex = parseHex(model.outfit.jacket);
     const pantsHex = parseHex(model.outfit.pants);
     const bootsHex = customSkin ? parseHex(customSkin.boots) : darkenHex(pantsHex);
+    const accentHex = parseHex(model.outfit.bikeAccent || model.outfit.stripe);
+    const helmetHex = customSkin ? parseHex(customSkin.head) : parseHex(model.outfit.bikePrimary);
+    const visorHex = parseHex(model.outfit.visor);
     this.armMat.color.setHex(jacketHex);
     this.legMat.color.setHex(pantsHex);
     this.bootMat.color.setHex(bootsHex);
     this.fpArmMat.color.setHex(jacketHex);
+    this.currentCharPalette = {
+      jacket: jacketHex,
+      accent: accentHex,
+      trim: 0x181c28,
+      helmet: helmetHex,
+      visor: visorHex,
+      pants: pantsHex,
+      boots: bootsHex,
+    };
+    if (this.hqCharMats) {
+      updateHqCharacterMaterials(this.hqCharMats, this.currentCharPalette);
+    }
   }
 
   setNameplate(
@@ -284,6 +422,8 @@ export class PlayerCharacterVisual {
     const hex = spec.particleHex;
     this.heldBlockMat.color.setHex(hex);
     this.fpBlockMat.color.setHex(hex);
+    this.hqHeldBlockMat.color.setHex(hex);
+    this.hqFpBlockMat.color.setHex(hex);
   }
 
   updateAnimation(
@@ -330,6 +470,13 @@ export class PlayerCharacterVisual {
         -0.38 - fpBobY,
         -0.52 - actionPunch * 0.1
       );
+      if (this.hqFpArm) {
+        this.hqFpArm.position.set(
+          0.46 + fpBobX - actionPunch * 0.06,
+          -0.44 - fpBobY,
+          -0.22 - actionPunch * 0.1
+        );
+      }
     }
   }
 
@@ -338,8 +485,14 @@ export class PlayerCharacterVisual {
     this.legMat.dispose();
     this.bootMat.dispose();
     this.heldBlockMat.dispose();
+    this.hqHeldBlockMat.dispose();
     this.fpArmMat.dispose();
     this.fpBlockMat.dispose();
+    this.hqFpBlockMat.dispose();
+    if (this.hqCharMats) {
+      for (const m of this.hqCharMats.all) m.dispose();
+      this.hqCharMats = null;
+    }
     if (this.plateTex) {
       this.plateTex.dispose();
       this.plateTex = null;

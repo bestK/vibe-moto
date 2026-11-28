@@ -1,11 +1,25 @@
 import * as THREE from 'three';
 import type { WeatherId } from './WeatherSystem';
 
+export interface HqArchBlockTextures {
+  grass: THREE.CanvasTexture;
+  stone: THREE.CanvasTexture;
+  wood: THREE.CanvasTexture;
+  brick: THREE.CanvasTexture;
+  road: THREE.CanvasTexture;
+}
+
 export interface HqTextureAtlas {
   roadMap: THREE.CanvasTexture;
   roadRoughnessMap: THREE.CanvasTexture;
   terrainMap: THREE.CanvasTexture;
   curbMap: THREE.CanvasTexture;
+  boostPadMap: THREE.CanvasTexture;
+  billboardMaps: THREE.CanvasTexture[];
+  lapArchMap: THREE.CanvasTexture;
+  gasSignMap: THREE.CanvasTexture;
+  dinerSignMap: THREE.CanvasTexture;
+  archBlockMaps: HqArchBlockTextures;
   skyTextures: Record<WeatherId, THREE.CanvasTexture>;
   getSky(weather: WeatherId): THREE.CanvasTexture;
 }
@@ -704,6 +718,296 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
   return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
+function createBoostPadTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeSmoothCanvas(256, 512);
+  // Dark carbon base with subtle cyan edge rails
+  const bg = ctx.createLinearGradient(0, 0, 256, 0);
+  bg.addColorStop(0, '#0f172a');
+  bg.addColorStop(0.5, '#17233a');
+  bg.addColorStop(1, '#0f172a');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 256, 512);
+
+  // Side neon guide rails
+  ctx.fillStyle = '#00f5d4';
+  ctx.fillRect(10, 0, 10, 512);
+  ctx.fillRect(236, 0, 10, 512);
+
+  // 3 sleek glowing aerodynamic speed chevrons
+  for (let i = 0; i < 3; i++) {
+    const cy = 96 + i * 155;
+    ctx.save();
+    ctx.shadowColor = i === 0 ? '#ffd166' : '#00f5d4';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = i === 0 ? '#ffd166' : '#00f5d4';
+    ctx.beginPath();
+    ctx.moveTo(128, cy - 42);
+    ctx.lineTo(216, cy + 28);
+    ctx.lineTo(216, cy + 68);
+    ctx.lineTo(128, cy - 2);
+    ctx.lineTo(40, cy + 68);
+    ctx.lineTo(40, cy + 28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 8);
+}
+
+function createHqBillboardTexture(
+  title: string,
+  subtitle: string,
+  accentA: string,
+  accentB: string
+): THREE.CanvasTexture {
+  const [c, ctx] = makeSmoothCanvas(512, 256);
+  const grad = ctx.createLinearGradient(0, 0, 512, 256);
+  grad.addColorStop(0, '#0c1324');
+  grad.addColorStop(0.55, '#172542');
+  grad.addColorStop(1, '#0d1528');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Diagonal modern graphic ribbon
+  const rib = ctx.createLinearGradient(0, 0, 512, 0);
+  rib.addColorStop(0, accentA);
+  rib.addColorStop(1, accentB);
+  ctx.fillStyle = rib;
+  ctx.fillRect(0, 0, 512, 16);
+  ctx.fillRect(0, 240, 512, 16);
+
+  ctx.globalAlpha = 0.18;
+  ctx.beginPath();
+  ctx.moveTo(330, 0);
+  ctx.lineTo(460, 0);
+  ctx.lineTo(390, 256);
+  ctx.lineTo(260, 256);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = accentA;
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 58px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+  ctx.fillText(title, 256, 108);
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = accentB;
+  ctx.font = '700 28px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+  ctx.fillText(subtitle, 256, 178);
+
+  return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
+}
+
+function createHqLapArchTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeSmoothCanvas(1024, 192);
+  const bg = ctx.createLinearGradient(0, 0, 1024, 0);
+  bg.addColorStop(0, '#0b1222');
+  bg.addColorStop(0.5, '#172644');
+  bg.addColorStop(1, '#0b1222');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1024, 192);
+
+  // Clean crisp racing checkered bands on left & right ends
+  const sq = 24;
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 5; col++) {
+      ctx.fillStyle = (row + col) % 2 === 0 ? '#f8fafc' : '#111827';
+      ctx.fillRect(col * sq, row * sq, sq, sq);
+      ctx.fillRect(1024 - (col + 1) * sq, row * sq, sq, sq);
+    }
+  }
+
+  ctx.fillStyle = '#00f5d4';
+  ctx.fillRect(120, 0, 784, 10);
+  ctx.fillStyle = '#ffd166';
+  ctx.fillRect(120, 182, 784, 10);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0, 245, 212, 0.75)';
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 66px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+  ctx.fillText('VIBE MOTO // GRAND PRIX', 512, 98);
+
+  return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
+}
+
+function createHqGasSignTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeSmoothCanvas(1024, 220);
+  const grad = ctx.createLinearGradient(0, 0, 0, 220);
+  grad.addColorStop(0, '#dc2626');
+  grad.addColorStop(1, '#991b1b');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1024, 220);
+
+  ctx.fillStyle = '#ffd166';
+  ctx.fillRect(0, 196, 1024, 24);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 1024, 14);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 84px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillText('中国加油 · 92# 95# 98#', 512, 104);
+
+  return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
+}
+
+function createHqDinerSignTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeSmoothCanvas(1024, 220);
+  const grad = ctx.createLinearGradient(0, 0, 1024, 220);
+  grad.addColorStop(0, '#7c2d12');
+  grad.addColorStop(0.5, '#b91c1c');
+  grad.addColorStop(1, '#7c2d12');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1024, 220);
+
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(14, 14, 996, 192);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.45)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#fff7db';
+  ctx.font = '900 82px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillText('国道驿站 · 公路餐厅', 512, 110);
+
+  return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
+}
+
+function createHqArchBlockTextures(): HqArchBlockTextures {
+  const makeTex = (draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void) => {
+    const [c, ctx] = makeSmoothCanvas(256, 256);
+    draw(ctx, 256, 256);
+    return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 8);
+  };
+
+  // 1. Lush stylized architectural turf & planter block
+  const grass = makeTex((ctx, W, H) => {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#58c460');
+    g.addColorStop(0.32, '#41a64b');
+    g.addColorStop(0.35, '#6e4c30');
+    g.addColorStop(1, '#523722');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    // Soft painted turf wave & organic highlight blades
+    ctx.fillStyle = '#389643';
+    for (let x = 0; x < W; x += 24) {
+      ctx.beginPath();
+      ctx.arc(x + 12, 84, 15, 0, Math.PI);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.09)';
+    ctx.fillRect(0, 0, W, 18);
+  });
+
+  // 2. Smooth dressed architectural stone masonry
+  const stone = makeTex((ctx, W, H) => {
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, '#9aa5b5');
+    g.addColorStop(0.5, '#8692a3');
+    g.addColorStop(1, '#758194');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    // Subtle recessed ashlar stone seams + chamfered specular edge
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.42)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, W - 8, H - 8);
+    ctx.beginPath();
+    ctx.moveTo(0, 128);
+    ctx.lineTo(W, 128);
+    ctx.moveTo(128, 0);
+    ctx.lineTo(128, 128);
+    ctx.moveTo(64, 128);
+    ctx.lineTo(64, H);
+    ctx.moveTo(192, 128);
+    ctx.lineTo(192, H);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(8, 8, W - 16, H - 16);
+  });
+
+  // 3. Smooth architectural cedar timber planks
+  const wood = makeTex((ctx, W, H) => {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#cf995c');
+    g.addColorStop(0.5, '#be864a');
+    g.addColorStop(1, '#ae773e');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    for (let row = 0; row < 4; row++) {
+      const y = row * 64;
+      ctx.fillStyle = row % 2 === 0 ? 'rgba(255, 232, 198, 0.14)' : 'rgba(62, 34, 12, 0.08)';
+      ctx.fillRect(0, y, W, 60);
+      ctx.fillStyle = 'rgba(72, 42, 16, 0.48)';
+      ctx.fillRect(0, y + 60, W, 4);
+      // Subtle wood grain waves
+      ctx.strokeStyle = 'rgba(110, 66, 26, 0.16)';
+      ctx.lineWidth = 2;
+      for (let k = 0; k < 3; k++) {
+        ctx.beginPath();
+        ctx.moveTo(0, y + 14 + k * 16);
+        ctx.bezierCurveTo(85, y + 10 + k * 16, 170, y + 20 + k * 16, W, y + 14 + k * 16);
+        ctx.stroke();
+      }
+    }
+  });
+
+  // 4. Refined modern clay brickwork
+  const brick = makeTex((ctx, W, H) => {
+    ctx.fillStyle = '#dcd6cc';
+    ctx.fillRect(0, 0, W, H);
+    for (let row = 0; row < 4; row++) {
+      const y = row * 64;
+      const off = (row % 2) * 64;
+      for (let col = -1; col < 3; col++) {
+        const x = col * 128 + off;
+        const grad = ctx.createLinearGradient(x, y, x, y + 58);
+        grad.addColorStop(0, (row + col) % 2 === 0 ? '#cc5642' : '#bc4936');
+        grad.addColorStop(1, (row + col) % 2 === 0 ? '#a83c2b' : '#9c3424');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(x + 4, y + 4, 120, 56, 5);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(x + 8, y + 7, 112, 5);
+      }
+    }
+  });
+
+  // 5. Sleek studio asphalt paving slab
+  const road = makeTex((ctx, W, H) => {
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, '#363f54');
+    g.addColorStop(1, '#272e3f');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffc43d';
+    ctx.fillRect(118, 0, 20, H);
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.85)';
+    ctx.fillRect(16, 24, 10, 80);
+    ctx.fillRect(230, 148, 10, 80);
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, W - 8, H - 8);
+  });
+
+  return { grass, stone, wood, brick, road };
+}
+
 /**
  * Returns the singleton smooth stylized 512x512 PBR texture atlas for High-Quality mode.
  */
@@ -713,6 +1017,17 @@ export function getHqAtlas(): HqTextureAtlas {
   const { roadMap, roadRoughnessMap } = createRoadTextures();
   const terrainMap = createTerrainTexture();
   const curbMap = createCurbTexture();
+  const boostPadMap = createBoostPadTexture();
+  const billboardMaps = [
+    createHqBillboardTexture('NITRO X', 'NEO-ARCADIA TURBO', '#00f5d4', '#ffd166'),
+    createHqBillboardTexture('VIBE MOTO', 'OPEN WORLD CIRCUIT', '#ff4d6d', '#ffd166'),
+    createHqBillboardTexture('CYBER FUEL', 'HYPER CHARGE 98#', '#38bdf8', '#00f5d4'),
+    createHqBillboardTexture('APEX GP', 'BLENDER PBR EDITION', '#a855f7', '#38bdf8'),
+  ];
+  const lapArchMap = createHqLapArchTexture();
+  const gasSignMap = createHqGasSignTexture();
+  const dinerSignMap = createHqDinerSignTexture();
+  const archBlockMaps = createHqArchBlockTextures();
 
   const skyTextures: Record<WeatherId, THREE.CanvasTexture> = {
     clear: createHqSkyTexture('clear'),
@@ -727,6 +1042,12 @@ export function getHqAtlas(): HqTextureAtlas {
     roadRoughnessMap,
     terrainMap,
     curbMap,
+    boostPadMap,
+    billboardMaps,
+    lapArchMap,
+    gasSignMap,
+    dinerSignMap,
+    archBlockMaps,
     skyTextures,
     getSky(weather: WeatherId): THREE.CanvasTexture {
       return skyTextures[weather] ?? skyTextures.clear;

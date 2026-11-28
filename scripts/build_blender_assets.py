@@ -135,7 +135,22 @@ def add_cone(name, r1, r2, depth, loc, rot=(0, 0, 0), verts=12, mat=None, smooth
     return obj
 
 
-def export_glb(filename):
+def add_sphere(name, radius, loc, scale=(1.0, 1.0, 1.0), rot=(0, 0, 0), segs=16, rings=10, mat=None, smooth=True):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=segs, ring_count=rings, radius=radius, location=loc, rotation=rot)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.scale = scale
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    if smooth:
+        set_smooth(obj, 65.0)
+    else:
+        set_flat(obj)
+    if mat:
+        obj.data.materials.append(mat)
+    return obj
+
+
+def export_glb(filename, export_texcoords=False):
     path = os.path.join(OUT_DIR, filename)
     bpy.ops.export_scene.gltf(
         filepath=path,
@@ -143,7 +158,7 @@ def export_glb(filename):
         export_yup=True,
         export_apply=True,
         export_normals=True,
-        export_texcoords=False,
+        export_texcoords=export_texcoords,
         export_materials="EXPORT",
     )
     sz = os.path.getsize(path)
@@ -585,6 +600,458 @@ def build_crystal():
     return export_glb("crystal.glb")
 
 
+# ---------------------------------------------------------------------------
+# 9. RIDER_TORSO.GLB (Sculpted Stylized Moto-Racer Torso + Aero Full-Face Helmet)
+#    Origin = hip/waist pivot (0,0,0); Blender +Y = Forward (-Z Three), +Z = Up (+Y Three)
+#    Named materials for dynamic per-player tinting:
+#      char_jacket, char_accent, char_trim, char_helmet, char_visor
+# ---------------------------------------------------------------------------
+def build_rider_torso():
+    clear_scene()
+    mat_jacket = make_pbr_mat("char_jacket", (0.85, 0.88, 0.94), metallic=0.14, roughness=0.44, coat=0.25)
+    mat_accent = make_pbr_mat("char_accent", (0.12, 0.92, 0.86), metallic=0.38, roughness=0.28, emission=(0.12, 0.92, 0.86), emission_strength=0.45)
+    mat_trim = make_pbr_mat("char_trim", (0.11, 0.13, 0.17), metallic=0.26, roughness=0.42)
+    mat_helmet = make_pbr_mat("char_helmet", (0.92, 0.94, 0.98), metallic=0.52, roughness=0.18, coat=1.0)
+    mat_visor = make_pbr_mat("char_visor", (0.04, 0.08, 0.14), metallic=0.78, roughness=0.06, coat=1.0)
+
+    # Athletic tapered waist & sculpted chest armor jacket
+    add_cyl("Pelvis", 0.165, 0.14, (0, 0.0, 0.07), verts=14, mat=mat_trim, smooth=True, bevel=0.02, segs=1)
+    add_box("BeltBuckle", (0.11, 0.05, 0.06), (0, 0.155, 0.08), mat=mat_accent, bevel=0.012, segs=1)
+    add_box("LowerTorso", (0.35, 0.23, 0.26), (0, 0.01, 0.22), mat=mat_jacket, bevel=0.06, segs=2)
+    add_box("UpperChest", (0.45, 0.28, 0.29), (0, 0.02, 0.41), rot=(-0.06, 0, 0), mat=mat_jacket, bevel=0.08, segs=2)
+
+    # Sculpted chest armor plate & central reflective zipper accent
+    add_box("ChestArmor", (0.32, 0.07, 0.22), (0, 0.14, 0.42), rot=(-0.08, 0, 0), mat=mat_trim, bevel=0.025, segs=2)
+    add_box("ChestStripe", (0.06, 0.05, 0.34), (0, 0.16, 0.35), mat=mat_accent, bevel=0.012, segs=1)
+
+    # Heroic sculpted back aero speed-hump & glowing spine ridge (front-and-center in Chase Cam!)
+    add_box("BackArmorShell", (0.34, 0.12, 0.34), (0, -0.12, 0.38), rot=(0.14, 0, 0), mat=mat_trim, bevel=0.045, segs=2)
+    add_sphere("AeroHump", 0.15, (0, -0.15, 0.45), scale=(0.88, 0.72, 1.15), rot=(0.24, 0, 0), segs=14, rings=8, mat=mat_jacket)
+    add_box("SpineNeon", (0.055, 0.05, 0.30), (0, -0.21, 0.38), rot=(0.16, 0, 0), mat=mat_accent, bevel=0.012, segs=1)
+    for sx in (-1, 1):
+        add_box(f"BackWing_{sx}", (0.09, 0.05, 0.22), (sx * 0.13, -0.17, 0.42), rot=(0.14, sx * 0.2, sx * -0.15), mat=mat_accent, bevel=0.012, segs=1)
+        # Sculpted shoulder pauldrons
+        add_sphere(f"ShoulderPad_{sx}", 0.115, (sx * 0.255, 0.0, 0.49), scale=(1.05, 0.95, 0.85), segs=12, rings=8, mat=mat_trim)
+        add_box(f"ShoulderTrim_{sx}", (0.08, 0.14, 0.03), (sx * 0.26, 0.0, 0.56), rot=(0, sx * 0.25, 0), mat=mat_accent, bevel=0.008, segs=1)
+
+    # Neck collar & armored neck gaiter
+    add_cyl("Collar", 0.115, 0.08, (0, 0.01, 0.56), verts=14, mat=mat_trim, smooth=True, bevel=0.015, segs=1)
+    add_cyl("Neck", 0.075, 0.11, (0, 0.01, 0.61), verts=12, mat=mat_trim, smooth=True)
+
+    # Sculpted Aerodynamic Full-Face Moto Helmet (centered at bz = 0.76)
+    add_sphere("HelmetShell", 0.215, (0, -0.01, 0.76), scale=(0.94, 1.08, 0.98), segs=20, rings=14, mat=mat_helmet)
+    # Sculpted aggressive jaw/chin guard
+    add_box("ChinGuard", (0.25, 0.18, 0.12), (0, 0.15, 0.675), rot=(0.18, 0, 0), mat=mat_helmet, bevel=0.045, segs=2)
+    add_box("ChinVent", (0.11, 0.06, 0.055), (0, 0.235, 0.67), mat=mat_trim, bevel=0.012, segs=1)
+    # Wrap-around curved glossy panoramic racing visor
+    add_sphere("VisorGlass", 0.205, (0, 0.045, 0.765), scale=(0.92, 1.02, 0.52), segs=18, rings=10, mat=mat_visor)
+    # Crown racing ridge & dual rear aero spoiler fins (iconic silhouette from behind!)
+    add_box("CrownCrest", (0.06, 0.30, 0.05), (0, -0.02, 0.96), rot=(-0.12, 0, 0), mat=mat_accent, bevel=0.015, segs=2)
+    add_box("RearSpoiler", (0.24, 0.13, 0.055), (0, -0.20, 0.85), rot=(-0.28, 0, 0), mat=mat_trim, bevel=0.016, segs=2)
+    add_box("RearSpoilerEdge", (0.22, 0.04, 0.035), (0, -0.26, 0.87), rot=(-0.28, 0, 0), mat=mat_accent, bevel=0.008, segs=1)
+    for sx in (-1, 1):
+        add_cyl(f"HelmetEarPod_{sx}", 0.055, 0.045, (sx * 0.20, 0.01, 0.75), rot=(0, math.pi / 2, 0), verts=12, mat=mat_trim, smooth=True, bevel=0.01, segs=1)
+
+    return export_glb("rider_torso.glb")
+
+
+# ---------------------------------------------------------------------------
+# 10. RIDER_ARM.GLB (Sculpted Articulated Arm + Armored Elbow + Moto Gauntlet Glove)
+#     Origin = shoulder joint (0,0,0), hangs down along -Z (Three.js -Y) to -0.56m
+# ---------------------------------------------------------------------------
+def build_rider_arm():
+    clear_scene()
+    mat_jacket = make_pbr_mat("char_jacket", (0.85, 0.88, 0.94), metallic=0.14, roughness=0.44, coat=0.25)
+    mat_accent = make_pbr_mat("char_accent", (0.12, 0.92, 0.86), metallic=0.38, roughness=0.28)
+    mat_trim = make_pbr_mat("char_trim", (0.11, 0.13, 0.17), metallic=0.26, roughness=0.42)
+
+    add_sphere("ArmShoulder", 0.088, (0, 0, -0.02), segs=12, rings=8, mat=mat_jacket)
+    add_cone("UpperArm", 0.068, 0.082, 0.22, (0, 0, -0.13), verts=12, mat=mat_jacket, smooth=True)
+    add_sphere("ElbowJoint", 0.072, (0, -0.015, -0.25), scale=(0.95, 1.12, 1.05), segs=10, rings=8, mat=mat_trim)
+    add_cone("Forearm", 0.056, 0.070, 0.20, (0, 0.01, -0.36), verts=12, mat=mat_jacket, smooth=True)
+    add_cyl("WristCuff", 0.062, 0.045, (0, 0.01, -0.46), verts=12, mat=mat_accent, smooth=True)
+    # Sculpted armored moto glove + knuckle guard
+    add_box("GlovePalm", (0.095, 0.115, 0.11), (0, 0.015, -0.53), mat=mat_trim, bevel=0.028, segs=2)
+    add_box("GloveKnuckle", (0.098, 0.045, 0.04), (0, 0.055, -0.52), mat=mat_accent, bevel=0.01, segs=1)
+
+    return export_glb("rider_arm.glb")
+
+
+# ---------------------------------------------------------------------------
+# 11. RIDER_LEG.GLB (Sculpted Articulated Leg + Knee Slider + Armored Moto Boot)
+#     Origin = hip joint (0,0,0), hangs down along -Z (Three.js -Y) to -0.68m
+# ---------------------------------------------------------------------------
+def build_rider_leg():
+    clear_scene()
+    mat_pants = make_pbr_mat("char_pants", (0.20, 0.24, 0.34), metallic=0.08, roughness=0.62)
+    mat_accent = make_pbr_mat("char_accent", (0.12, 0.92, 0.86), metallic=0.38, roughness=0.28)
+    mat_boots = make_pbr_mat("char_boots", (0.09, 0.10, 0.14), metallic=0.24, roughness=0.38)
+
+    add_sphere("HipCap", 0.105, (0, 0, -0.02), segs=12, rings=8, mat=mat_pants)
+    add_cone("Thigh", 0.084, 0.102, 0.28, (0, 0, -0.16), verts=14, mat=mat_pants, smooth=True)
+    # Moto racing knee slider armor protruding slightly forward (+Y)
+    add_sphere("KneePad", 0.088, (0, 0.032, -0.31), scale=(0.95, 0.85, 1.15), segs=12, rings=8, mat=mat_accent)
+    add_cone("Shin", 0.072, 0.084, 0.22, (0, -0.005, -0.43), verts=14, mat=mat_pants, smooth=True)
+    # Armored racing moto boot
+    add_cyl("BootShaft", 0.082, 0.14, (0, 0.0, -0.55), verts=12, mat=mat_boots, smooth=True, bevel=0.015, segs=1)
+    add_box("BootFoot", (0.145, 0.24, 0.10), (0, 0.05, -0.625), mat=mat_boots, bevel=0.035, segs=2)
+    add_box("BootSole", (0.155, 0.25, 0.035), (0, 0.05, -0.665), mat=mat_accent, bevel=0.008, segs=1)
+
+    return export_glb("rider_leg.glb")
+
+
+# ---------------------------------------------------------------------------
+# 12. DELIVERY_BOX.GLB (Aerodynamic Rounded Thermal Delivery Cargo Pod ~0.58m)
+# ---------------------------------------------------------------------------
+def build_delivery_box():
+    clear_scene()
+    mat_body = make_pbr_mat("deliv_body", (0.98, 0.78, 0.08), metallic=0.28, roughness=0.26, coat=0.75)
+    mat_trim = make_pbr_mat("deliv_trim", (0.11, 0.13, 0.17), metallic=0.35, roughness=0.40)
+    mat_accent = make_pbr_mat("deliv_accent", (0.98, 0.98, 1.0), metallic=0.2, roughness=0.2, emission=(0.95, 0.98, 1.0), emission_strength=0.9)
+
+    add_box("PodMain", (0.58, 0.56, 0.50), (0, 0, 0.0), mat=mat_body, bevel=0.08, segs=2)
+    add_box("PodLid", (0.60, 0.58, 0.10), (0, 0, 0.23), mat=mat_trim, bevel=0.03, segs=2)
+    add_box("PodRack", (0.52, 0.52, 0.06), (0, 0, -0.26), mat=mat_trim, bevel=0.015, segs=1)
+    # Glowing reflective safety light strips on rear & sides
+    add_box("PodRearStrip", (0.42, 0.04, 0.08), (0, -0.285, 0.06), mat=mat_accent, bevel=0.01, segs=1)
+    for sx in (-1, 1):
+        add_box(f"PodSideBar_{sx}", (0.04, 0.36, 0.07), (sx * 0.295, 0, 0.06), mat=mat_accent, bevel=0.01, segs=1)
+
+    return export_glb("delivery_box.glb")
+
+
+# ---------------------------------------------------------------------------
+# 13. GAS_STATION.GLB (Modern Highway Service Station & Glass 24H Convenience Store)
+#     Matches WorldRenderer buildGasStationGroup footprint: ~11m x 15m, store at +X
+# ---------------------------------------------------------------------------
+def build_gas_station():
+    clear_scene()
+    mat_apron = make_pbr_mat("gas_apron", (0.34, 0.37, 0.42), metallic=0.05, roughness=0.86)
+    mat_curb = make_pbr_mat("gas_curb", (0.76, 0.78, 0.82), metallic=0.08, roughness=0.72)
+    mat_canopy_red = make_pbr_mat("gas_red", (0.84, 0.14, 0.16), metallic=0.45, roughness=0.24, coat=0.75)
+    mat_canopy_white = make_pbr_mat("gas_white", (0.93, 0.95, 0.98), metallic=0.22, roughness=0.32)
+    mat_steel = make_pbr_mat("gas_steel", (0.78, 0.82, 0.88), metallic=0.85, roughness=0.22)
+    mat_dark = make_pbr_mat("gas_dark", (0.13, 0.15, 0.20), metallic=0.35, roughness=0.42)
+    mat_glass = make_pbr_mat("gas_glass", (0.14, 0.32, 0.48), metallic=0.25, roughness=0.08, coat=1.0)
+    mat_warm_glow = make_pbr_mat("gas_warm", (1.0, 0.94, 0.74), emission=(1.0, 0.92, 0.70), emission_strength=2.4)
+    mat_cyan_glow = make_pbr_mat("gas_cyan", (0.14, 0.94, 0.90), emission=(0.12, 0.94, 0.90), emission_strength=2.0)
+    mat_bollard = make_pbr_mat("gas_yellow", (0.98, 0.76, 0.12), metallic=0.25, roughness=0.34)
+
+    # Chamfered concrete forecourt apron slab
+    add_box("Forecourt", (15.8, 16.6, 0.20), (1.8, 0, 0.08), mat=mat_apron, bevel=0.06, segs=1)
+
+    # Sculpted curved-edge cantilevered highway canopy
+    add_box("CanopyFascia", (10.8, 15.2, 1.15), (0, 0, 5.58), mat=mat_canopy_red, bevel=0.22, segs=2)
+    add_box("CanopyTrimTop", (11.0, 15.4, 0.18), (0, 0, 6.20), mat=mat_canopy_white, bevel=0.05, segs=1)
+    add_box("CanopySoffit", (10.5, 14.8, 0.24), (0, 0, 4.92), mat=mat_canopy_white, bevel=0.06, segs=1)
+    # Recessed glowing LED ceiling strips under canopy
+    for gx in (-2.6, 0.0, 2.6):
+        add_box(f"CanopyLight_{gx}", (0.45, 11.4, 0.10), (gx, 0, 4.78), mat=mat_warm_glow, bevel=0.02, segs=1)
+
+    # 4 Sleek cylindrical steel support pillars + octagonal concrete bollards
+    for px in (-3.2, 2.2):
+        for py in (-4.6, 4.6):
+            add_cyl(f"Pillar_{px}_{py}", 0.28, 4.85, (px, py, 2.48), verts=16, mat=mat_steel, smooth=True)
+            add_cyl(f"PillarBase_{px}_{py}", 0.44, 0.72, (px, py, 0.44), verts=8, mat=mat_canopy_red, smooth=False, bevel=0.04, segs=1)
+            add_cyl(f"PillarCap_{px}_{py}", 0.38, 0.24, (px, py, 4.78), verts=14, mat=mat_dark, smooth=True)
+
+    # 2 Detailed fuel dispenser islands with digital screens, nozzles & yellow safety bollards
+    for py in (-2.6, 2.6):
+        add_box(f"PumpIsland_{py}", (1.85, 3.6, 0.22), (-1.6, py, 0.22), mat=mat_curb, bevel=0.08, segs=2)
+        add_box(f"PumpBase_{py}", (0.95, 1.55, 1.05), (-1.6, py, 0.84), mat=mat_canopy_red, bevel=0.06, segs=2)
+        add_box(f"PumpHead_{py}", (0.90, 1.48, 0.78), (-1.6, py, 1.66), mat=mat_canopy_white, bevel=0.06, segs=2)
+        add_box(f"PumpScreen_{py}", (0.94, 0.96, 0.36), (-1.6, py, 1.72), mat=mat_cyan_glow, bevel=0.02, segs=1)
+        add_box(f"PumpTopCap_{py}", (1.02, 1.62, 0.14), (-1.6, py, 2.08), mat=mat_dark, bevel=0.03, segs=1)
+        for by_off in (-1.45, 1.45):
+            add_cyl(f"Bollard_{py}_{by_off}", 0.10, 0.85, (-1.6, py + by_off, 0.72), verts=10, mat=mat_bollard, smooth=True, bevel=0.02, segs=1)
+
+    # Modern 24H Glass-Curtain-Wall Convenience Store behind pumps (x = +5.6)
+    add_box("StoreShell", (5.0, 11.4, 4.1), (5.6, 0, 2.15), mat=mat_canopy_white, bevel=0.10, segs=2)
+    add_box("StoreParapet", (5.3, 11.7, 0.42), (5.6, 0, 4.32), mat=mat_canopy_red, bevel=0.08, segs=2)
+    # Recessed warm-glowing storefront behind tinted glass curtain wall
+    add_box("StoreGlow", (0.20, 9.6, 2.9), (3.18, 0, 1.72), mat=mat_warm_glow, bevel=0.0, segs=1)
+    add_box("StoreGlass", (0.14, 9.8, 3.05), (3.08, 0, 1.72), mat=mat_glass, bevel=0.02, segs=1)
+    # Architectural aluminum mullions framing storefront glass & sliding doors
+    for my in (-4.8, -2.4, -0.95, 0.95, 2.4, 4.8):
+        add_box(f"Mullion_{my}", (0.20, 0.12, 3.2), (3.06, my, 1.72), mat=mat_dark, bevel=0.015, segs=1)
+    add_box("DoorHeader", (0.28, 10.0, 0.18), (3.05, 0, 3.28), mat=mat_dark, bevel=0.02, segs=1)
+    # Rooftop HVAC condenser units
+    for hy in (-2.8, 2.4):
+        add_box(f"HVAC_{hy}", (1.5, 1.8, 0.85), (6.0, hy, 4.65), mat=mat_steel, bevel=0.05, segs=1)
+
+    return export_glb("gas_station.glb")
+
+
+# ---------------------------------------------------------------------------
+# 14. DINER.GLB (Modern Stylized Highway Rest Café / "国道驿站")
+#     Matches WorldRenderer buildDinerGroup footprint: building at -X, patio at +X
+# ---------------------------------------------------------------------------
+def build_diner():
+    clear_scene()
+    mat_patio = make_pbr_mat("diner_patio", (0.48, 0.46, 0.44), metallic=0.04, roughness=0.88)
+    mat_stucco = make_pbr_mat("diner_stucco", (0.94, 0.91, 0.84), metallic=0.04, roughness=0.68)
+    mat_timber = make_pbr_mat("diner_timber", (0.52, 0.31, 0.17), metallic=0.06, roughness=0.58)
+    mat_roof = make_pbr_mat("diner_roof", (0.16, 0.20, 0.28), metallic=0.52, roughness=0.38)
+    mat_awning = make_pbr_mat("diner_awning", (0.14, 0.36, 0.78), metallic=0.22, roughness=0.40)
+    mat_glass = make_pbr_mat("diner_glass", (0.16, 0.30, 0.42), metallic=0.22, roughness=0.08, coat=1.0)
+    mat_warm = make_pbr_mat("diner_warm", (1.0, 0.86, 0.56), emission=(1.0, 0.82, 0.48), emission_strength=2.2)
+    mat_lantern = make_pbr_mat("diner_lantern", (1.0, 0.22, 0.16), emission=(1.0, 0.18, 0.12), emission_strength=2.8)
+    mat_steel = make_pbr_mat("diner_steel", (0.72, 0.76, 0.82), metallic=0.82, roughness=0.26)
+    mat_chair = make_pbr_mat("diner_chair", (0.86, 0.20, 0.22), metallic=0.18, roughness=0.38)
+    mat_table = make_pbr_mat("diner_table", (0.96, 0.96, 0.98), metallic=0.12, roughness=0.28)
+    mat_umbrella = make_pbr_mat("diner_umbrella", (0.95, 0.58, 0.14), metallic=0.05, roughness=0.58)
+
+    # Raised stone terrace patio
+    add_box("PatioSlab", (13.4, 15.6, 0.22), (0.4, 0, 0.09), mat=mat_patio, bevel=0.08, segs=1)
+
+    # Main architectural café volume (x = -2.4)
+    add_box("DinerPlinth", (8.2, 13.8, 0.75), (-2.4, 0, 0.48), mat=mat_roof, bevel=0.06, segs=1)
+    add_box("DinerWalls", (7.8, 13.4, 3.85), (-2.4, 0, 2.65), mat=mat_stucco, bevel=0.12, segs=2)
+
+    # Vertical cedar timber facade slats along upper band
+    for sy in range(-6, 7):
+        add_box(f"Slat_{sy}", (0.22, 0.24, 1.35), (1.56, sy * 1.0, 3.92), mat=mat_timber, bevel=0.03, segs=1)
+
+    # Sweeping pitched standing-seam dark slate roof with generous overhanging eaves
+    add_box("RoofLeft", (5.2, 14.8, 0.26), (-4.5, 0, 5.05), rot=(0, -0.26, 0), mat=mat_roof, bevel=0.05, segs=1)
+    add_box("RoofRight", (5.2, 14.8, 0.26), (-0.3, 0, 5.05), rot=(0, 0.26, 0), mat=mat_roof, bevel=0.05, segs=1)
+    add_box("RoofRidge", (0.55, 15.0, 0.34), (-2.4, 0, 5.72), mat=mat_timber, bevel=0.05, segs=1)
+    add_cyl("Chimney", 0.38, 1.8, (-4.2, -4.0, 5.8), verts=12, mat=mat_roof, smooth=True, bevel=0.03, segs=1)
+
+    # Panoramic warm-glowing storefront windows facing highway (+X)
+    add_box("InteriorGlow", (0.16, 11.2, 2.45), (1.42, 0, 2.02), mat=mat_warm, bevel=0.0, segs=1)
+    add_box("WindowGlass", (0.12, 11.4, 2.55), (1.54, 0, 2.02), mat=mat_glass, bevel=0.02, segs=1)
+    for my in (-5.6, -2.8, 0.0, 2.8, 5.6):
+        add_box(f"WinFrame_{my}", (0.22, 0.14, 2.7), (1.58, my, 2.02), mat=mat_roof, bevel=0.02, segs=1)
+
+    # Cantilevered sloped patio awning + steel columns
+    add_box("PatioAwning", (4.5, 14.2, 0.22), (3.5, 0, 3.62), rot=(0, 0.14, 0), mat=mat_awning, bevel=0.05, segs=2)
+    add_box("AwningBeam", (0.22, 14.2, 0.26), (5.5, 0, 3.30), mat=mat_steel, bevel=0.03, segs=1)
+    for py in (-6.2, 0.0, 6.2):
+        add_cyl(f"PatioPost_{py}", 0.12, 3.3, (5.5, py, 1.68), verts=12, mat=mat_steel, smooth=True)
+
+    # 4 Sculpted warm glowing spherical red lanterns hanging under the awning
+    for ly in (-4.8, -1.6, 1.6, 4.8):
+        add_cyl(f"LanternCord_{ly}", 0.02, 0.45, (5.1, ly, 3.22), verts=6, mat=mat_roof, smooth=False)
+        add_sphere(f"Lantern_{ly}", 0.30, (5.1, ly, 2.88), scale=(1.0, 1.0, 1.18), segs=14, rings=10, mat=mat_lantern)
+        add_cyl(f"LanternCap_{ly}", 0.14, 0.08, (5.1, ly, 3.20), verts=10, mat=mat_roof, smooth=True)
+
+    # 2 Stylized Patio Bistro Tables + Sculpted Chairs + Parasol Umbrellas
+    for ty in (-3.2, 3.2):
+        add_cyl(f"TableTop_{ty}", 0.85, 0.08, (3.4, ty, 0.84), verts=16, mat=mat_table, smooth=True, bevel=0.02, segs=1)
+        add_cyl(f"TableLeg_{ty}", 0.09, 0.78, (3.4, ty, 0.44), verts=10, mat=mat_steel, smooth=True)
+        add_cyl(f"TableBase_{ty}", 0.42, 0.06, (3.4, ty, 0.22), verts=12, mat=mat_steel, smooth=True)
+        # Umbrella pole & sculpted faceted canopy
+        add_cyl(f"UmbPole_{ty}", 0.045, 2.45, (3.4, ty, 1.45), verts=8, mat=mat_steel, smooth=True)
+        add_cone(f"UmbTop_{ty}", 1.55, 0.12, 0.46, (3.4, ty, 2.65), verts=8, mat=mat_umbrella, smooth=False)
+        for cx in (-1.1, 1.1):
+            add_cyl(f"ChairSeat_{ty}_{cx}", 0.26, 0.07, (3.4 + cx, ty, 0.50), verts=12, mat=mat_chair, smooth=True)
+            add_cyl(f"ChairLeg_{ty}_{cx}", 0.05, 0.38, (3.4 + cx, ty, 0.31), verts=8, mat=mat_steel, smooth=True)
+            add_box(f"ChairBack_{ty}_{cx}", (0.07, 0.44, 0.42), (3.4 + cx * 1.18, ty, 0.72), mat=mat_chair, bevel=0.02, segs=1)
+
+    return export_glb("diner.glb")
+
+
+# ---------------------------------------------------------------------------
+# 15. LAP_ARCH.GLB (Sculpted Futuristic Racing Start/Finish Gantry Arch)
+#     Matches ROAD_HALF_WIDTH + 1.3 = 8.9m half-span
+# ---------------------------------------------------------------------------
+def build_lap_arch():
+    clear_scene()
+    mat_steel = make_pbr_mat("arch_steel", (0.16, 0.19, 0.27), metallic=0.72, roughness=0.30)
+    mat_silver = make_pbr_mat("arch_silver", (0.82, 0.86, 0.92), metallic=0.86, roughness=0.20)
+    mat_cyan = make_pbr_mat("arch_cyan", (0.08, 0.96, 0.90), emission=(0.08, 0.96, 0.90), emission_strength=2.6)
+    mat_gold = make_pbr_mat("arch_gold", (1.0, 0.78, 0.22), metallic=0.65, roughness=0.22, emission=(1.0, 0.76, 0.20), emission_strength=0.9)
+    mat_red = make_pbr_mat("arch_red", (1.0, 0.14, 0.24), emission=(1.0, 0.14, 0.24), emission_strength=3.0)
+
+    span = 8.9
+    for sx in (-1, 1):
+        # Chamfered concrete/steel base plinth
+        add_box(f"Plinth_{sx}", (1.55, 1.85, 1.10), (sx * span, 0, 0.55), mat=mat_silver, bevel=0.14, segs=2)
+        # Main swept structural pylon tower
+        add_box(f"Tower_{sx}", (0.95, 1.20, 7.20), (sx * span, 0, 4.10), mat=mat_steel, bevel=0.10, segs=2)
+        # Glowing cyan vertical race-strip inlay
+        add_box(f"TowerGlow_{sx}", (0.14, 1.28, 6.20), (sx * (span - 0.44), 0, 4.10), mat=mat_cyan, bevel=0.02, segs=1)
+        # Top aero crown cap
+        add_box(f"TowerCap_{sx}", (1.35, 1.50, 0.55), (sx * span, 0, 7.80), mat=mat_gold, bevel=0.08, segs=2)
+
+    # Overhead aerodynamic gantry bridge beam
+    add_box("BridgeTop", (span * 2 + 1.6, 1.05, 0.55), (0, 0, 7.65), mat=mat_steel, bevel=0.10, segs=2)
+    add_box("BridgeGoldTrim", (span * 2 + 1.2, 1.14, 0.16), (0, 0, 7.92), mat=mat_gold, bevel=0.03, segs=1)
+    add_box("BridgeBot", (span * 2 - 0.4, 0.65, 0.28), (0, 0, 5.05), mat=mat_silver, bevel=0.05, segs=1)
+
+    # 5 F1-style overhead start light pods under the gantry bridge
+    for i in range(-2, 3):
+        lx = i * 1.45
+        add_box(f"LightPod_{i}", (0.62, 0.55, 0.34), (lx, 0, 4.78), mat=mat_steel, bevel=0.04, segs=1)
+        add_cyl(f"StartLamp_{i}", 0.13, 0.60, (lx, 0, 4.78), rot=(math.pi / 2, 0, 0), verts=12, mat=mat_red, smooth=True)
+
+    return export_glb("lap_arch.glb")
+
+
+# ---------------------------------------------------------------------------
+# 16. ARCH_BLOCK.GLB (Beveled 1x1x1 Architectural Module with clean box UVs)
+# ---------------------------------------------------------------------------
+def build_arch_block():
+    clear_scene()
+    mat_base = make_pbr_mat("arch_block_mat", (1.0, 1.0, 1.0), metallic=0.08, roughness=0.58)
+    obj = add_box("ArchBlock", (1.0, 1.0, 1.0), (0, 0, 0), mat=mat_base, bevel=0.055, segs=2, smooth=True)
+
+    # Generate clean cube-projected UVs in [0,1] on all faces so 256px PBR textures tile seamlessly
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    uv_layer = bm.loops.layers.uv.verify()
+    for f in bm.faces:
+        n = f.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for loop in f.loops:
+            v = loop.vert.co
+            if az >= ax and az >= ay:
+                u, w = v.x + 0.5, v.y + 0.5
+            elif ax >= ay:
+                u, w = v.y + 0.5, v.z + 0.5
+            else:
+                u, w = v.x + 0.5, v.z + 0.5
+            loop[uv_layer].uv = (u, w)
+    bm.to_mesh(obj.data)
+    bm.free()
+
+    return export_glb("arch_block.glb", export_texcoords=True)
+
+
+# ---------------------------------------------------------------------------
+# 17. ARCH_PILLAR.GLB (Sculpted Architectural Timber/Fluted Column for LOG block 5)
+# ---------------------------------------------------------------------------
+def build_arch_pillar():
+    clear_scene()
+    mat_wood = make_pbr_mat("pillar_wood", (0.46, 0.30, 0.18), metallic=0.04, roughness=0.68)
+    mat_ring = make_pbr_mat("pillar_ring", (0.28, 0.19, 0.12), metallic=0.14, roughness=0.52)
+    mat_core = make_pbr_mat("pillar_core", (0.68, 0.50, 0.31), metallic=0.02, roughness=0.72)
+
+    add_cyl("ColumnShaft", 0.44, 0.88, (0, 0, 0), verts=14, mat=mat_wood, smooth=True)
+    add_cyl("ColumnCore", 0.36, 0.99, (0, 0, 0), verts=14, mat=mat_core, smooth=True)
+    add_box("BasePlinth", (0.96, 0.96, 0.12), (0, 0, -0.44), mat=mat_ring, bevel=0.025, segs=1)
+    add_box("TopCapital", (0.96, 0.96, 0.12), (0, 0, 0.44), mat=mat_ring, bevel=0.025, segs=1)
+
+    return export_glb("arch_pillar.glb")
+
+
+# ---------------------------------------------------------------------------
+# 18. ARCH_FOLIAGE.GLB (Sculpted Botanical Hedge Cluster for LEAF block 6)
+# ---------------------------------------------------------------------------
+def build_arch_foliage():
+    clear_scene()
+    mat_l1 = make_pbr_mat("hedge_dark", (0.14, 0.44, 0.22), metallic=0.0, roughness=0.74)
+    mat_l2 = make_pbr_mat("hedge_mid", (0.20, 0.56, 0.27), metallic=0.0, roughness=0.68)
+    mat_l3 = make_pbr_mat("hedge_bright", (0.28, 0.68, 0.32), metallic=0.0, roughness=0.62)
+
+    add_box("HedgeCore", (0.86, 0.86, 0.86), (0, 0, 0), mat=mat_l1, bevel=0.16, segs=2)
+    lobes = [
+        ((-0.24, -0.22, 0.22), 0.30, mat_l2),
+        ((0.24, 0.20, 0.24), 0.31, mat_l3),
+        ((0.22, -0.24, -0.18), 0.28, mat_l2),
+        ((-0.24, 0.24, -0.20), 0.29, mat_l2),
+        ((0.0, 0.0, 0.30), 0.28, mat_l3),
+        ((0.0, -0.28, 0.05), 0.26, mat_l1),
+        ((0.28, 0.0, 0.04), 0.27, mat_l2),
+    ]
+    for i, (loc, rad, mat) in enumerate(lobes):
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rad, location=loc)
+        obj = bpy.context.active_object
+        obj.name = f"HedgeLobe_{i}"
+        set_flat(obj)
+        obj.data.materials.append(mat)
+
+    return export_glb("arch_foliage.glb")
+
+
+# ---------------------------------------------------------------------------
+# 19. ARCH_GLASS.GLB (Architectural Curtain-Wall Aluminum Frame & Glass for GLASS block 7)
+# ---------------------------------------------------------------------------
+def build_arch_glass():
+    clear_scene()
+    mat_frame = make_pbr_mat("glass_frame", (0.16, 0.20, 0.28), metallic=0.82, roughness=0.26)
+    mat_pane = make_pbr_mat("glass_pane", (0.58, 0.88, 0.98), metallic=0.22, roughness=0.08, coat=1.0)
+
+    # Outer 12 sleek anodized aluminum frame rails (1x1x1 outer envelope)
+    e = 0.455
+    t = 0.09
+    for a in (-e, e):
+        for b in (-e, e):
+            add_box(f"GFrameX_{a}_{b}", (1.0, t, t), (0, a, b), mat=mat_frame, bevel=0.015, segs=1)
+            add_box(f"GFrameY_{a}_{b}", (t, 1.0, t), (a, 0, b), mat=mat_frame, bevel=0.015, segs=1)
+            add_box(f"GFrameZ_{a}_{b}", (t, t, 1.0), (a, b, 0), mat=mat_frame, bevel=0.015, segs=1)
+    # Recessed translucent-look sky-tinted reflective glazing core
+    add_box("GlassCore", (0.86, 0.86, 0.86), (0, 0, 0), mat=mat_pane, bevel=0.02, segs=1)
+
+    return export_glb("arch_glass.glb")
+
+
+# ---------------------------------------------------------------------------
+# 20. ARCH_NEON.GLB (Modern Architectural LED Light Block for GLOW block 8)
+# ---------------------------------------------------------------------------
+def build_arch_neon():
+    clear_scene()
+    mat_housing = make_pbr_mat("neon_housing", (0.14, 0.17, 0.25), metallic=0.78, roughness=0.28)
+    mat_cyan = make_pbr_mat("neon_cyan", (0.14, 0.94, 0.90), emission=(0.12, 0.94, 0.90), emission_strength=2.2)
+    mat_gold = make_pbr_mat("neon_gold", (1.0, 0.84, 0.38), emission=(1.0, 0.82, 0.34), emission_strength=2.8)
+
+    add_box("NeonCore", (0.88, 0.88, 0.88), (0, 0, 0), mat=mat_gold, bevel=0.04, segs=1)
+    e = 0.45
+    t = 0.11
+    for a in (-e, e):
+        for b in (-e, e):
+            add_box(f"NRailX_{a}_{b}", (0.98, t, t), (0, a, b), mat=mat_housing, bevel=0.018, segs=1)
+            add_box(f"NRailY_{a}_{b}", (t, 0.98, t), (a, 0, b), mat=mat_housing, bevel=0.018, segs=1)
+            add_box(f"NRailZ_{a}_{b}", (t, t, 0.98), (a, b, 0), mat=mat_housing, bevel=0.018, segs=1)
+    # 8 glowing cyan corner accents
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                add_box(f"NCorner_{sx}_{sy}_{sz}", (0.15, 0.15, 0.15), (sx * 0.43, sy * 0.43, sz * 0.43), mat=mat_cyan, bevel=0.02, segs=1)
+
+    return export_glb("arch_neon.glb")
+
+
+# ---------------------------------------------------------------------------
+# 21. ARCH_COMPUTER.GLB (Sculpted Vibe-Coding Studio Workstation for COMPUTER block 10)
+#     Fills 1x1x1 centered at (0,0,0), bottom at bz = -0.50
+# ---------------------------------------------------------------------------
+def build_arch_computer():
+    clear_scene()
+    mat_desk = make_pbr_mat("pc_desk", (0.16, 0.19, 0.26), metallic=0.45, roughness=0.36)
+    mat_alu = make_pbr_mat("pc_alu", (0.76, 0.80, 0.86), metallic=0.88, roughness=0.20)
+    mat_bezel = make_pbr_mat("pc_bezel", (0.07, 0.09, 0.13), metallic=0.35, roughness=0.32)
+    mat_screen = make_pbr_mat("pc_screen", (0.04, 0.18, 0.22), emission=(0.06, 0.92, 0.84), emission_strength=1.8)
+    mat_led = make_pbr_mat("pc_led", (0.12, 0.98, 0.68), emission=(0.12, 0.98, 0.68), emission_strength=3.0)
+    mat_key = make_pbr_mat("pc_key", (0.24, 0.28, 0.36), metallic=0.25, roughness=0.42)
+
+    # Compact studio console pedestal & bevel desk top (bottom cleanly at bz = -0.50)
+    add_box("DeskBase", (0.94, 0.92, 0.36), (0, 0, -0.32), mat=mat_desk, bevel=0.04, segs=2)
+    add_box("DeskTop", (0.98, 0.96, 0.06), (0, 0, -0.11), mat=mat_alu, bevel=0.02, segs=1)
+    # Glowing cyan under-desk LED strip
+    add_box("DeskLed", (0.86, 0.94, 0.03), (0, 0, -0.15), mat=mat_led, bevel=0.008, segs=1)
+
+    # Ultrawide studio monitor + brushed aluminum stand
+    add_box("MonStand", (0.18, 0.12, 0.20), (-0.08, -0.22, 0.02), mat=mat_alu, bevel=0.02, segs=1)
+    add_box("MonFoot", (0.30, 0.22, 0.03), (-0.08, -0.18, -0.065), mat=mat_alu, bevel=0.01, segs=1)
+    add_box("MonBody", (0.68, 0.06, 0.42), (-0.08, -0.20, 0.24), mat=mat_bezel, bevel=0.02, segs=2)
+    add_box("MonScreen", (0.62, 0.02, 0.36), (-0.08, -0.165, 0.24), mat=mat_screen, bevel=0.006, segs=1)
+    # Subtle side wing panels to give an ultrawide curved studio display look
+    for sx in (-1, 1):
+        add_box(f"MonWing_{sx}", (0.12, 0.055, 0.40), (-0.08 + sx * 0.36, -0.18, 0.24), rot=(0, 0, sx * -0.28), mat=mat_bezel, bevel=0.015, segs=1)
+
+    # Tilted mechanical keyboard & mouse pad on front of desk
+    add_box("Keyboard", (0.44, 0.18, 0.035), (-0.10, 0.22, -0.06), rot=(0.12, 0, 0), mat=mat_key, bevel=0.01, segs=1)
+    add_box("Mouse", (0.08, 0.12, 0.035), (0.22, 0.22, -0.06), mat=mat_alu, bevel=0.015, segs=1)
+
+    # Mini brushed-aluminum workstation tower on right side
+    add_box("Tower", (0.20, 0.34, 0.42), (0.35, -0.10, 0.13), mat=mat_bezel, bevel=0.025, segs=2)
+    add_box("TowerLed", (0.04, 0.02, 0.32), (0.35, 0.075, 0.13), mat=mat_led, bevel=0.006, segs=1)
+
+    return export_glb("arch_computer.glb")
+
+
 if __name__ == "__main__":
     sizes = {
         "superbike.glb": build_superbike(),
@@ -595,6 +1062,19 @@ if __name__ == "__main__":
         "boulder.glb": build_boulder(),
         "crate.glb": build_crate(),
         "crystal.glb": build_crystal(),
+        "rider_torso.glb": build_rider_torso(),
+        "rider_arm.glb": build_rider_arm(),
+        "rider_leg.glb": build_rider_leg(),
+        "delivery_box.glb": build_delivery_box(),
+        "gas_station.glb": build_gas_station(),
+        "diner.glb": build_diner(),
+        "lap_arch.glb": build_lap_arch(),
+        "arch_block.glb": build_arch_block(),
+        "arch_pillar.glb": build_arch_pillar(),
+        "arch_foliage.glb": build_arch_foliage(),
+        "arch_glass.glb": build_arch_glass(),
+        "arch_neon.glb": build_arch_neon(),
+        "arch_computer.glb": build_arch_computer(),
     }
     total = sum(sizes.values())
-    print(f"[blender] ALL 8 stylized PBR GLB models generated! Total: {total:,} bytes ({total / 1024:.1f} KB)")
+    print(f"[blender] ALL {len(sizes)} stylized PBR GLB models generated! Total: {total:,} bytes ({total / 1024:.1f} KB)")

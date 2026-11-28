@@ -17,7 +17,16 @@ import {
 } from './CustomAvatarSystem';
 import { getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas, getPixelAtlas } from './PixelTextures';
-import { cloneHqSuperbike, type HqAssetBank } from './HqAssets';
+import {
+  cloneHqCharacterPart,
+  cloneHqDeliveryBox,
+  cloneHqSuperbike,
+  createHqCharacterMaterials,
+  updateHqCharacterMaterials,
+  type HqAssetBank,
+  type HqCharacterMatSet,
+  type HqCharacterPalette,
+} from './HqAssets';
 import { BIKE_PALETTES, BOT_PALETTE, BikePalette, RiderRenderState, WeaponType } from './types';
 
 const MEITUAN_PALETTE: BikePalette = {
@@ -386,19 +395,40 @@ export class BikeVisual {
   private activeAccentColor = '#ffbe3b';
   private shadowEnabled = true;
 
-  // High-Quality Blender sculpted superbike state
+  // High-Quality Blender sculpted superbike + sculpted rider state
   private hqEnabled = false;
   private hqBank: HqAssetBank | null = null;
   private hqBikeGroup: THREE.Group | null = null;
   private hqPrimaryMats: THREE.MeshStandardMaterial[] = [];
   private hqAccentMats: THREE.MeshStandardMaterial[] = [];
   private readonly hqOwnedMats = new Set<THREE.Material>();
+  private hqCharMats: HqCharacterMatSet | null = null;
+  private hqTorsoGroup: THREE.Group | null = null;
+  private hqArmL: THREE.Group | null = null;
+  private hqArmR: THREE.Group | null = null;
+  private hqLegL: THREE.Group | null = null;
+  private hqLegR: THREE.Group | null = null;
+  private hqDeliveryPod: {
+    group: THREE.Group;
+    bodyMat: THREE.MeshStandardMaterial;
+    accentMat: THREE.MeshStandardMaterial;
+  } | null = null;
   private currentPrimaryHex: number;
   private currentAccentHex: number;
+  private currentCharPalette: HqCharacterPalette;
 
   constructor(palette: BikePalette, showNameplate: boolean) {
     this.currentPrimaryHex = parseHexColor(palette.primary);
     this.currentAccentHex = parseHexColor(palette.accent);
+    this.currentCharPalette = {
+      jacket: parseHexColor(palette.jacket),
+      accent: parseHexColor(palette.accent),
+      trim: 0x1a1e2a,
+      helmet: parseHexColor(palette.helmet),
+      visor: parseHexColor(palette.visor),
+      pants: 0x1d2333,
+      boots: 0x121620,
+    };
     const geos = getSharedGeos();
     const vertexMat = getSharedVertexColorMat();
     const basicVertexMat = getSharedBasicVertexMat();
@@ -589,6 +619,10 @@ export class BikeVisual {
     }
   }
 
+  private isHqActive(): boolean {
+    return this.hqEnabled && this.hqBank !== null;
+  }
+
   setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
     if (bank !== undefined) {
       this.hqBank = bank;
@@ -645,17 +679,82 @@ export class BikeVisual {
       this.bikePivot.add(this.hqBikeGroup);
     }
 
+    // Lazily mount sculpted Blender PBR rider rig (torso + helmet, arms, legs, delivery pod)
+    if (active && !this.hqTorsoGroup && this.hqBank) {
+      this.hqCharMats = createHqCharacterMaterials(this.currentCharPalette);
+      for (const m of this.hqCharMats.all) {
+        this.hqOwnedMats.add(m);
+      }
+
+      this.hqTorsoGroup = cloneHqCharacterPart(this.hqBank.riderTorsoScene, this.hqCharMats);
+      this.hqTorsoGroup.position.set(0, -0.02, 0.04);
+      this.hqTorsoGroup.rotation.x = -0.44;
+      this.torsoGroup.add(this.hqTorsoGroup);
+
+      this.hqArmL = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
+      this.hqArmL.position.set(0, 0.02, 0.04);
+      this.hqArmL.rotation.set(1.02, 0, -0.06);
+      this.leftArmPivot.add(this.hqArmL);
+
+      this.hqArmR = cloneHqCharacterPart(this.hqBank.riderArmScene, this.hqCharMats);
+      this.hqArmR.position.set(0, 0.02, 0.04);
+      this.hqArmR.rotation.set(1.02, 0, 0.06);
+      this.rightArmPivot.add(this.hqArmR);
+
+      this.hqLegL = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
+      this.hqLegL.position.set(-0.04, 0.02, -0.02);
+      this.hqLegL.rotation.set(0.56, 0, -0.08);
+      this.leftLegPivot.add(this.hqLegL);
+
+      this.hqLegR = cloneHqCharacterPart(this.hqBank.riderLegScene, this.hqCharMats);
+      this.hqLegR.position.set(0.04, 0.02, -0.02);
+      this.hqLegR.rotation.set(0.56, 0, 0.08);
+      this.rightLegPivot.add(this.hqLegR);
+
+      this.hqDeliveryPod = cloneHqDeliveryBox(
+        this.hqBank,
+        this.currentPrimaryHex,
+        this.currentAccentHex
+      );
+      this.hqDeliveryPod.group.position.set(0, 1.18, 0.84);
+      this.hqDeliveryPod.group.visible = false;
+      this.hqOwnedMats.add(this.hqDeliveryPod.bodyMat);
+      this.hqOwnedMats.add(this.hqDeliveryPod.accentMat);
+      this.bikePivot.add(this.hqDeliveryPod.group);
+    }
+
     if (this.hqBikeGroup) {
       this.hqBikeGroup.visible = active;
       if (active) {
         this.syncHqBikeColors();
       }
     }
+    if (this.hqTorsoGroup) this.hqTorsoGroup.visible = active;
+    if (this.hqArmL) this.hqArmL.visible = active;
+    if (this.hqArmR) this.hqArmR.visible = active;
+    if (this.hqLegL) this.hqLegL.visible = active;
+    if (this.hqLegR) this.hqLegR.visible = active;
 
-    // Hide classic blocky bike chassis/wheels when Blender sculpted superbike is active
+    const isDelivery = this.deliveryRole === 'meituan' || this.deliveryRole === 'eleme';
+    if (this.hqDeliveryPod) {
+      this.hqDeliveryPod.group.visible = active && isDelivery;
+    }
+
+    // Hide classic blocky bike & voxel rider meshes when Blender sculpted PBR mode is active
     this.bikeBodyMesh.visible = !active;
     this.frontForkGroup.visible = !active;
     this.rearWheel.visible = !active;
+    this.deliveryBoxMesh.visible = !active && isDelivery;
+    this.upperBodyMesh.visible = !active;
+    this.charFloatMesh.visible = !active && this.hasCharFloat;
+    this.deliveryVisorMesh.visible = !active && isDelivery;
+    this.idleLegsMesh.visible = !active;
+    if (active) {
+      this.armLMesh.visible = false;
+      this.armRMesh.visible = false;
+      this.legLMesh.visible = false;
+      this.legRMesh.visible = false;
+    }
 
     // Align nitro exhaust flames & brake light overlay with the sculpted tail & dual titanium pipes
     if (active) {
@@ -677,6 +776,14 @@ export class BikeVisual {
       if (m.emissive) {
         m.emissive.setHex(this.currentAccentHex);
       }
+    }
+    if (this.hqCharMats) {
+      updateHqCharacterMaterials(this.hqCharMats, this.currentCharPalette);
+    }
+    if (this.hqDeliveryPod) {
+      this.hqDeliveryPod.bodyMat.color.setHex(this.currentPrimaryHex);
+      this.hqDeliveryPod.accentMat.color.setHex(this.currentAccentHex);
+      this.hqDeliveryPod.accentMat.emissive.setHex(this.currentAccentHex);
     }
   }
 
@@ -735,12 +842,22 @@ export class BikeVisual {
       this.hasFloatingMarks = false;
 
       this.deliveryVisorMesh.material = deliveryRole === 'meituan' ? _meituanVisorMat : _elemeVisorMat;
-      this.deliveryVisorMesh.visible = true;
+      this.deliveryVisorMesh.visible = !this.isHqActive();
       this.deliveryBoxMesh.material = getDeliveryBoxMat(deliveryRole);
-      this.deliveryBoxMesh.visible = true;
+      this.deliveryBoxMesh.visible = !this.isHqActive();
+      if (this.hqDeliveryPod) this.hqDeliveryPod.group.visible = this.isHqActive();
       this.activeAccentColor = p.primary;
       this.currentPrimaryHex = primaryHex;
       this.currentAccentHex = accentHex;
+      this.currentCharPalette = {
+        jacket: jacketHex,
+        accent: deliveryRole === 'meituan' ? 0xffe066 : 0x38bdf8,
+        trim: 0x161922,
+        helmet: primaryHex,
+        visor: visorHex,
+        pants: 0x1a1e2c,
+        boots: 0x10131c,
+      };
     } else {
       // Custom 3D AI/User Skin or built-in avatar-matched 3D character appearance!
       const charModel = activeCustomSkin
@@ -757,7 +874,8 @@ export class BikeVisual {
       const visorHex = parseHexColor(outfit.visor);
       const jacketHex = parseHexColor(outfit.jacket);
       const pantsHex = parseHexColor(outfit.pants);
-      const bootsHex = activeCustomSkin ? parseHexColor(activeCustomSkin.boots) : undefined;
+      const bootsHex = activeCustomSkin ? parseHexColor(activeCustomSkin.boots) : 0x111520;
+      const helmetHex = activeCustomSkin ? parseHexColor(activeCustomSkin.head) : primaryHex;
 
       this.bikeBodyMesh.geometry = getMergedBikeBodyGeo(primaryHex, secondaryHex, accentHex, visorHex);
       this.upperWithArmsGeo = charModel.upperWithArmsGeo;
@@ -768,7 +886,7 @@ export class BikeVisual {
       this.armLMesh.material = armMat;
       this.armRMesh.material = armMat;
 
-      this.idleLegsMesh.geometry = getMergedIdleLegsGeo(pantsHex, bootsHex);
+      this.idleLegsMesh.geometry = getMergedIdleLegsGeo(pantsHex, activeCustomSkin ? bootsHex : undefined);
       const legMat = getCachedLambertMat(pantsHex);
       this.legLMesh.material = legMat;
       this.legRMesh.material = legMat;
@@ -776,7 +894,7 @@ export class BikeVisual {
       if (charModel.floatGeo) {
         this.charFloatMesh.geometry = charModel.floatGeo;
         this.hasCharFloat = true;
-        this.charFloatMesh.visible = true;
+        this.charFloatMesh.visible = !this.isHqActive();
         this.charFloatMesh.position.y = 0.7;
       } else {
         this.hasCharFloat = false;
@@ -786,9 +904,19 @@ export class BikeVisual {
 
       this.deliveryVisorMesh.visible = false;
       this.deliveryBoxMesh.visible = false;
+      if (this.hqDeliveryPod) this.hqDeliveryPod.group.visible = false;
       this.activeAccentColor = outfit.bikePrimary;
       this.currentPrimaryHex = primaryHex;
       this.currentAccentHex = accentHex;
+      this.currentCharPalette = {
+        jacket: jacketHex,
+        accent: accentHex,
+        trim: 0x181c28,
+        helmet: helmetHex,
+        visor: visorHex,
+        pants: pantsHex,
+        boots: bootsHex,
+      };
     }
 
     this.syncHqBikeColors();
@@ -808,7 +936,19 @@ export class BikeVisual {
     this.setPalette(state.colorIdx, state.isBot, role, state.avatarIdx, this.cachedPeerSkin);
     const enraged = Boolean(state.enraged);
 
-    // Enraged glowing red/amber visor flash for delivery riders
+    // Enraged glowing red/amber visor flash for delivery riders (both Pixel & HQ visor!)
+    if (this.hqCharMats && (role === 'meituan' || role === 'eleme')) {
+      if (enraged) {
+        const enragedHex = Math.floor(timeSec * 12) % 2 === 0 ? 0xff1e42 : 0xff9f1c;
+        this.hqCharMats.visor.color.setHex(enragedHex);
+        this.hqCharMats.visor.emissive.setHex(enragedHex);
+        this.hqCharMats.visor.emissiveIntensity = 1.6;
+      } else {
+        this.hqCharMats.visor.color.setHex(this.currentCharPalette.visor);
+        this.hqCharMats.visor.emissive.setHex(this.currentCharPalette.visor);
+        this.hqCharMats.visor.emissiveIntensity = 0.25;
+      }
+    }
     if (this.deliveryVisorMesh.visible) {
       if (enraged) {
         this.deliveryVisorMesh.material =
@@ -875,6 +1015,7 @@ export class BikeVisual {
       this.nitroFlameMesh.scale.set(1, 1, flicker);
     }
 
+    const hqOn = this.isHqActive();
     if (state.onFoot) {
       // Parked empty motorcycle resting gently on kickstand — hide seated rider & weapons!
       this.riderGroup.visible = false;
@@ -893,9 +1034,9 @@ export class BikeVisual {
       this.bikePivot.rotation.set(0, 0, -0.18);
     } else if (state.crashed) {
       this.riderGroup.visible = true;
-      this.upperBodyMesh.visible = true;
-      this.idleLegsMesh.visible = true;
-      this.charFloatMesh.visible = this.hasCharFloat;
+      this.upperBodyMesh.visible = !hqOn;
+      this.idleLegsMesh.visible = !hqOn;
+      this.charFloatMesh.visible = !hqOn && this.hasCharFloat;
       const t = Math.min(1, state.crashTimer / 1.5);
       this.bikePivot.position.y = Math.max(0, Math.sin(t * Math.PI * 2.2) * (1 - t) * 1.1);
       this.bikePivot.rotation.z =
@@ -910,8 +1051,8 @@ export class BikeVisual {
       this.riderGroup.rotation.set(-t * 1.8, 0, t * 2.4);
     } else {
       this.riderGroup.visible = true;
-      this.upperBodyMesh.visible = true;
-      this.charFloatMesh.visible = this.hasCharFloat;
+      this.upperBodyMesh.visible = !hqOn;
+      this.charFloatMesh.visible = !hqOn && this.hasCharFloat;
       this.bikePivot.position.set(0, state.freeRoam ? 0 : state.y, 0);
       this.bikePivot.rotation.y =
         state.spinOutTimer > 0 ? state.spinOutTimer * Math.PI * 3.8 : 0;
@@ -984,18 +1125,27 @@ export class BikeVisual {
 
     const isSwinging = attackSide !== 0 && phase > 0;
     const isKicking = isSwinging && weapon === 0;
+    const hqOn = this.isHqActive();
 
     // Fast path: 1 draw call for entire upper body (with baked idle arms) + 1 draw call for merged idle legs!
-    const targetUpper = isSwinging ? this.upperNoArmsGeo : this.upperWithArmsGeo;
-    if (this.upperBodyMesh.geometry !== targetUpper) {
-      this.upperBodyMesh.geometry = targetUpper;
-    }
-    this.armLMesh.visible = isSwinging;
-    this.armRMesh.visible = isSwinging;
+    if (!hqOn) {
+      const targetUpper = isSwinging ? this.upperNoArmsGeo : this.upperWithArmsGeo;
+      if (this.upperBodyMesh.geometry !== targetUpper) {
+        this.upperBodyMesh.geometry = targetUpper;
+      }
+      this.armLMesh.visible = isSwinging;
+      this.armRMesh.visible = isSwinging;
 
-    this.idleLegsMesh.visible = !isKicking;
-    this.legLMesh.visible = isKicking;
-    this.legRMesh.visible = isKicking;
+      this.idleLegsMesh.visible = !isKicking;
+      this.legLMesh.visible = isKicking;
+      this.legRMesh.visible = isKicking;
+    } else {
+      this.armLMesh.visible = false;
+      this.armRMesh.visible = false;
+      this.idleLegsMesh.visible = false;
+      this.legLMesh.visible = false;
+      this.legRMesh.visible = false;
+    }
 
     if (!isSwinging) return;
 

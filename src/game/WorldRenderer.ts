@@ -375,11 +375,21 @@ export class WorldRenderer {
   private readonly postInst: THREE.InstancedMesh;
   private readonly lampInst: THREE.InstancedMesh;
   private readonly boostInst: THREE.InstancedMesh;
+  private readonly boostMat: THREE.MeshBasicMaterial;
   private readonly billboardBoards: THREE.Mesh[] = [];
   private readonly billboardPolesInst: THREE.InstancedMesh;
   private readonly lapArchGroup: THREE.Group;
+  private readonly pixelLapArchFrame: THREE.Mesh;
+  private readonly lapArchBannerMat: THREE.MeshBasicMaterial;
+  private hqLapArchModel: THREE.Group | null = null;
   private readonly gasStationGroup: THREE.Group;
+  private readonly pixelGasBody: THREE.Group;
+  private readonly gasSignMat: THREE.MeshBasicMaterial;
+  private hqGasModel: THREE.Group | null = null;
   private readonly dinerGroup: THREE.Group;
+  private readonly pixelDinerBody: THREE.Group;
+  private readonly dinerSignMat: THREE.MeshBasicMaterial;
+  private hqDinerModel: THREE.Group | null = null;
 
   // Particle pool
   private readonly particles: Particle[] = [];
@@ -1012,9 +1022,10 @@ export class WorldRenderer {
 
     const boostGeo = new THREE.PlaneGeometry(3.1, 7.2);
     boostGeo.rotateX(-Math.PI / 2);
+    this.boostMat = new THREE.MeshBasicMaterial({ map: hqAtlas.boostPadMap, polygonOffset: true, polygonOffsetFactor: -2 });
     this.boostInst = this.makeInstanced(
       boostGeo,
-      new THREE.MeshBasicMaterial({ map: atlas.boostPad, polygonOffset: true, polygonOffsetFactor: -2 }),
+      this.boostMat,
       20
     );
 
@@ -1033,7 +1044,7 @@ export class WorldRenderer {
     for (let i = 0; i < 8; i++) {
       const board = new THREE.Mesh(
         bbGeo,
-        new THREE.MeshBasicMaterial({ map: atlas.billboards[i % atlas.billboards.length] })
+        new THREE.MeshBasicMaterial({ map: hqAtlas.billboardMaps[i % hqAtlas.billboardMaps.length] })
       );
       board.visible = false;
       this.scene.add(board);
@@ -1053,18 +1064,18 @@ export class WorldRenderer {
       ],
       true
     );
-    const archFrameMesh = new THREE.Mesh(
+    this.pixelLapArchFrame = new THREE.Mesh(
       archFrameGeo,
       new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })
     );
-    this.lapArchGroup.add(archFrameMesh);
+    this.lapArchGroup.add(this.pixelLapArchFrame);
 
     const archBannerGeo = new THREE.PlaneGeometry(archSpan * 2 - 0.5, 2.15);
-    const archBannerMat = new THREE.MeshBasicMaterial({
-      map: atlas.lapArch,
+    this.lapArchBannerMat = new THREE.MeshBasicMaterial({
+      map: hqAtlas.lapArchMap,
       side: THREE.DoubleSide,
     });
-    const archBanner = new THREE.Mesh(archBannerGeo, archBannerMat);
+    const archBanner = new THREE.Mesh(archBannerGeo, this.lapArchBannerMat);
     archBanner.position.set(0, 6.25, 0);
     this.lapArchGroup.add(archBanner);
     this.lapArchGroup.visible = false;
@@ -1072,13 +1083,19 @@ export class WorldRenderer {
 
     const china = getChinaAtlas();
 
-    // Chinese Roadside Gas Station ("中国加油") pooled voxel group (placed at s=420m & 1620m, x=+17.5m)
-    this.gasStationGroup = this.buildGasStationGroup(china);
+    // Chinese Roadside Gas Station ("中国加油") pooled group (placed at s=420m & 1620m, x=+17.5m)
+    const gasBuilt = this.buildGasStationGroup(china, hqAtlas.gasSignMap);
+    this.gasStationGroup = gasBuilt.group;
+    this.pixelGasBody = gasBuilt.pixelBody;
+    this.gasSignMat = gasBuilt.signMat;
     this.gasStationGroup.visible = false;
     this.scene.add(this.gasStationGroup);
 
-    // Chinese National Highway Restaurant ("国道饭店") pooled voxel group (placed at s=900m & 2100m, x=-17.5m)
-    this.dinerGroup = this.buildDinerGroup(china);
+    // Chinese National Highway Restaurant ("国道饭店") pooled group (placed at s=900m & 2100m, x=-17.5m)
+    const dinerBuilt = this.buildDinerGroup(china, hqAtlas.dinerSignMap);
+    this.dinerGroup = dinerBuilt.group;
+    this.pixelDinerBody = dinerBuilt.pixelBody;
+    this.dinerSignMat = dinerBuilt.signMat;
     this.dinerGroup.visible = false;
     this.scene.add(this.dinerGroup);
 
@@ -1479,8 +1496,12 @@ export class WorldRenderer {
     return inst;
   }
 
-  private buildGasStationGroup(china: ReturnType<typeof getChinaAtlas>): THREE.Group {
+  private buildGasStationGroup(
+    china: ReturnType<typeof getChinaAtlas>,
+    initialSignMap: THREE.Texture
+  ): { group: THREE.Group; pixelBody: THREE.Group; signMat: THREE.MeshBasicMaterial } {
     const g = new THREE.Group();
+    const pixelBody = new THREE.Group();
     const structGeo = mergeBoxGeometries(
       [
         // Iconic red cantilevered canopy roof
@@ -1503,39 +1524,44 @@ export class WorldRenderer {
       ],
       true
     );
-    g.add(new THREE.Mesh(structGeo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
+    pixelBody.add(new THREE.Mesh(structGeo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
 
-    // Road-facing & approach-facing "中国加油 92# 95#" signboards
-    const signMat = new THREE.MeshBasicMaterial({ map: china.gasSign, side: THREE.DoubleSide });
-    const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(10.2, 2.2), signMat);
-    frontSign.position.set(0, 5.65, 7.62);
-    g.add(frontSign);
-    const sideSign = new THREE.Mesh(new THREE.PlaneGeometry(13.8, 2.1), signMat);
-    sideSign.position.set(-5.42, 5.65, 0);
-    sideSign.rotation.y = -Math.PI / 2;
-    g.add(sideSign);
-
-    // 24H convenience store booth behind pumps
+    // 24H convenience store booth behind pumps (pixel fallback)
     const store = new THREE.Mesh(
       new THREE.BoxGeometry(5.2, 4.0, 11.2),
       new THREE.MeshLambertMaterial({ map: china.gasStore, flatShading: true })
     );
     store.position.set(5.4, 2.0, 0);
-    g.add(store);
+    pixelBody.add(store);
+    g.add(pixelBody);
 
-    return g;
+    // Road-facing & approach-facing "中国加油 92# 95#" signboards (shared across Pixel & HQ!)
+    const signMat = new THREE.MeshBasicMaterial({ map: initialSignMap, side: THREE.DoubleSide });
+    const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(10.2, 1.35), signMat);
+    frontSign.position.set(0, 5.58, 7.66);
+    g.add(frontSign);
+    const sideSign = new THREE.Mesh(new THREE.PlaneGeometry(13.8, 1.35), signMat);
+    sideSign.position.set(-5.48, 5.58, 0);
+    sideSign.rotation.y = -Math.PI / 2;
+    g.add(sideSign);
+
+    return { group: g, pixelBody, signMat };
   }
 
-  private buildDinerGroup(china: ReturnType<typeof getChinaAtlas>): THREE.Group {
+  private buildDinerGroup(
+    china: ReturnType<typeof getChinaAtlas>,
+    initialSignMap: THREE.Texture
+  ): { group: THREE.Group; pixelBody: THREE.Group; signMat: THREE.MeshBasicMaterial } {
     const g = new THREE.Group();
+    const pixelBody = new THREE.Group();
 
-    // White ceramic-tiled national highway restaurant building
+    // White ceramic-tiled national highway restaurant building (pixel fallback)
     const building = new THREE.Mesh(
       new THREE.BoxGeometry(8.0, 4.6, 13.6),
       new THREE.MeshLambertMaterial({ map: china.dinerFacade, flatShading: true })
     );
     building.position.set(-2.4, 2.3, 0);
-    g.add(building);
+    pixelBody.add(building);
 
     // Blue roadside awning, outdoor tables/stools, and roof frame
     const propsGeo = mergeBoxGeometries(
@@ -1555,17 +1581,7 @@ export class WorldRenderer {
       ],
       true
     );
-    g.add(new THREE.Mesh(propsGeo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
-
-    // Bold crimson/gold rooftop signboard ("国道饭店 · 司机之家")
-    const signMat = new THREE.MeshBasicMaterial({ map: china.dinerSign, side: THREE.DoubleSide });
-    const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(11.0, 2.7), signMat);
-    frontSign.position.set(0.2, 6.0, 6.7);
-    g.add(frontSign);
-    const sideSign = new THREE.Mesh(new THREE.PlaneGeometry(13.2, 2.7), signMat);
-    sideSign.position.set(1.72, 6.0, 0);
-    sideSign.rotation.y = Math.PI / 2;
-    g.add(sideSign);
+    pixelBody.add(new THREE.Mesh(propsGeo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
 
     // 4 glowing red pixel lanterns hanging under the blue awning
     const lanternGeo = mergeBoxGeometries([
@@ -1574,9 +1590,20 @@ export class WorldRenderer {
       { w: 0.52, h: 0.68, d: 0.52, x: 5.0, y: 3.05, z: 1.6 },
       { w: 0.52, h: 0.68, d: 0.52, x: 5.0, y: 3.05, z: 4.8 },
     ]);
-    g.add(new THREE.Mesh(lanternGeo, new THREE.MeshBasicMaterial({ map: china.lantern })));
+    pixelBody.add(new THREE.Mesh(lanternGeo, new THREE.MeshBasicMaterial({ map: china.lantern })));
+    g.add(pixelBody);
 
-    return g;
+    // Bold crimson/gold rooftop signboard ("国道驿站 · 公路餐厅")
+    const signMat = new THREE.MeshBasicMaterial({ map: initialSignMap, side: THREE.DoubleSide });
+    const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(11.0, 2.3), signMat);
+    frontSign.position.set(0.2, 6.25, 6.7);
+    g.add(frontSign);
+    const sideSign = new THREE.Mesh(new THREE.PlaneGeometry(13.2, 2.3), signMat);
+    sideSign.position.set(1.78, 6.25, 0);
+    sideSign.rotation.y = Math.PI / 2;
+    g.add(sideSign);
+
+    return { group: g, pixelBody, signMat };
   }
 
   private createRibbonGeometry(slices: number): THREE.BufferGeometry {
@@ -2053,7 +2080,60 @@ export class WorldRenderer {
     }
     this.resBaseInst.visible = !useHqModels;
 
-    // 6. Upgrade / revert all active motorcycles
+    // 6. Upgrade / revert all active motorcycles, seated riders, on-foot characters, buildings & voxels!
+    const hqAtlas = getHqAtlas();
+    const pixelAtlas = getPixelAtlas();
+    const chinaAtlas = getChinaAtlas();
+
+    // Smooth HD vs pixel road boost pads, billboards & signboards
+    this.boostMat.map = isHq ? hqAtlas.boostPadMap : pixelAtlas.boostPad;
+    this.boostMat.needsUpdate = true;
+    for (let i = 0; i < this.billboardBoards.length; i++) {
+      const mat = this.billboardBoards[i].material as THREE.MeshBasicMaterial;
+      mat.map = isHq
+        ? hqAtlas.billboardMaps[i % hqAtlas.billboardMaps.length]
+        : pixelAtlas.billboards[i % pixelAtlas.billboards.length];
+      mat.needsUpdate = true;
+    }
+    this.lapArchBannerMat.map = isHq ? hqAtlas.lapArchMap : pixelAtlas.lapArch;
+    this.lapArchBannerMat.needsUpdate = true;
+    this.gasSignMat.map = isHq ? hqAtlas.gasSignMap : chinaAtlas.gasSign;
+    this.gasSignMat.needsUpdate = true;
+    this.dinerSignMat.map = isHq ? hqAtlas.dinerSignMap : chinaAtlas.dinerSign;
+    this.dinerSignMat.needsUpdate = true;
+
+    // Lazily attach sculpted Blender PBR landmark buildings (Gas Station, Diner, Start/Finish Gantry)
+    if (useHqModels && bank) {
+      if (!this.hqGasModel) {
+        this.hqGasModel = bank.gasStationScene.clone(true);
+        this.gasStationGroup.add(this.hqGasModel);
+      }
+      if (!this.hqDinerModel) {
+        this.hqDinerModel = bank.dinerScene.clone(true);
+        this.dinerGroup.add(this.hqDinerModel);
+      }
+      if (!this.hqLapArchModel) {
+        this.hqLapArchModel = bank.lapArchScene.clone(true);
+        this.lapArchGroup.add(this.hqLapArchModel);
+      }
+    }
+    if (this.hqGasModel) this.hqGasModel.visible = useHqModels;
+    this.pixelGasBody.visible = !useHqModels;
+    if (this.hqDinerModel) this.hqDinerModel.visible = useHqModels;
+    this.pixelDinerBody.visible = !useHqModels;
+    if (this.hqLapArchModel) this.hqLapArchModel.visible = useHqModels;
+    this.pixelLapArchFrame.visible = !useHqModels;
+
+    // Upgrade player-built architectural blocks (VoxelWorld) to Blender sculpted PBR modules
+    this.voxelVisual.setHqMode(useHqModels, bank);
+
+    // Upgrade local & remote on-foot walking characters to Blender sculpted PBR characters
+    this.charVisual.setHqMode(useHqModels, bank);
+    for (const charVis of this.remoteCharMap.values()) {
+      charVis.setHqMode(useHqModels, bank);
+    }
+
+    // Upgrade all motorcycles & seated riders
     for (const vis of this.bikeMap.values()) {
       vis.setHqMode(useHqModels, bank);
     }
@@ -3793,6 +3873,9 @@ export class WorldRenderer {
         let charVis = this.remoteCharMap.get(r.id);
         if (!charVis) {
           charVis = new PlayerCharacterVisual();
+          if (this.hqModelsApplied && this.hqBank) {
+            charVis.setHqMode(true, this.hqBank);
+          }
           this.scene.add(charVis.root);
           this.remoteCharMap.set(r.id, charVis);
         }

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { HqAssetBank } from './HqAssets';
+import { getHqAtlas } from './HqTextures';
 import {
   TRACK_LENGTH,
   openWorldGroundY,
@@ -893,6 +895,9 @@ export class VoxelWorld {
 export class VoxelWorldVisual {
   readonly group = new THREE.Group();
   private readonly meshes = new Map<BlockType, THREE.InstancedMesh>();
+  private readonly pixelBoxGeo: THREE.BoxGeometry;
+  private readonly pixelMats: Map<BlockType, THREE.Material | THREE.Material[]>;
+  private hqBlockMats: Map<BlockType, THREE.Material> | null = null;
   private readonly counts = new Map<BlockType, number>();
   private readonly targetWire: THREE.LineSegments;
   private readonly placeGhost: THREE.Mesh;
@@ -904,12 +909,12 @@ export class VoxelWorldVisual {
   private lastOriginY = Number.NaN;
 
   constructor() {
-    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const mats = getVoxelMaterials();
+    this.pixelBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.pixelMats = getVoxelMaterials();
 
     for (const spec of BLOCK_SPECS) {
-      const mat = mats.get(spec.id)!;
-      const inst = new THREE.InstancedMesh(boxGeo, mat, MAX_INSTANCES_PER_TYPE);
+      const mat = this.pixelMats.get(spec.id)!;
+      const inst = new THREE.InstancedMesh(this.pixelBoxGeo, mat, MAX_INSTANCES_PER_TYPE);
       inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       inst.frustumCulled = false;
       inst.count = 0;
@@ -937,6 +942,68 @@ export class VoxelWorldVisual {
     this.placeGhost = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.98, 0.98), this.placeGhostMat);
     this.placeGhost.visible = false;
     this.group.add(this.placeGhost);
+  }
+
+  private getHqBlockMaterials(): Map<BlockType, THREE.Material> {
+    if (this.hqBlockMats) return this.hqBlockMats;
+    const maps = getHqAtlas().archBlockMaps;
+    const m = new Map<BlockType, THREE.Material>();
+    m.set(1, new THREE.MeshStandardMaterial({ map: maps.grass, roughness: 0.72, metalness: 0.02, envMapIntensity: 0.85 }));
+    m.set(2, new THREE.MeshStandardMaterial({ map: maps.stone, roughness: 0.62, metalness: 0.08, envMapIntensity: 0.95 }));
+    m.set(3, new THREE.MeshStandardMaterial({ map: maps.wood, roughness: 0.54, metalness: 0.06, envMapIntensity: 0.9 }));
+    m.set(4, new THREE.MeshStandardMaterial({ map: maps.brick, roughness: 0.66, metalness: 0.05, envMapIntensity: 0.85 }));
+    m.set(9, new THREE.MeshStandardMaterial({ map: maps.road, roughness: 0.44, metalness: 0.14, envMapIntensity: 1.1 }));
+    this.hqBlockMats = m;
+    return m;
+  }
+
+  /**
+   * Switches every player-built architectural block type between Blender sculpted PBR modules
+   * (beveled blocks, fluted columns, hedge clusters, curtain-wall glass, LED panels, studio PC desk)
+   * and classic 16x16 pixel cubes in 1 draw call per block type.
+   */
+  setHqMode(enabled: boolean, bank: HqAssetBank | null): void {
+    const useHq = enabled && bank !== null;
+    if (!useHq) {
+      for (const spec of BLOCK_SPECS) {
+        const inst = this.meshes.get(spec.id)!;
+        inst.geometry = this.pixelBoxGeo;
+        inst.material = this.pixelMats.get(spec.id)!;
+      }
+      return;
+    }
+
+    const hqMats = this.getHqBlockMaterials();
+    for (const spec of BLOCK_SPECS) {
+      const inst = this.meshes.get(spec.id)!;
+      switch (spec.id) {
+        case 5:
+          inst.geometry = bank.archPillar.geometry;
+          inst.material = bank.archPillar.material;
+          break;
+        case 6:
+          inst.geometry = bank.archFoliage.geometry;
+          inst.material = bank.archFoliage.material;
+          break;
+        case 7:
+          inst.geometry = bank.archGlass.geometry;
+          inst.material = bank.archGlass.material;
+          break;
+        case 8:
+          inst.geometry = bank.archNeon.geometry;
+          inst.material = bank.archNeon.material;
+          break;
+        case 10:
+          inst.geometry = bank.archComputer.geometry;
+          inst.material = bank.archComputer.material;
+          break;
+        default: {
+          inst.geometry = bank.archBlockGeo;
+          inst.material = hqMats.get(spec.id) ?? this.pixelMats.get(spec.id)!;
+          break;
+        }
+      }
+    }
   }
 
   update(
