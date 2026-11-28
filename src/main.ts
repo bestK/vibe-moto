@@ -55,6 +55,7 @@ import { AiBuildBlock, AiBuilderModal } from './ui/AiBuilderModal';
 import { AvatarStudioModal } from './ui/AvatarStudioModal';
 import { BlueprintSelectionInfo, EconomyModal, EconomyTab } from './ui/EconomyModal';
 import { Hud, TouchInputPatch } from './ui/Hud';
+import { MinimapHud } from './ui/MinimapHud';
 import { ANIMAL_ICON_MAP, WEATHER_ICON_MAP, type PixelIconId } from './ui/PixelIcons';
 import { WebSshModal } from './ui/WebSshModal';
 import {
@@ -269,6 +270,7 @@ let aiBuilderModal!: AiBuilderModal;
 let economyModal!: EconomyModal;
 let worldMapModal!: WorldMapModal;
 let avatarStudioModal!: AvatarStudioModal;
+let minimapHud!: MinimapHud;
 
 function spawnPackWarpFx(target: PackSpawnTarget): void {
   if (onFoot.state.active) {
@@ -673,9 +675,16 @@ function applyActiveCustomAvatar(av: SavedCustomAvatar | null, broadcast = true)
   hud.refreshLocalAvatar();
 }
 
+let cachedBuildingCentersKey = '';
+let cachedBuildingCenters: WorldMapBuildingCenter[] = [];
+
 function computeMyBuildingCenters(): WorldMapBuildingCenter[] {
   const acc = serverClient.getAccount();
   const ownerId = acc?.id;
+  const cacheKey = `${voxels.getVersion()}|${ownerId ?? ''}|${namedBuildings.length}|${namedBuildings[0]?.name ?? ''}`;
+  if (cacheKey === cachedBuildingCentersKey) {
+    return cachedBuildingCenters;
+  }
   const cells = new Map<string, { sumX: number; sumS: number; count: number }>();
   for (const entry of voxels.values()) {
     if (ownerId && entry.ownerId && entry.ownerId !== ownerId) continue;
@@ -706,6 +715,8 @@ function computeMyBuildingCenters(): WorldMapBuildingCenter[] {
       label: matched?.name,
     });
   }
+  cachedBuildingCentersKey = cacheKey;
+  cachedBuildingCenters = out;
   return out;
 }
 
@@ -1492,6 +1503,16 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   },
   onCancelNavigation() {
     cancelNavigation(false);
+  },
+});
+
+minimapHud = new MinimapHud(hudContainer, {
+  onOpenWorldMap() {
+    audio.unlock();
+    audio.playUiClick();
+    worldMapModal.open(intruderRecords.length > 0 ? 'intruders' : 'markers');
+    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+    void refreshMapAndIntruders();
   },
 });
 
@@ -2956,7 +2977,7 @@ function frame(nowPerfMs: number): void {
       }
     }
 
-    // Live WorldMapModal refresh while open
+    // Live WorldMapModal & HUD Minimap refresh
     if (worldMapModal.isOpen()) {
       mapUiRefreshAccum += dt;
       if (mapUiRefreshAccum >= 0.16) {
@@ -2967,6 +2988,12 @@ function frame(nowPerfMs: number): void {
       if (mapNetRefreshAccum >= 4.0) {
         mapNetRefreshAccum = 0;
         void refreshMapAndIntruders();
+      }
+    } else {
+      mapUiRefreshAccum += dt;
+      if (mapUiRefreshAccum >= 0.066) {
+        mapUiRefreshAccum = 0;
+        minimapHud.update(buildWorldMapSnapshot(remoteRiders), nowPerfMs);
       }
     }
 
