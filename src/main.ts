@@ -55,7 +55,7 @@ import { AiBuildBlock, AiBuilderModal } from './ui/AiBuilderModal';
 import { AvatarStudioModal } from './ui/AvatarStudioModal';
 import { BlueprintSelectionInfo, EconomyModal, EconomyTab } from './ui/EconomyModal';
 import { Hud, TouchInputPatch } from './ui/Hud';
-import { MinimapHud } from './ui/MinimapHud';
+import { MinimapHud, MinimapRivalDot } from './ui/MinimapHud';
 import { ANIMAL_ICON_MAP, WEATHER_ICON_MAP, type PixelIconId } from './ui/PixelIcons';
 import { WebSshModal } from './ui/WebSshModal';
 import {
@@ -312,6 +312,9 @@ const mqtt = new MqttSync(
       if (ev.to !== mqtt.clientId) return;
       const causedKo = player.applyExternalHit(ev.dmg, ev.knockX, ev.ko);
       const isKo = causedKo || ev.ko;
+      if (onFoot.state.active) {
+        onFoot.applyKnockback(ev.knockX * 0.65, 0, isKo ? 6.4 : 4.2);
+      }
 
       hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
       audio.playHit(ev.weapon, isKo);
@@ -496,10 +499,13 @@ function toggleMute(): boolean {
   return nextMuted;
 }
 
+const STORAGE_VISUAL_STYLE_KEY = 'vibemoto_visual_style_v1';
+
 function togglePixelScale(): number {
   const nextScale = world.pixelScale === 1 ? 2 : 1;
   world.setPixelScale(nextScale);
   hud.setPixelScale(nextScale);
+  writeStorage(STORAGE_VISUAL_STYLE_KEY, nextScale === 2 ? 'pixel' : 'hq');
   return nextScale;
 }
 
@@ -1841,6 +1847,14 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
 
 hud.setServerState(serverClient.getStatus(), serverClient.getServerUrl());
 hud.setAccountState(serverClient.getAccount());
+const savedStyle = readStorage(STORAGE_VISUAL_STYLE_KEY);
+if (savedStyle === 'pixel') {
+  world.setPixelScale(2);
+  hud.setPixelScale(2);
+} else {
+  world.setVisualStyle('hq');
+  hud.setPixelScale(1);
+}
 syncEconomyUi(serverClient.getCachedEconomyState());
 serverClient.connectRoom(initialRoomInfo.room);
 void serverClient.verifySession().then((acc) => {
@@ -1919,13 +1933,18 @@ itemCallbacks = {
   onLocalDamage(dmg, knockX, ko, sourceLabel, popup, icon?: PixelIconId) {
     const causedKo = player.applyExternalHit(dmg, knockX, ko);
     const isKo = causedKo || (ko && player.state.crashed);
+    if (onFoot.state.active) {
+      onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.5 : 4.4);
+    }
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
     if (isKo) {
       audio.playCrash();
     }
     world.triggerShake(isKo ? 0.68 : 0.36, isKo ? 0.38 : 0.22);
-    spawnParticlePreset('crash', player.state.s, player.state.x, 0.9, player.state.speed * 0.35);
-    world.spawnHitPopup(popup, player.state.s, player.state.x, 1.75);
+    const fxS = onFoot.state.active ? onFoot.state.ws : player.state.s;
+    const fxX = onFoot.state.active ? onFoot.state.wx - roadX(fxS) : player.state.x;
+    spawnParticlePreset('crash', fxS, fxX, 0.9, onFoot.state.active ? 0 : player.state.speed * 0.35);
+    world.spawnHitPopup(popup, fxS, fxX, 1.75);
     hud.showToast(
       isKo ? t('koBy', { name: sourceLabel }) : t('hitBy', { name: sourceLabel }),
       'red',
@@ -1934,8 +1953,13 @@ itemCallbacks = {
   },
   onLocalSpinOut(duration, dmg, sourceLabel) {
     const causedKo = player.applySpinOut(duration, dmg);
+    if (onFoot.state.active) {
+      onFoot.applyKnockback((Math.random() - 0.5) * 8, 0, 5.0);
+    }
     world.triggerShake(0.32, 0.24);
-    world.spawnHitPopup(causedKo ? 'KO' : 'SLIP', player.state.s, player.state.x, 1.7);
+    const fxS = onFoot.state.active ? onFoot.state.ws : player.state.s;
+    const fxX = onFoot.state.active ? onFoot.state.wx - roadX(fxS) : player.state.x;
+    world.spawnHitPopup(causedKo ? 'KO' : 'SLIP', fxS, fxX, 1.7);
     hud.showToast(t('hitBy', { name: sourceLabel }), 'gold', 'item_banana');
     if (causedKo) {
       audio.playCrash();
@@ -2993,7 +3017,43 @@ function frame(nowPerfMs: number): void {
       mapUiRefreshAccum += dt;
       if (mapUiRefreshAccum >= 0.066) {
         mapUiRefreshAccum = 0;
-        minimapHud.update(buildWorldMapSnapshot(remoteRiders), nowPerfMs);
+        const rivalDots: MinimapRivalDot[] = [];
+        let nearestGap: number | null = null;
+        let nearestAbs = Infinity;
+        for (let i = 0; i < currentBots.length; i++) {
+          const b = currentBots[i];
+          const bWs = wrapTrackS(b.s);
+          const bWx = roadX(bWs) + b.x;
+          const color =
+            b.deliveryRole === 'meituan'
+              ? '#ffc300'
+              : b.deliveryRole === 'eleme'
+                ? '#00a8ff'
+                : '#ff6b6b';
+          rivalDots.push({ wx: bWx, ws: bWs, color, isDelivery: Boolean(b.deliveryRole) });
+          if (!player.state.freeRoam && !onFoot.state.active) {
+            const gap = signedTrackDelta(b.s, player.state.s);
+            if (Math.abs(gap) < nearestAbs) {
+              nearestAbs = Math.abs(gap);
+              nearestGap = gap;
+            }
+          }
+        }
+        if (!player.state.freeRoam && !onFoot.state.active) {
+          for (let i = 0; i < remoteRiders.length; i++) {
+            const gap = signedTrackDelta(remoteRiders[i].s, player.state.s);
+            if (Math.abs(gap) < nearestAbs) {
+              nearestAbs = Math.abs(gap);
+              nearestGap = gap;
+            }
+          }
+        }
+        minimapHud.update(
+          buildWorldMapSnapshot(remoteRiders),
+          nowPerfMs,
+          rivalDots,
+          nearestAbs <= 180 ? nearestGap : null
+        );
       }
     }
 

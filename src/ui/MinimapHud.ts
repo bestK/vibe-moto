@@ -5,15 +5,24 @@ const STORAGE_COLLAPSED_KEY = 'vibemoto_minimap_collapsed_v1';
 const VIEW_RADIUS_M = 175; // ±175m around player (350m diameter live radar)
 const BIOME_BG = ['#0e2030', '#16241d', '#241a15', '#17152a'] as const;
 
+export interface MinimapRivalDot {
+  wx: number;
+  ws: number;
+  color: string;
+  isDelivery?: boolean;
+  gapMeters?: number;
+}
+
 export interface MinimapHudCallbacks {
   onOpenWorldMap(): void;
 }
 
 /**
- * Compact, Retina-sharp real-time open-world HUD Minimap.
- * Renders the cyclic highway, biome tint, resource nodes, buildings, markers,
- * online players, intruder alerts, active navigation route + edge chevron,
- * and live player heading arrow. Click to open full World Map; toggle to collapse.
+ * Unified real-time Highway + Open-World HUD Minimap.
+ * Replaces the old narrow vertical highway radar: displays the curved highway,
+ * racing rivals & delivery riders (with nearest gap badge), biome tint,
+ * resource nodes, buildings, markers, online players, intruder tracking,
+ * active navigation route + edge chevron, and local player heading arrow.
  */
 export class MinimapHud {
   private readonly rootEl: HTMLDivElement;
@@ -21,6 +30,7 @@ export class MinimapHud {
   private readonly canvasEl: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly coordEl: HTMLDivElement;
+  private readonly gapBadgeEl: HTMLSpanElement;
   private readonly toggleBtn: HTMLButtonElement;
   private readonly alertDotEl: HTMLSpanElement;
   private readonly cb: MinimapHudCallbacks;
@@ -31,6 +41,7 @@ export class MinimapHud {
   private cssH = 0;
   private lastDpr = 0;
   private lastCoordText = '';
+  private lastGapText = '';
   private lastIntruderCount = -1;
 
   constructor(container: HTMLElement, callbacks: MinimapHudCallbacks) {
@@ -61,6 +72,9 @@ export class MinimapHud {
     this.alertDotEl.className = 'vm-minimap-alert is-hidden';
     this.alertDotEl.textContent = '!';
 
+    this.gapBadgeEl = document.createElement('span');
+    this.gapBadgeEl.className = 'vm-minimap-gap is-hidden';
+
     this.toggleBtn = document.createElement('button');
     this.toggleBtn.type = 'button';
     this.toggleBtn.className = 'vm-minimap-toggle';
@@ -71,7 +85,7 @@ export class MinimapHud {
       this.setCollapsed(!this.collapsed);
     });
 
-    head.append(labelWrap, this.alertDotEl, this.toggleBtn);
+    head.append(labelWrap, this.gapBadgeEl, this.alertDotEl, this.toggleBtn);
 
     // Canvas body (click anywhere to open full World Map)
     this.bodyEl = document.createElement('div');
@@ -97,9 +111,12 @@ export class MinimapHud {
     this.bodyEl.append(this.canvasEl, this.coordEl);
     this.rootEl.append(head, this.bodyEl);
 
-    // Mount inside .vm-hud-root if present so it inherits .is-on-foot / .is-offtrack-quiet classes!
-    const hudRoot = container.querySelector('.vm-hud-root') ?? container;
-    hudRoot.appendChild(this.rootEl);
+    // Mount directly inside .vm-top-right (unified slot replacing the old vertical highway radar!)
+    const mountParent =
+      container.querySelector('.vm-top-right') ??
+      container.querySelector('.vm-hud-root') ??
+      container;
+    mountParent.appendChild(this.rootEl);
   }
 
   private loadCollapsed(): boolean {
@@ -126,14 +143,31 @@ export class MinimapHud {
   }
 
   /**
-   * Updates the minimap at ~20Hz max (zero impact on 60fps 3D render loop).
+   * Updates the unified highway + open-world minimap at ~20Hz max.
    */
-  update(snapshot: WorldMapSnapshot, nowMs: number, force = false): void {
+  update(
+    snapshot: WorldMapSnapshot,
+    nowMs: number,
+    rivals?: readonly MinimapRivalDot[],
+    nearestGapMeters?: number | null,
+    force = false
+  ): void {
     const intruderCount = snapshot.intruders.length;
     if (intruderCount !== this.lastIntruderCount) {
       this.lastIntruderCount = intruderCount;
       this.alertDotEl.classList.toggle('is-hidden', intruderCount === 0);
       this.rootEl.classList.toggle('has-alert', intruderCount > 0);
+    }
+
+    const gapText =
+      typeof nearestGapMeters === 'number' && Number.isFinite(nearestGapMeters)
+        ? `${nearestGapMeters >= 0 ? '+' : ''}${Math.round(nearestGapMeters)}m`
+        : '';
+    if (gapText !== this.lastGapText) {
+      this.lastGapText = gapText;
+      this.gapBadgeEl.textContent = gapText;
+      this.gapBadgeEl.classList.toggle('is-hidden', gapText === '');
+      this.gapBadgeEl.classList.toggle('is-behind', typeof nearestGapMeters === 'number' && nearestGapMeters < 0);
     }
 
     if (this.collapsed) return;
@@ -280,6 +314,22 @@ export class MinimapHud {
       ctx.strokeStyle = '#05070d';
       ctx.lineWidth = 1;
       ctx.stroke();
+    }
+
+    // 6b. Racing highway rivals & delivery bots (unified highway radar!)
+    if (rivals && rivals.length > 0) {
+      for (let i = 0; i < rivals.length; i++) {
+        const rv = rivals[i];
+        const p = toScreen(rv.wx, rv.ws);
+        if (p.sx < -6 || p.sx > w + 6 || p.sy < -6 || p.sy > h + 6) continue;
+        ctx.fillStyle = rv.color;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, rv.isDelivery ? 3.2 : 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#05070d';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
     }
 
     // 7. Online remote players

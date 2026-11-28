@@ -84,6 +84,7 @@ export class OnFootController {
 
   private prevJump = false;
   private stepAccum = 0;
+  private knockbackTimer = 0;
   private readonly _nearbyObs: StaticObstacle[] = [];
 
   private overlapsStaticObstacles(
@@ -186,12 +187,14 @@ export class OnFootController {
     st.distToBike = 1.45;
     this.prevJump = false;
     this.stepAccum = 0;
+    this.knockbackTimer = 0;
   }
 
   mountBike(): ParkedBikeState {
     const st = this.state;
     st.active = false;
     st.aimHit = null;
+    this.knockbackTimer = 0;
     return { ...st.parkedBike };
   }
 
@@ -271,6 +274,7 @@ export class OnFootController {
     st.aimHit = null;
     this.prevJump = false;
     this.stepAccum = 0;
+    this.knockbackTimer = 0;
 
     // Move parked bike cleanly beside the player on safe ground
     const rightX = Math.cos(st.yaw);
@@ -296,6 +300,33 @@ export class OnFootController {
 
   triggerSwing(): void {
     this.state.swingTimer = 0.24;
+  }
+
+  /**
+   * Applies a physical knockback impulse when the player takes damage/explosions while on foot.
+   */
+  applyKnockback(dx: number, ds: number, jumpVy = 4.8): void {
+    const st = this.state;
+    if (!st.active) return;
+
+    const impX = Number.isFinite(dx) ? clamp(dx, -22, 22) : 0;
+    const impS = Number.isFinite(ds) ? clamp(ds, -22, 22) : 0;
+    st.vx += impX;
+    st.vs += impS;
+
+    const horizSpd = Math.hypot(st.vx, st.vs);
+    if (horizSpd > 24) {
+      const scale = 24 / horizSpd;
+      st.vx *= scale;
+      st.vs *= scale;
+    }
+
+    if (Number.isFinite(jumpVy) && jumpVy > 0) {
+      st.vy = Math.max(st.vy, clamp(jumpVy, 0, 12));
+      st.grounded = false;
+    }
+
+    this.knockbackTimer = Math.max(this.knockbackTimer, 0.28);
   }
 
   getEyePosition(): { wx: number; wy: number; ws: number } {
@@ -345,6 +376,9 @@ export class OnFootController {
     if (st.swingTimer > 0) {
       st.swingTimer = Math.max(0, st.swingTimer - step);
     }
+    if (this.knockbackTimer > 0) {
+      this.knockbackTimer = Math.max(0, this.knockbackTimer - step);
+    }
 
     // 2. Horizontal movement relative to camera yaw
     const fwdX = -Math.sin(st.yaw);
@@ -361,14 +395,15 @@ export class OnFootController {
     }
 
     const maxSpd = input.sprint ? SPRINT_SPEED : WALK_SPEED;
-    const accel = st.grounded ? 18.0 : 6.0;
+    const inKnockback = this.knockbackTimer > 0;
+    const accel = inKnockback ? 3.5 : st.grounded ? 18.0 : 6.0;
     const targetVx = moveX * maxSpd;
     const targetVs = moveS * maxSpd;
 
     st.vx += (targetVx - st.vx) * Math.min(1, step * accel);
     st.vs += (targetVs - st.vs) * Math.min(1, step * accel);
     if (moveLen < 0.02 && st.grounded) {
-      const damp = Math.exp(-14.0 * step);
+      const damp = Math.exp((inKnockback ? -3.5 : -14.0) * step);
       st.vx *= damp;
       st.vs *= damp;
     }

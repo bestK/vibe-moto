@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   CURB_WIDTH,
   ROAD_HALF_WIDTH,
@@ -20,6 +21,8 @@ import {
 } from './RoadMath';
 import { getPixelAtlas } from './PixelTextures';
 import { getChinaAtlas } from './ChinaTextures';
+import { getHqAssetBankSync, loadHqAssetBank, type HqAssetBank } from './HqAssets';
+import { getHqAtlas } from './HqTextures';
 import { CrossingAnimal } from './AnimalSystem';
 import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
@@ -183,6 +186,7 @@ function mergeBoxGeometries(parts: readonly BoxPartSpec[], withVertexColors = fa
 }
 
 export type CameraMode = 0 | 1 | 2; // 0: Arcade Chase, 1: Low Aggressive, 2: First-Person Hood
+export type VisualStyle = 'hq' | 'pixel'; // 'hq': Blender Stylized PBR, 'pixel': Classic Retro Pixel
 
 interface Particle {
   active: boolean;
@@ -265,16 +269,46 @@ export class WorldRenderer {
   private lastSkyPrev: WeatherId = 'clear';
   private lastWeatherLampBoost = false;
 
+  // Visual style mode ('hq' = Blender Stylized PBR + IBL, 'pixel' = Classic Retro Pixel)
+  private visualStyle: VisualStyle = 'hq';
+  private readonly hqEnvRT: THREE.WebGLRenderTarget;
+  private readonly hqEnvMap: THREE.Texture;
+  private hqBank: HqAssetBank | null = null;
+  private hqModelsApplied = false;
+
   // Dynamic sliding road geometries (updated in-place, 0 allocs/frame)
   private readonly roadGeo: THREE.BufferGeometry;
-  private readonly roadMat: THREE.MeshLambertMaterial;
+  private readonly roadMesh: THREE.Mesh;
+  private readonly pixelRoadMat: THREE.MeshLambertMaterial;
+  private readonly hqRoadMat: THREE.MeshStandardMaterial;
   private readonly curbLGeo: THREE.BufferGeometry;
   private readonly curbRGeo: THREE.BufferGeometry;
-  private readonly terrainMat: THREE.MeshLambertMaterial;
+  private readonly curbLMesh: THREE.Mesh;
+  private readonly curbRMesh: THREE.Mesh;
+  private readonly pixelCurbMat: THREE.MeshLambertMaterial;
+  private readonly hqCurbMat: THREE.MeshStandardMaterial;
+  private readonly pixelTerrainMat: THREE.MeshLambertMaterial;
+  private readonly hqTerrainMat: THREE.MeshStandardMaterial;
   private readonly infiniteTerrainGeo: THREE.BufferGeometry;
   private readonly infiniteTerrainMesh: THREE.Mesh;
   private lastTerrSnapX = Number.NaN;
   private lastTerrSnapS = Number.NaN;
+
+  // Saved original pixel geometries/materials for instant HQ <-> Pixel toggling
+  private readonly pixelPineGeo: THREE.BufferGeometry;
+  private readonly pixelPineMat: THREE.Material;
+  private readonly pixelPalmGeo: THREE.BufferGeometry;
+  private readonly pixelPalmMat: THREE.Material;
+  private readonly pixelRockGeo: THREE.BufferGeometry;
+  private readonly pixelRockMat: THREE.Material;
+  private readonly pixelCarBodyGeo: THREE.BufferGeometry;
+  private readonly pixelCarBodyMat: THREE.Material;
+  private readonly pixelTruckCabGeo: THREE.BufferGeometry;
+  private readonly pixelTruckCabMat: THREE.Material;
+  private readonly pixelCrateGeo: THREE.BufferGeometry;
+  private readonly pixelCrateMat: THREE.Material;
+  private readonly pixelResCrystalGeo: THREE.BufferGeometry;
+  private readonly pixelResCrystalMat: THREE.Material;
 
   // Infinite procedural wilderness props (trees & boulders beyond the highway, snapped 36m grid)
   private readonly wildGroup = new THREE.Group();
@@ -491,20 +525,31 @@ export class WorldRenderer {
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
 
     this.scene = new THREE.Scene();
     this.fog = new THREE.Fog('#9cd3f0', 112, QUALITY_PROFILES[this.qualityTier].maxFogFar);
     this.scene.fog = this.fog;
 
+    // Lightweight procedural studio IBL via PMREMGenerator + RoomEnvironment (generated once on boot!)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.hqEnvRT = pmrem.fromScene(roomEnv, 0.04);
+    this.hqEnvMap = this.hqEnvRT.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+    this.scene.environment = this.hqEnvMap;
+
     this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.15, 620);
     this.scene.add(this.camera);
 
     const atlas = getPixelAtlas();
+    const hqAtlas = getHqAtlas();
 
-    // Dual-layer pixel sky domes (lazy on-demand sky textures: only 1 allocated at boot!)
-    const initialSky = atlas.getSky('clear');
-    const skyGeo = new THREE.SphereGeometry(460, 20, 14);
+    // Dual-layer sky domes (smooth HQ atmospheric sky in 'hq' mode, retro pixel sky in 'pixel' mode)
+    const initialSky = hqAtlas.skyTextures.clear;
+    const skyGeo = new THREE.SphereGeometry(460, 24, 16);
     this.skyDomeMat = new THREE.MeshBasicMaterial({
       map: initialSky,
       side: THREE.BackSide,
@@ -515,7 +560,7 @@ export class WorldRenderer {
     this.skyDome.rotation.y = Math.PI * 0.5;
     this.scene.add(this.skyDome);
 
-    const skyBlendGeo = new THREE.SphereGeometry(452, 20, 14);
+    const skyBlendGeo = new THREE.SphereGeometry(452, 24, 16);
     this.skyDomeBlendMat = new THREE.MeshBasicMaterial({
       map: initialSky,
       side: THREE.BackSide,
@@ -529,20 +574,27 @@ export class WorldRenderer {
     this.skyDomeBlend.visible = false;
     this.scene.add(this.skyDomeBlend);
 
-    // Crisp arcade lighting (smoothly modulated by WeatherSystem)
-    this.hemiLight = new THREE.HemisphereLight('#b6e0ff', '#4a5b50', 1.24);
+    // Crisp Neo-Arcadia studio & arcade lighting (smoothly modulated by WeatherSystem)
+    this.hemiLight = new THREE.HemisphereLight('#b6e0ff', '#4a5b50', 1.18);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff1d4', 1.52);
+    this.sunLight = new THREE.DirectionalLight('#fff1d4', 1.78);
     this.sunLight.position.set(18, 42, -90);
     this.scene.add(this.sunLight);
 
-    // Sliding ribbon meshes (road, curbs, terrain shoulders)
+    // Sliding ribbon meshes (road, curbs, terrain shoulders) with dual HQ PBR & Pixel materials
     this.roadGeo = this.createRibbonGeometry(ROAD_SLICES);
-    this.roadMat = new THREE.MeshLambertMaterial({ map: atlas.road, color: 0xffffff });
-    const roadMesh = new THREE.Mesh(this.roadGeo, this.roadMat);
-    roadMesh.frustumCulled = false;
-    this.scene.add(roadMesh);
+    this.pixelRoadMat = new THREE.MeshLambertMaterial({ map: atlas.road, color: 0xffffff });
+    this.hqRoadMat = new THREE.MeshStandardMaterial({
+      map: hqAtlas.roadMap,
+      roughnessMap: hqAtlas.roadRoughnessMap,
+      roughness: 0.84,
+      metalness: 0.08,
+      color: 0xffffff,
+    });
+    this.roadMesh = new THREE.Mesh(this.roadGeo, this.hqRoadMat);
+    this.roadMesh.frustumCulled = false;
+    this.scene.add(this.roadMesh);
 
     // Local bike soft conical headlight beam for low-visibility weather (Storm, Fog, Snow, Sunset)
     const beamGeo = new THREE.PlaneGeometry(5.8, 26.0);
@@ -585,24 +637,36 @@ export class WorldRenderer {
       });
     }
 
-    const curbMat = new THREE.MeshLambertMaterial({ map: atlas.curb });
+    this.pixelCurbMat = new THREE.MeshLambertMaterial({ map: atlas.curb });
+    this.hqCurbMat = new THREE.MeshStandardMaterial({
+      map: hqAtlas.curbMap,
+      roughness: 0.6,
+      metalness: 0.05,
+    });
     this.curbLGeo = this.createRibbonGeometry(ROAD_SLICES);
-    const curbL = new THREE.Mesh(this.curbLGeo, curbMat);
-    curbL.frustumCulled = false;
-    this.scene.add(curbL);
+    this.curbLMesh = new THREE.Mesh(this.curbLGeo, this.hqCurbMat);
+    this.curbLMesh.frustumCulled = false;
+    this.scene.add(this.curbLMesh);
 
     this.curbRGeo = this.createRibbonGeometry(ROAD_SLICES);
-    const curbR = new THREE.Mesh(this.curbRGeo, curbMat);
-    curbR.frustumCulled = false;
-    this.scene.add(curbR);
+    this.curbRMesh = new THREE.Mesh(this.curbRGeo, this.hqCurbMat);
+    this.curbRMesh.frustumCulled = false;
+    this.scene.add(this.curbRMesh);
 
-    this.terrainMat = new THREE.MeshLambertMaterial({
+    this.pixelTerrainMat = new THREE.MeshLambertMaterial({
       map: atlas.terrain,
       color: this.smoothTerrainTint,
       vertexColors: true,
     });
+    this.hqTerrainMat = new THREE.MeshStandardMaterial({
+      map: hqAtlas.terrainMap,
+      color: this.smoothTerrainTint,
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.02,
+    });
     this.infiniteTerrainGeo = this.createInfiniteTerrainGeometry(INF_TERRAIN_N, INF_TERRAIN_CELL);
-    this.infiniteTerrainMesh = new THREE.Mesh(this.infiniteTerrainGeo, this.terrainMat);
+    this.infiniteTerrainMesh = new THREE.Mesh(this.infiniteTerrainGeo, this.hqTerrainMat);
     this.infiniteTerrainMesh.frustumCulled = false;
     this.scene.add(this.infiniteTerrainMesh);
 
@@ -629,9 +693,12 @@ export class WorldRenderer {
       { w: 0.48, h: 1.28, d: 0.48, x: 0.42, y: 0.14, z: 0.25 },
       { w: 0.44, h: 0.84, d: 0.44, x: -0.42, y: -0.1, z: -0.28 },
     ]);
+    const resClusterMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.pixelResCrystalGeo = resClusterGeo;
+    this.pixelResCrystalMat = resClusterMat;
     this.resCrystalInst = this.makeInstanced(
       resClusterGeo,
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      resClusterMat,
       MAX_RESOURCE_NODES
     );
     this._tmpColor.setHex(0xffffff);
@@ -901,15 +968,22 @@ export class WorldRenderer {
     const pineGeo = new THREE.ConeGeometry(3.2, 7.6, 6);
     pineGeo.translate(0, 7.0, 0);
     const pineMat = new THREE.MeshLambertMaterial({ map: atlas.foliagePine, flatShading: true });
+    this.pixelPineGeo = pineGeo;
+    this.pixelPineMat = pineMat;
     this.pineInst = this.makeInstanced(pineGeo, pineMat, MAX_PROPS_PER_POOL);
 
     const palmGeo = new THREE.BoxGeometry(5.6, 1.4, 5.6);
     palmGeo.translate(0, 6.2, 0);
-    this.palmInst = this.makeInstanced(palmGeo, new THREE.MeshLambertMaterial({ map: atlas.foliagePalm, flatShading: true }), MAX_PROPS_PER_POOL);
+    const palmMat = new THREE.MeshLambertMaterial({ map: atlas.foliagePalm, flatShading: true });
+    this.pixelPalmGeo = palmGeo;
+    this.pixelPalmMat = palmMat;
+    this.palmInst = this.makeInstanced(palmGeo, palmMat, MAX_PROPS_PER_POOL);
 
     const rockGeo = new THREE.BoxGeometry(6.8, 7.5, 6.4);
     rockGeo.translate(0, 3.4, 0);
     const rockMat = new THREE.MeshLambertMaterial({ map: atlas.canyonRock, flatShading: true });
+    this.pixelRockGeo = rockGeo;
+    this.pixelRockMat = rockMat;
     this.rockInst = this.makeInstanced(rockGeo, rockMat, MAX_PROPS_PER_POOL);
 
     // Infinite wilderness trees & boulders (anchored in wildGroup so zero CPU between 36m crossings!)
@@ -1011,9 +1085,12 @@ export class WorldRenderer {
     // Instanced traffic meshes (all cars rendered in 4-5 draw calls total)
     const carBodyGeo = new THREE.BoxGeometry(2.15, 0.85, 4.5);
     carBodyGeo.translate(0, 0.68, 0);
+    const carBodyMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    this.pixelCarBodyGeo = carBodyGeo;
+    this.pixelCarBodyMat = carBodyMat;
     this.carBodyInst = this.makeInstanced(
       carBodyGeo,
-      new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }),
+      carBodyMat,
       MAX_TRAFFIC_RENDER
     );
     this._tmpColor.setHex(0xffffff);
@@ -1077,9 +1154,12 @@ export class WorldRenderer {
       ],
       true
     );
+    const truckCabMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this.pixelTruckCabGeo = truckCabGeo;
+    this.pixelTruckCabMat = truckCabMat;
     this.truckCabInst = this.makeInstanced(
       truckCabGeo,
-      new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+      truckCabMat,
       MAX_TRUCK_RENDER
     );
 
@@ -1146,9 +1226,12 @@ export class WorldRenderer {
 
     // Instanced powerup crates, projectiles, bomber jets, bombs, police interceptors & road hazards
     const crateGeo = new THREE.BoxGeometry(1.18, 1.18, 1.18);
+    const crateMat = new THREE.MeshBasicMaterial({ map: atlas.crate });
+    this.pixelCrateGeo = crateGeo;
+    this.pixelCrateMat = crateMat;
     this.crateInst = this.makeInstanced(
       crateGeo,
-      new THREE.MeshBasicMaterial({ map: atlas.crate }),
+      crateMat,
       16
     );
 
@@ -1307,7 +1390,22 @@ export class WorldRenderer {
     }
 
     this.applyRibbonDrawRange();
+    this.applyVisualStyle();
     this.resize();
+
+    // Non-blocking async load of sculpted Blender PBR GLB asset bank
+    const cachedBank = getHqAssetBankSync();
+    if (cachedBank) {
+      this.applyHqModels(cachedBank);
+    } else {
+      void loadHqAssetBank()
+        .then((bank) => {
+          this.applyHqModels(bank);
+        })
+        .catch((err) => {
+          console.warn('[WorldRenderer] Failed to load HQ Blender asset bank, keeping procedural meshes:', err);
+        });
+    }
   }
 
   private applyRibbonDrawRange(): void {
@@ -1816,9 +1914,149 @@ export class WorldRenderer {
     };
   }
 
-  setPixelScale(scale: number): void {
-    this.pixelScale = scale;
+  getVisualStyle(): VisualStyle {
+    return this.visualStyle;
+  }
+
+  setVisualStyle(style: VisualStyle): void {
+    const nextScale = style === 'pixel' ? 2 : 1;
+    if (this.visualStyle === style && this.pixelScale === nextScale) {
+      return;
+    }
+    this.visualStyle = style;
+    this.pixelScale = nextScale;
+    this.applyVisualStyle();
     this.resize();
+  }
+
+  setPixelScale(scale: 1 | 2 | number): void {
+    const normalized = scale === 2 ? 2 : 1;
+    this.pixelScale = normalized;
+    this.visualStyle = normalized === 2 ? 'pixel' : 'hq';
+    this.applyVisualStyle();
+    this.resize();
+  }
+
+  private getSkyTexture(weather: WeatherId): THREE.Texture {
+    if (this.visualStyle === 'hq') {
+      const hqSkies = getHqAtlas().skyTextures;
+      return hqSkies[weather] ?? hqSkies.clear;
+    }
+    return getPixelAtlas().getSky(weather);
+  }
+
+  private applyHqModels(bank: HqAssetBank): void {
+    this.hqBank = bank;
+    this.applyVisualStyle();
+  }
+
+  private applyVisualStyle(): void {
+    const isHq = this.visualStyle === 'hq';
+    const bank = isHq ? this.hqBank : null;
+    const useHqModels = bank !== null;
+    this.hqModelsApplied = useHqModels;
+
+    // 1. Tone mapping & procedural studio IBL
+    if (isHq) {
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.12;
+      this.scene.environment = this.hqEnvMap;
+    } else {
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
+      this.scene.environment = null;
+    }
+
+    // 2. Smooth 512x512 PBR vs classic pixel road, curbs, terrain & sky domes
+    this.roadMesh.material = isHq ? this.hqRoadMat : this.pixelRoadMat;
+    this.curbLMesh.material = isHq ? this.hqCurbMat : this.pixelCurbMat;
+    this.curbRMesh.material = isHq ? this.hqCurbMat : this.pixelCurbMat;
+    this.infiniteTerrainMesh.material = isHq ? this.hqTerrainMat : this.pixelTerrainMat;
+
+    const prevSky = this.getSkyTexture(this.lastSkyPrev);
+    const curSky = this.getSkyTexture(this.lastSkyWeather);
+    if (this.skyDomeMat.map !== prevSky) {
+      this.skyDomeMat.map = prevSky;
+      this.skyDomeMat.needsUpdate = true;
+    }
+    if (this.skyDomeBlendMat.map !== curSky) {
+      this.skyDomeBlendMat.map = curSky;
+      this.skyDomeBlendMat.needsUpdate = true;
+    }
+
+    // 3. Roadside & wilderness trees + boulders (1 draw call per instanced pool!)
+    if (useHqModels) {
+      this.pineInst.geometry = bank.pine.geometry;
+      this.pineInst.material = bank.pine.material;
+      this.wildPineInst.geometry = bank.pine.geometry;
+      this.wildPineInst.material = bank.pine.material;
+      this.palmInst.geometry = bank.palm.geometry;
+      this.palmInst.material = bank.palm.material;
+      this.rockInst.geometry = bank.boulder.geometry;
+      this.rockInst.material = bank.boulder.material;
+      this.wildRockInst.geometry = bank.boulder.geometry;
+      this.wildRockInst.material = bank.boulder.material;
+      // Hide separate blocky trunks since Blender pine_tree.glb & palm_tree.glb already include sculpted trunks
+      this.trunkInst.visible = false;
+      this.wildTrunkInst.visible = false;
+    } else {
+      this.pineInst.geometry = this.pixelPineGeo;
+      this.pineInst.material = this.pixelPineMat;
+      this.wildPineInst.geometry = this.pixelPineGeo;
+      this.wildPineInst.material = this.pixelPineMat;
+      this.palmInst.geometry = this.pixelPalmGeo;
+      this.palmInst.material = this.pixelPalmMat;
+      this.rockInst.geometry = this.pixelRockGeo;
+      this.rockInst.material = this.pixelRockMat;
+      this.wildRockInst.geometry = this.pixelRockGeo;
+      this.wildRockInst.material = this.pixelRockMat;
+      this.trunkInst.visible = true;
+      this.wildTrunkInst.visible = true;
+    }
+
+    // 4. Traffic sedans & cargo trucks
+    if (useHqModels) {
+      this.carBodyInst.geometry = bank.sedan.geometry;
+      this.carBodyInst.material = bank.sedan.material;
+      this.carCabinInst.visible = false;
+      this.carWheelsInst.visible = false;
+      this.carLightsInst.visible = false;
+
+      this.truckCabInst.geometry = bank.truck.geometry;
+      this.truckCabInst.material = bank.truck.material;
+      this.truckRearInst.visible = false;
+      this.truckCargoInst.visible = false;
+    } else {
+      this.carBodyInst.geometry = this.pixelCarBodyGeo;
+      this.carBodyInst.material = this.pixelCarBodyMat;
+      this.carCabinInst.visible = true;
+      this.carWheelsInst.visible = true;
+      this.carLightsInst.visible = true;
+
+      this.truckCabInst.geometry = this.pixelTruckCabGeo;
+      this.truckCabInst.material = this.pixelTruckCabMat;
+      this.truckRearInst.visible = true;
+      this.truckCargoInst.visible = true;
+    }
+
+    // 5. Highway powerup crates & open-world resource crystals
+    if (useHqModels) {
+      this.crateInst.geometry = bank.crate.geometry;
+      this.crateInst.material = bank.crate.material;
+      this.resCrystalInst.geometry = bank.crystal.geometry;
+      this.resCrystalInst.material = bank.crystal.material;
+    } else {
+      this.crateInst.geometry = this.pixelCrateGeo;
+      this.crateInst.material = this.pixelCrateMat;
+      this.resCrystalInst.geometry = this.pixelResCrystalGeo;
+      this.resCrystalInst.material = this.pixelResCrystalMat;
+    }
+    this.resBaseInst.visible = !useHqModels;
+
+    // 6. Upgrade / revert all active motorcycles
+    for (const vis of this.bikeMap.values()) {
+      vis.setHqMode(useHqModels, bank);
+    }
   }
 
   triggerShake(intensity: number, duration = 0.24): void {
@@ -1942,7 +2180,8 @@ export class WorldRenderer {
       this.smoothFogColor.lerp(BIOME_FOG[biome], Math.min(1, dt * 1.4));
       this.fog.color.copy(this.smoothFogColor);
       this.smoothTerrainTint.lerp(BIOME_TERRAIN_TINT[biome], Math.min(1, dt * 1.4));
-      this.terrainMat.color.copy(this.smoothTerrainTint);
+      this.pixelTerrainMat.color.copy(this.smoothTerrainTint);
+      this.hqTerrainMat.color.copy(this.smoothTerrainTint);
     }
 
     // 1. Update infinite procedural open-world terrain + sliding highway ribbons
@@ -2060,23 +2299,22 @@ export class WorldRenderer {
   }
 
   private applyWeatherAtmosphere(biome: number, w: WeatherRenderSnapshot, dt: number): void {
-    const atlas = getPixelAtlas();
     const rate = Math.min(1, dt * 2.2);
 
-    // Crossfade sky dome textures cleanly with 0 extra draw calls when steady (lazy sky allocation!)
+    // Crossfade sky dome textures cleanly with 0 extra draw calls when steady
     if (w.transition < 0.999) {
       if (this.lastSkyPrev !== w.prev || this.lastSkyWeather !== w.current) {
         this.lastSkyPrev = w.prev;
         this.lastSkyWeather = w.current;
-        this.skyDomeMat.map = atlas.getSky(w.prev);
+        this.skyDomeMat.map = this.getSkyTexture(w.prev);
         this.skyDomeMat.needsUpdate = true;
-        this.skyDomeBlendMat.map = atlas.getSky(w.current);
+        this.skyDomeBlendMat.map = this.getSkyTexture(w.current);
         this.skyDomeBlendMat.needsUpdate = true;
       }
       this.skyDomeBlend.visible = true;
       this.skyDomeBlendMat.opacity = w.transition;
     } else {
-      const targetSky = atlas.getSky(w.current);
+      const targetSky = this.getSkyTexture(w.current);
       if (this.lastSkyWeather !== w.current || this.skyDomeMat.map !== targetSky) {
         this.lastSkyWeather = w.current;
         this.lastSkyPrev = w.current;
@@ -2108,18 +2346,21 @@ export class WorldRenderer {
     this.fog.near = Math.min(w.fogNear, tierFogMax * 0.42);
     this.fog.far = Math.min(w.fogFar, tierFogMax);
 
-    // Terrain & wet/frosted road color grading
+    // Terrain & wet/frosted road color grading (synced on both pixel & HQ PBR materials)
     this._targetTerrainColor.copy(BIOME_TERRAIN_TINT[biome]).lerp(w.terrainTint, w.terrainBlend);
     this.smoothTerrainTint.lerp(this._targetTerrainColor, rate);
-    this.terrainMat.color.copy(this.smoothTerrainTint);
-    this.roadMat.color.copy(w.roadTint);
+    this.pixelTerrainMat.color.copy(this.smoothTerrainTint);
+    this.hqTerrainMat.color.copy(this.smoothTerrainTint);
+    this.pixelRoadMat.color.copy(w.roadTint);
+    this.hqRoadMat.color.copy(w.roadTint);
 
-    // Directional sunlight + hemisphere ambient lighting
+    // Directional sunlight + hemisphere ambient lighting (warm sunlit Neo-Arcadia studio boost in HQ PBR)
+    const isHq = this.visualStyle === 'hq';
     this.sunLight.color.copy(w.sunColor);
-    this.sunLight.intensity = w.sunIntensity + flash * 1.75;
+    this.sunLight.intensity = (w.sunIntensity + flash * 1.75) * (isHq ? 1.16 : 1.0);
     this.hemiLight.color.copy(w.hemiSky);
     this.hemiLight.groundColor.copy(w.hemiGround);
-    this.hemiLight.intensity = w.hemiIntensity + flash * 0.95;
+    this.hemiLight.intensity = (w.hemiIntensity + flash * 0.95) * (isHq ? 0.96 : 1.0);
 
     this.lastWeatherLampBoost = w.lampBoost;
   }
@@ -2590,16 +2831,23 @@ export class WorldRenderer {
       this._tmpColor.setHex(cooling ? 0x3b4252 : 0x2a3245);
       this.resBaseInst.setColorAt(nodeC, this._tmpColor);
 
-      // Rotating glowing voxel crystal / crate cluster (dimmed & smaller while cooling down)
-      const bobY = cooling ? 0.72 : 1.38 + Math.sin(timeSec * 3.4 + phase) * 0.24;
-      const sc = cooling ? 0.55 : 1.0 + Math.sin(timeSec * 5.0 + phase) * 0.05;
-      d.position.set(pos.x, pos.y + bobY, pos.z);
-      d.rotation.set(
-        cooling ? 0.15 : 0.28 * Math.sin(timeSec * 2.1 + phase),
-        timeSec * (cooling ? 0.45 : 1.8) + phase,
-        cooling ? 0.15 : 0.22 * Math.cos(timeSec * 1.7 + phase)
-      );
-      d.scale.set(sc, sc, sc);
+      // Rotating glowing crystal cluster (Blender HQ crystal includes grounded hexagonal pedestal!)
+      if (this.hqModelsApplied) {
+        const sc = cooling ? 0.65 : 1.0 + Math.sin(timeSec * 4.2 + phase) * 0.04;
+        d.position.set(pos.x, pos.y, pos.z);
+        d.rotation.set(0, timeSec * (cooling ? 0.35 : 1.1) + phase, 0);
+        d.scale.set(sc, sc, sc);
+      } else {
+        const bobY = cooling ? 0.72 : 1.38 + Math.sin(timeSec * 3.4 + phase) * 0.24;
+        const sc = cooling ? 0.55 : 1.0 + Math.sin(timeSec * 5.0 + phase) * 0.05;
+        d.position.set(pos.x, pos.y + bobY, pos.z);
+        d.rotation.set(
+          cooling ? 0.15 : 0.28 * Math.sin(timeSec * 2.1 + phase),
+          timeSec * (cooling ? 0.45 : 1.8) + phase,
+          cooling ? 0.15 : 0.22 * Math.cos(timeSec * 1.7 + phase)
+        );
+        d.scale.set(sc, sc, sc);
+      }
       d.updateMatrix();
       this.resCrystalInst.setMatrixAt(nodeC, d.matrix);
       this._tmpColor.setHex(n.colorHex);
@@ -3083,7 +3331,8 @@ export class WorldRenderer {
 
       // Flashing police roof siren (alternates left red / right blue)
       if (isPolice && sirens < MAX_SIREN_RENDER) {
-        subPos.set(sirenX, 1.82, 0.05).applyQuaternion(this._q).add(pos);
+        const sirenY = this.hqModelsApplied ? 1.46 : 1.82;
+        subPos.set(sirenX, sirenY, 0.05).applyQuaternion(this._q).add(pos);
         this._scale.set(1, 1, 1);
         this._m4.compose(subPos, this._q, this._scale);
         this.carSirenInst.setMatrixAt(sirens++, this._m4);
@@ -3499,6 +3748,9 @@ export class WorldRenderer {
         const palIdx = Math.abs(r.colorIdx);
         vis = new BikeVisual(BIKE_PALETTES[palIdx % BIKE_PALETTES.length], !r.isLocal);
         vis.setPalette(palIdx, r.isBot, r.deliveryRole ?? null, r.avatarIdx);
+        if (this.hqModelsApplied && this.hqBank) {
+          vis.setHqMode(true, this.hqBank);
+        }
         this.scene.add(vis.root);
         this.bikeMap.set(r.id, vis);
       }

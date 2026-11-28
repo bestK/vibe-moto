@@ -602,6 +602,7 @@ export class Hud {
 
   private readonly onWindowResize = (): void => {
     this.radarDimsDirty = true;
+    this.syncPixelScaleButton();
   };
 
   private readonly onOrientationChange = (): void => {
@@ -805,8 +806,7 @@ export class Hud {
     this.pxBtnEl = document.createElement('button');
     this.pxBtnEl.type = 'button';
     this.pxBtnEl.className = 'vm-btn vm-btn-px';
-    this.pxBtnEl.title = 'Pixel Scale';
-    this.pxBtnEl.textContent = 'HD';
+    this.syncPixelScaleButton();
     this.pxBtnEl.addEventListener('click', () => {
       const nextScale = this.callbacks.onTogglePixelScale();
       this.applyPixelScale(nextScale);
@@ -2618,7 +2618,7 @@ export class Hud {
     this.muteBtnEl.setAttribute('aria-pressed', String(muted));
   }
 
-  setPixelScale(scale: number): void {
+  setPixelScale(scale: 1 | 2 | number): void {
     this.applyPixelScale(scale);
   }
 
@@ -3309,6 +3309,7 @@ export class Hud {
       this.navTextEl.textContent = `${t('navLabel')} · ${this.lastNavTargetName}`;
     }
     this.syncCameraIndicator();
+    this.syncPixelScaleButton();
     const spec = BLOCK_SPEC_BY_ID[this.lastSelectedBlock];
     if (spec) {
       this.buildBlockLabelEl.textContent = getLang() === 'zh' ? spec.zhName : spec.enName;
@@ -3851,8 +3852,23 @@ export class Hud {
 
   private applyPixelScale(scale: number): void {
     this.pixelScale = scale === 2 ? 2 : 1;
-    this.pxBtnEl.textContent = this.pixelScale === 2 ? 'PX' : 'HD';
-    this.pxBtnEl.classList.toggle('is-retro', this.pixelScale === 2);
+    this.syncPixelScaleButton();
+  }
+
+  private syncPixelScaleButton(): void {
+    const isZh = getLang() === 'zh';
+    const isRetro = this.pixelScale === 2;
+    const compact = typeof window !== 'undefined' && window.innerWidth <= 640;
+    if (isRetro) {
+      this.pxBtnEl.textContent = isZh ? '像素' : 'PX';
+      this.pxBtnEl.title = t('pixelMode');
+      this.pxBtnEl.setAttribute('aria-label', t('pixelMode'));
+    } else {
+      this.pxBtnEl.textContent = compact ? 'PBR' : isZh ? '高画质' : 'PBR';
+      this.pxBtnEl.title = t('hdMode');
+      this.pxBtnEl.setAttribute('aria-label', t('hdMode'));
+    }
+    this.pxBtnEl.classList.toggle('is-retro', isRetro);
   }
 
   private applyCameraMode(mode: number): void {

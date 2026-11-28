@@ -4440,7 +4440,6 @@ body {
   transition: opacity 260ms ease, transform 260ms ease;
 }
 
-.vm-hud-root.is-offtrack-quiet .vm-top-right,
 .vm-hud-root.is-offtrack-quiet .vm-standings,
 .vm-hud-root.is-offtrack-quiet .vm-radar-wrap,
 .vm-hud-root.is-offtrack-quiet .vm-danger-lock,
@@ -4450,6 +4449,10 @@ body {
   visibility: hidden !important;
   pointer-events: none !important;
   transform: translateY(-6px);
+}
+
+.vm-hud-root.is-offtrack-quiet .vm-standings {
+  display: none !important;
 }
 
 .vm-hud-root.is-offtrack-quiet .vm-top-left-col {
@@ -5523,14 +5526,17 @@ body {
   }
 
   /* --- ON-FOOT BUILD MODE & OFF-TRACK QUIET MODE ON NARROW PORTRAIT --- */
-  /* Hide radar & standings so the open-world screen is spacious and top bar spans full width */
-  .vm-hud-root.is-on-foot .vm-top-right,
+  /* Hide race standings & legacy radar; keep unified minimap cleanly positioned */
   .vm-hud-root.is-on-foot .vm-radar-wrap,
   .vm-hud-root.is-on-foot .vm-standings,
-  .vm-hud-root.is-offtrack-quiet .vm-top-right,
   .vm-hud-root.is-offtrack-quiet .vm-radar-wrap,
   .vm-hud-root.is-offtrack-quiet .vm-standings {
     display: none !important;
+  }
+
+  .vm-hud-root.is-on-foot .vm-top-right,
+  .vm-hud-root.is-offtrack-quiet .vm-top-right {
+    top: max(76px, calc(env(safe-area-inset-top) + 70px));
   }
 
   .vm-hud-root.is-on-foot .vm-top-left-col,
@@ -5990,7 +5996,7 @@ body {
 
   /* --- ON-FOOT BUILD MODE & OFF-TRACK QUIET MODE ON MOBILE LANDSCAPE --- */
   .vm-hud-root.is-on-foot .vm-radar-wrap,
-  .vm-hud-root.is-offtrack-quiet .vm-top-right {
+  .vm-hud-root.is-offtrack-quiet .vm-standings {
     display: none !important;
   }
 
@@ -6308,14 +6314,16 @@ body {
 }
 
 /* ============================================================================
-   REAL-TIME OPEN-WORLD HUD MINIMAP
+   UNIFIED HIGHWAY + OPEN-WORLD REAL-TIME HUD MINIMAP (replaces legacy .vm-radar-wrap)
    ============================================================================ */
+.vm-radar-wrap {
+  display: none !important;
+}
+
 .vm-minimap {
-  position: fixed;
-  bottom: 86px;
-  left: 16px;
-  z-index: 26;
-  width: 142px;
+  position: relative;
+  width: 146px;
+  align-self: flex-end;
   background: rgba(9, 13, 24, 0.9);
   border: 2px solid var(--vm-steel-hi);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.52), inset 0 0 0 1px rgba(56, 226, 212, 0.14);
@@ -6334,10 +6342,6 @@ body {
 .vm-minimap.has-alert {
   border-color: var(--vm-crimson);
   box-shadow: 0 0 14px rgba(255, 59, 92, 0.45);
-}
-
-.vm-hud-root.is-on-foot .vm-minimap {
-  bottom: 16px;
 }
 
 .vm-minimap-head {
@@ -6367,6 +6371,28 @@ body {
 
 .vm-minimap-title:hover {
   color: var(--vm-gold);
+}
+
+.vm-minimap-gap {
+  margin-left: auto;
+  padding: 0 4px;
+  font-family: monospace;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--vm-cyan);
+  background: rgba(56, 226, 212, 0.12);
+  border: 1px solid rgba(56, 226, 212, 0.35);
+  line-height: 14px;
+}
+
+.vm-minimap-gap.is-behind {
+  color: var(--vm-gold);
+  background: rgba(255, 190, 59, 0.12);
+  border-color: rgba(255, 190, 59, 0.35);
+}
+
+.vm-minimap-gap.is-hidden {
+  display: none;
 }
 
 .vm-minimap-alert {
@@ -6412,7 +6438,7 @@ body {
 .vm-minimap-body {
   position: relative;
   width: 100%;
-  height: 138px;
+  height: 132px;
   cursor: pointer;
 }
 
@@ -6453,15 +6479,11 @@ body {
 /* Mobile Portrait (<= 520px, e.g. 390x844) */
 @media (max-width: 520px) {
   .vm-minimap {
-    top: max(214px, calc(env(safe-area-inset-top) + 206px));
-    right: max(8px, env(safe-area-inset-right));
-    bottom: auto;
-    left: auto;
-    width: 88px;
+    width: 104px;
   }
 
   .vm-minimap-body {
-    height: 86px;
+    height: 92px;
   }
 
   .vm-minimap-head {
@@ -6477,38 +6499,19 @@ body {
     font-size: 8px;
     padding: 1px 2px;
   }
-
-  .vm-hud-root.is-on-foot .vm-minimap,
-  .vm-hud-root.is-offtrack-quiet .vm-minimap {
-    top: max(76px, calc(env(safe-area-inset-top) + 70px));
-    right: max(8px, env(safe-area-inset-right));
-    bottom: auto;
-    left: auto;
-  }
 }
 
 /* Mobile Landscape (max-height: 500px, e.g. 844x390) */
 @media (max-height: 500px) {
   .vm-minimap {
-    top: max(72px, calc(env(safe-area-inset-top) + 66px));
-    left: max(8px, env(safe-area-inset-left));
-    bottom: auto;
-    right: auto;
-    width: 92px;
+    width: 108px;
   }
 
   .vm-minimap-body {
-    height: 86px;
+    height: 88px;
   }
 
   .vm-minimap-head {
     height: 20px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-minimap {
-    top: max(42px, calc(env(safe-area-inset-top) + 36px));
-    left: max(8px, env(safe-area-inset-left));
-    bottom: auto;
-    right: auto;
   }
 }

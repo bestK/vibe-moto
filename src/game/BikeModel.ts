@@ -17,6 +17,7 @@ import {
 } from './CustomAvatarSystem';
 import { getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas, getPixelAtlas } from './PixelTextures';
+import { cloneHqSuperbike, type HqAssetBank } from './HqAssets';
 import { BIKE_PALETTES, BOT_PALETTE, BikePalette, RiderRenderState, WeaponType } from './types';
 
 const MEITUAN_PALETTE: BikePalette = {
@@ -385,7 +386,19 @@ export class BikeVisual {
   private activeAccentColor = '#ffbe3b';
   private shadowEnabled = true;
 
+  // High-Quality Blender sculpted superbike state
+  private hqEnabled = false;
+  private hqBank: HqAssetBank | null = null;
+  private hqBikeGroup: THREE.Group | null = null;
+  private hqPrimaryMats: THREE.MeshStandardMaterial[] = [];
+  private hqAccentMats: THREE.MeshStandardMaterial[] = [];
+  private readonly hqOwnedMats = new Set<THREE.Material>();
+  private currentPrimaryHex: number;
+  private currentAccentHex: number;
+
   constructor(palette: BikePalette, showNameplate: boolean) {
+    this.currentPrimaryHex = parseHexColor(palette.primary);
+    this.currentAccentHex = parseHexColor(palette.accent);
     const geos = getSharedGeos();
     const vertexMat = getSharedVertexColorMat();
     const basicVertexMat = getSharedBasicVertexMat();
@@ -576,6 +589,97 @@ export class BikeVisual {
     }
   }
 
+  setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
+    if (bank !== undefined) {
+      this.hqBank = bank;
+    }
+    this.hqEnabled = enabled;
+    const active = this.hqEnabled && this.hqBank !== null;
+
+    if (active && !this.hqBikeGroup && this.hqBank) {
+      const sharedMats = new Set<THREE.Material>();
+      this.hqBank.superbikeScene.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = (obj as THREE.Mesh).material;
+          if (Array.isArray(m)) {
+            for (const sm of m) sharedMats.add(sm);
+          } else if (m) {
+            sharedMats.add(m);
+          }
+        }
+      });
+
+      this.hqBikeGroup = cloneHqSuperbike(
+        this.hqBank,
+        this.currentPrimaryHex,
+        this.currentAccentHex
+      );
+      this.hqPrimaryMats = [];
+      this.hqAccentMats = [];
+      const seenPrimary = new Set<THREE.Material>();
+      const seenAccent = new Set<THREE.Material>();
+
+      this.hqBikeGroup.traverse((obj) => {
+        if (!(obj as THREE.Mesh).isMesh) return;
+        const mesh = obj as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          if (!sharedMats.has(mat)) {
+            this.hqOwnedMats.add(mat);
+          }
+          const std = mat as THREE.MeshStandardMaterial;
+          if (std.isMeshStandardMaterial) {
+            const lower = (std.name || '').toLowerCase();
+            if (lower.includes('primary') && !seenPrimary.has(std)) {
+              seenPrimary.add(std);
+              this.hqPrimaryMats.push(std);
+            } else if (lower.includes('accent') && !seenAccent.has(std)) {
+              seenAccent.add(std);
+              this.hqAccentMats.push(std);
+            }
+          }
+        }
+      });
+
+      this.bikePivot.add(this.hqBikeGroup);
+    }
+
+    if (this.hqBikeGroup) {
+      this.hqBikeGroup.visible = active;
+      if (active) {
+        this.syncHqBikeColors();
+      }
+    }
+
+    // Hide classic blocky bike chassis/wheels when Blender sculpted superbike is active
+    this.bikeBodyMesh.visible = !active;
+    this.frontForkGroup.visible = !active;
+    this.rearWheel.visible = !active;
+
+    // Align nitro exhaust flames & brake light overlay with the sculpted tail & dual titanium pipes
+    if (active) {
+      this.nitroFlameMesh.position.set(0, 0.62, 0.96);
+      this.brakeGlowMesh.position.set(0, 0.95, 0.99);
+    } else {
+      this.nitroFlameMesh.position.set(0, 0.48, 1.12);
+      this.brakeGlowMesh.position.set(0, 0.84, 1.03);
+    }
+  }
+
+  private syncHqBikeColors(): void {
+    for (let i = 0; i < this.hqPrimaryMats.length; i++) {
+      this.hqPrimaryMats[i].color.setHex(this.currentPrimaryHex);
+    }
+    for (let i = 0; i < this.hqAccentMats.length; i++) {
+      const m = this.hqAccentMats[i];
+      m.color.setHex(this.currentAccentHex);
+      if (m.emissive) {
+        m.emissive.setHex(this.currentAccentHex);
+      }
+    }
+  }
+
   setPalette(
     colorIdx: number,
     isBot: boolean,
@@ -635,6 +739,8 @@ export class BikeVisual {
       this.deliveryBoxMesh.material = getDeliveryBoxMat(deliveryRole);
       this.deliveryBoxMesh.visible = true;
       this.activeAccentColor = p.primary;
+      this.currentPrimaryHex = primaryHex;
+      this.currentAccentHex = accentHex;
     } else {
       // Custom 3D AI/User Skin or built-in avatar-matched 3D character appearance!
       const charModel = activeCustomSkin
@@ -681,7 +787,11 @@ export class BikeVisual {
       this.deliveryVisorMesh.visible = false;
       this.deliveryBoxMesh.visible = false;
       this.activeAccentColor = outfit.bikePrimary;
+      this.currentPrimaryHex = primaryHex;
+      this.currentAccentHex = accentHex;
     }
+
+    this.syncHqBikeColors();
 
     // Force nameplate refresh
     this.lastPlateHp = -1;
@@ -920,8 +1030,14 @@ export class BikeVisual {
   }
 
   dispose(): void {
-    // Only dispose per-instance resources — shared cached geometries & materials stay alive for other bikes!
+    // Only dispose per-instance resources — shared cached geometries & materials (including HqAssetBank) stay alive!
     this.auraMat.dispose();
+    for (const mat of this.hqOwnedMats) {
+      mat.dispose();
+    }
+    this.hqOwnedMats.clear();
+    this.hqPrimaryMats = [];
+    this.hqAccentMats = [];
     if (this.plateTex) {
       this.plateTex.dispose();
     }

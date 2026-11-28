@@ -255,10 +255,12 @@ export class PlayerPhysics {
 
     this.vy = 0;
     this.hopCooldown = 0;
+    this.prevWheelieKey = false;
     this.wheelieHoldTime = 0;
     this.attackTimer = 0;
     this.attackCooldown = 0;
     this.pendingSwingSide = 0;
+    this.nitroDepleted = false;
     this.boostPadTimer = 0;
     this.lastBoostSlot = -999;
     this.freeRejoinCooldown = 0;
@@ -298,9 +300,12 @@ export class PlayerPhysics {
     st.braking = false;
     st.wheelie = 0;
     st.wheelieCharge = 0;
+    st.spinOutTimer = 0;
     st.attackSide = 0;
     st.attackPhase = 0;
     st.crashed = false;
+    st.crashTimer = 0;
+    if (st.hp <= 0) st.hp = 100;
     st.heading = this.freeYaw;
     st.worldX = this.freeWx;
     st.worldY = this.freeWy;
@@ -309,6 +314,10 @@ export class PlayerPhysics {
     st.x = this.freeWx - roadX(this.freeWs);
     st.y = Math.max(0, this.freeWy - openWorldGroundY(this.freeWx, this.freeWs));
     this.vy = 0;
+    this.prevWheelieKey = false;
+    this.wheelieHoldTime = 0;
+    this.attackTimer = 0;
+    this.pendingSwingSide = 0;
     return { wx: this.freeWx, wy: this.freeWy, ws: this.freeWs, yaw: this.freeYaw };
   }
 
@@ -326,6 +335,14 @@ export class PlayerPhysics {
     st.vx = 0;
     st.lean = 0;
     st.crashed = false;
+    st.crashTimer = 0;
+    st.spinOutTimer = 0;
+    st.wheelie = 0;
+    st.wheelieCharge = 0;
+    if (st.hp <= 0) {
+      st.hp = 100;
+      st.invulnTimer = Math.max(st.invulnTimer, 1.0);
+    }
     st.heading = yaw;
     st.worldX = wx;
     st.worldY = wy;
@@ -334,6 +351,8 @@ export class PlayerPhysics {
     st.x = wx - roadX(ws);
     st.y = Math.max(0, wy - openWorldGroundY(wx, ws));
     this.vy = 0;
+    this.prevWheelieKey = false;
+    this.wheelieHoldTime = 0;
   }
 
   returnToTrack(): void {
@@ -366,11 +385,11 @@ export class PlayerPhysics {
       Math.abs(lat) <= ROAD_HALF_WIDTH - 0.5 && Math.abs(safeY - roadBase) < 1.5;
     const yaw = roadForwardYaw(targetWs);
 
-    // Clear crash, combat & velocity state cleanly
+    // Clear crash, combat, wheelie, spin-out & transient input state cleanly
     st.crashed = false;
     st.crashTimer = 0;
     st.hp = Math.max(st.hp, 100);
-    st.invulnTimer = Math.max(st.invulnTimer, SPAWN_INVULN);
+    st.invulnTimer = Math.max(st.invulnTimer, 1.0);
     st.vx = 0;
     st.lean = 0;
     st.braking = false;
@@ -380,20 +399,34 @@ export class PlayerPhysics {
     st.spinOutTimer = 0;
     st.attackSide = 0;
     st.attackPhase = 0;
+    st.incomingLockName = null;
     st.onFoot = false;
 
     this.vy = 0;
     this.hopCooldown = 0;
+    this.prevWheelieKey = false;
     this.wheelieHoldTime = 0;
     this.attackTimer = 0;
     this.attackCooldown = 0;
     this.pendingSwingSide = 0;
+    this.nitroDepleted = false;
     this.boostPadTimer = 0;
+    this.particleTimer = 0;
+    this.railSparkTimer = 0;
     this.blockHitCooldown = 0;
+    this.blockSlowFeedbackTimer = 0;
+    this.blockBoostFeedbackTimer = 0;
     this.slowBlockTimer = 0;
     this.asphaltBoostTimer = 0;
     this.voxelSupportY = 0;
     this.hitIdsThisSwing.clear();
+
+    // Prevent stale held/tapped controls from firing on the post-teleport frame
+    this.input.brake = false;
+    this.input.wheelie = false;
+    this.input.attackLeft = false;
+    this.input.attackRight = false;
+    this.input.attackAuto = false;
 
     this.freeWx = wx;
     this.freeWy = safeY;
@@ -455,7 +488,18 @@ export class PlayerPhysics {
 
   applySpinOut(duration = 1.3, dmg = 22): boolean {
     const st = this.state;
-    if (st.onFoot || st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
+    if (st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
+    if (st.onFoot) {
+      st.spinOutTimer = Math.max(st.spinOutTimer, duration);
+      st.hp = Math.max(0, st.hp - dmg);
+      if (st.hp <= 0) {
+        st.hp = 0;
+        st.spinOutTimer = 0;
+        st.invulnTimer = REMOUNT_INVULN;
+        return true;
+      }
+      return false;
+    }
     st.spinOutTimer = Math.max(st.spinOutTimer, duration);
     st.wheelieCharge = 0;
     st.wheelie = 0;
@@ -470,7 +514,7 @@ export class PlayerPhysics {
 
   applyPoliceDrag(dt: number, shoveX: number): void {
     const st = this.state;
-    if (st.crashed || st.turboShieldTimer > 0) return;
+    if (st.onFoot || st.crashed || st.turboShieldTimer > 0) return;
     st.speed = Math.max(11, st.speed * Math.exp(-1.55 * dt));
     st.vx = clamp(st.vx + shoveX * dt, -16, 16);
   }
@@ -523,7 +567,18 @@ export class PlayerPhysics {
 
   applyExternalHit(dmg: number, knockX: number, forceKo: boolean): boolean {
     const st = this.state;
-    if (st.onFoot || st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
+    if (st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
+
+    if (st.onFoot) {
+      st.hp = Math.max(0, st.hp - dmg);
+      if (forceKo || st.hp <= 0) {
+        st.hp = 0;
+        st.spinOutTimer = 0;
+        st.invulnTimer = REMOUNT_INVULN;
+        return true;
+      }
+      return false;
+    }
 
     st.hp = Math.max(0, st.hp - dmg);
     st.vx = clamp(st.vx + knockX, -24, 24);
@@ -574,6 +629,26 @@ export class PlayerPhysics {
     const inp = this.input;
 
     if (st.onFoot) {
+      if (st.invulnTimer > 0) {
+        st.invulnTimer = Math.max(0, st.invulnTimer - step);
+      }
+      if (st.magnetTimer > 0) {
+        st.magnetTimer = Math.max(0, st.magnetTimer - step);
+      }
+      if (st.turboShieldTimer > 0) {
+        st.turboShieldTimer = Math.max(0, st.turboShieldTimer - step);
+        st.nitro = 100;
+      }
+      if (st.spinOutTimer > 0) {
+        st.spinOutTimer = Math.max(0, st.spinOutTimer - step);
+      }
+      if (st.crashed) {
+        st.crashed = false;
+        st.crashTimer = 0;
+      }
+      if (st.hp <= 0 && st.invulnTimer <= 0) {
+        st.hp = 100;
+      }
       return;
     }
 

@@ -1,6 +1,14 @@
 import { getLang, itemName, t } from '../i18n';
 import { ITEM_ICON_MAP, type PixelIconId } from '../ui/PixelIcons';
-import { LANE_CENTERS, ROAD_HALF_WIDTH, hash1, signedTrackDelta } from './RoadMath';
+import {
+  LANE_CENTERS,
+  ROAD_HALF_WIDTH,
+  hash1,
+  openWorldGroundY,
+  roadX,
+  roadY,
+  signedTrackDelta,
+} from './RoadMath';
 import {
   ITEM_BY_ID,
   ITEMS,
@@ -31,6 +39,9 @@ export interface RocketVisual {
   y: number;
   speed: number;
   life: number;
+  vx: number;
+  vs: number;
+  freeFlight: boolean;
 }
 
 export interface JetVisual {
@@ -45,6 +56,8 @@ export interface JetVisual {
   life: number;
   dropsLeft: number;
   dropTimer: number;
+  openWorld: boolean;
+  centerX: number;
 }
 
 export interface BombVisual {
@@ -182,6 +195,38 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/**
+ * Resolves any rider's authoritative Euclidean world coordinates `(wx, wy, ws)`
+ * across On-Foot, Open-World Free-Roam, and Highway modes.
+ */
+export function getRiderWorldPos(r: RiderRenderState): { wx: number; wy: number; ws: number } {
+  if (r.onFoot && r.footWx !== undefined && r.footWs !== undefined) {
+    return { wx: r.footWx, wy: r.footWy ?? 0, ws: r.footWs };
+  }
+  if (r.freeRoam && r.worldX !== undefined && r.worldS !== undefined) {
+    return { wx: r.worldX, wy: r.worldY ?? 0, ws: r.worldS };
+  }
+  return { wx: roadX(r.s) + r.x, wy: roadY(r.s) + r.y, ws: r.s };
+}
+
+function isRiderOffTrack(r: RiderRenderState): boolean {
+  return Boolean(r.onFoot || r.freeRoam);
+}
+
+function getRiderAirHeight(r: RiderRenderState): number {
+  if (r.onFoot && r.footWx !== undefined && r.footWs !== undefined) {
+    return Math.max(0, (r.footWy ?? 0) - openWorldGroundY(r.footWx, r.footWs));
+  }
+  if (r.freeRoam && r.worldX !== undefined && r.worldS !== undefined) {
+    return Math.max(0, (r.worldY ?? 0) - openWorldGroundY(r.worldX, r.worldS));
+  }
+  return Math.max(0, r.y);
+}
+
+function worldDist2D(wx1: number, ws1: number, wx2: number, ws2: number): number {
+  return Math.hypot(wx1 - wx2, signedTrackDelta(ws1, ws2));
+}
+
 function addHeldItem(rider: RiderRenderState, item: ItemType, maxSlots = MAX_HELD_ITEMS): void {
   const list = rider.heldItems ?? (rider.heldItems = []);
   if (list.length === 0) {
@@ -268,6 +313,7 @@ export class ItemSystem {
   // Local sniper targeting state
   private sniperPhase: 'idle' | 'selecting' | 'aiming' | 'fired' = 'idle';
   private sniperSlotIndex = 0;
+  private sniperExternalCharge = false;
   private sniperTargetId: string | null = null;
   private sniperTargetName = '';
   private sniperTimer = 0;
@@ -320,6 +366,9 @@ export class ItemSystem {
         y: 0.9,
         speed: 115,
         life: 0,
+        vx: 0,
+        vs: 115,
+        freeFlight: false,
       });
     }
     for (let i = 0; i < MAX_JETS; i++) {
@@ -335,6 +384,8 @@ export class ItemSystem {
         life: 0,
         dropsLeft: 0,
         dropTimer: 0,
+        openWorld: false,
+        centerX: 0,
       });
     }
     for (let i = 0; i < MAX_BOMBS; i++) {
@@ -403,6 +454,7 @@ export class ItemSystem {
     for (let i = 0; i < this.hazards.length; i++) this.hazards[i].active = false;
     this.sniperLaser.active = false;
     this.sniperPhase = 'idle';
+    this.sniperExternalCharge = false;
     this.sniperTargetId = null;
     this.sniperTargetName = '';
     this.sniperTimer = 0;
@@ -441,6 +493,7 @@ export class ItemSystem {
   cancelSniper(): void {
     if (this.sniperPhase === 'selecting') {
       this.sniperPhase = 'idle';
+      this.sniperExternalCharge = false;
       this.sniperTargetId = null;
       this.sniperTargetName = '';
       this.sniperResult = undefined;
@@ -473,7 +526,7 @@ export class ItemSystem {
     } else if (local.heldItem === 'sniper') {
       slotIdx = 0;
     }
-    if (slotIdx < 0) return false;
+    if (slotIdx < 0 && !this.sniperExternalCharge) return false;
 
     const isTruckTarget = targetId.startsWith('truck-');
     const truckId = isTruckTarget ? Number.parseInt(targetId.slice(6), 10) : -1;
@@ -483,9 +536,14 @@ export class ItemSystem {
     if (target && target.id === local.id) return false;
 
     const targetName = truckCar ? cargoTruckLabel() : target!.name;
+    const lp = getRiderWorldPos(local);
+    const localRelX = lp.wx - roadX(lp.ws);
 
-    // Consume sniper rifle from its exact inventory slot and begin 1.15s scope lock
-    consumeHeldItemAt(local, slotIdx);
+    // Consume sniper rifle from its exact inventory slot (or external bag charge) and begin 1.15s scope lock
+    if (slotIdx >= 0) {
+      consumeHeldItemAt(local, slotIdx);
+    }
+    this.sniperExternalCharge = false;
     this.sniperPhase = 'aiming';
     this.sniperTargetId = targetId;
     this.sniperTargetName = targetName;
@@ -499,8 +557,8 @@ export class ItemSystem {
       item: 'sniper',
       to: target?.id,
       toName: targetName,
-      s: local.s,
-      x: local.x,
+      s: lp.ws,
+      x: localRelX,
     });
     cb.onBroadcast(
       t('itemUseTargetFeed', { from: local.name, to: targetName, item: itemName('sniper') }),
@@ -545,6 +603,8 @@ export class ItemSystem {
         return false;
       }
       this.sniperSlotIndex = clampedIdx;
+      // Preserve sniper charge when triggered from Item Bag while on foot (temporary shooter snapshot)
+      this.sniperExternalCharge = Boolean(local.onFoot);
       this.sniperPhase = 'selecting';
       this.sniperTargetId = null;
       this.sniperTargetName = '';
@@ -557,12 +617,60 @@ export class ItemSystem {
     consumeHeldItemAt(local, clampedIdx);
     const label = itemName(item);
     const icon = ITEM_ICON_MAP[item];
-    const seed = (Math.floor(this.timeSec * 1000) ^ (Math.floor(local.s) * 31)) & 0xffff;
+    const lp = getRiderWorldPos(local);
+    const localRelX = lp.wx - roadX(lp.ws);
+    const localRelY = lp.wy - roadY(lp.ws);
+    const offTrack = isRiderOffTrack(local);
+    const localYaw = local.onFoot ? (local.footYaw ?? local.heading ?? 0) : (local.heading ?? 0);
+    const seed = (Math.floor(this.timeSec * 1000) ^ (Math.floor(lp.ws) * 31)) & 0xffff;
 
     switch (item) {
       case 'rpg': {
-        const target = this.findNearestRivalAhead(local, rivals, 165);
-        this.spawnRocket(local.id, local.name, false, target ? target.id : null, local.s + 2.0, local.x);
+        const target = offTrack
+          ? (this.findNearestRivalInHeading(local, rivals, 165) ?? this.findNearestRival(local, rivals, 165))
+          : this.findNearestRivalAhead(local, rivals, 165);
+
+        let spawnS = lp.ws + 2.0;
+        let spawnX = localRelX;
+        let spawnY = Math.max(0.95, localRelY + 0.95);
+        let vx = 0;
+        let vs = 115;
+        let freeFlight = false;
+
+        if (offTrack || (target && isRiderOffTrack(target))) {
+          let dirX = -Math.sin(localYaw);
+          let dirS = Math.cos(localYaw);
+          if (target) {
+            const tp = getRiderWorldPos(target);
+            const dx = tp.wx - lp.wx;
+            const ds = signedTrackDelta(tp.ws, lp.ws);
+            const len = Math.hypot(dx, ds);
+            if (len > 0.05) {
+              dirX = dx / len;
+              dirS = ds / len;
+            }
+          }
+          const spd = 92;
+          const spawnWx = lp.wx + dirX * 1.8;
+          spawnS = lp.ws + dirS * 1.8;
+          spawnX = spawnWx - roadX(spawnS);
+          vx = dirX * spd;
+          vs = dirS * spd;
+          freeFlight = true;
+        }
+
+        this.spawnRocket(
+          local.id,
+          local.name,
+          false,
+          target ? target.id : null,
+          spawnS,
+          spawnX,
+          spawnY,
+          vx,
+          vs,
+          freeFlight
+        );
         cb.onSfx('boost');
         cb.onShake(0.24, 0.18);
         cb.onPublishNetEvent({
@@ -570,8 +678,8 @@ export class ItemSystem {
           item: 'rpg',
           to: target?.id,
           toName: target?.name,
-          s: local.s,
-          x: local.x,
+          s: lp.ws,
+          x: localRelX,
           seed,
         });
         cb.onBroadcast(
@@ -584,23 +692,48 @@ export class ItemSystem {
         return true;
       }
       case 'airstrike': {
-        this.spawnBomberJet(local.id, local.name, false, local.s - 22, local.x);
+        let jetStartS = lp.ws - 22;
+        let jetX = localRelX;
+        let openWorldStrike = offTrack;
+        if (offTrack) {
+          const strikeTarget = this.findNearestRival(local, rivals, 130);
+          const centerWx = strikeTarget
+            ? getRiderWorldPos(strikeTarget).wx
+            : lp.wx - Math.sin(localYaw) * 20;
+          const centerWs = strikeTarget
+            ? getRiderWorldPos(strikeTarget).ws
+            : lp.ws + Math.cos(localYaw) * 20;
+          jetStartS = centerWs - 50;
+          jetX = centerWx - roadX(centerWs);
+          openWorldStrike = true;
+        }
+        this.spawnBomberJet(local.id, local.name, false, jetStartS, jetX, openWorldStrike);
         cb.onSfx('jet');
         cb.onShake(0.28, 0.35);
         cb.onPublishNetEvent({
           t: 'item_use',
           item: 'airstrike',
-          s: local.s,
-          x: local.x,
+          s: openWorldStrike ? jetStartS + 50 : lp.ws,
+          x: jetX,
           seed,
         });
         cb.onBroadcast(t('itemUseCallFeed', { from: local.name, item: label }), 'red', icon);
         return true;
       }
       case 'police': {
-        const target = this.findNearestRivalAhead(local, rivals, 170) ?? this.findNearestRival(local, rivals, 170);
-        const spawnS = target ? target.s - 18 : local.s + 14;
-        const spawnX = target ? clamp(target.x + (target.x >= 0 ? -2.2 : 2.2), -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2) : local.x;
+        const target =
+          (offTrack ? this.findNearestRival(local, rivals, 170) : this.findNearestRivalAhead(local, rivals, 170)) ??
+          this.findNearestRival(local, rivals, 170);
+        let spawnS = lp.ws + 14;
+        let spawnX = localRelX;
+        if (target) {
+          const tp = getRiderWorldPos(target);
+          const tRelX = tp.wx - roadX(tp.ws);
+          spawnS = tp.ws - 18;
+          spawnX = isRiderOffTrack(target)
+            ? tRelX + (tRelX >= 0 ? -2.6 : 2.6)
+            : clamp(tRelX + (tRelX >= 0 ? -2.2 : 2.2), -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
+        }
         this.spawnInterceptor(local.id, local.name, false, target ? target.id : null, spawnS, spawnX);
         cb.onSfx('siren');
         cb.onPublishNetEvent({
@@ -624,12 +757,12 @@ export class ItemSystem {
         cb.onLocalActivateTurbo(3.5);
         cb.onSfx('boost');
         cb.onShake(0.3, 0.28);
-        cb.onPopup('BOOST', local.s + 1.5, local.x, 1.6);
+        cb.onPopup('BOOST', lp.ws + 1.5, localRelX, Math.max(1.6, localRelY + 1.6));
         cb.onPublishNetEvent({
           t: 'item_use',
           item: 'turbo',
-          s: local.s,
-          x: local.x,
+          s: lp.ws,
+          x: localRelX,
         });
         cb.onBroadcast(t('itemUseSelfFeed', { from: local.name, item: label }), 'gold', icon);
         return true;
@@ -640,34 +773,38 @@ export class ItemSystem {
         cb.onPublishNetEvent({
           t: 'item_use',
           item: 'magnet',
-          s: local.s,
-          x: local.x,
+          s: lp.ws,
+          x: localRelX,
         });
         cb.onBroadcast(t('itemUseSelfFeed', { from: local.name, item: label }), 'cyan', icon);
         return true;
       }
       case 'trap': {
-        const dropS = Math.max(0, local.s - 2.4);
-        this.spawnHazard('trap', local.id, local.name, false, dropS, local.x);
+        const dropS = offTrack ? lp.ws - Math.cos(localYaw) * 2.2 : Math.max(0, lp.ws - 2.4);
+        const dropWx = offTrack ? lp.wx + Math.sin(localYaw) * 2.2 : lp.wx;
+        const dropX = dropWx - roadX(dropS);
+        this.spawnHazard('trap', local.id, local.name, false, dropS, dropX, offTrack);
         cb.onSfx('pickup');
         cb.onPublishNetEvent({
           t: 'item_use',
           item: 'trap',
           s: dropS,
-          x: local.x,
+          x: dropX,
         });
         cb.onBroadcast(t('itemUseDeployFeed', { from: local.name, item: label }), 'gold', icon);
         return true;
       }
       case 'banana': {
-        const dropS = Math.max(0, local.s - 2.4);
-        this.spawnHazard('banana', local.id, local.name, false, dropS, local.x);
+        const dropS = offTrack ? lp.ws - Math.cos(localYaw) * 2.2 : Math.max(0, lp.ws - 2.4);
+        const dropWx = offTrack ? lp.wx + Math.sin(localYaw) * 2.2 : lp.wx;
+        const dropX = dropWx - roadX(dropS);
+        this.spawnHazard('banana', local.id, local.name, false, dropS, dropX, offTrack);
         cb.onSfx('bananaSlip');
         cb.onPublishNetEvent({
           t: 'item_use',
           item: 'banana',
           s: dropS,
-          x: local.x,
+          x: dropX,
         });
         cb.onBroadcast(t('itemUseDropFeed', { from: local.name, item: label }), 'gold', icon);
         return true;
@@ -699,13 +836,35 @@ export class ItemSystem {
         icon
       );
 
+      const lp = getRiderWorldPos(local);
+      const evWx = roadX(ev.s) + ev.x;
+      const evOffTrack = Math.abs(ev.x) > ROAD_HALF_WIDTH;
+
       switch (ev.item) {
         case 'rpg':
-          this.spawnRocket(ev.from, ev.fromName, false, ev.to ?? null, ev.s + 2.0, ev.x);
+          this.spawnRocket(
+            ev.from,
+            ev.fromName,
+            false,
+            ev.to ?? null,
+            evOffTrack ? ev.s : ev.s + 2.0,
+            ev.x,
+            0.95,
+            0,
+            evOffTrack ? 92 : 115,
+            evOffTrack
+          );
           break;
         case 'airstrike':
-          this.spawnBomberJet(ev.from, ev.fromName, false, ev.s - 22, ev.x);
-          if (Math.abs(signedTrackDelta(ev.s, local.s)) < 190) cb.onSfx('jet');
+          this.spawnBomberJet(
+            ev.from,
+            ev.fromName,
+            false,
+            evOffTrack ? ev.s - 50 : ev.s - 22,
+            ev.x,
+            evOffTrack
+          );
+          if (worldDist2D(evWx, ev.s, lp.wx, lp.ws) < 190) cb.onSfx('jet');
           break;
         case 'sniper':
           this.remoteLaserFromId = ev.from;
@@ -720,15 +879,15 @@ export class ItemSystem {
           break;
         case 'police':
           this.spawnInterceptor(ev.from, ev.fromName, false, ev.to ?? null, ev.s, ev.x);
-          if (ev.to === local.id || Math.abs(signedTrackDelta(ev.s, local.s)) < 120) {
+          if (ev.to === local.id || worldDist2D(evWx, ev.s, lp.wx, lp.ws) < 120) {
             cb.onSfx('siren');
           }
           break;
         case 'trap':
-          this.spawnHazard('trap', ev.from, ev.fromName, false, ev.s, ev.x);
+          this.spawnHazard('trap', ev.from, ev.fromName, false, ev.s, ev.x, evOffTrack);
           break;
         case 'banana':
-          this.spawnHazard('banana', ev.from, ev.fromName, false, ev.s, ev.x);
+          this.spawnHazard('banana', ev.from, ev.fromName, false, ev.s, ev.x, evOffTrack);
           break;
       }
       return;
@@ -785,8 +944,9 @@ export class ItemSystem {
         this.incomingLockTimer = 0;
         this.incomingLockFrom = null;
         local.incomingLockName = null;
+        const lp = getRiderWorldPos(local);
         cb.onSfx('sniperShot');
-        cb.onPopup('DODGED', local.s, local.x, 1.7);
+        cb.onPopup('DODGED', lp.ws, lp.wx - roadX(lp.ws), Math.max(1.7, lp.wy - roadY(lp.ws) + 1.7));
         cb.onToast(t('sniperDodged'), 'cyan', 'bolt');
       }
     }
@@ -826,19 +986,25 @@ export class ItemSystem {
 
     // 4. Magnet rival lateral pull + tug nearby cargo trucks sideways with sparks!
     if (local.magnetTimer > 0 && !local.crashed) {
+      const lp = getRiderWorldPos(local);
       const closest = this.findNearestRival(local, rivals, 26);
-      if (closest && !closest.crashed && Math.abs(closest.x - local.x) > 1.35) {
-        const pullDir = local.x > closest.x ? 1 : -1;
-        if (closest.isBot) {
-          closest.vx = clamp(closest.vx + pullDir * 14.0 * step, -14, 14);
+      if (closest && !closest.crashed) {
+        const cp = getRiderWorldPos(closest);
+        const dx = lp.wx - cp.wx;
+        if (Math.abs(dx) > 1.35) {
+          const pullDir = dx > 0 ? 1 : -1;
+          if (closest.isBot) {
+            closest.vx = clamp(closest.vx + pullDir * 14.0 * step, -14, 14);
+          }
         }
       }
       if (this.magnetTruckCooldown <= 0) {
         for (let i = 0; i < traffic.length; i++) {
           const car = traffic[i];
           if (car.type !== 4) continue;
-          if (Math.abs(signedTrackDelta(car.s, local.s)) < 16 && Math.abs(car.x - local.x) < 9) {
-            const pullDir = local.x >= car.x ? 1 : -1;
+          const carWx = roadX(car.s) + car.x + car.bumpOffset;
+          if (Math.abs(signedTrackDelta(car.s, lp.ws)) < 16 && Math.abs(carWx - lp.wx) < 9) {
+            const pullDir = lp.wx >= carWx ? 1 : -1;
             cb.onAffectTraffic?.(car, 'magnet', pullDir);
             cb.onParticles('spark', car.s, car.x + car.bumpOffset, 1.0, car.speed * 0.4);
             this.magnetTruckCooldown = 0.65;
@@ -857,13 +1023,15 @@ export class ItemSystem {
         const shooter = this.findRiderById(this.botSniper.botId, allRiders);
         const target = this.findRiderById(this.botSniper.targetId, allRiders);
         if (shooter && target) {
+          const sp = getRiderWorldPos(shooter);
+          const tp = getRiderWorldPos(target);
           this.sniperLaser.active = true;
-          this.sniperLaser.fromS = shooter.s;
-          this.sniperLaser.fromX = shooter.x;
-          this.sniperLaser.fromY = shooter.y + 1.35;
-          this.sniperLaser.toS = target.s;
-          this.sniperLaser.toX = target.x;
-          this.sniperLaser.toY = target.y + 1.15;
+          this.sniperLaser.fromS = sp.ws;
+          this.sniperLaser.fromX = sp.wx - roadX(sp.ws);
+          this.sniperLaser.fromY = sp.wy - roadY(sp.ws) + 1.35;
+          this.sniperLaser.toS = tp.ws;
+          this.sniperLaser.toX = tp.wx - roadX(tp.ws);
+          this.sniperLaser.toY = tp.wy - roadY(tp.ws) + 1.15;
           this.sniperLaser.progress = clamp(this.botSniper.timer / BOT_SNIPER_AIM_SEC, 0, 1);
         } else {
           this.sniperLaser.active = false;
@@ -873,13 +1041,15 @@ export class ItemSystem {
         const shooter = this.remoteLaserFromId ? this.findRiderById(this.remoteLaserFromId, allRiders) : null;
         const target = this.remoteLaserToId ? this.findRiderById(this.remoteLaserToId, allRiders) : null;
         if (shooter && target && this.remoteLaserTimer > 0) {
+          const sp = getRiderWorldPos(shooter);
+          const tp = getRiderWorldPos(target);
           this.sniperLaser.active = true;
-          this.sniperLaser.fromS = shooter.s;
-          this.sniperLaser.fromX = shooter.x;
-          this.sniperLaser.fromY = shooter.y + 1.35;
-          this.sniperLaser.toS = target.s;
-          this.sniperLaser.toX = target.x;
-          this.sniperLaser.toY = target.y + 1.15;
+          this.sniperLaser.fromS = sp.ws;
+          this.sniperLaser.fromX = sp.wx - roadX(sp.ws);
+          this.sniperLaser.fromY = sp.wy - roadY(sp.ws) + 1.35;
+          this.sniperLaser.toS = tp.ws;
+          this.sniperLaser.toX = tp.wx - roadX(tp.ws);
+          this.sniperLaser.toY = tp.wy - roadY(tp.ws) + 1.15;
           this.sniperLaser.progress = 1 - this.remoteLaserTimer / SNIPER_AIM_SEC;
         } else {
           this.sniperLaser.active = false;
@@ -911,8 +1081,9 @@ export class ItemSystem {
     }
 
     this.crates.length = 0;
-    const minSlot = Math.max(1, Math.floor((local.s - 18) / CRATE_SPACING));
-    const maxSlot = Math.floor((local.s + 260) / CRATE_SPACING);
+    const lp = getRiderWorldPos(local);
+    const minSlot = Math.max(1, Math.floor((lp.ws - 18) / CRATE_SPACING));
+    const maxSlot = Math.floor((lp.ws + 260) / CRATE_SPACING);
     let poolIdx = 0;
 
     for (let slot = minSlot; slot <= maxSlot && poolIdx < this.cratePool.length; slot++) {
@@ -921,14 +1092,15 @@ export class ItemSystem {
       const laneIdx = Math.floor(hash1(wSlot * 6151 + 29) * 4);
       const crateS = slot * CRATE_SPACING + 22.0;
       const crateX = LANE_CENTERS[laneIdx];
+      const crateWx = roadX(crateS) + crateX;
 
       // 1. Local player pickup check (Magnet widens lateral capture across all 4 lanes!)
       const latReach = local.magnetTimer > 0 ? 12.5 : 1.75;
       const lonReach = local.magnetTimer > 0 ? 7.0 : 2.6;
       if (
         !local.crashed &&
-        Math.abs(signedTrackDelta(crateS, local.s)) < lonReach &&
-        Math.abs(local.x - crateX) < latReach
+        Math.abs(signedTrackDelta(crateS, lp.ws)) < lonReach &&
+        Math.abs(lp.wx - crateWx) < latReach
       ) {
         this.collectedSlots.set(wSlot, this.timeSec + CRATE_COOLDOWN_SEC);
         const pickIdx = Math.floor(Math.random() * ITEMS.length);
@@ -1022,14 +1194,18 @@ export class ItemSystem {
         }
         cb.onSfx('sniperShot');
 
-        if (!target || Math.abs(signedTrackDelta(target.s, shooter.s)) > SNIPER_MAX_RANGE) {
+        const sp = getRiderWorldPos(shooter);
+        const tp = target ? getRiderWorldPos(target) : null;
+
+        if (!target || !tp || worldDist2D(tp.wx, tp.ws, sp.wx, sp.ws) > SNIPER_MAX_RANGE) {
           cb.onBroadcast(
             t('sniperDodgeFeed', { to: this.botSniper.targetName, from: this.botSniper.botName }),
             'cyan',
             'bolt'
           );
         } else if (this.isTargetEvadingSniper(shooter, target)) {
-          cb.onPopup('DODGED', target.s, target.x, 1.75);
+          const tRelX = tp.wx - roadX(tp.ws);
+          cb.onPopup('DODGED', tp.ws, tRelX, Math.max(1.75, tp.wy - roadY(tp.ws) + 1.75));
           if (target.id === local.id) {
             cb.onToast(t('sniperDodged'), 'cyan', 'bolt');
           }
@@ -1039,7 +1215,8 @@ export class ItemSystem {
             'bolt'
           );
         } else {
-          const knockX = target.x >= shooter.x ? 9.5 : -9.5;
+          const knockX = tp.wx >= sp.wx ? 9.5 : -9.5;
+          const tRelX = tp.wx - roadX(tp.ws);
           if (target.id === local.id) {
             // Softened bot sniper (~35% less damage, no instant full-HP wipeout)
             cb.onLocalDamage(
@@ -1051,7 +1228,7 @@ export class ItemSystem {
               'item_sniper'
             );
           } else {
-            cb.onPopup('SNIPED', target.s, target.x, 1.85);
+            cb.onPopup('SNIPED', tp.ws, tRelX, Math.max(1.85, tp.wy - roadY(tp.ws) + 1.85));
             cb.onHitRival(target, 'sniper', 60, knockX, true, false);
           }
           cb.onBroadcast(
@@ -1064,6 +1241,7 @@ export class ItemSystem {
     }
 
     // Tick multi-item TTLs & tactical firing for every active bot
+    const lp = getRiderWorldPos(local);
     for (let i = 0; i < rivals.length; i++) {
       const bot = rivals[i];
       if (!bot.isBot) continue;
@@ -1080,8 +1258,10 @@ export class ItemSystem {
         continue;
       }
 
+      const bp = getRiderWorldPos(bot);
+      const botDistToLocal = worldDist2D(bp.wx, bp.ws, lp.wx, lp.ws);
       // Only use items when racing within action range of local player
-      if (Math.abs(signedTrackDelta(bot.s, local.s)) > 140) {
+      if (botDistToLocal > 140) {
         this.botItemCooldowns.set(bot.id, 1.5);
         continue;
       }
@@ -1093,15 +1273,17 @@ export class ItemSystem {
 
       // Pick best opponent for this bot (prefers local player when in range, else nearest rival)
       const target = this.pickBotTarget(bot, local, allRiders);
+      const tp = target ? getRiderWorldPos(target) : null;
 
       switch (item) {
         case 'rpg': {
-          if (target) {
-            const ds = signedTrackDelta(target.s, bot.s);
-            if (ds > -6 && ds < 115) {
+          if (target && tp) {
+            const ds = signedTrackDelta(tp.ws, bp.ws);
+            const dist = worldDist2D(tp.wx, tp.ws, bp.wx, bp.ws);
+            if (ds > -6 && dist < 115) {
               consumeHeldItemAt(bot, 0);
               this.spawnRocket(bot.id, bot.name, true, target.id, bot.s + 2.0, bot.x);
-              if (Math.abs(signedTrackDelta(bot.s, local.s)) < 95) cb.onSfx('boost');
+              if (botDistToLocal < 95) cb.onSfx('boost');
               cb.onBroadcast(
                 t('itemUseTargetFeed', { from: bot.name, to: target.name, item: label }),
                 'red',
@@ -1121,7 +1303,7 @@ export class ItemSystem {
           break;
         }
         case 'sniper': {
-          if (!this.botSniper.active && target && Math.abs(signedTrackDelta(target.s, bot.s)) < 135) {
+          if (!this.botSniper.active && target && tp && worldDist2D(tp.wx, tp.ws, bp.wx, bp.ws) < 135) {
             consumeHeldItemAt(bot, 0);
             this.botSniper.active = true;
             this.botSniper.botId = bot.id;
@@ -1145,14 +1327,17 @@ export class ItemSystem {
           break;
         }
         case 'police': {
-          if (target) {
+          if (target && tp) {
             consumeHeldItemAt(bot, 0);
-            const spawnS = target.s - 18;
-            const spawnX = clamp(
-              target.x + (target.x >= 0 ? -2.2 : 2.2),
-              -ROAD_HALF_WIDTH + 1.2,
-              ROAD_HALF_WIDTH - 1.2
-            );
+            const tRelX = tp.wx - roadX(tp.ws);
+            const spawnS = tp.ws - 18;
+            const spawnX = isRiderOffTrack(target)
+              ? tRelX + (tRelX >= 0 ? -2.6 : 2.6)
+              : clamp(
+                  tRelX + (tRelX >= 0 ? -2.2 : 2.2),
+                  -ROAD_HALF_WIDTH + 1.2,
+                  ROAD_HALF_WIDTH - 1.2
+                );
             this.spawnInterceptor(bot.id, bot.name, true, target.id, spawnS, spawnX);
             cb.onSfx('siren');
             cb.onBroadcast(
@@ -1168,7 +1353,7 @@ export class ItemSystem {
           consumeHeldItemAt(bot, 0);
           bot.turboShieldTimer = Math.max(bot.turboShieldTimer, 3.0);
           bot.spinOutTimer = 0;
-          if (Math.abs(signedTrackDelta(bot.s, local.s)) < 90) cb.onSfx('boost');
+          if (botDistToLocal < 90) cb.onSfx('boost');
           cb.onBroadcast(t('itemUseSelfFeed', { from: bot.name, item: label }), 'gold', icon);
           used = true;
           break;
@@ -1181,8 +1366,8 @@ export class ItemSystem {
           break;
         }
         case 'trap': {
-          const trailingLocal = signedTrackDelta(local.s, bot.s);
-          if ((trailingLocal < -2 && trailingLocal > -55) || list.length >= 2) {
+          const trailingLocal = signedTrackDelta(lp.ws, bp.ws);
+          if ((trailingLocal < -2 && trailingLocal > -55 && Math.abs(lp.wx - bp.wx) < 18) || list.length >= 2) {
             consumeHeldItemAt(bot, 0);
             this.spawnHazard('trap', bot.id, bot.name, true, Math.max(0, bot.s - 2.6), bot.x);
             cb.onBroadcast(t('itemUseDeployFeed', { from: bot.name, item: label }), 'gold', icon);
@@ -1191,8 +1376,8 @@ export class ItemSystem {
           break;
         }
         case 'banana': {
-          const trailingLocal = signedTrackDelta(local.s, bot.s);
-          if ((trailingLocal < -2 && trailingLocal > -55) || list.length >= 2) {
+          const trailingLocal = signedTrackDelta(lp.ws, bp.ws);
+          if ((trailingLocal < -2 && trailingLocal > -55 && Math.abs(lp.wx - bp.wx) < 18) || list.length >= 2) {
             consumeHeldItemAt(bot, 0);
             this.spawnHazard('banana', bot.id, bot.name, true, Math.max(0, bot.s - 2.6), bot.x);
             cb.onBroadcast(t('itemUseDropFeed', { from: bot.name, item: label }), 'gold', icon);
@@ -1211,7 +1396,9 @@ export class ItemSystem {
     local: RiderRenderState,
     allRiders: RiderRenderState[]
   ): RiderRenderState | null {
-    if (!local.crashed && Math.abs(signedTrackDelta(local.s, bot.s)) < 135) {
+    const bp = getRiderWorldPos(bot);
+    const lp = getRiderWorldPos(local);
+    if (!local.crashed && worldDist2D(lp.wx, lp.ws, bp.wx, bp.ws) < 135) {
       return local;
     }
     let best: RiderRenderState | null = null;
@@ -1219,7 +1406,8 @@ export class ItemSystem {
     for (let i = 0; i < allRiders.length; i++) {
       const r = allRiders[i];
       if (r.id === bot.id || r.crashed) continue;
-      const d = Math.abs(signedTrackDelta(r.s, bot.s));
+      const rp = getRiderWorldPos(r);
+      const d = worldDist2D(rp.wx, rp.ws, bp.wx, bp.ws);
       if (d < 135 && d < bestDist) {
         bestDist = d;
         best = r;
@@ -1236,9 +1424,11 @@ export class ItemSystem {
   ): void {
     if (this.sniperPhase === 'selecting') {
       const hasSniper =
-        local.heldItems?.some((s) => s.type === 'sniper') ?? local.heldItem === 'sniper';
+        this.sniperExternalCharge ||
+        (local.heldItems?.some((s) => s.type === 'sniper') ?? local.heldItem === 'sniper');
       if (local.crashed || !hasSniper) {
         this.sniperPhase = 'idle';
+        this.sniperExternalCharge = false;
         return;
       }
       this.refreshSniperCandidates(local, rivals);
@@ -1247,6 +1437,10 @@ export class ItemSystem {
 
     if (this.sniperPhase === 'aiming') {
       this.sniperTimer += dt;
+      const lp = getRiderWorldPos(local);
+      const localRelX = lp.wx - roadX(lp.ws);
+      const localRelY = lp.wy - roadY(lp.ws);
+
       const isTruckTarget = Boolean(this.sniperTargetId?.startsWith('truck-'));
       const truckCar =
         isTruckTarget && this.sniperTargetId
@@ -1257,23 +1451,24 @@ export class ItemSystem {
 
       if (truckCar) {
         this.sniperLaser.active = true;
-        this.sniperLaser.fromS = local.s;
-        this.sniperLaser.fromX = local.x;
-        this.sniperLaser.fromY = local.y + 1.35;
+        this.sniperLaser.fromS = lp.ws;
+        this.sniperLaser.fromX = localRelX;
+        this.sniperLaser.fromY = localRelY + 1.35;
         this.sniperLaser.toS = truckCar.s;
         this.sniperLaser.toX = truckCar.x + truckCar.bumpOffset;
         this.sniperLaser.toY = 1.4;
         this.sniperLaser.progress = clamp(this.sniperTimer / SNIPER_AIM_SEC, 0, 1);
         this.sniperHudState.lockQuality = 0.98;
       } else if (target) {
+        const tp = getRiderWorldPos(target);
         this.sniperTargetName = target.name;
         this.sniperLaser.active = true;
-        this.sniperLaser.fromS = local.s;
-        this.sniperLaser.fromX = local.x;
-        this.sniperLaser.fromY = local.y + 1.35;
-        this.sniperLaser.toS = target.s;
-        this.sniperLaser.toX = target.x;
-        this.sniperLaser.toY = target.y + 1.15;
+        this.sniperLaser.fromS = lp.ws;
+        this.sniperLaser.fromX = localRelX;
+        this.sniperLaser.fromY = localRelY + 1.35;
+        this.sniperLaser.toS = tp.ws;
+        this.sniperLaser.toX = tp.wx - roadX(tp.ws);
+        this.sniperLaser.toY = tp.wy - roadY(tp.ws) + 1.15;
         this.sniperLaser.progress = clamp(this.sniperTimer / SNIPER_AIM_SEC, 0, 1);
 
         const evading = this.isTargetEvadingSniper(local, target);
@@ -1291,59 +1486,67 @@ export class ItemSystem {
         cb.onShake(0.32, 0.2);
 
         if (isTruckTarget) {
-          if (truckCar && Math.abs(signedTrackDelta(truckCar.s, local.s)) <= SNIPER_MAX_RANGE) {
+          const truckWx = truckCar ? roadX(truckCar.s) + truckCar.x + truckCar.bumpOffset : 0;
+          if (truckCar && worldDist2D(truckWx, truckCar.s, lp.wx, lp.ws) <= SNIPER_MAX_RANGE) {
             this.sniperResult = 'HIT';
             cb.onPopup('SNIPED', truckCar.s, truckCar.x + truckCar.bumpOffset, 2.2);
             cb.onParticles('spark', truckCar.s, truckCar.x + truckCar.bumpOffset, 0.8, truckCar.speed * 0.4);
-            cb.onAffectTraffic?.(truckCar, 'sniper', truckCar.x >= local.x ? 1 : -1);
+            cb.onAffectTraffic?.(truckCar, 'sniper', truckWx >= lp.wx ? 1 : -1);
           } else {
             this.sniperResult = 'MISS';
           }
-        } else if (!target || Math.abs(signedTrackDelta(target.s, local.s)) > SNIPER_MAX_RANGE) {
-          this.sniperResult = 'MISS';
-          cb.onBroadcast(
-            t('sniperDodgeFeed', { to: this.sniperTargetName || rivalFallbackLabel(), from: local.name }),
-            'cyan',
-            'bolt'
-          );
-          cb.onPublishNetEvent({
-            t: 'item_miss',
-            item: 'sniper',
-            to: this.sniperTargetId ?? undefined,
-            toName: this.sniperTargetName,
-            s: local.s,
-            x: local.x,
-          });
-        } else if (this.isTargetEvadingSniper(local, target)) {
-          this.sniperResult = 'DODGED';
-          cb.onPopup('DODGED', target.s, target.x, 1.75);
-          cb.onBroadcast(t('sniperDodgeFeed', { to: target.name, from: local.name }), 'green', 'bolt');
-          cb.onPublishNetEvent({
-            t: 'item_miss',
-            item: 'sniper',
-            to: target.id,
-            toName: target.name,
-            s: target.s,
-            x: target.x,
-          });
         } else {
-          this.sniperResult = 'HIT';
-          const knockX = target.x >= local.x ? 14 : -14;
-          cb.onPopup('SNIPED', target.s, target.x, 1.85);
-          cb.onParticles('crash', target.s, target.x, 1.0, target.speed * 0.35);
-          cb.onHitRival(target, 'sniper', 75, knockX, true, false);
-          cb.onBroadcast(t('sniperKoFeed', { from: local.name, to: target.name }), 'red', 'item_sniper');
-          cb.onPublishNetEvent({
-            t: 'item_hit',
-            item: 'sniper',
-            to: target.id,
-            toName: target.name,
-            s: target.s,
-            x: target.x,
-            dmg: 75,
-            knockX,
-            ko: true,
-          });
+          const tp = target ? getRiderWorldPos(target) : null;
+          if (!target || !tp || worldDist2D(tp.wx, tp.ws, lp.wx, lp.ws) > SNIPER_MAX_RANGE) {
+            this.sniperResult = 'MISS';
+            cb.onBroadcast(
+              t('sniperDodgeFeed', { to: this.sniperTargetName || rivalFallbackLabel(), from: local.name }),
+              'cyan',
+              'bolt'
+            );
+            cb.onPublishNetEvent({
+              t: 'item_miss',
+              item: 'sniper',
+              to: this.sniperTargetId ?? undefined,
+              toName: this.sniperTargetName,
+              s: lp.ws,
+              x: localRelX,
+            });
+          } else if (this.isTargetEvadingSniper(local, target)) {
+            const tRelX = tp.wx - roadX(tp.ws);
+            const tRelY = tp.wy - roadY(tp.ws);
+            this.sniperResult = 'DODGED';
+            cb.onPopup('DODGED', tp.ws, tRelX, Math.max(1.75, tRelY + 1.75));
+            cb.onBroadcast(t('sniperDodgeFeed', { to: target.name, from: local.name }), 'green', 'bolt');
+            cb.onPublishNetEvent({
+              t: 'item_miss',
+              item: 'sniper',
+              to: target.id,
+              toName: target.name,
+              s: tp.ws,
+              x: tRelX,
+            });
+          } else {
+            const tRelX = tp.wx - roadX(tp.ws);
+            const tRelY = tp.wy - roadY(tp.ws);
+            this.sniperResult = 'HIT';
+            const knockX = tp.wx >= lp.wx ? 14 : -14;
+            cb.onPopup('SNIPED', tp.ws, tRelX, Math.max(1.85, tRelY + 1.85));
+            cb.onParticles('crash', tp.ws, tRelX, Math.max(1.0, tRelY + 1.0), target.speed * 0.35);
+            cb.onHitRival(target, 'sniper', 75, knockX, true, false);
+            cb.onBroadcast(t('sniperKoFeed', { from: local.name, to: target.name }), 'red', 'item_sniper');
+            cb.onPublishNetEvent({
+              t: 'item_hit',
+              item: 'sniper',
+              to: target.id,
+              toName: target.name,
+              s: tp.ws,
+              x: tRelX,
+              dmg: 75,
+              knockX,
+              ko: true,
+            });
+          }
         }
       }
       return;
@@ -1362,9 +1565,11 @@ export class ItemSystem {
 
   private isTargetEvadingSniper(shooter: RiderRenderState, target: RiderRenderState): boolean {
     if (target.crashed || target.invulnTimer > 0 || target.turboShieldTimer > 0) return true;
-    if (Math.abs(signedTrackDelta(target.s, shooter.s)) > SNIPER_MAX_RANGE) return true;
-    if (target.y > 0.35) return true; // Wheelie hop dodge!
-    if (Math.abs(target.vx) > 7.0) return true; // Hard lateral swerve dodge!
+    const sp = getRiderWorldPos(shooter);
+    const tp = getRiderWorldPos(target);
+    if (worldDist2D(tp.wx, tp.ws, sp.wx, sp.ws) > SNIPER_MAX_RANGE) return true;
+    if (getRiderAirHeight(target) > 0.35) return true; // Wheelie hop or on-foot jump dodge!
+    if (!target.onFoot && Math.abs(target.vx) > 7.0) return true; // Hard lateral swerve dodge!
     if (target.nitroActive) return true; // Nitro burst dodge!
     return false;
   }
@@ -1379,6 +1584,8 @@ export class ItemSystem {
     const emitSmoke = this.smokeAccum >= 0.04;
     if (emitSmoke) this.smokeAccum = 0;
 
+    const lp = getRiderWorldPos(local);
+
     for (let i = 0; i < this.rockets.length; i++) {
       const r = this.rockets[i];
       if (!r.active) continue;
@@ -1389,17 +1596,46 @@ export class ItemSystem {
         continue;
       }
 
-      // Mild lateral homing toward target rival (cyclic across 2400m seam)
+      let rWx = roadX(r.s) + r.x;
+
+      // Homing toward target rival (full 360° open-world homing OR classic highway lateral homing)
+      let guidedFreeFlight = r.freeFlight;
       if (r.targetId) {
         const tgt =
           r.targetId === local.id ? local : this.findRiderById(r.targetId, rivals);
-        if (tgt && !tgt.crashed && signedTrackDelta(tgt.s, r.s) > -3) {
-          const dx = tgt.x - r.x;
-          r.x += clamp(dx * 5.2, -16, 16) * dt;
+        if (tgt && !tgt.crashed) {
+          const tp = getRiderWorldPos(tgt);
+          const dx = tp.wx - rWx;
+          const ds = signedTrackDelta(tp.ws, r.s);
+          const dist = Math.hypot(dx, ds);
+          if (r.freeFlight || isRiderOffTrack(tgt) || Math.abs(r.x) > ROAD_HALF_WIDTH) {
+            guidedFreeFlight = true;
+            if (dist > 0.1) {
+              const desiredVx = (dx / dist) * r.speed;
+              const desiredVs = (ds / dist) * r.speed;
+              const turn = Math.min(1, dt * 9.0);
+              r.vx += (desiredVx - r.vx) * turn;
+              r.vs += (desiredVs - r.vs) * turn;
+            }
+            const targetRelY = Math.max(0.85, tp.wy - roadY(tp.ws) + 0.95);
+            r.y += (targetRelY - r.y) * Math.min(1, dt * 6.0);
+          } else if (ds > -3) {
+            const targetRelX = tp.wx - roadX(r.s);
+            r.x += clamp((targetRelX - r.x) * 5.2, -16, 16) * dt;
+            rWx = roadX(r.s) + r.x;
+          }
         }
       }
 
-      r.s += r.speed * dt;
+      if (guidedFreeFlight) {
+        rWx += r.vx * dt;
+        r.s += r.vs * dt;
+        r.x = rWx - roadX(r.s);
+      } else {
+        r.s += r.speed * dt;
+        rWx = roadX(r.s) + r.x;
+      }
+
       if (emitSmoke) {
         cb.onParticles('smoke', r.s - 0.8, r.x, r.y, r.speed * 0.2);
       }
@@ -1410,9 +1646,10 @@ export class ItemSystem {
         const car = traffic[tIdx];
         const isTruck = car.type === 4;
         const carX = car.x + car.bumpOffset;
+        const carWx = roadX(car.s) + carX;
         if (
           Math.abs(signedTrackDelta(car.s, r.s)) < (isTruck ? 5.0 : 2.9) &&
-          Math.abs(carX - r.x) < (isTruck ? 2.1 : 1.5)
+          Math.abs(carWx - rWx) < (isTruck ? 2.1 : 1.5)
         ) {
           r.active = false;
           hitTraffic = true;
@@ -1420,7 +1657,7 @@ export class ItemSystem {
           cb.onShake(isTruck ? 0.52 : 0.32, 0.28);
           cb.onParticles('crash', car.s, carX, 1.4, car.speed * 0.35);
           cb.onPopup('BOOM', car.s, carX, 2.3);
-          cb.onAffectTraffic?.(car, 'blast', carX >= r.x ? 1 : -1);
+          cb.onAffectTraffic?.(car, 'blast', carWx >= rWx ? 1 : -1);
           break;
         }
       }
@@ -1431,13 +1668,21 @@ export class ItemSystem {
         for (let j = 0; j < rivals.length; j++) {
           const rival = rivals[j];
           if (rival.crashed || rival.invulnTimer > 0) continue;
-          if (Math.abs(signedTrackDelta(rival.s, r.s)) < 3.8 && Math.abs(rival.x - r.x) < 1.85) {
+          const rp = getRiderWorldPos(rival);
+          const dx = rp.wx - rWx;
+          const ds = signedTrackDelta(rp.ws, r.s);
+          const hit =
+            (Math.abs(ds) < 3.8 && Math.abs(dx) < 1.85) ||
+            ((guidedFreeFlight || isRiderOffTrack(rival)) && Math.hypot(dx, ds) < 3.4);
+          if (hit) {
             r.active = false;
-            const knockX = rival.x >= r.x ? 16 : -16;
+            const knockX = dx >= 0 ? 16 : -16;
+            const rRelX = rp.wx - roadX(rp.ws);
+            const rRelY = rp.wy - roadY(rp.ws);
             cb.onSfx('explosion');
             cb.onShake(0.55, 0.34);
-            cb.onParticles('crash', r.s, r.x, 1.0, rival.speed * 0.3);
-            cb.onPopup('BOOM', r.s, r.x, 1.8);
+            cb.onParticles('crash', rp.ws, rRelX, Math.max(1.0, rRelY + 1.0), rival.speed * 0.3);
+            cb.onPopup('BOOM', rp.ws, rRelX, Math.max(1.8, rRelY + 1.8));
             cb.onHitRival(rival, 'rpg', 65, knockX, true, false);
             cb.onBroadcast(
               t('itemHitFeed', { from: local.name, item: itemName('rpg'), to: rival.name }),
@@ -1449,8 +1694,8 @@ export class ItemSystem {
               item: 'rpg',
               to: rival.id,
               toName: rival.name,
-              s: rival.s,
-              x: rival.x,
+              s: rp.ws,
+              x: rRelX,
               dmg: 65,
               knockX,
               ko: true,
@@ -1458,24 +1703,29 @@ export class ItemSystem {
             break;
           }
         }
-      } else if (
-        !local.crashed &&
-        Math.abs(signedTrackDelta(local.s, r.s)) < 3.6 &&
-        Math.abs(local.x - r.x) < 1.75
-      ) {
-        r.active = false;
-        cb.onSfx('explosion');
-        cb.onParticles('crash', r.s, r.x, 1.0, local.speed * 0.3);
-        cb.onPopup('BOOM', r.s, r.x, 1.75);
-        if (r.isBotOwner) {
-          // Softened bot RPG (~37% less damage, no instant full-HP wipeout)
-          const knockX = local.x >= r.x ? 10.5 : -10.5;
-          cb.onLocalDamage(38, knockX, false, `${r.ownerName} ${itemName('rpg')}`, 'BOOM', 'blast');
-          cb.onBroadcast(
-            t('itemHitFeed', { from: r.ownerName, item: itemName('rpg'), to: local.name }),
-            'red',
-            'blast'
-          );
+      } else if (!local.crashed) {
+        const dx = lp.wx - rWx;
+        const ds = signedTrackDelta(lp.ws, r.s);
+        const hit =
+          (Math.abs(ds) < 3.6 && Math.abs(dx) < 1.75) ||
+          ((guidedFreeFlight || isRiderOffTrack(local)) && Math.hypot(dx, ds) < 3.2);
+        if (hit) {
+          r.active = false;
+          const lRelX = lp.wx - roadX(lp.ws);
+          const lRelY = lp.wy - roadY(lp.ws);
+          cb.onSfx('explosion');
+          cb.onParticles('crash', lp.ws, lRelX, Math.max(1.0, lRelY + 1.0), local.speed * 0.3);
+          cb.onPopup('BOOM', lp.ws, lRelX, Math.max(1.75, lRelY + 1.75));
+          if (r.isBotOwner) {
+            // Softened bot RPG (~37% less damage, no instant full-HP wipeout)
+            const knockX = dx >= 0 ? 10.5 : -10.5;
+            cb.onLocalDamage(38, knockX, false, `${r.ownerName} ${itemName('rpg')}`, 'BOOM', 'blast');
+            cb.onBroadcast(
+              t('itemHitFeed', { from: r.ownerName, item: itemName('rpg'), to: local.name }),
+              'red',
+              'blast'
+            );
+          }
         }
       }
     }
@@ -1488,6 +1738,8 @@ export class ItemSystem {
     traffic: TrafficCar[],
     cb: ItemCallbacks
   ): void {
+    const lp = getRiderWorldPos(local);
+
     for (let i = 0; i < this.jets.length; i++) {
       const jet = this.jets[i];
       if (!jet.active) continue;
@@ -1496,10 +1748,14 @@ export class ItemSystem {
       if (jet.dropsLeft > 0) {
         jet.dropTimer -= dt;
         if (jet.dropTimer <= 0) {
-          jet.dropTimer = 0.17;
+          jet.dropTimer = jet.openWorld ? 0.16 : 0.17;
           const idx = 5 - jet.dropsLeft;
-          const laneX = LANE_CENTERS[(idx + Math.abs(Math.floor(jet.x))) % 4];
-          this.spawnBomb(jet.ownerId, jet.ownerName, jet.isBotOwner, jet.s + 26, laneX);
+          const openWorldSpread = [0, -3.4, 3.4, -2.0, 2.0];
+          const bombX = jet.openWorld
+            ? jet.centerX + openWorldSpread[idx % openWorldSpread.length]
+            : LANE_CENTERS[(idx + Math.abs(Math.floor(jet.x))) % 4];
+          const leadS = jet.openWorld ? 16 : 26;
+          this.spawnBomb(jet.ownerId, jet.ownerName, jet.isBotOwner, jet.s + leadS, bombX);
           jet.dropsLeft--;
         }
       }
@@ -1517,23 +1773,31 @@ export class ItemSystem {
 
       if (b.y <= 0.1 || b.fuse >= b.maxFuse) {
         b.active = false;
-        const absLocalDs = Math.abs(signedTrackDelta(b.s, local.s));
-        if (absLocalDs < 190) {
+        const bWx = roadX(b.s) + b.x;
+        const localDist = worldDist2D(bWx, b.s, lp.wx, lp.ws);
+        if (localDist < 190) {
           cb.onSfx('explosion');
           cb.onParticles('crash', b.s, b.x, 0.7, 12);
           cb.onPopup('BOOM', b.s, b.x, 1.6);
-          if (absLocalDs < 55) {
+          if (localDist < 55) {
             cb.onShake(0.42, 0.25);
           }
         }
 
-        // Blast radius damage (cyclic across 2400m seam)
+        // Blast radius damage (cyclic across 2400m seam, works on highway AND open world/on-foot)
         if (b.ownerId === local.id) {
           for (let j = 0; j < rivals.length; j++) {
             const rival = rivals[j];
             if (rival.crashed || rival.invulnTimer > 0) continue;
-            if (Math.abs(signedTrackDelta(rival.s, b.s)) < 5.5 && Math.abs(rival.x - b.x) < 3.2) {
-              const knockX = rival.x >= b.x ? 15 : -15;
+            const rp = getRiderWorldPos(rival);
+            const dx = rp.wx - bWx;
+            const ds = signedTrackDelta(rp.ws, b.s);
+            const inBlast =
+              (Math.abs(ds) < 5.5 && Math.abs(dx) < 3.4) ||
+              (isRiderOffTrack(rival) && Math.hypot(dx, ds) < 6.4);
+            if (inBlast) {
+              const knockX = dx >= 0 ? 15 : -15;
+              const rRelX = rp.wx - roadX(rp.ws);
               cb.onHitRival(rival, 'airstrike', 60, knockX, true, false);
               cb.onBroadcast(
                 t('itemHitFeed', { from: local.name, item: itemName('airstrike'), to: rival.name }),
@@ -1545,40 +1809,44 @@ export class ItemSystem {
                 item: 'airstrike',
                 to: rival.id,
                 toName: rival.name,
-                s: rival.s,
-                x: rival.x,
+                s: rp.ws,
+                x: rRelX,
                 dmg: 60,
                 knockX,
                 ko: true,
               });
             }
           }
-        } else if (
-          !local.crashed &&
-          absLocalDs < 5.2 &&
-          Math.abs(local.x - b.x) < 3.0
-        ) {
-          const knockMag = b.isBotOwner ? 10.5 : 15;
-          const knockX = local.x >= b.x ? knockMag : -knockMag;
-          cb.onLocalDamage(
-            b.isBotOwner ? 38 : 60,
-            knockX,
-            !b.isBotOwner,
-            `${b.ownerName} ${itemName('airstrike')}`,
-            'BOOM',
-            'item_airstrike'
-          );
+        } else if (!local.crashed) {
+          const dx = lp.wx - bWx;
+          const ds = signedTrackDelta(lp.ws, b.s);
+          const inBlast =
+            (Math.abs(ds) < 5.2 && Math.abs(dx) < 3.2) ||
+            (isRiderOffTrack(local) && Math.hypot(dx, ds) < 6.0);
+          if (inBlast) {
+            const knockMag = b.isBotOwner ? 10.5 : 15;
+            const knockX = dx >= 0 ? knockMag : -knockMag;
+            cb.onLocalDamage(
+              b.isBotOwner ? 38 : 60,
+              knockX,
+              !b.isBotOwner,
+              `${b.ownerName} ${itemName('airstrike')}`,
+              'BOOM',
+              'item_airstrike'
+            );
+          }
         }
 
         // Bomb blasts scatter overloaded cargo trucks in blast radius!
         for (let k = 0; k < traffic.length; k++) {
           const car = traffic[k];
           const carX = car.x + car.bumpOffset;
+          const carWx = roadX(car.s) + carX;
           if (
             Math.abs(signedTrackDelta(car.s, b.s)) < (car.type === 4 ? 7.5 : 5.5) &&
-            Math.abs(carX - b.x) < 3.8
+            Math.abs(carWx - bWx) < 3.8
           ) {
-            cb.onAffectTraffic?.(car, 'blast', carX >= b.x ? 1 : -1);
+            cb.onAffectTraffic?.(car, 'blast', carWx >= bWx ? 1 : -1);
           }
         }
       }
@@ -1593,6 +1861,8 @@ export class ItemSystem {
     traffic: TrafficCar[],
     cb: ItemCallbacks
   ): void {
+    const lp = getRiderWorldPos(local);
+
     for (let i = 0; i < this.interceptors.length; i++) {
       const cop = this.interceptors[i];
       if (!cop.active) continue;
@@ -1605,19 +1875,30 @@ export class ItemSystem {
 
       const target = cop.targetId ? this.findRiderById(cop.targetId, allRiders) : null;
       if (target && !target.crashed) {
-        // Pull up alongside/slightly ahead to box target's lane (cyclic across 2400m seam)
-        const errS = signedTrackDelta(target.s + 1.8, cop.s);
-        cop.speed = clamp(target.speed + errS * 2.8, 22, 86);
+        const tp = getRiderWorldPos(target);
+        const tRelX = tp.wx - roadX(tp.ws);
+        const targetOffTrack = isRiderOffTrack(target);
+
+        // Pull up alongside/slightly ahead to box target (works on highway AND open world/on-foot)
+        const errS = signedTrackDelta(tp.ws + (targetOffTrack ? 0.5 : 1.8), cop.s);
+        cop.speed = targetOffTrack
+          ? clamp(target.speed + errS * 2.8, -24, 62)
+          : clamp(target.speed + errS * 2.8, 22, 86);
         cop.s += cop.speed * dt;
 
-        const sideOffset = cop.x >= target.x ? 1.85 : -1.85;
-        const desiredX = clamp(target.x + sideOffset, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
-        cop.x += clamp((desiredX - cop.x) * 5.0, -10, 10) * dt;
+        const copWxBefore = roadX(cop.s) + cop.x;
+        const sideOffset = copWxBefore >= tp.wx ? 1.85 : -1.85;
+        const desiredX = targetOffTrack
+          ? tRelX + sideOffset
+          : clamp(tRelX + sideOffset, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
+        const maxLatRate = targetOffTrack ? 18 : 10;
+        cop.x += clamp((desiredX - cop.x) * 5.0, -maxLatRate, maxLatRate) * dt;
 
+        const copWx = roadX(cop.s) + cop.x;
         const boxing =
-          Math.abs(signedTrackDelta(cop.s, target.s)) < 6.0 && Math.abs(cop.x - target.x) < 3.4;
+          Math.abs(signedTrackDelta(cop.s, tp.ws)) < 6.0 && Math.abs(copWx - tp.wx) < 3.6;
         if (boxing) {
-          const shoveX = target.x >= cop.x ? 7.5 : -7.5;
+          const shoveX = tp.wx >= copWx ? 7.5 : -7.5;
           if (target.id === local.id) {
             const scale = cop.isBotOwner ? 0.65 : 1.0;
             cb.onLocalPoliceDrag(dt * scale, shoveX * scale);
@@ -1627,7 +1908,7 @@ export class ItemSystem {
           cop.sirenTimer -= dt;
           if (cop.sirenTimer <= 0) {
             cop.sirenTimer = 1.1;
-            if (Math.abs(signedTrackDelta(cop.s, local.s)) < 90) {
+            if (worldDist2D(copWx, cop.s, lp.wx, lp.ws) < 90) {
               cb.onSfx('siren');
             }
           }
@@ -1638,14 +1919,16 @@ export class ItemSystem {
 
       // Police interceptor also slows cargo trucks it pulls alongside
       if (this.policeTruckCooldown <= 0) {
+        const copWx = roadX(cop.s) + cop.x;
         for (let k = 0; k < traffic.length; k++) {
           const car = traffic[k];
           if (car.type !== 4) continue;
+          const carWx = roadX(car.s) + car.x;
           if (
             Math.abs(signedTrackDelta(car.s, cop.s)) < 6.5 &&
-            Math.abs(car.x - cop.x) < 3.8
+            Math.abs(carWx - copWx) < 3.8
           ) {
-            cb.onAffectTraffic?.(car, 'police', car.x >= cop.x ? 1 : -1);
+            cb.onAffectTraffic?.(car, 'police', carWx >= copWx ? 1 : -1);
             this.policeTruckCooldown = 1.8;
             break;
           }
@@ -1661,14 +1944,25 @@ export class ItemSystem {
     traffic: TrafficCar[],
     cb: ItemCallbacks
   ): void {
+    const lp = getRiderWorldPos(local);
+    const localAirY = getRiderAirHeight(local);
+    const localOffTrack = isRiderOffTrack(local);
+
     for (let i = 0; i < this.hazards.length; i++) {
       const h = this.hazards[i];
       if (!h.active) continue;
 
       h.life -= dt;
       if (h.armDelay > 0) h.armDelay = Math.max(0, h.armDelay - dt);
-      const localDs = signedTrackDelta(h.s, local.s);
-      if (h.life <= 0 || localDs < -60) {
+      const hWx = roadX(h.s) + h.x;
+      const localDs = signedTrackDelta(h.s, lp.ws);
+      const localDx = lp.wx - hWx;
+      const hazardOffTrack = Math.abs(h.x) > ROAD_HALF_WIDTH;
+      const tooFar =
+        localOffTrack || hazardOffTrack
+          ? Math.hypot(localDx, localDs) > 220
+          : localDs < -60;
+      if (h.life <= 0 || tooFar) {
         h.active = false;
         continue;
       }
@@ -1677,12 +1971,12 @@ export class ItemSystem {
       const hitDs = h.kind === 'trap' ? 1.85 : 1.65;
       const hitDx = h.kind === 'trap' ? 1.7 : 1.35;
 
-      // Local player hits hazard (can hop over with y > 0.35 or smash through with turboShield!)
+      // Local player hits hazard (can hop/jump over with airHeight >= 0.35 or smash through with turboShield!)
       if (
         !local.crashed &&
-        local.y < 0.35 &&
+        localAirY < 0.35 &&
         Math.abs(localDs) < hitDs &&
-        Math.abs(local.x - h.x) < hitDx
+        Math.abs(localDx) < hitDx
       ) {
         h.active = false;
         if (local.turboShieldTimer > 0) {
@@ -1719,7 +2013,7 @@ export class ItemSystem {
           cb.onParticles('spark', h.s, h.x, 0.5, local.speed * 0.35);
           cb.onLocalDamage(
             trapDmg,
-            local.vx >= 0 ? trapKnock : -trapKnock,
+            localDx >= 0 ? trapKnock : -trapKnock,
             !h.isBotOwner,
             `${h.ownerName} ${label}`,
             'KO',
@@ -1737,12 +2031,16 @@ export class ItemSystem {
       // Bots hit local player's hazards
       for (let j = 0; j < rivals.length; j++) {
         const r = rivals[j];
-        if (!r.isBot || r.crashed || r.y >= 0.35) continue;
-        if (Math.abs(signedTrackDelta(r.s, h.s)) < hitDs && Math.abs(r.x - h.x) < hitDx) {
+        if (!r.isBot || r.crashed || getRiderAirHeight(r) >= 0.35) continue;
+        const rp = getRiderWorldPos(r);
+        const dx = rp.wx - hWx;
+        const ds = signedTrackDelta(rp.ws, h.s);
+        if (Math.abs(ds) < hitDs && Math.abs(dx) < hitDx) {
           h.active = false;
+          const rRelX = rp.wx - roadX(rp.ws);
           if (h.kind === 'banana') {
             cb.onSfx('bananaSlip');
-            cb.onPopup('SLIP', r.s, r.x, 1.65);
+            cb.onPopup('SLIP', rp.ws, rRelX, 1.65);
             cb.onHitRival(r, 'banana', 22, 0, false, true);
             cb.onBroadcast(
               t('itemHitFeed', { from: h.ownerName, item: itemName('banana'), to: r.name }),
@@ -1752,8 +2050,8 @@ export class ItemSystem {
           } else {
             cb.onSfx('explosion');
             cb.onParticles('spark', h.s, h.x, 0.5, r.speed * 0.35);
-            cb.onPopup('KO', r.s, r.x, 1.7);
-            cb.onHitRival(r, 'trap', 45, r.x >= h.x ? 12 : -12, true, false);
+            cb.onPopup('KO', rp.ws, rRelX, 1.7);
+            cb.onHitRival(r, 'trap', 45, dx >= 0 ? 12 : -12, true, false);
             cb.onBroadcast(
               t('itemHitFeed', { from: h.ownerName, item: itemName('trap'), to: r.name }),
               'red',
@@ -1770,14 +2068,15 @@ export class ItemSystem {
         const car = traffic[k];
         const isTruck = car.type === 4;
         const carX = car.x + car.bumpOffset;
+        const carWx = roadX(car.s) + carX;
         if (
           Math.abs(signedTrackDelta(car.s, h.s)) < (isTruck ? 4.4 : 2.3) &&
-          Math.abs(carX - h.x) < (isTruck ? 2.0 : 1.45)
+          Math.abs(carWx - hWx) < (isTruck ? 2.0 : 1.45)
         ) {
           h.active = false;
           cb.onParticles('spark', car.s, carX, 0.55, car.speed * 0.4);
           cb.onPopup(h.kind === 'banana' ? 'SLIP' : 'BONK', car.s, carX, 2.0);
-          cb.onAffectTraffic?.(car, h.kind, carX >= h.x ? 1 : -1);
+          cb.onAffectTraffic?.(car, h.kind, carWx >= hWx ? 1 : -1);
           break;
         }
       }
@@ -1786,15 +2085,21 @@ export class ItemSystem {
 
   private refreshSniperCandidates(local: RiderRenderState, rivals: RiderRenderState[]): void {
     this.sniperCandidates.length = 0;
+    const lp = getRiderWorldPos(local);
+
     for (let i = 0; i < rivals.length; i++) {
       const r = rivals[i];
       if (r.id === local.id || r.crashed) continue;
-      const distM = signedTrackDelta(r.s, local.s);
-      if (Math.abs(distM) > SNIPER_MAX_RANGE) continue;
+      const rp = getRiderWorldPos(r);
+      const ds = signedTrackDelta(rp.ws, lp.ws);
+      const dx = rp.wx - lp.wx;
+      const dist = Math.hypot(dx, ds);
+      if (dist > SNIPER_MAX_RANGE) continue;
+      const signedDist = ds < -2 && Math.abs(ds) >= Math.abs(dx) * 0.5 ? -dist : dist;
       this.sniperCandidates.push({
         id: r.id,
         name: r.name,
-        distM: Math.round(distM),
+        distM: Math.round(signedDist),
         avatarIdx: r.avatarIdx,
       });
     }
@@ -1803,16 +2108,20 @@ export class ItemSystem {
       this.sniperCandidates.length = 5;
     }
 
-    // Also allow sniping the nearest overloaded cargo truck ahead if a slot is available!
+    // Also allow sniping the nearest overloaded cargo truck within range if a slot is available!
     if (this.sniperCandidates.length < 5) {
       let bestTruck: TrafficCar | null = null;
       let bestDist = Infinity;
+      const localOffTrack = isRiderOffTrack(local);
       for (let i = 0; i < this.latestTraffic.length; i++) {
         const c = this.latestTraffic[i];
         if (c.type !== 4) continue;
-        const ds = signedTrackDelta(c.s, local.s);
-        if (ds > 6 && ds < SNIPER_MAX_RANGE && ds < bestDist) {
-          bestDist = ds;
+        const cWx = roadX(c.s) + c.x + c.bumpOffset;
+        const ds = signedTrackDelta(c.s, lp.ws);
+        const dist = worldDist2D(cWx, c.s, lp.wx, lp.ws);
+        const validDir = localOffTrack ? dist > 4 : ds > 6;
+        if (validDir && dist < SNIPER_MAX_RANGE && dist < bestDist) {
+          bestDist = dist;
           bestTruck = c;
         }
       }
@@ -1841,19 +2150,53 @@ export class ItemSystem {
     return null;
   }
 
+  private findNearestRivalInHeading(
+    local: RiderRenderState,
+    rivals: RiderRenderState[],
+    maxRange: number
+  ): RiderRenderState | null {
+    const lp = getRiderWorldPos(local);
+    const yaw = local.onFoot ? (local.footYaw ?? local.heading ?? 0) : (local.heading ?? 0);
+    const fwdX = -Math.sin(yaw);
+    const fwdS = Math.cos(yaw);
+    let best: RiderRenderState | null = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < rivals.length; i++) {
+      const r = rivals[i];
+      if (r.id === local.id || r.crashed) continue;
+      const rp = getRiderWorldPos(r);
+      const dx = rp.wx - lp.wx;
+      const ds = signedTrackDelta(rp.ws, lp.ws);
+      const dist = Math.hypot(dx, ds);
+      if (dist > maxRange || dist < 0.05) continue;
+      const dot = (dx * fwdX + ds * fwdS) / dist;
+      // Forward ~120° cone
+      if (dot < 0.35) continue;
+      const score = dist * (1.35 - 0.35 * dot);
+      if (score < bestScore) {
+        bestScore = score;
+        best = r;
+      }
+    }
+    return best;
+  }
+
   private findNearestRivalAhead(
     local: RiderRenderState,
     rivals: RiderRenderState[],
     maxRange: number
   ): RiderRenderState | null {
+    const lp = getRiderWorldPos(local);
     let best: RiderRenderState | null = null;
     let bestDist = Infinity;
     for (let i = 0; i < rivals.length; i++) {
       const r = rivals[i];
       if (r.id === local.id || r.crashed) continue;
-      const ds = signedTrackDelta(r.s, local.s);
-      if (ds > -2 && ds < maxRange && ds < bestDist) {
-        bestDist = ds;
+      const rp = getRiderWorldPos(r);
+      const ds = signedTrackDelta(rp.ws, lp.ws);
+      const dist = Math.hypot(rp.wx - lp.wx, ds);
+      if (ds > -2 && dist < maxRange && dist < bestDist) {
+        bestDist = dist;
         best = r;
       }
     }
@@ -1865,14 +2208,16 @@ export class ItemSystem {
     rivals: RiderRenderState[],
     maxRange: number
   ): RiderRenderState | null {
+    const lp = getRiderWorldPos(local);
     let best: RiderRenderState | null = null;
     let bestDist = Infinity;
     for (let i = 0; i < rivals.length; i++) {
       const r = rivals[i];
       if (r.id === local.id || r.crashed) continue;
-      const absDs = Math.abs(signedTrackDelta(r.s, local.s));
-      if (absDs < maxRange && absDs < bestDist) {
-        bestDist = absDs;
+      const rp = getRiderWorldPos(r);
+      const dist = worldDist2D(rp.wx, rp.ws, lp.wx, lp.ws);
+      if (dist < maxRange && dist < bestDist) {
+        bestDist = dist;
         best = r;
       }
     }
@@ -1885,7 +2230,11 @@ export class ItemSystem {
     isBotOwner: boolean,
     targetId: string | null,
     s: number,
-    x: number
+    x: number,
+    y = 0.95,
+    vx = 0,
+    vs = 115,
+    freeFlight = false
   ): void {
     for (let i = 0; i < this.rockets.length; i++) {
       const r = this.rockets[i];
@@ -1897,9 +2246,12 @@ export class ItemSystem {
         r.targetId = targetId;
         r.s = s;
         r.x = x;
-        r.y = 0.95;
-        r.speed = 115;
-        r.life = 2.4;
+        r.y = y;
+        r.speed = freeFlight ? 92 : 115;
+        r.vx = vx;
+        r.vs = vs;
+        r.freeFlight = freeFlight;
+        r.life = 2.6;
         return;
       }
     }
@@ -1910,7 +2262,8 @@ export class ItemSystem {
     ownerName: string,
     isBotOwner: boolean,
     s: number,
-    x: number
+    x: number,
+    openWorld = false
   ): void {
     for (let i = 0; i < this.jets.length; i++) {
       const jet = this.jets[i];
@@ -1920,10 +2273,12 @@ export class ItemSystem {
         jet.ownerName = ownerName;
         jet.isBotOwner = isBotOwner;
         jet.s = s;
-        jet.x = clamp(x, -4, 4);
+        jet.openWorld = openWorld || Math.abs(x) > ROAD_HALF_WIDTH;
+        jet.centerX = jet.openWorld ? x : clamp(x, -4, 4);
+        jet.x = jet.centerX;
         jet.y = 14.5;
-        jet.speed = 122;
-        jet.life = 2.6;
+        jet.speed = jet.openWorld ? 64 : 122;
+        jet.life = 2.8;
         jet.dropsLeft = 5;
         jet.dropTimer = 0.22;
         return;
@@ -1988,7 +2343,8 @@ export class ItemSystem {
     ownerName: string,
     isBotOwner: boolean,
     s: number,
-    x: number
+    x: number,
+    openWorld = false
   ): void {
     let slot = this.hazards[0];
     for (let i = 0; i < this.hazards.length; i++) {
@@ -2003,7 +2359,10 @@ export class ItemSystem {
     slot.ownerName = ownerName;
     slot.isBotOwner = isBotOwner;
     slot.s = s;
-    slot.x = clamp(x, -ROAD_HALF_WIDTH + 0.9, ROAD_HALF_WIDTH - 0.9);
+    slot.x =
+      openWorld || Math.abs(x) > ROAD_HALF_WIDTH
+        ? x
+        : clamp(x, -ROAD_HALF_WIDTH + 0.9, ROAD_HALF_WIDTH - 0.9);
     slot.life = 18.0;
     slot.armDelay = 0.28;
   }
