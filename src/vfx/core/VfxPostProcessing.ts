@@ -18,12 +18,13 @@ export const GradeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     uTime: { value: 0 },
     uAberration: { value: 0 },
-    uVignette: { value: 0.16 },
-    uContrast: { value: 1.04 },
-    uSaturation: { value: 1.09 },
-    uTemperature: { value: 0.036 },
-    uMidtoneLift: { value: 0.022 },
-    uGrain: { value: 0.015 },
+    uVignette: { value: 0.11 },
+    uContrast: { value: 1.06 },
+    uSaturation: { value: 1.05 },
+    uVibrance: { value: 0.16 },
+    uTemperature: { value: 0.024 },
+    uMidtoneLift: { value: 0.008 },
+    uGrain: { value: 0.012 },
     uFlashColor: { value: new THREE.Color(1, 1, 1) },
     uFlashStrength: { value: 0 },
   },
@@ -43,6 +44,7 @@ export const GradeShader = {
     uniform float uVignette;
     uniform float uContrast;
     uniform float uSaturation;
+    uniform float uVibrance;
     uniform float uTemperature;
     uniform float uMidtoneLift;
     uniform float uGrain;
@@ -73,22 +75,29 @@ export const GradeShader = {
         color = texture2D(tDiffuse, uv).rgb;
       }
 
-      // Contrast & saturation
+      // Crisp BOTW contrast (clean deep shadows, luminous skies, zero milky wash)
       color = (color - 0.5) * uContrast + 0.5;
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      color = mix(vec3(luma), color, uSaturation);
 
-      // Warm sunlight midtone lift + daytime/twilight temperature tint
-      // Bell-shaped midWeight preserves crisp sky whites and deep night shadows
-      float midWeight = clamp(1.0 - abs(luma - 0.52) * 1.45, 0.18, 1.0);
+      // Selective vibrance lifts airy sky blues & natural sage-emerald greens without clipping neon tones
+      float maxC = max(color.r, max(color.g, color.b));
+      float minC = min(color.r, min(color.g, color.b));
+      float sat = maxC - minC;
+      float effSat = uSaturation + uVibrance * (1.0 - clamp(sat * 1.35, 0.0, 1.0));
+      color = mix(vec3(luma), color, effSat);
+
+      // Subtle Zelda BOTW split-tone: sunlit golden-cream midtones + crisp cool sky-blue shadows
+      float midWeight = clamp(1.0 - abs(luma - 0.50) * 1.55, 0.14, 1.0);
+      float shadowWeight = (1.0 - smoothstep(0.06, 0.42, luma)) * 0.65;
       color += vec3(1.0, 0.96, 0.86) * (uMidtoneLift * midWeight);
-      color.r += uTemperature * 0.088 * midWeight;
-      color.g += uTemperature * 0.020 * midWeight;
-      color.b -= uTemperature * 0.084 * midWeight;
+      color += vec3(-0.008, 0.004, 0.022) * shadowWeight;
+      color.r += uTemperature * 0.078 * midWeight;
+      color.g += uTemperature * 0.018 * midWeight;
+      color.b -= uTemperature * 0.074 * midWeight;
 
-      // Gentle vignette (lighter in sunny BOTW daytime, richer at night/dusk)
+      // Gentle vignette (open airy framing in sunlit BOTW daytime, richer at dusk/night)
       if (uVignette > 0.001) {
-        color *= 1.0 - uVignette * smoothstep(0.18, 0.78, r2 * 1.85);
+        color *= 1.0 - uVignette * smoothstep(0.20, 0.82, r2 * 1.85);
       }
 
       // Hit / ability screen-flash overlay
@@ -282,20 +291,21 @@ export class VfxPostProcessing {
   private applyQualityAndLighting(): void {
     const day = this.daylightFactor;
 
-    // Day: threshold 1.12, strength 0.25, radius 0.32 (crisp Zelda skies + gleaming HDR VFX/Relic/nitro)
-    // Dusk/Night: threshold 0.88, strength 0.44, radius 0.42 (luminous magic/neon/nitro glow)
+    // Day: threshold 1.16, strength 0.21, radius 0.34 (razor-crisp Zelda skies + gleaming HDR sun/Relic/nitro)
+    // Dusk/Night: threshold 0.86, strength 0.44, radius 0.42 (luminous magic/neon/nitro glow)
     const dayStrengthMul = this.quality === 'medium' ? 0.85 : 1.0;
-    this.bloomPass.threshold = THREE.MathUtils.lerp(0.88, 1.12, day);
-    this.bloomPass.strength = THREE.MathUtils.lerp(0.44, 0.25, day) * dayStrengthMul;
-    this.bloomPass.radius = THREE.MathUtils.lerp(0.42, 0.32, day);
+    this.bloomPass.threshold = THREE.MathUtils.lerp(0.86, 1.16, day);
+    this.bloomPass.strength = THREE.MathUtils.lerp(0.44, 0.21, day) * dayStrengthMul;
+    this.bloomPass.radius = THREE.MathUtils.lerp(0.42, 0.34, day);
     this.bloomPass.enabled = this.quality !== 'low';
 
     const u = this.gradePass.uniforms;
-    u.uTemperature.value = THREE.MathUtils.lerp(-0.048, 0.036, day);
-    u.uMidtoneLift.value = THREE.MathUtils.lerp(0.0, 0.022, day);
-    u.uSaturation.value = THREE.MathUtils.lerp(1.14, 1.09, day);
-    u.uContrast.value = THREE.MathUtils.lerp(1.06, 1.04, day);
-    u.uVignette.value = THREE.MathUtils.lerp(0.28, 0.16, day);
-    u.uGrain.value = this.quality === 'high' ? 0.015 : 0.0;
+    u.uTemperature.value = THREE.MathUtils.lerp(-0.044, 0.024, day);
+    u.uMidtoneLift.value = THREE.MathUtils.lerp(0.0, 0.008, day);
+    u.uSaturation.value = THREE.MathUtils.lerp(1.12, 1.05, day);
+    u.uVibrance.value = THREE.MathUtils.lerp(0.10, 0.16, day);
+    u.uContrast.value = THREE.MathUtils.lerp(1.07, 1.06, day);
+    u.uVignette.value = THREE.MathUtils.lerp(0.26, 0.11, day);
+    u.uGrain.value = this.quality === 'high' ? 0.011 : 0.0;
   }
 }

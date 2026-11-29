@@ -514,16 +514,20 @@ def build_superbike():
     col = bpy.context.scene.collection
 
     # Exact material names expected by HqAssets.ts cloneHqSuperbike()!
-    mat_primary = make_mat("bike_primary", 0xF4F2EE, metallic=0.36, roughness=0.22, coat=0.85)
-    mat_accent = make_mat("bike_accent", 0xF05E2A, metallic=0.30, roughness=0.26, coat=0.70)
-    mat_chrome = make_mat("bike_chrome", 0xD6DFEB, metallic=0.88, roughness=0.18)
-    mat_gold = make_mat("bike_gold", 0xEAB434, metallic=0.86, roughness=0.22)
-    mat_carbon = make_mat("bike_carbon", 0x1F2430, metallic=0.18, roughness=0.46)
-    mat_seat = make_mat("bike_seat", 0x161922, metallic=0.04, roughness=0.74)
-    mat_tire = make_mat("bike_tire", 0x15171F, metallic=0.0, roughness=0.86)
-    mat_screen = make_mat("bike_windscreen", 0x1A3556, metallic=0.25, roughness=0.08, coat=1.0)
-    mat_head = make_mat("bike_headlight", 0xFFF9DE, roughness=0.10, emission_hex=0xFFF2C2, emission_strength=2.2)
-    mat_tail = make_mat("bike_taillight", 0xD80A24, roughness=0.14, emission_hex=0xE60B28, emission_strength=1.5)
+    mat_primary = make_mat("bike_primary", 0xF4F2EE, metallic=0.36, roughness=0.20, coat=0.90)
+    mat_accent = make_mat("bike_accent", 0xF05E2A, metallic=0.30, roughness=0.24, coat=0.75)
+    mat_chrome = make_mat("bike_chrome", 0xDCE5F2, metallic=0.92, roughness=0.16)
+    mat_gold = make_mat("bike_gold", 0xF0BC38, metallic=0.88, roughness=0.20)
+    mat_carbon = make_mat("bike_carbon", 0x242A38, metallic=0.20, roughness=0.44)
+    mat_seat = make_mat("bike_seat", 0x1A1E29, metallic=0.04, roughness=0.74)
+    mat_tire = make_mat("bike_tire", 0x242935, metallic=0.0, roughness=0.82)
+    mat_screen = make_mat("bike_windscreen", 0x204A76, metallic=0.22, roughness=0.06, coat=1.0)
+    mat_head = make_mat("bike_headlight", 0xFFFCE6, roughness=0.08, emission_hex=0xFFF4C8, emission_strength=2.6)
+    mat_drl = make_mat("bike_drl", 0xE6F8FF, roughness=0.08, emission_hex=0xBCEEFF, emission_strength=2.5)
+    mat_dash = make_mat("bike_dash", 0x42F4E6, roughness=0.10, emission_hex=0x2AE8DC, emission_strength=2.2)
+    mat_tail = make_mat("bike_taillight", 0xFF1836, roughness=0.12, emission_hex=0xFF1A3A, emission_strength=2.4)
+    mat_plate = make_mat("bike_plate", 0xF2F4F8, roughness=0.30, coat=0.35)
+    mat_heat_blue = make_mat("bike_exhaust_tip", 0x6F94D4, metallic=0.92, roughness=0.16, coat=0.55)
 
     WHEEL_R = 0.34
     FRONT_Y = 0.74
@@ -650,13 +654,19 @@ def build_superbike():
             ])
         body.loft_section(t_acc, mat_accent, subsurf=2)
 
-    # Recessed carbon taillight bezel & glowing twin angled Ducati crimson LED blades EMBEDDED cleanly inside tail tip!
-    body.box((0.0, -1.01, 0.91), (0.19, 0.08, 0.068), mat_carbon, rot=(-0.20, 0, 0), bevel=0.015, subsurf=1)
+    # Recessed carbon taillight bezel & bold glowing twin angled Ducati crimson LED blades EMBEDDED cleanly inside tail tip!
+    body.box((0.0, -1.01, 0.91), (0.21, 0.085, 0.074), mat_carbon, rot=(-0.20, 0, 0), bevel=0.015, subsurf=1)
     for sx in (-1.0, 1.0):
         body.box(
-            (sx * 0.058, -1.042, 0.912), (0.082, 0.032, 0.034), mat_tail,
-            rot=(-0.18, sx * 0.12, sx * -0.18), bevel=0.008, subsurf=1
+            (sx * 0.064, -1.046, 0.912), (0.095, 0.036, 0.040), mat_tail,
+            rot=(-0.18, sx * 0.14, sx * -0.20), bevel=0.008, subsurf=1
         )
+    # Sleek tail-tidy license plate bracket + mini racing plate + micro amber turn signals (crisp rear chase-cam detail!)
+    body.tube([(0.0, -0.92, 0.85), (0.0, -1.00, 0.77)], [0.016, 0.014], mat_carbon, segs=10)
+    body.box((0.0, -1.015, 0.755), (0.148, 0.016, 0.092), mat_carbon, rot=(-0.38, 0, 0), bevel=0.005)
+    body.box((0.0, -1.023, 0.754), (0.128, 0.008, 0.072), mat_plate, rot=(-0.38, 0, 0), bevel=0.003)
+    for sx in (-1.0, 1.0):
+        body.box((sx * 0.096, -1.005, 0.785), (0.042, 0.018, 0.018), mat_gold, rot=(-0.25, 0, sx * -0.15), bevel=0.005)
 
     # F. SLEEK CURVED BUBBLE WINDSCREEN (HIGH-POLY SUBSURF Lv2 — NESTLED SEAMLESSLY INTO NOSE!)
     bm_ws = bmesh.new()
@@ -691,12 +701,27 @@ def build_superbike():
         bm_ws.faces.new((fg[iv][-1], bg[iv][-1], bg[iv + 1][-1], fg[iv + 1][-1]))
     body._finalize_sub(bm_ws, mat_screen, subsurf=2, smooth=True)
 
-    # Fierce recessed twin angled LED headlights + dark central ram-air nose scoop + sleek aero mirrors!
+    # Fierce recessed twin angled LED projector headlights + razor DRL eyebrow blades + ram-air scoop + sleek aero mirrors!
     body.box((0.0, 0.94, 0.76), (0.12, 0.08, 0.055), mat_carbon, rot=(-0.15, 0, 0), bevel=0.012, subsurf=1)
     for sx in (-1.0, 1.0):
+        # Dark sculpted projector housing bezel
         body.box(
-            (sx * 0.115, 0.90, 0.815), (0.125, 0.055, 0.058), mat_head,
+            (sx * 0.115, 0.892, 0.812), (0.140, 0.055, 0.068), mat_carbon,
             rot=(-0.16, sx * -0.18, sx * -0.26), bevel=0.014, subsurf=1
+        )
+        # Luminous LED projector lens
+        body.box(
+            (sx * 0.116, 0.908, 0.810), (0.114, 0.042, 0.046), mat_head,
+            rot=(-0.16, sx * -0.18, sx * -0.26), bevel=0.012, subsurf=1
+        )
+        # Crisp glowing cyan-white LED eyebrow DRL strip sweeping back along the fairing brow
+        body.tube(
+            [
+                (sx * 0.065, 0.935, 0.836),
+                (sx * 0.142, 0.902, 0.848),
+                (sx * 0.205, 0.825, 0.865),
+            ],
+            [0.010, 0.011, 0.007], mat_drl, segs=10
         )
         # Sleek curved aerodynamic mirror stalks & sculpted housings
         body.tube(
@@ -765,7 +790,11 @@ def build_superbike():
     ]
     body.lathe_x((0.0, REAR_Y, WHEEL_R), hugger_prof, mat_carbon, segs=16, arc_start_deg=-10, arc_end_deg=62)
 
-    # H. CONTINUOUS SWEEPING DUAL UPSWEPT TITANIUM EXHAUSTS WITH HOLLOW SLASH-CUT TIPS!
+    # Rear Brembo radial brake caliper on right swingarm + sleek carbon drive-chain guard on left swingarm!
+    body.box((0.125, REAR_Y + 0.115, WHEEL_R + 0.088), (0.056, 0.105, 0.088), mat_accent, rot=(-0.45, 0, 0), bevel=0.015, subsurf=1)
+    body.box((-0.175, -0.46, 0.435), (0.036, 0.44, 0.042), mat_carbon, rot=(-0.08, 0, 0), bevel=0.010, subsurf=1)
+
+    # H. CONTINUOUS SWEEPING DUAL UPSWEPT TITANIUM EXHAUSTS WITH HEAT-BLUED COLLARS & HOLLOW SLASH-CUT TIPS!
     # Smoothly sweeps UPWARD from lower headers to y=-1.04, z=0.47 (aligned with nitro flames!)
     for sx in (-1.0, 1.0):
         body.hollow_exhaust(
@@ -783,6 +812,11 @@ def build_superbike():
             mat_tip=mat_carbon,
             mat_bore=mat_seat,
             segs=22,
+        )
+        # Heat-blued titanium weld accent ring right ahead of carbon tip!
+        body.tube(
+            [(sx * 0.253, -0.915, 0.440), (sx * 0.255, -0.955, 0.451)],
+            [0.063, 0.065], mat_heat_blue, segs=22, edge_split_deg=50.0
         )
 
     body.finish(col)
@@ -804,11 +838,13 @@ def build_superbike():
         # Sculpted Brembo radial brake caliper gripping front rotor
         fork.box((sx * 0.125, FRONT_Y - 0.125, WHEEL_R + 0.055), (0.056, 0.11, 0.095), mat_accent, rot=(0.35, 0, 0), bevel=0.016, subsurf=1)
 
-    # CNC-machined triple clamps + TFT cockpit display
+    # CNC-machined triple clamps + luminous TFT cockpit display (shines through translucent windscreen!)
     fork.box((0.0, 0.48, 0.90), (0.36, 0.11, 0.048), mat_carbon, bevel=0.015, subsurf=1)
     fork.box((0.0, 0.56, 0.72), (0.34, 0.11, 0.048), mat_carbon, bevel=0.015, subsurf=1)
-    fork.box((0.0, 0.555, 0.96), (0.175, 0.065, 0.095), mat_carbon, rot=(-0.45, 0, 0), bevel=0.014, subsurf=1)
-    fork.box((0.0, 0.538, 0.966), (0.138, 0.018, 0.064), mat_screen, rot=(-0.45, 0, 0), bevel=0.005)
+    fork.box((0.0, 0.555, 0.96), (0.182, 0.065, 0.098), mat_carbon, rot=(-0.45, 0, 0), bevel=0.014, subsurf=1)
+    fork.box((0.0, 0.536, 0.967), (0.144, 0.018, 0.068), mat_dash, rot=(-0.45, 0, 0), bevel=0.005)
+    # Anodized gold steering stem cap nut
+    fork.cyl((0.0, 0.48, 0.930), 0.024, 0.022, 0.018, mat_gold, axis="Z", segs=16)
 
     # Silky curved aero front fender concentric with front tire (R = 0.365 arc!)
     fender_prof = [
@@ -875,7 +911,7 @@ def build_superbike():
         w.cyl((0.0, axle_y, WHEEL_R), 0.064, 0.064, tire_half_w * 1.65, mat_carbon, axis="X", segs=24)
         w.cyl((0.0, axle_y, WHEEL_R), 0.036, 0.036, tire_half_w * 2.02, mat_gold, axis="X", segs=18)
 
-        # TRUE HOLLOW FLOATING BRAKE ROTOR RINGS (revealing the open 5-spoke Y-alloy wheels cleanly!)
+        # TRUE HOLLOW FLOATING BRAKE ROTOR RINGS + 8 Gold Floating Bobbins (iconic Brembo superbike detail!)
         for sx in (-1.0, 1.0):
             xo = sx * (tire_half_w * 0.86)
             rotor_ring = [
@@ -889,6 +925,21 @@ def build_superbike():
                 (0.120, xo + 0.009), (0.088, xo + 0.009),
             ]
             w.lathe_x((0.0, axle_y, WHEEL_R), carrier_ring, mat_gold, segs=24, edge_split_deg=45.0)
+            for bi in range(8):
+                ba = (2.0 * math.pi * bi) / 8.0
+                w.cyl(
+                    (xo, axle_y + math.sin(ba) * 0.119, WHEEL_R + math.cos(ba) * 0.119),
+                    0.009, 0.009, 0.022, mat_gold, axis="X", segs=10
+                )
+
+        # Anodized gold rear drive sprocket on left side of rear wheel!
+        if name == "wheel-back":
+            sp_x = -tire_half_w * 0.96
+            sp_ring = [
+                (0.072, sp_x - 0.008), (0.132, sp_x - 0.008),
+                (0.132, sp_x + 0.008), (0.072, sp_x + 0.008),
+            ]
+            w.lathe_x((0.0, axle_y, WHEEL_R), sp_ring, mat_gold, segs=28, edge_split_deg=42.0)
 
         # 5 Sculpted Forged Split Y-Spokes (open wheel silhouette looks awesome spinning!)
         for i in range(5):
@@ -940,16 +991,17 @@ def build_delivery_scooter(brand: str):
     mat_logo = make_mat("delivery_logo", c_logo, metallic=0.05, roughness=0.34, coat=0.50)
     mat_white = make_mat("delivery_white", 0xF8FAFC, metallic=0.06, roughness=0.28, coat=0.55)
     mat_reflect = make_mat("delivery_reflect", 0xDCE6F4, metallic=0.72, roughness=0.18, emission_hex=0xDCE8FF, emission_strength=0.45)
-    mat_chrome = make_mat("bike_chrome", 0xD4DDEA, metallic=0.88, roughness=0.20)
-    mat_carbon = make_mat("bike_carbon", 0x202530, metallic=0.10, roughness=0.58)
-    mat_seat = make_mat("bike_seat", 0x171A22, metallic=0.04, roughness=0.76)
-    mat_tire = make_mat("bike_tire", 0x15171F, metallic=0.0, roughness=0.88)
-    mat_glass = make_mat("bike_windscreen", 0xC6E4F8 if is_mt else 0x1E467A, metallic=0.15, roughness=0.08, coat=1.0)
-    mat_head = make_mat("bike_headlight", 0xFFFDF0, roughness=0.10, emission_hex=0xFFF6D6, emission_strength=2.5)
-    mat_drl = make_mat("delivery_drl", 0xFFAE18 if is_mt else 0x52D6FF, roughness=0.14, emission_hex=0xFFAE18 if is_mt else 0x48D2FF, emission_strength=1.9)
-    mat_tail = make_mat("bike_taillight", 0xE01028, roughness=0.14, emission_hex=0xEC122B, emission_strength=1.7)
-    mat_phone_scr = make_mat("delivery_phone_scr", c_screen, roughness=0.12, emission_hex=c_screen, emission_strength=1.5)
-    mat_bag = make_mat("delivery_bag", 0xE5C18A, roughness=0.72)
+    mat_chrome = make_mat("bike_chrome", 0xDCE5F2, metallic=0.90, roughness=0.18)
+    mat_carbon = make_mat("bike_carbon", 0x242A38, metallic=0.12, roughness=0.52)
+    mat_seat = make_mat("bike_seat", 0x1A1E29, metallic=0.04, roughness=0.76)
+    mat_tire = make_mat("bike_tire", 0x242935, metallic=0.0, roughness=0.84)
+    mat_glass = make_mat("bike_windscreen", 0xC6E4F8 if is_mt else 0x1E467A, metallic=0.15, roughness=0.06, coat=1.0)
+    mat_head = make_mat("bike_headlight", 0xFFFDF0, roughness=0.08, emission_hex=0xFFF6D6, emission_strength=2.6)
+    mat_drl = make_mat("delivery_drl", 0xFFAE18 if is_mt else 0x52D6FF, roughness=0.12, emission_hex=0xFFAE18 if is_mt else 0x48D2FF, emission_strength=2.3)
+    mat_tail = make_mat("bike_taillight", 0xFF1836, roughness=0.12, emission_hex=0xFF1C3A, emission_strength=2.3)
+    mat_phone_scr = make_mat("delivery_phone_scr", c_screen, roughness=0.10, emission_hex=c_screen, emission_strength=1.9)
+    mat_bag = make_mat("delivery_bag", 0xE5C18A, roughness=0.70)
+    mat_cup = make_mat("delivery_cup", 0x22A86E if is_mt else 0xF8FAFC, roughness=0.35, coat=0.3)
 
     WHEEL_R = 0.285
     FRONT_Y = 0.68
@@ -1000,12 +1052,18 @@ def build_delivery_scooter(brand: str):
         for sx in (-0.165, -0.055, 0.055, 0.165):
             body.tube([(sx, 0.99, 0.59), (sx, 0.99, 0.80)], [0.009, 0.009], mat_carbon, segs=8)
         body.box((0.0, 0.89, 0.71), (0.18, 0.13, 0.21), mat_bag, rot=(0.04, 0.05, 0.12), bevel=0.018, subsurf=1)
+        # Cute takeaway iced-coffee cup with domed white lid & straw peeking beside the takeout bag!
+        body.cyl((-0.095, 0.885, 0.695), 0.032, 0.040, 0.115, mat_cup, axis="Z", segs=18)
+        body.cyl((-0.095, 0.885, 0.758), 0.043, 0.038, 0.022, mat_white, axis="Z", segs=18)
+        body.tube([(-0.095, 0.885, 0.760), (-0.082, 0.892, 0.822)], [0.0055, 0.0055], mat_primary, segs=8)
     else:
         # Ele.me: sleek white V-shield accent + wide horizontal cyan LED DRL lightbar + twin projector LED eyes!
         body.box((0.0, 0.748, 0.76), (0.24, 0.075, 0.30), mat_accent, rot=(-0.16, 0, 0), bevel=0.024, subsurf=1)
         body.box((0.0, 0.785, 0.845), (0.32, 0.032, 0.038), mat_drl, rot=(-0.14, 0, 0), bevel=0.010, subsurf=1)
         for sx in (-1.0, 1.0):
             body.box((sx * 0.095, 0.788, 0.76), (0.095, 0.036, 0.055), mat_head, rot=(-0.16, 0, sx * -0.18), bevel=0.012, subsurf=1)
+            # Glowing cyan floorboard safety accent strips!
+            body.box((sx * 0.245, 0.20, 0.215), (0.012, 0.44, 0.020), mat_drl, bevel=0.004)
         # Sleek white aerodynamic front utility rail
         body.tube([(-0.15, 0.74, 0.62), (-0.17, 0.84, 0.62), (0.17, 0.84, 0.62), (0.15, 0.74, 0.62)], [0.012] * 4, mat_chrome, segs=10)
 
@@ -1019,11 +1077,14 @@ def build_delivery_scooter(brand: str):
     ]
     body.loft_section(rear_st, mat_primary, subsurf=2)
 
-    # Clean side brand stripe + rear LED taillight cluster & mudflap!
+    # Clean side brand stripe + rear LED taillight cluster + mini e-bike license plate & reflector!
     for sx in (-1.0, 1.0):
         body.box((sx * 0.235, -0.36, 0.56), (0.032, 0.46, 0.068), mat_accent, rot=(-0.14, 0, 0), bevel=0.012, subsurf=1)
-    body.box((0.0, -0.905, 0.65), (0.24, 0.048, 0.072), mat_carbon, bevel=0.014, subsurf=1)
-    body.box((0.0, -0.928, 0.65), (0.20, 0.026, 0.048), mat_tail, bevel=0.008, subsurf=1)
+    body.box((0.0, -0.905, 0.65), (0.26, 0.050, 0.076), mat_carbon, bevel=0.014, subsurf=1)
+    body.box((0.0, -0.930, 0.65), (0.22, 0.028, 0.052), mat_tail, bevel=0.008, subsurf=1)
+    # Stylized city e-scooter green/white rear plate & safety reflector
+    body.box((0.0, -0.910, 0.545), (0.142, 0.016, 0.078), mat_white, rot=(-0.18, 0, 0), bevel=0.005)
+    body.box((0.0, -0.918, 0.545), (0.118, 0.008, 0.056), mat_primary, rot=(-0.18, 0, 0), bevel=0.003)
     # Rear swingarm & dual chrome coil shocks!
     for sx in (-1.0, 1.0):
         body.tube([(sx * 0.14, -0.22, 0.30), (sx * 0.15, REAR_Y, WHEEL_R)], [0.040, 0.034], mat_carbon, segs=14)
@@ -1071,9 +1132,21 @@ def build_delivery_scooter(brand: str):
     body.box((0.0, bx_y, 1.168), (0.478, 0.478, 0.020), mat_accent, bevel=0.006)
     # High-visibility silver reflective night safety band wrapping back & sides!
     body.box((0.0, bx_y - 0.005, 0.855), (0.472, 0.472, 0.034), mat_reflect, bevel=0.006)
-    # Front/side thermal latch straps & compact cupholder pocket on rider-facing front face (keeps side logos 100% clean!)
+    # Front/side thermal latch straps, 4 protective rubber corner bumpers, rear chrome clasps & rack tie-down straps!
     for sx in (-1.0, 1.0):
-        body.box((sx * 0.236, bx_y, 1.13), (0.022, 0.075, 0.105), mat_carbon, bevel=0.008)
+        body.box((sx * 0.236, bx_y, 1.13), (0.024, 0.078, 0.110), mat_carbon, bevel=0.008)
+        body.box((sx * 0.246, bx_y, 1.168), (0.012, 0.048, 0.036), mat_chrome, bevel=0.004)
+        # Rear thermal lid clasp buckles (crisp chase-cam mechanical detail!)
+        body.box((sx * 0.135, bx_y - 0.238, 1.155), (0.048, 0.022, 0.082), mat_carbon, bevel=0.006)
+        body.box((sx * 0.135, bx_y - 0.248, 1.170), (0.032, 0.012, 0.034), mat_chrome, bevel=0.003)
+        # Securing cargo-rack tie-down straps anchoring box to tubular steel rack
+        body.tube(
+            [(sx * 0.235, bx_y - 0.18, 0.745), (sx * 0.245, bx_y - 0.18, 0.94), (sx * 0.240, bx_y - 0.18, 1.165)],
+            [0.012, 0.012, 0.011], mat_carbon, segs=8
+        )
+        # Protective corner bumper caps at all 4 vertical box edges
+        for sy in (-1.0, 1.0):
+            body.box((sx * 0.228, bx_y + sy * 0.228, bx_z), (0.032, 0.032, 0.34), mat_carbon, bevel=0.009)
     body.box((0.14, bx_y + 0.238, 0.94), (0.14, 0.042, 0.16), mat_carbon, bevel=0.012, subsurf=1)
 
     # ICONIC 3D BRAND EMBLEMS ON BACK & BOTH SIDES OF THERMAL BOX!
@@ -1126,6 +1199,16 @@ def build_delivery_scooter(brand: str):
                 [tuple(fm @ Vector((-0.064, -0.014, -0.010))), tuple(fm @ Vector((0.066, -0.014, 0.016)))],
                 [0.014, 0.014], mat_logo, segs=10
             )
+        # Cute Ele.me pure-white winged speed-crest accent on top of thermal lid!
+        for sx in (-1.0, 1.0):
+            body.box(
+                (sx * 0.115, bx_y + 0.02, 1.265), (0.11, 0.038, 0.072), mat_white,
+                rot=(0.0, sx * -0.26, sx * 0.18), bevel=0.014, subsurf=1
+            )
+            body.box(
+                (sx * 0.115, bx_y + 0.02, 1.265), (0.065, 0.042, 0.026), mat_drl,
+                rot=(0.0, sx * -0.26, sx * 0.18), bevel=0.006
+            )
 
     body.finish(col)
 
@@ -1137,6 +1220,10 @@ def build_delivery_scooter(brand: str):
         # Telescopic front fork tubes reaching down to front axle (y=0.68, z=0.285)
         fork.tube([(sx * 0.125, 0.50, 0.84), (sx * 0.125, FRONT_Y, WHEEL_R)], [0.030, 0.026], mat_chrome, segs=18)
         fork.tube([(sx * 0.125, 0.59, 0.56), (sx * 0.125, FRONT_Y, WHEEL_R)], [0.036, 0.034], mat_carbon, segs=18)
+        # Side amber/cyan reflector stud on fork leg
+        fork.cyl((sx * 0.158, 0.62, 0.48), 0.018, 0.018, 0.012, mat_drl, axis="X", segs=14)
+    # Front disc brake caliper gripping right front rotor
+    fork.box((0.095, FRONT_Y - 0.105, WHEEL_R + 0.048), (0.046, 0.088, 0.072), mat_primary if not is_mt else mat_accent, rot=(0.30, 0, 0), bevel=0.012, subsurf=1)
 
     # Steering nacelle / handlebar fairing cowl + digital speedometer!
     fork.box((0.0, 0.51, 0.98), (0.34, 0.16, 0.12), mat_primary, rot=(-0.18, 0, 0), bevel=0.036, subsurf=1)
@@ -2056,16 +2143,19 @@ class OrganicAvatarBuilder:
         vert_rgbs: list[tuple[float, float, float]] = []
         for p, n in zip(world_cos, world_nrms):
             r, g, b = paint_fn(p, n)
-            # Subtle organic soft-sculpture contact AO (armpits, inner thighs, under chin)
+            # Subtle organic soft-sculpture contact AO (armpits, inner thighs, under chin/neck)
             ao = 1.0
             # Inner-thigh crease shadow
-            if p.z < 0.84 and abs(p.x) < 0.075:
-                ao *= 0.84 + 0.16 * smoothstep(0.0, 0.075, abs(p.x))
+            if p.z < 0.84 and abs(p.x) < 0.080:
+                ao *= 0.82 + 0.18 * smoothstep(0.0, 0.080, abs(p.x))
             # Armpit crease shadow
-            if 1.24 < p.z < 1.36 and 0.14 < abs(p.x) < 0.25 and n.z < -0.15:
-                ao *= 0.86
-            # Subtle warm-up / cool-down studio soft bounce
-            ao *= 0.94 + 0.06 * clamp01(n.z * 0.5 + 0.5)
+            if 1.23 < p.z < 1.37 and 0.14 < abs(p.x) < 0.26 and n.z < -0.12:
+                ao *= 0.84
+            # Under-chin / collar crease shadow (adds clean head-to-torso separation!)
+            if 1.38 < p.z < 1.50 and n.z < -0.22:
+                ao *= 0.88
+            # Subtle warm-up / cool-down studio soft bounce (luminous Zelda vinyl-toy form!)
+            ao *= 0.93 + 0.09 * clamp01(n.z * 0.5 + 0.5)
             vert_rgbs.append((clamp01(r * ao), clamp01(g * ao), clamp01(b * ao)))
 
         for poly in mesh.polygons:
@@ -2248,18 +2338,19 @@ def build_avatar_0_penguin():
         return mix_rgb(col, c_cyan, t_back)
 
     # High-poly SUBSURF Lv2 props: glossy black sunglasses, curved orange beak, crisp crimson bowtie & scarf!
-    m_shades = make_mat("peng_shades", 0x090C12, metallic=0.35, roughness=0.10, coat=1.0)
-    m_wht = make_mat("peng_glint", 0xFFFFFF, roughness=0.15, emission_hex=0xFFFFFF, emission_strength=0.4)
+    m_shades = make_mat("peng_shades_visor", 0x090C12, metallic=0.35, roughness=0.08, coat=1.0)
+    m_wht = make_mat("peng_glint", 0xFFFFFF, roughness=0.12, emission_hex=0xFFFFFF, emission_strength=0.75)
     m_beak = make_mat("peng_beak", 0xFA8A0E, roughness=0.32, coat=0.4)
     m_beak_lo = make_mat("peng_beak_lo", 0xD86804, roughness=0.40)
     m_bow = make_mat("peng_bowtie", 0xE01B38, roughness=0.44, coat=0.25)
     m_bow_hi = make_mat("peng_bowtie_hi", 0xFF3352, roughness=0.42, coat=0.25)
 
-    # Cool shades
+    # Cool shades with crisp dual anime specular glints
     b.prop_box(h + Vector((0.0, -0.205, 0.048)), (0.31, 0.042, 0.024), m_shades, "Head", bevel=0.008, subsurf=1)
     for sx in (-1, 1):
         b.prop_box(h + Vector((sx * 0.088, -0.214, 0.032)), (0.125, 0.046, 0.082), m_shades, "Head", bevel=0.018, subsurf=2)
-        b.prop_box(h + Vector((sx * 0.068, -0.238, 0.052)), (0.038, 0.010, 0.018), m_wht, "Head", bevel=0.004, subsurf=1)
+        b.prop_box(h + Vector((sx * 0.068, -0.238, 0.052)), (0.040, 0.010, 0.018), m_wht, "Head", bevel=0.004, subsurf=1)
+        b.prop_box(h + Vector((sx * 0.112, -0.238, 0.024)), (0.018, 0.008, 0.010), m_wht, "Head", bevel=0.003, subsurf=0)
     # Sculpted curved beak
     b.prop_cone(h + Vector((0.0, -0.255, -0.022)), 0.078, 0.014, 0.16, m_beak, "Head", segs=24, rot=(math.pi * 0.56, 0, 0), scale=(1.24, 0.65, 1.0), subsurf=2)
     b.prop_cone(h + Vector((0.0, -0.226, -0.055)), 0.056, 0.012, 0.115, m_beak_lo, "Head", segs=20, rot=(math.pi * 0.44, 0, 0), scale=(1.05, 0.55, 1.0), subsurf=2)
@@ -2308,25 +2399,29 @@ def build_avatar_1_laugh():
         # Soft sunlit cream-yellow tummy glow (subtle & cute, NOT an awkward orange spot!)
         bd = ((p.x / 0.22) ** 2 + ((p.z - 1.12) / 0.26) ** 2) ** 0.5
         t_belly = (1.0 - smoothstep(0.65, 1.15, bd)) * smoothstep(-0.12, -0.26, p.y)
+        # Warm golden-amber flank/lower-back contour shading so chase-cam silhouette pops instead of flat yellow!
+        t_back_warm = smoothstep(0.06, 0.24, p.y) * (1.0 - smoothstep(0.95, 1.52, p.z))
         # Warm golden tint on top tuft & paws
         t_tuft = smoothstep(1.80, 1.90, p.z)
         t_paw = smoothstep(0.50, 0.58, abs(p.x))
         col = mix_rgb(c_yel, c_soft, t_belly * 0.65)
-        col = mix_rgb(col, c_gold, max(t_tuft, t_paw * 0.6))
+        col = mix_rgb(col, c_gold, max(t_tuft, t_paw * 0.6, t_back_warm * 0.36))
         return mix_rgb(col, c_foot, t_foot)
 
     # Mischievous smug laughing face props (SUBSURF Lv2!)
-    m_dark = make_mat("laugh_dark", 0x16120B, roughness=0.18, coat=0.6)
+    m_dark = make_mat("laugh_dark", 0x16120B, roughness=0.14, coat=0.75)
     m_mouth = make_mat("laugh_mouth", 0x4E2E0D, roughness=0.40)
-    m_wht = make_mat("laugh_white", 0xFFFFFF, roughness=0.22)
+    m_wht = make_mat("laugh_white", 0xFFFFFF, roughness=0.18)
+    m_glint = make_mat("laugh_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
     m_blush = make_mat("laugh_blush", 0xFF8C36, roughness=0.48)
 
-    # Cheeky slanted smug brows + glossy mischievous eyes + wide cheeky grin!
+    # Cheeky slanted smug brows + glossy mischievous eyes with dual anime catchlights + wide cheeky grin!
     b.prop_box(h + Vector((-0.078, -0.215, 0.072)), (0.115, 0.034, 0.026), m_dark, "Head", rot=(0, -0.24, 0), bevel=0.008, subsurf=1)
     b.prop_box(h + Vector((0.082, -0.215, 0.086)), (0.115, 0.034, 0.026), m_dark, "Head", rot=(0, 0.20, 0), bevel=0.008, subsurf=1)
     for sx in (-1, 1):
         b.prop_sphere(h + Vector((sx * 0.076, -0.212, 0.028)), (0.042, 0.028, 0.034), m_dark, "Head")
-        b.prop_sphere(h + Vector((sx * 0.064, -0.236, 0.040)), (0.014, 0.010, 0.014), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.064, -0.236, 0.040)), (0.015, 0.010, 0.015), m_glint, "Head")
+        b.prop_sphere(h + Vector((sx * 0.088, -0.235, 0.016)), (0.008, 0.007, 0.008), m_glint, "Head")
         b.prop_sphere(h + Vector((sx * 0.135, -0.182, -0.018)), (0.042, 0.022, 0.028), m_blush, "Head")
     b.prop_sphere(h + Vector((0.0, -0.205, -0.068)), (0.112, 0.044, 0.056), m_mouth, "Head", rot=(0, 0.08, 0))
     b.prop_box(h + Vector((0.0, -0.234, -0.040)), (0.148, 0.026, 0.028), m_wht, "Head", rot=(0, 0.08, 0), bevel=0.009, subsurf=1)
@@ -2409,19 +2504,25 @@ def build_avatar_2_shock_cat():
             col = mix_rgb(col, c_stripe, st_b * 0.92)
         return col
 
-    # Giant startled mint-cyan eyes + glossy pupils + wide shocked 'O' mouth (SUBSURF!)
-    m_mint = make_mat("cat_mint", 0x9CE8DB, roughness=0.16, coat=0.8)
-    m_blk = make_mat("cat_blk", 0x0B0E16, roughness=0.14, coat=0.9)
-    m_wht = make_mat("cat_wht", 0xFFFFFF, roughness=0.14)
+    # Giant startled mint-cyan eyes + glossy pupils + dual luminous catchlights + cute red cat collar & gold bell!
+    m_mint = make_mat("cat_mint", 0x8AF4E2, roughness=0.14, coat=0.85)
+    m_blk = make_mat("cat_blk", 0x0B0E16, roughness=0.12, coat=0.95)
+    m_wht = make_mat("cat_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
     m_pink = make_mat("cat_nose", 0xE87A70, roughness=0.45)
+    m_collar = make_mat("cat_collar", 0xDE243A, roughness=0.42, coat=0.25)
+    m_bell = make_mat("cat_gold_bell", 0xF8C632, metallic=0.88, roughness=0.18, coat=0.45)
 
     for sx in (-1, 1):
         b.prop_sphere(h + Vector((sx * 0.088, -0.195, 0.036)), (0.058, 0.030, 0.066), m_mint, "Head")
         b.prop_sphere(h + Vector((sx * 0.088, -0.217, 0.036)), (0.028, 0.018, 0.036), m_blk, "Head")
-        b.prop_sphere(h + Vector((sx * 0.072, -0.230, 0.054)), (0.014, 0.010, 0.014), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.072, -0.230, 0.054)), (0.015, 0.010, 0.015), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.102, -0.228, 0.022)), (0.008, 0.007, 0.008), m_wht, "Head")
     b.prop_sphere(h + Vector((0.0, -0.215, -0.018)), (0.022, 0.016, 0.016), m_pink, "Head")
     # Classic huge shocked gaping 'O' mouth!
     b.prop_sphere(h + Vector((0.0, -0.205, -0.088)), (0.062, 0.038, 0.074), m_blk, "Head")
+    # Cute crimson cat collar + gleaming golden bell (crisp silhouette accent visible front & back!)
+    b.prop_torus(h + Vector((0.0, -0.015, -0.175)), 0.178, 0.022, m_collar, "Chest", maj_s=28, min_s=12)
+    b.prop_sphere(h + Vector((0.0, -0.198, -0.205)), (0.034, 0.032, 0.034), m_bell, "Chest")
 
     b.finish("Avatar2_ShockCat", paint_cat, whole_head_blend=False)
     return export_glb("avatar_2.glb", export_skins=True)
@@ -2496,11 +2597,28 @@ def build_avatar_3_noodle():
     b.prop_box(h + Vector((0.0, -0.212, -0.058)), (0.138, 0.020, 0.032), m_wht, "Head", bevel=0.008, subsurf=1)
     b.prop_tube([h + Vector((0.03, -0.222, -0.082)), h + Vector((0.045, -0.240, -0.165)), h + Vector((0.025, -0.230, -0.235))], [0.014, 0.013, 0.011], m_noodle, "Head")
 
-    # Detailed SUBSURF Ramen Bowl Backpack with swirled golden noodles & smooth tapered wooden chopsticks!
+    # Detailed SUBSURF Ramen Bowl Backpack with golden noodles, narutomaki fishcake, scallions, steam swirls & chopsticks!
+    m_naruto = make_mat("nood_naruto", 0xFF8AA8, roughness=0.42)
+    m_scallion = make_mat("nood_scallion", 0x42B848, roughness=0.48)
+    m_steam = make_mat("nood_steam", 0xFFFDF8, roughness=0.30, emission_hex=0xFFF9EC, emission_strength=0.42)
     bp = anc["Chest"] + Vector((0.0, 0.28, -0.04))
     b.prop_cone(bp, 0.13, 0.205, 0.22, m_red, "Chest", segs=28, subsurf=1, edge_split_deg=55.0)
     b.prop_torus(bp + Vector((0.0, 0.0, 0.108)), 0.202, 0.026, m_wht, "Chest", maj_s=32, min_s=14)
     b.prop_sphere(bp + Vector((0.0, 0.0, 0.112)), (0.170, 0.170, 0.075), m_noodle, "Chest")
+    # Cute pink-and-white Narutomaki fishcake disc & emerald scallion slices on top of noodles!
+    b.prop_cone(bp + Vector((-0.065, 0.045, 0.168)), 0.048, 0.048, 0.016, m_wht, "Chest", segs=18, rot=(0.24, -0.22, 0), subsurf=0)
+    b.prop_cone(bp + Vector((-0.065, 0.049, 0.174)), 0.026, 0.026, 0.010, m_naruto, "Chest", segs=16, rot=(0.24, -0.22, 0), subsurf=0)
+    for sc_off in ((0.032, 0.065, 0.178), (-0.012, -0.035, 0.184), (0.062, -0.020, 0.172)):
+        b.prop_torus(bp + Vector(sc_off), 0.018, 0.007, m_scallion, "Chest", maj_s=14, min_s=8)
+    # Two stylized cozy BOTW cream steam wisps curling above the hot ramen bowl!
+    b.prop_tube(
+        [bp + Vector((-0.04, 0.02, 0.22)), bp + Vector((-0.07, 0.04, 0.30)), bp + Vector((-0.02, 0.02, 0.37))],
+        [0.016, 0.022, 0.010], m_steam, "Chest", segs=10, subsurf=1
+    )
+    b.prop_tube(
+        [bp + Vector((0.05, 0.01, 0.24)), bp + Vector((0.08, 0.03, 0.31)), bp + Vector((0.04, 0.01, 0.38))],
+        [0.013, 0.018, 0.008], m_steam, "Chest", segs=10, subsurf=1
+    )
     b.prop_cone(bp + Vector((0.10, 0.02, 0.24)), 0.015, 0.007, 0.36, m_stick, "Chest", segs=16, rot=(0.10, 0.26, 0), subsurf=0)
     b.prop_cone(bp + Vector((0.16, -0.01, 0.22)), 0.015, 0.007, 0.34, m_stick, "Chest", segs=16, rot=(0.04, 0.40, 0), subsurf=0)
 
@@ -2552,34 +2670,56 @@ def build_avatar_4_log():
         t_gr = smoothstep(0.62, 0.88, grain) * (1.0 - front_clear)
         return mix_rgb(c_bark, c_groove, t_gr * 0.72)
 
-    # Iconic giant mismatched blue & gold eyes + wide goofy grin + smooth lathed wooden baseball bat!
-    m_eye_l = make_mat("log_eye_blue", 0xA8D6E8, roughness=0.14, coat=0.9)
-    m_eye_r = make_mat("log_eye_gold", 0xF5D220, roughness=0.14, coat=0.9)
-    m_blk = make_mat("log_blk", 0x0C0E14, roughness=0.16, coat=0.8)
-    m_wht = make_mat("log_wht", 0xFFFFFF, roughness=0.16)
-    m_bat = make_mat("log_bat", 0xDC8F48, roughness=0.44, coat=0.35)
-    m_bat_grip = make_mat("log_bat_grip", 0x5E2E10, roughness=0.68)
+    # Iconic giant mismatched blue & gold eyes + dual luminous catchlights + high-craft slung slugger bat!
+    m_eye_l = make_mat("log_eye_blue", 0x9AD8F2, roughness=0.12, coat=0.95)
+    m_eye_r = make_mat("log_eye_gold", 0xFAD624, roughness=0.12, coat=0.95)
+    m_blk = make_mat("log_blk", 0x0C0E14, roughness=0.12, coat=0.9)
+    m_wht = make_mat("log_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
+    m_bat = make_mat("log_bat", 0xDF944A, roughness=0.44, coat=0.35)
+    m_bat_grip = make_mat("log_bat_grip", 0x241E28, roughness=0.72)
+    m_bat_tape = make_mat("log_bat_tape", 0xDF283E, roughness=0.58)
+    m_bat_steel = make_mat("log_bat_metal_steel", 0x3A4456, metallic=0.86, roughness=0.26)
+    m_bat_spike = make_mat("log_bat_metal_chrome", 0xDCE6F4, metallic=0.94, roughness=0.16)
+    m_bat_gold = make_mat("log_bat_gold", 0xF4BA30, metallic=0.88, roughness=0.22)
 
     fy = -0.242
     b.prop_sphere(Vector((-0.088, fy, 1.62)), (0.074, 0.046, 0.078), m_eye_l, "Head")
     b.prop_sphere(Vector((0.088, fy, 1.62)), (0.074, 0.046, 0.078), m_eye_r, "Head")
     b.prop_sphere(Vector((-0.088, fy - 0.038, 1.62)), (0.032, 0.020, 0.036), m_blk, "Head")
     b.prop_sphere(Vector((0.088, fy - 0.038, 1.62)), (0.032, 0.020, 0.036), m_blk, "Head")
-    b.prop_sphere(Vector((-0.074, fy - 0.054, 1.64)), (0.012, 0.008, 0.012), m_wht, "Head")
-    b.prop_sphere(Vector((0.102, fy - 0.054, 1.64)), (0.012, 0.008, 0.012), m_wht, "Head")
+    b.prop_sphere(Vector((-0.074, fy - 0.054, 1.64)), (0.015, 0.010, 0.015), m_wht, "Head")
+    b.prop_sphere(Vector((0.102, fy - 0.054, 1.64)), (0.015, 0.010, 0.015), m_wht, "Head")
+    b.prop_sphere(Vector((-0.102, fy - 0.052, 1.602)), (0.008, 0.007, 0.008), m_wht, "Head")
+    b.prop_sphere(Vector((0.074, fy - 0.052, 1.602)), (0.008, 0.007, 0.008), m_wht, "Head")
     # Expressive curved cheeky grin with subtle wooden teeth!
     b.prop_tube(
         [Vector((-0.11, fy + 0.01, 1.46)), Vector((-0.05, fy - 0.015, 1.43)), Vector((0.05, fy - 0.015, 1.43)), Vector((0.11, fy + 0.01, 1.46))],
         [0.026, 0.034, 0.034, 0.026], m_blk, "Head"
     )
-    # Smooth turned baseball bat slung diagonally across back!
+    # High-craft slugger baseball bat slung diagonally across back (wrapped grip, gold pommel, riveted steel bands & spikes!)
     bat_p0 = anc["Chest"] + Vector((-0.26, 0.25, -0.24))
     bat_p1 = anc["Chest"] + Vector((0.36, 0.29, 0.34))
+    bat_dir = (bat_p1 - bat_p0).normalized()
+    bat_u = bat_dir.cross(Vector((0.0, 1.0, 0.0))).normalized()
+    bat_v = bat_dir.cross(bat_u).normalized()
     b.prop_tube(
         [bat_p0, bat_p0.lerp(bat_p1, 0.16), bat_p0.lerp(bat_p1, 0.36), bat_p0.lerp(bat_p1, 0.72), bat_p1],
-        [0.042, 0.028, 0.036, 0.078, 0.084], m_bat, "Chest", segs=22, subsurf=1
+        [0.042, 0.028, 0.036, 0.076, 0.082], m_bat, "Chest", segs=22, subsurf=1
     )
-    b.prop_tube([bat_p0, bat_p0.lerp(bat_p1, 0.24)], [0.044, 0.031], m_bat_grip, "Chest", segs=18, subsurf=0)
+    # Leather grip + crimson wrap stripes + gold pommel cap & ferrule!
+    b.prop_tube([bat_p0, bat_p0.lerp(bat_p1, 0.25)], [0.044, 0.031], m_bat_grip, "Chest", segs=18, subsurf=0)
+    for t_w in (0.07, 0.14, 0.21):
+        b.prop_tube([bat_p0.lerp(bat_p1, t_w - 0.018), bat_p0.lerp(bat_p1, t_w + 0.018)], [0.037, 0.035], m_bat_tape, "Chest", segs=16, subsurf=0)
+    b.prop_sphere(bat_p0 - bat_dir * 0.012, (0.044, 0.044, 0.044), m_bat_gold, "Chest", segs=16, rings=10)
+    b.prop_tube([bat_p0.lerp(bat_p1, 0.24), bat_p0.lerp(bat_p1, 0.28)], [0.036, 0.038], m_bat_gold, "Chest", segs=16, subsurf=0)
+    # Twin forged steel bands + radiating spikes around the sweet-spot barrel (immediately readable from chase cam!)
+    for t_b, rb_s in ((0.64, 0.075), (0.86, 0.084)):
+        bc = bat_p0.lerp(bat_p1, t_b)
+        b.prop_tube([bc - bat_dir * 0.032, bc + bat_dir * 0.032], [rb_s, rb_s], m_bat_steel, "Chest", segs=20, subsurf=0)
+        for sk in range(4):
+            sa = (math.pi * 0.5) * sk + (0.4 if t_b < 0.75 else 1.2)
+            sdir = (bat_u * math.cos(sa) + bat_v * math.sin(sa)).normalized()
+            b.prop_tube([bc + sdir * (rb_s - 0.006), bc + sdir * (rb_s + 0.056)], [0.014, 0.0025], m_bat_spike, "Chest", segs=8, subsurf=0)
 
     b.finish("Avatar4_TungTungLog", paint_log, whole_head_blend=True)
     return export_glb("avatar_4.glb", export_skins=True)
@@ -2625,19 +2765,25 @@ def build_avatar_5_what():
 
     m_hair = make_mat("what_hair", 0x221A1D, roughness=0.70)
     m_wht = make_mat("what_white", 0xFFFFFF, roughness=0.18)
-    m_blk = make_mat("what_blk", 0x101218, roughness=0.18)
-    m_q_red = make_mat("what_q_red", 0xFF365C, roughness=0.22, emission_hex=0xFF2850, emission_strength=1.0)
-    m_q_cyn = make_mat("what_q_cyn", 0x36E8D8, roughness=0.22, emission_hex=0x2CE0D0, emission_strength=1.0)
-    m_q_wht = make_mat("what_q_wht", 0xFFFFFF, roughness=0.18, emission_hex=0xF5F8FF, emission_strength=1.0)
-    m_q_gld = make_mat("what_q_gld", 0xFFBE3B, roughness=0.22, emission_hex=0xFFB628, emission_strength=1.0)
+    m_glint = make_mat("what_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
+    m_blk = make_mat("what_blk", 0x101218, roughness=0.12, coat=0.9)
+    m_hood = make_mat("what_hood_accent", 0x3A3D52, roughness=0.58)
+    m_q_red = make_mat("what_q_red", 0xFF365C, roughness=0.22, emission_hex=0xFF2850, emission_strength=1.2)
+    m_q_cyn = make_mat("what_q_cyn", 0x36E8D8, roughness=0.22, emission_hex=0x2CE0D0, emission_strength=1.2)
+    m_q_wht = make_mat("what_q_wht", 0xFFFFFF, roughness=0.18, emission_hex=0xF5F8FF, emission_strength=1.2)
+    m_q_gld = make_mat("what_q_gld", 0xFFBE3B, roughness=0.22, emission_hex=0xFFB628, emission_strength=1.2)
 
-    # Asymmetric quizzical brows + puzzled side-glancing eyes + tiny white '?' on forehead!
+    # Asymmetric quizzical brows + puzzled side-glancing eyes with luminous catchlights + tiny white '?' on forehead!
     b.prop_box(h + Vector((-0.075, -0.205, 0.052)), (0.085, 0.025, 0.024), m_hair, "Head", rot=(0, -0.20, 0), bevel=0.008, subsurf=1)
     b.prop_box(h + Vector((0.078, -0.205, 0.076)), (0.085, 0.025, 0.024), m_hair, "Head", rot=(0, 0.22, 0), bevel=0.008, subsurf=1)
     for sx in (-1, 1):
         b.prop_sphere(h + Vector((sx * 0.075, -0.205, 0.005)), (0.042, 0.024, 0.036), m_wht, "Head")
         b.prop_sphere(h + Vector((sx * 0.075 + 0.012, -0.224, 0.005)), (0.020, 0.014, 0.022), m_blk, "Head")
+        b.prop_sphere(h + Vector((sx * 0.075 + 0.004, -0.236, 0.016)), (0.009, 0.007, 0.009), m_glint, "Head")
     b.prop_box(h + Vector((0.0, -0.208, -0.078)), (0.092, 0.026, 0.020), m_hair, "Head", rot=(0, 0.12, 0), bevel=0.008, subsurf=1)
+    # Styled dark streetwear collar & relaxed folded hood on upper back (gives crisp chase-cam silhouette!)
+    b.prop_torus(h + Vector((0.0, 0.0, -0.195)), 0.175, 0.024, m_hood, "Chest", maj_s=28, min_s=12)
+    b.prop_box(anc["Chest"] + Vector((0.0, 0.215, 0.055)), (0.24, 0.09, 0.145), m_hood, "Chest", rot=(0.24, 0, 0), bevel=0.030, subsurf=1)
     # Clean crisp forehead '?'
     b.prop_box(h + Vector((0.0, -0.214, 0.112)), (0.044, 0.014, 0.018), m_wht, "Head", bevel=0.004, subsurf=0)
     b.prop_box(h + Vector((0.012, -0.216, 0.092)), (0.018, 0.014, 0.028), m_wht, "Head", bevel=0.004, subsurf=0)
@@ -2694,28 +2840,51 @@ def build_avatar_6_phone():
     def paint_phone(p: Vector, _n: Vector):
         bd = ((p.x / 0.23) ** 2 + ((p.z - 1.08) / 0.28) ** 2) ** 0.5
         t_belly = (1.0 - smoothstep(0.82, 1.06, bd)) * smoothstep(-0.10, -0.22, p.y)
+        t_back_warm = smoothstep(0.08, 0.25, p.y) * (1.0 - smoothstep(0.95, 1.48, p.z))
         t_foot = 1.0 - smoothstep(0.09, 0.13, p.z)
         t_paw = smoothstep(0.50, 0.57, abs(p.x))
         col = mix_rgb(c_yel, c_cream, t_belly)
-        return mix_rgb(col, c_gold, max(t_foot, t_paw * 0.7))
+        return mix_rgb(col, c_gold, max(t_foot, t_paw * 0.7, t_back_warm * 0.34))
 
-    m_blk = make_mat("phone_blk", 0x0C0F16, roughness=0.14, coat=0.9)
+    m_blk = make_mat("phone_blk", 0x0C0F16, roughness=0.12, coat=0.95)
+    m_glint = make_mat("phone_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
+    m_blush = make_mat("phone_blush", 0xFF8C54, roughness=0.46)
     m_gold = make_mat("phone_mouth", 0xD69C10, roughness=0.45)
-    m_case = make_mat("phone_case", 0x6B5096, roughness=0.32, coat=0.6)
-    m_scr = make_mat("phone_screen", 0xCCA8FF, roughness=0.10, emission_hex=0xB892FF, emission_strength=1.2)
+    m_case = make_mat("phone_case", 0x674896, metallic=0.18, roughness=0.28, coat=0.65)
+    m_strap = make_mat("phone_strap", 0x262238, roughness=0.58)
+    m_scr = make_mat("phone_screen", 0xC6A2FF, roughness=0.10, emission_hex=0xB48AFF, emission_strength=1.3)
+    m_ui_cyan = make_mat("phone_ui_cyan", 0x4CF6EA, roughness=0.10, emission_hex=0x36ECE0, emission_strength=1.7)
+    m_ui_gold = make_mat("phone_ui_gold", 0xFFD452, roughness=0.12, emission_hex=0xFFC83A, emission_strength=1.6)
 
     h = anc["Head"] + Vector((0.0, 0.0, 0.14))
     for sx in (-1, 1):
-        b.prop_sphere(h + Vector((sx * 0.074, -0.162, 0.036)), (0.026, 0.022, 0.030), m_blk, "Head")
+        b.prop_sphere(h + Vector((sx * 0.074, -0.162, 0.036)), (0.028, 0.024, 0.032), m_blk, "Head")
+        b.prop_sphere(h + Vector((sx * 0.066, -0.182, 0.046)), (0.010, 0.007, 0.010), m_glint, "Head")
+        b.prop_sphere(h + Vector((sx * 0.115, -0.145, 0.002)), (0.028, 0.015, 0.018), m_blush, "Head")
     b.prop_box(h + Vector((0.0, -0.172, -0.020)), (0.105, 0.024, 0.020), m_gold, "Head", bevel=0.008, subsurf=1)
 
-    # Smooth rounded purple smartphone on front belly + oversized glowing purple phone on back!
+    # Smooth rounded purple smartphone on front belly + oversized glowing hero smartphone on back with UI cards & harness!
     b.prop_box(anc["Chest"] + Vector((0.0, -0.30, -0.08)), (0.20, 0.042, 0.30), m_case, "Chest", rot=(-0.18, 0, 0), bevel=0.022, subsurf=1)
     b.prop_box(anc["Chest"] + Vector((0.0, -0.322, -0.08)), (0.162, 0.014, 0.252), m_scr, "Chest", rot=(-0.18, 0, 0), bevel=0.012, subsurf=1)
 
-    b.prop_box(anc["Chest"] + Vector((0.0, 0.26, -0.06)), (0.29, 0.062, 0.43), m_case, "Chest", bevel=0.030, subsurf=1)
-    b.prop_box(anc["Chest"] + Vector((0.0, 0.292, -0.06)), (0.235, 0.020, 0.360), m_scr, "Chest", bevel=0.016, subsurf=1)
-    b.prop_box(anc["Chest"] + Vector((0.0, 0.304, 0.088)), (0.088, 0.014, 0.032), m_blk, "Chest", bevel=0.008, subsurf=1)
+    # Back hero smartphone (front & center in chase cam!): sleek bezel + glowing chat-bubble UI cards + strap harness!
+    b.prop_box(anc["Chest"] + Vector((0.0, 0.26, -0.06)), (0.295, 0.064, 0.435), m_case, "Chest", bevel=0.030, subsurf=1)
+    b.prop_box(anc["Chest"] + Vector((0.0, 0.292, -0.06)), (0.238, 0.020, 0.365), m_scr, "Chest", bevel=0.016, subsurf=1)
+    b.prop_box(anc["Chest"] + Vector((0.0, 0.304, 0.092)), (0.088, 0.014, 0.028), m_blk, "Chest", bevel=0.008, subsurf=1)
+    # Glowing chat-bubble UI tiles & bottom nav pill so the back phone reads crisp & lively from chase cam!
+    b.prop_box(anc["Chest"] + Vector((-0.028, 0.304, 0.015)), (0.145, 0.010, 0.048), m_ui_cyan, "Chest", bevel=0.008, subsurf=1)
+    b.prop_box(anc["Chest"] + Vector((0.028, 0.304, -0.065)), (0.145, 0.010, 0.048), m_ui_gold, "Chest", bevel=0.008, subsurf=1)
+    b.prop_box(anc["Chest"] + Vector((0.0, 0.304, -0.178)), (0.095, 0.008, 0.016), m_blk, "Chest", bevel=0.005, subsurf=0)
+    # Compact flush harness straps hugging the shoulders cleanly behind the giant phone
+    for sx in (-1.0, 1.0):
+        b.prop_tube(
+            [
+                anc["Chest"] + Vector((sx * 0.105, 0.225, 0.05)),
+                anc["Chest"] + Vector((sx * 0.145, 0.165, 0.02)),
+                anc["Chest"] + Vector((sx * 0.148, 0.095, -0.09)),
+            ],
+            [0.015, 0.015, 0.014], m_strap, "Chest", segs=10, subsurf=0
+        )
 
     b.finish("Avatar6_PhoneCreature", paint_phone, whole_head_blend=True)
     return export_glb("avatar_6.glb", export_skins=True)
@@ -2773,7 +2942,8 @@ def build_avatar_7_alien_cat():
     m_blk = make_mat("alien_blk", 0x0A0D14, roughness=0.10, coat=1.0)
     m_orb = make_mat("alien_orb", 0xFEFB88, roughness=0.14, emission_hex=0xFFF66B, emission_strength=2.2)
     m_nose = make_mat("alien_nose", 0xEE9C54, roughness=0.45)
-    m_wht = make_mat("alien_glint", 0xFFFFFF, roughness=0.12)
+    m_wht = make_mat("alien_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
+    m_star = make_mat("alien_star_cyan", 0x42F4E8, roughness=0.14, emission_hex=0x2EEAE0, emission_strength=1.8)
 
     for sx in (-1, 1):
         a_pts = [
@@ -2784,9 +2954,13 @@ def build_avatar_7_alien_cat():
         b.prop_tube(a_pts, [0.022, 0.018, 0.016], m_blk, "Head", segs=14, subsurf=1)
         b.prop_sphere(a_pts[-1] + Vector((0.0, 0.0, 0.042)), (0.064, 0.064, 0.064), m_orb, "Head")
         b.prop_sphere(h + Vector((sx * 0.088, -0.195, 0.026)), (0.056, 0.032, 0.066), m_blk, "Head")
-        b.prop_sphere(h + Vector((sx * 0.072, -0.222, 0.046)), (0.015, 0.010, 0.015), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.072, -0.222, 0.046)), (0.016, 0.010, 0.016), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.102, -0.220, 0.010)), (0.008, 0.007, 0.008), m_wht, "Head")
     b.prop_sphere(h + Vector((0.0, -0.214, -0.036)), (0.026, 0.018, 0.020), m_nose, "Head")
     b.prop_sphere(t_pts[-1] + Vector((0.0, 0.0, 0.035)), (0.058, 0.058, 0.058), m_orb, "Hips")
+    # Cute futuristic dark space-collar with glowing cyan star-core badge on upper back!
+    b.prop_torus(h + Vector((0.0, -0.015, -0.175)), 0.178, 0.020, m_blk, "Chest", maj_s=26, min_s=10)
+    b.prop_box(anc["Chest"] + Vector((0.0, 0.225, -0.02)), (0.062, 0.018, 0.062), m_star, "Chest", rot=(0.0, math.pi * 0.25, 0.0), bevel=0.006, subsurf=0)
 
     b.finish("Avatar7_AlienCat", paint_alien, whole_head_blend=False)
     return export_glb("avatar_7.glb", export_skins=True)
@@ -2843,17 +3017,19 @@ def build_avatar_8_cowboy():
     # ONE CONTINUOUS SMOOTH SCULPTED COWBOY HAT (SUBSURF Lv2 curved saddle-brim & pinched crown!)
     m_hat = make_mat("cow_hat", 0xBD6B2F, roughness=0.52, coat=0.18)
     m_band = make_mat("cow_band", 0x3D1E0E, roughness=0.46)
-    m_gold = make_mat("cow_gold", 0xFFBE3B, metallic=0.72, roughness=0.22)
+    m_gold = make_mat("cow_gold", 0xFFBE3B, metallic=0.84, roughness=0.20)
+    m_bandana = make_mat("cow_bandana", 0xDE243A, roughness=0.52)
     m_nose = make_mat("cow_nose", 0xD2918B, roughness=0.45)
-    m_blk = make_mat("cow_blk", 0x0A0D14, roughness=0.12, coat=0.95)
-    m_wht = make_mat("cow_glint", 0xFFFFFF, roughness=0.12)
+    m_blush = make_mat("cow_blush", 0xF49AA0, roughness=0.48)
+    m_blk = make_mat("cow_blk", 0x0A0D14, roughness=0.10, coat=0.95)
+    m_wht = make_mat("cow_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
 
     hat_c = h + Vector((-0.015, 0.0, 0.155))
     hat_m = Matrix.Translation(hat_c) @ Euler((0.05, -0.14, 0.0), "XYZ").to_matrix().to_4x4()
 
     # Sculpt smooth continuous curved Stetson cowboy brim + pinched crown as ONE seamless Catmull-Clark shell!
     bm_h = bmesh.new()
-    n_ang = 20
+    n_ang = 16
     # Radial profile from outer rolled brim edge -> inner band -> pinched tall crown -> center dent!
     # (rx, ry, z_base, curl_side_z)
     rings_def = [
@@ -2896,20 +3072,28 @@ def build_avatar_8_cowboy():
         k2 = (k + 1) % n_ang
         bm_h.faces.new((top_rings[-1][k], top_rings[-1][k2], ct))
         bm_h.faces.new((bot_rings[-1][k2], bot_rings[-1][k], cb))
-    b._add_prop_bm(bm_h, m_hat, "Head", subsurf=2, smooth=True)
+    b._add_prop_bm(bm_h, m_hat, "Head", subsurf=1, smooth=True)
 
     # Smooth leather hatband + shiny gold buckle!
-    b.prop_torus(hat_m @ Vector((0.0, 0.0, 0.042)), 0.215, 0.024, m_band, "Head", maj_s=32, min_s=14, rot=(0.05, -0.14, 0.0), scale=(0.98, 1.04, 1.0))
+    b.prop_torus(hat_m @ Vector((0.0, 0.0, 0.042)), 0.215, 0.024, m_band, "Head", maj_s=24, min_s=10, rot=(0.05, -0.14, 0.0), scale=(0.98, 1.04, 1.0))
     b.prop_box(hat_m @ Vector((0.0, -0.228, 0.042)), (0.088, 0.032, 0.056), m_gold, "Head", rot=(0.05, -0.14, 0.0), bevel=0.012, subsurf=1)
 
-    # Adorable deadpan snowy cat eyes, rosy nose & tiny ':3' mouth
+    # Adorable deadpan snowy cat eyes with dual luminous catchlights, rosy cheeks, crimson cowboy bandana & ':3' mouth!
     for sx in (-1, 1):
         b.prop_sphere(h + Vector((sx * 0.086, -0.198, 0.022)), (0.045, 0.028, 0.045), m_blk, "Head")
-        b.prop_sphere(h + Vector((sx * 0.072, -0.220, 0.036)), (0.013, 0.008, 0.013), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.072, -0.220, 0.036)), (0.015, 0.009, 0.015), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.098, -0.218, 0.008)), (0.008, 0.007, 0.008), m_wht, "Head")
+        b.prop_sphere(h + Vector((sx * 0.132, -0.175, -0.020)), (0.030, 0.016, 0.018), m_blush, "Head")
     b.prop_sphere(h + Vector((0.0, -0.212, -0.024)), (0.028, 0.022, 0.022), m_nose, "Head")
     b.prop_tube([h + Vector((-0.038, -0.205, -0.058)), h + Vector((0.0, -0.214, -0.052)), h + Vector((0.038, -0.205, -0.058))], [0.010, 0.011, 0.010], m_blk, "Head", segs=10, subsurf=0)
+    # Classic crimson cowboy bandana neckerchief with knotted rear tails (awesome warm chase-cam accent!)
+    b.prop_torus(h + Vector((0.0, -0.010, -0.168)), 0.185, 0.030, m_bandana, "Chest", maj_s=28, min_s=12)
+    b.prop_cone(anc["Chest"] + Vector((0.0, -0.225, 0.055)), 0.115, 0.016, 0.145, m_bandana, "Chest", segs=14, rot=(math.pi, 0.0, 0.0), scale=(1.0, 0.45, 1.0), subsurf=1)
+    b.prop_tube([h + Vector((-0.05, 0.175, -0.165)), h + Vector((-0.10, 0.30, -0.21)), h + Vector((-0.13, 0.39, -0.27))], [0.030, 0.034, 0.014], m_bandana, "Chest", segs=10, subsurf=0)
+    b.prop_tube([h + Vector((0.05, 0.175, -0.165)), h + Vector((0.10, 0.29, -0.22)), h + Vector((0.12, 0.37, -0.28))], [0.028, 0.030, 0.014], m_bandana, "Chest", segs=10, subsurf=0)
 
-    b.finish("Avatar8_CowboyCat", paint_cowboy, whole_head_blend=False)
+    # Keep cowboy cat cleanly under ~1.45 MB GLB budget while preserving silky smooth silhouette
+    b.finish("Avatar8_CowboyCat", paint_cowboy, decimate_ratio=0.54, whole_head_blend=False)
     return export_glb("avatar_8.glb", export_skins=True)
 
 

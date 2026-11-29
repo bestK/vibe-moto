@@ -14,6 +14,7 @@ import {
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
+  type HqJumpAnimState,
 } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
 import { getAvatarVersion } from './PixelAvatars';
@@ -159,6 +160,28 @@ export class PlayerCharacterVisual {
   private hasFloatingMarks = false;
   private activeAccentColor = '#38e2d4';
 
+  // Smooth frame-rate-independent jump & landing spring state (zero per-frame allocations)
+  private animInit = false;
+  private lastAnimTime = 0;
+  private wasGrounded = true;
+  private airBlend = 0;
+  private smoothVy = 0;
+  private takeoffBurst = 0;
+  private airTime = 0;
+  private peakFallSpeed = 0;
+  private landCompress = 0;
+  private landSpringVel = 0;
+  private leadSide: 1 | -1 = 1;
+  private readonly jumpAnimState: HqJumpAnimState = {
+    airBlend: 0,
+    vy: 0,
+    takeoffBurst: 0,
+    landCompress: 0,
+    airTime: 0,
+    leadSide: 1,
+    timeSec: 0,
+  };
+
   constructor() {
     const vMat = getSharedVertexColorMat();
     const bMat = getSharedBasicVertexMat();
@@ -200,10 +223,11 @@ export class PlayerCharacterVisual {
     this.hqHeldBlockMat = createZeldaToonMaterial({
       color: 0xffffff,
       map: getHqAtlas().archBlockMaps.wood,
-      rimColor: 0xfff4d4,
-      rimStrength: 0.34,
-      rimPower: 2.6,
-      shadowTint: 0x7b98d8,
+      rimColor: 0xfff6d8,
+      rimStrength: 0.42,
+      rimPower: 2.35,
+      shadowTint: 0x6e92de,
+      shadowTintStrength: 0.48,
     });
     this.heldBlockMesh = new THREE.Mesh(geos.heldBlock, this.heldBlockMat);
     this.heldBlockMesh.position.set(0.02, -0.48, -0.18);
@@ -234,10 +258,11 @@ export class PlayerCharacterVisual {
     this.hqFpBlockMat = createZeldaToonMaterial({
       color: 0xffffff,
       map: getHqAtlas().archBlockMaps.wood,
-      rimColor: 0xfff4d4,
-      rimStrength: 0.34,
-      rimPower: 2.6,
-      shadowTint: 0x7b98d8,
+      rimColor: 0xfff6d8,
+      rimStrength: 0.42,
+      rimPower: 2.35,
+      shadowTint: 0x6e92de,
+      shadowTintStrength: 0.48,
     });
     this.fpBlockMesh = new THREE.Mesh(geos.fpBlock, this.fpBlockMat);
     this.fpBlockMesh.position.set(0.36, -0.26, -0.68);
@@ -513,47 +538,155 @@ export class PlayerCharacterVisual {
     moveSpeed: number,
     swingTimer: number,
     timeSec: number,
-    firstPerson: boolean
+    firstPerson: boolean,
+    grounded = true,
+    vy = 0,
+    groundClearance = 0
   ): void {
+    const dt = this.animInit
+      ? Math.max(0.001, Math.min(0.05, timeSec - this.lastAnimTime))
+      : 1 / 60;
+    this.animInit = true;
+    this.lastAnimTime = timeSec;
+
+    // Detect takeoff & touchdown transitions for crisp elastic launch and velocity-scaled landing cushion
+    if (this.wasGrounded && !grounded) {
+      if (moveSpeed > 0.8) {
+        this.leadSide = Math.sin(walkPhase) >= 0 ? -1 : 1;
+      } else {
+        this.leadSide = this.leadSide === 1 ? -1 : 1;
+      }
+      this.takeoffBurst = vy > 2.2 ? 1.0 : 0.35;
+      this.airTime = 0;
+      this.peakFallSpeed = 0;
+      this.smoothVy = vy;
+      // Clear lingering landing squash immediately on buffered bunny-hop launch
+      this.landCompress *= 0.25;
+      this.landSpringVel = Math.min(0, this.landSpringVel);
+    } else if (!this.wasGrounded && grounded) {
+      const impactSpeed = Math.max(this.peakFallSpeed, -this.smoothVy, -vy);
+      if (impactSpeed > 1.0 || this.airTime > 0.1) {
+        const impact = Math.max(0.45, Math.min(1.18, (impactSpeed - 1.0) / 9.8 + 0.25));
+        // Instant initial knee-yield + juicy spring velocity so peak compression hits ~0.88..1.15 cleanly!
+        this.landCompress = Math.max(this.landCompress, impact * 0.24);
+        this.landSpringVel = Math.max(this.landSpringVel, impact * 21.5);
+      }
+      this.airTime = 0;
+      this.peakFallSpeed = 0;
+      this.takeoffBurst = 0;
+    }
+    this.wasGrounded = grounded;
+
+    if (!grounded) {
+      this.airTime += dt;
+      if (vy < 0) {
+        this.peakFallSpeed = Math.max(this.peakFallSpeed, -vy);
+      }
+      const airRate = vy > 1.5 ? 24.0 : 14.0;
+      this.airBlend += (1 - this.airBlend) * (1 - Math.exp(-airRate * dt));
+      this.smoothVy += (vy - this.smoothVy) * (1 - Math.exp(-20.0 * dt));
+      this.takeoffBurst *= Math.exp(-7.2 * dt);
+    } else {
+      this.airBlend += (0 - this.airBlend) * (1 - Math.exp(-18.0 * dt));
+      this.smoothVy += (0 - this.smoothVy) * (1 - Math.exp(-20.0 * dt));
+      this.takeoffBurst *= Math.exp(-16.0 * dt);
+    }
+
+    // Weighty elastic landing cushion spring (deep visible squat over ~0.30s + smooth rebound)
+    this.landSpringVel += (-86.0 * this.landCompress - 15.2 * this.landSpringVel) * dt;
+    this.landCompress = Math.max(0, Math.min(1.2, this.landCompress + this.landSpringVel * dt));
+    if (this.landCompress < 0.002 && Math.abs(this.landSpringVel) < 0.01) {
+      this.landCompress = 0;
+      this.landSpringVel = 0;
+    }
+
+    const air = this.airBlend;
+    const gWeight = 1 - air;
+    const land = this.landCompress;
+    const rise = Math.max(0, Math.min(1, this.smoothVy / 9.0));
+    const apex = Math.exp(-((this.smoothVy / 3.4) * (this.smoothVy / 3.4)));
+    const fall = Math.max(0, Math.min(1.3, -this.smoothVy / 10.5));
+    const flutter = Math.sin(this.airTime * 11.2);
+
     const moveBlend = Math.min(1, moveSpeed / 4.5);
-    const swing = Math.sin(walkPhase) * 0.72 * moveBlend;
-    const bob = Math.abs(Math.cos(walkPhase)) * 0.06 * moveBlend;
-
-    this.bodyPivot.position.y = bob;
-    this.leftLegPivot.rotation.x = swing;
-    this.rightLegPivot.rotation.x = -swing;
-    this.leftArmPivot.rotation.x = -swing * 0.85;
-
+    const gMove = moveBlend * gWeight;
+    const swing = Math.sin(walkPhase) * 0.72 * gMove;
+    const bob = Math.abs(Math.cos(walkPhase)) * 0.06 * gMove;
     const actionPunch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
-    this.rightArmPivot.rotation.x = swing * 0.65 + 0.45 + actionPunch * 1.15;
-    this.rightArmPivot.rotation.z = -actionPunch * 0.22;
+
+    // Keep contact shadow anchored on the ground/voxel surface beneath the jumping character!
+    const clearance = grounded ? 0 : Math.max(0, Math.min(14, groundClearance));
+    const hqActive = this.hqEnabled && this.hqBank !== null;
+    const baseShadowScale = hqActive ? 1.35 : 1.0;
+    this.shadowMesh.position.y = 0.04 - clearance;
+    this.shadowMesh.scale.setScalar(baseShadowScale / (1 + clearance * 0.34));
+
+    // Classic voxel character 5-phase jump pose & squash-stretch
+    const vLead = this.leadSide;
+    const leadLegAir = -(rise * 0.75 + apex * 0.62 + fall * 0.22);
+    const trailLegAir = rise * 0.48 - apex * 0.32 - fall * 0.08;
+    const legAirL = vLead > 0 ? leadLegAir : trailLegAir;
+    const legAirR = vLead > 0 ? trailLegAir : leadLegAir;
+    const legGroundL = swing - land * 0.42;
+    const legGroundR = -swing - land * 0.42;
+
+    this.bodyPivot.position.y = bob - land * 0.15 + apex * 0.05 * air;
+    this.bodyPivot.rotation.x =
+      land * 0.24 + air * (0.14 * apex + 0.08 * moveBlend - 0.10 * fall);
+    const vStretchY = Math.max(0.87, Math.min(1.09, 1 + this.takeoffBurst * 0.08 * air - land * 0.1));
+    const vScaleXZ = 1 / Math.sqrt(vStretchY);
+    this.bodyPivot.scale.set(vScaleXZ, vStretchY, vScaleXZ);
+
+    this.leftLegPivot.rotation.x = legGroundL * gWeight + legAirL * air;
+    this.rightLegPivot.rotation.x = legGroundR * gWeight + legAirR * air;
+
+    const armRaiseAir = rise * 0.95 + apex * 0.85 + fall * 1.35;
+    this.leftArmPivot.rotation.x =
+      (-swing * 0.85 + land * 0.38) * gWeight +
+      (-armRaiseAir * 0.55 + flutter * 0.14 * fall) * air;
+    this.leftArmPivot.rotation.z = -(air * (0.48 + 0.38 * fall) + land * 0.22);
+
+    const rightArmBaseX =
+      (swing * 0.65 + 0.45 + land * 0.32) * gWeight +
+      (-armRaiseAir * 0.48 - flutter * 0.14 * fall) * air;
+    this.rightArmPivot.rotation.x = rightArmBaseX + actionPunch * 1.15;
+    this.rightArmPivot.rotation.z =
+      air * (0.42 + 0.34 * fall) * (1 - actionPunch * 0.7) + land * 0.18 - actionPunch * 0.22;
 
     if (this.hasFloatingMarks && this.floatMesh.visible) {
       this.floatMesh.position.y = 1.46 + Math.sin(timeSec * 5.2) * 0.055;
     }
 
     if (this.hqEnabled && this.hqHumanRig) {
-      poseHqHumanWalking(this.hqHumanRig, walkPhase, moveSpeed, swingTimer);
+      this.jumpAnimState.airBlend = air;
+      this.jumpAnimState.vy = this.smoothVy;
+      this.jumpAnimState.takeoffBurst = this.takeoffBurst;
+      this.jumpAnimState.landCompress = land;
+      this.jumpAnimState.airTime = this.airTime;
+      this.jumpAnimState.leadSide = this.leadSide;
+      this.jumpAnimState.timeSec = timeSec;
+      poseHqHumanWalking(this.hqHumanRig, walkPhase, moveSpeed, swingTimer, this.jumpAnimState);
     }
 
-    // First-person hand bob & punch
+    // First-person hand bob, jump vertical inertia, landing dip & punch
     this.fpHandGroup.visible = firstPerson;
     if (firstPerson) {
-      const fpBobX = Math.cos(walkPhase) * 0.025 * moveBlend;
-      const fpBobY = Math.abs(Math.sin(walkPhase)) * 0.03 * moveBlend;
+      const fpBobX = Math.cos(walkPhase) * 0.025 * gMove;
+      const fpBobY = Math.abs(Math.sin(walkPhase)) * 0.03 * gMove;
+      const fpAirY = Math.max(-0.08, Math.min(0.07, -this.smoothVy * 0.0075)) * air - land * 0.065;
       this.fpBlockMesh.position.set(
         0.36 + fpBobX - actionPunch * 0.1,
-        -0.26 - fpBobY + actionPunch * 0.06,
+        -0.26 - fpBobY + fpAirY + actionPunch * 0.06,
         -0.68 - actionPunch * 0.14
       );
       this.fpBlockMesh.rotation.set(
-        0.22 + actionPunch * 0.75,
+        0.22 + actionPunch * 0.75 - fpAirY * 1.4,
         0.55 - actionPunch * 0.45,
         0.08
       );
       this.fpArmMesh.position.set(
         0.42 + fpBobX - actionPunch * 0.06,
-        -0.38 - fpBobY,
+        -0.38 - fpBobY + fpAirY * 0.85,
         -0.52 - actionPunch * 0.1
       );
     }

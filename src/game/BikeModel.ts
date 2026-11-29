@@ -426,8 +426,8 @@ export class BikeVisual {
   private hqBikeKey = '';
   private hqDeliveryPod: {
     group: THREE.Group;
-    bodyMat: THREE.MeshStandardMaterial;
-    accentMat: THREE.MeshStandardMaterial;
+    bodyMat: THREE.MeshToonMaterial;
+    accentMat: THREE.MeshToonMaterial;
   } | null = null;
   private currentPrimaryHex: number;
   private currentAccentHex: number;
@@ -864,8 +864,12 @@ export class BikeVisual {
     }
 
     if (active) {
-      this.nitroFlameMesh.position.set(0, 0.44, 1.04);
-      this.brakeGlowMesh.position.set(0, 0.78, 1.02);
+      this.nitroFlameMesh.position.set(0, 0.46, 1.05);
+      if (hasDedicatedScooter) {
+        this.brakeGlowMesh.position.set(0, 0.65, 0.945);
+      } else {
+        this.brakeGlowMesh.position.set(0, 0.912, 1.058);
+      }
     } else {
       this.nitroFlameMesh.position.set(0, 0.48, 1.12);
       this.brakeGlowMesh.position.set(0, 0.84, 1.03);
@@ -1039,6 +1043,11 @@ export class BikeVisual {
       const hasDedicated = Boolean(this.hqBikeGroup?.userData.isDedicatedDeliveryScooter);
       if (this.hqDeliveryPod) {
         this.hqDeliveryPod.group.visible = isDeliveryNow && !hasDedicated;
+      }
+      if (hasDedicated) {
+        this.brakeGlowMesh.position.set(0, 0.65, 0.945);
+      } else {
+        this.brakeGlowMesh.position.set(0, 0.912, 1.058);
       }
     }
     this.syncHqBikeColors();

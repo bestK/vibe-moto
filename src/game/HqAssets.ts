@@ -94,6 +94,23 @@ export interface HqHumanRig {
   gripMorphMeshes: THREE.Mesh[];
 }
 
+export interface HqJumpAnimState {
+  /** Smooth 0..1 airborne blend (0 = grounded, 1 = mid-air) */
+  airBlend: number;
+  /** Smooth vertical velocity in m/s (+9.2 takeoff -> 0 apex -> -10..-24 falling) */
+  vy: number;
+  /** Fast decaying 0..1 launch impulse right at takeoff (~0.18s) */
+  takeoffBurst: number;
+  /** Critically-damped landing cushion compression (0..1.15; springs smoothly back to 0) */
+  landCompress: number;
+  /** Continuous time spent airborne in seconds (ramps wind-drag & flail on tall drops) */
+  airTime: number;
+  /** +1 = left leg leads athletic jump split, -1 = right leg leads */
+  leadSide: 1 | -1;
+  /** World time in seconds for organic idle breath & subtle mid-air momentum */
+  timeSec: number;
+}
+
 interface InstancedToonProfile {
   rimColor?: number;
   rimStrength?: number;
@@ -325,33 +342,217 @@ function prepareSuperbikeMaster(scene: THREE.Group): THREE.Group {
       if (!m) return m;
       const std = m as THREE.MeshStandardMaterial;
       const name = m.name || '';
+      const lower = name.toLowerCase();
       const hasVC = Boolean(mesh.geometry?.getAttribute('color')) && name === '';
-      let rimColor = 0xfff5d4;
-      let rimStrength = 0.36;
-      let rimPower = 2.5;
+      let rimColor = 0xfff7dc;
+      let rimStrength = 0.44;
+      let rimPower = 2.3;
+      let shadowTint = 0x6c90df;
+      let shadowTintStrength = 0.5;
+      let specularColor = 0xfff8e6;
+      let specularStrength: number | undefined;
+      let specularPower: number | undefined;
+      let transparent = m.transparent;
+      let opacity = m.opacity;
+      let depthWrite = m.depthWrite;
       let emissive = std.emissive ? std.emissive.clone() : new THREE.Color(0x000000);
       let emissiveIntensity = std.emissiveIntensity ?? 0;
 
-      if (name === 'bike_chrome') {
+      if (name === 'bike_primary' || name === 'bike_accent') {
+        rimColor = 0xfff7dc;
+        rimStrength = 0.5;
+        rimPower = 2.2;
+        specularColor = 0xfff9ea;
+        specularStrength = 0.36;
+        specularPower = 34;
+      } else if (name === 'bike_chrome' || name === 'bike_exhaust_tip') {
         rimColor = 0xffffff;
-        rimStrength = 0.62;
-        rimPower = 1.9;
+        rimStrength = 0.66;
+        rimPower = 1.85;
+        specularColor = 0xffffff;
+        specularStrength = 0.6;
+        specularPower = 44;
+      } else if (name === 'bike_gold') {
+        rimColor = 0xffea9e;
+        rimStrength = 0.54;
+        rimPower = 2.0;
+        specularColor = 0xfff0b0;
+        specularStrength = 0.54;
+        specularPower = 38;
+      } else if (name === 'bike_windscreen') {
+        rimColor = 0xdff6ff;
+        rimStrength = 0.58;
+        rimPower = 1.8;
+        specularColor = 0xffffff;
+        specularStrength = 0.56;
+        specularPower = 48;
+        transparent = true;
+        opacity = 0.56;
+        depthWrite = false;
       } else if (name === 'bike_tire') {
-        rimColor = 0xdbe8ff;
-        rimStrength = 0.16;
-        rimPower = 3.2;
-      } else if (name === 'bike_carbon') {
-        rimColor = 0xffeec2;
+        // Subtle cool-sky rim bounce keeps tires sculpted in chase view instead of flat black!
+        rimColor = 0xd0e4ff;
         rimStrength = 0.28;
-        rimPower = 2.8;
+        rimPower = 2.45;
+        shadowTint = 0x6e8fd6;
+        shadowTintStrength = 0.42;
+        specularStrength = 0.05;
+        specularPower = 18;
+      } else if (name === 'bike_seat') {
+        rimColor = 0xffeec8;
+        rimStrength = 0.24;
+        rimPower = 2.7;
+        specularStrength = 0.06;
+        specularPower = 16;
+      } else if (name === 'bike_carbon') {
+        rimColor = 0xffeec8;
+        rimStrength = 0.3;
+        rimPower = 2.6;
+        specularStrength = 0.18;
+        specularPower = 26;
       } else if (name === 'bike_headlight') {
-        emissive = new THREE.Color(0xfff4c2);
-        emissiveIntensity = Math.max(0.85, emissiveIntensity);
-        rimStrength = 0.15;
+        emissive = new THREE.Color(0xfff6cf);
+        emissiveIntensity = Math.max(1.25, emissiveIntensity);
+        rimStrength = 0.18;
+        specularStrength = 0.15;
+      } else if (name === 'bike_drl' || name === 'delivery_drl') {
+        emissive = std.emissive && std.emissive.getHex() !== 0 ? std.emissive.clone() : new THREE.Color(0xc2f0ff);
+        emissiveIntensity = Math.max(1.15, emissiveIntensity);
+        rimStrength = 0.16;
+        specularStrength = 0;
+      } else if (name === 'bike_dash' || name === 'delivery_phone_scr') {
+        emissive = std.emissive && std.emissive.getHex() !== 0 ? std.emissive.clone() : new THREE.Color(0x3cf0e4);
+        emissiveIntensity = Math.max(1.1, emissiveIntensity);
+        rimStrength = 0.14;
+        specularStrength = 0.12;
       } else if (name === 'bike_taillight') {
-        emissive = new THREE.Color(0xff3355);
-        emissiveIntensity = Math.max(0.75, emissiveIntensity);
-        rimStrength = 0.15;
+        emissive = new THREE.Color(0xff2042);
+        emissiveIntensity = Math.max(1.35, emissiveIntensity);
+        rimStrength = 0.2;
+        specularStrength = 0.18;
+      } else if (name === 'delivery_reflect') {
+        emissive = new THREE.Color(0xdceaff);
+        emissiveIntensity = Math.max(0.55, emissiveIntensity);
+        rimColor = 0xffffff;
+        rimStrength = 0.56;
+        specularStrength = 0.42;
+        specularPower = 36;
+      } else if (lower.includes('logo') || lower.includes('white') || lower.includes('plate') || lower.includes('cup')) {
+        rimStrength = 0.42;
+        specularStrength = 0.22;
+        specularPower = 28;
+      }
+
+      const toon = createZeldaToonMaterial({
+        name: name || undefined,
+        color: hasVC ? 0xffffff : std.color ? std.color.clone() : 0xffffff,
+        map: std.map ?? null,
+        vertexColors: hasVC,
+        transparent,
+        opacity,
+        depthWrite,
+        side: m.side,
+        emissive,
+        emissiveIntensity,
+        rimColor,
+        rimStrength,
+        rimPower,
+        shadowTint,
+        shadowTintStrength,
+        specularColor,
+        specularStrength,
+        specularPower,
+      });
+      toon.userData.hqShared = true;
+      m.dispose();
+      return toon;
+    };
+
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(convertBikeMat);
+    } else if (mesh.material) {
+      mesh.material = convertBikeMat(mesh.material);
+    }
+  });
+  return scene;
+}
+
+/**
+ * Prepares hero melee weapon GLBs (`weapon_fist`, `weapon_bat`, `weapon_chain`, `weapon_wrench`),
+ * preserving Blender's BVH-raytraced AO & procedural wood grain in `COLOR_0` while applying
+ * crisp Zelda anime metallic specular glints, warm sunlit rims, and glowing Sheikah rune emissives!
+ */
+function prepareWeaponMaster(scene: THREE.Group): THREE.Group {
+  scene.updateMatrixWorld(true);
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const hasVC = Boolean(mesh.geometry?.getAttribute('color'));
+
+    const convertWeaponMat = (m: THREE.Material): THREE.Material => {
+      if (!m) return m;
+      const std = m as THREE.MeshStandardMaterial;
+      const name = m.name || '';
+      const lower = name.toLowerCase();
+
+      let rimColor = 0xfff5d4;
+      let rimStrength = 0.42;
+      let rimPower = 2.3;
+      let shadowTint = 0x6c90df;
+      let shadowTintStrength = 0.48;
+      let specularColor = 0xfff8e6;
+      let specularStrength = 0;
+      let specularPower = 32;
+      let emissive = std.emissive ? std.emissive.clone() : new THREE.Color(0x000000);
+      let emissiveIntensity = std.emissiveIntensity ?? 0;
+
+      if (lower.includes('glow') || lower.includes('rune') || lower.includes('ember') || lower.includes('amber') || lower.includes('gauge')) {
+        if (emissive.getHex() === 0 && std.color) {
+          emissive.copy(std.color);
+        }
+        emissiveIntensity = Math.max(1.35, emissiveIntensity);
+        rimStrength = 0.2;
+        specularStrength = 0;
+      } else if (lower.includes('gold') || lower.includes('brass')) {
+        rimColor = 0xffea9e;
+        rimStrength = 0.56;
+        rimPower = 1.95;
+        specularColor = 0xfff2b8;
+        specularStrength = 0.56;
+        specularPower = 38;
+      } else if (
+        lower.includes('metal') ||
+        lower.includes('steel') ||
+        lower.includes('chrome') ||
+        lower.includes('titanium') ||
+        lower.includes('iron')
+      ) {
+        rimColor = 0xeef6ff;
+        rimStrength = 0.58;
+        rimPower = 1.9;
+        specularColor = 0xf4f9ff;
+        specularStrength = lower.includes('dark') || lower.includes('iron') ? 0.42 : 0.58;
+        specularPower = 42;
+      } else if (lower.includes('lacquer')) {
+        rimColor = 0xfff6dc;
+        rimStrength = 0.48;
+        rimPower = 2.2;
+        specularStrength = 0.36;
+        specularPower = 34;
+      } else if (lower.includes('wood') || lower.includes('hickory')) {
+        rimColor = 0xfff3cc;
+        rimStrength = 0.4;
+        rimPower = 2.4;
+        specularStrength = 0.1;
+        specularPower = 22;
+      } else {
+        // Leather wraps, grip sleeves & rubber
+        rimColor = 0xffeec8;
+        rimStrength = 0.3;
+        rimPower = 2.6;
+        specularStrength = 0;
       }
 
       const toon = createZeldaToonMaterial({
@@ -367,7 +568,11 @@ function prepareSuperbikeMaster(scene: THREE.Group): THREE.Group {
         rimColor,
         rimStrength,
         rimPower,
-        shadowTint: 0x7596dc,
+        shadowTint,
+        shadowTintStrength,
+        specularColor,
+        specularStrength,
+        specularPower,
       });
       toon.userData.hqShared = true;
       m.dispose();
@@ -375,9 +580,9 @@ function prepareSuperbikeMaster(scene: THREE.Group): THREE.Group {
     };
 
     if (Array.isArray(mesh.material)) {
-      mesh.material = mesh.material.map(convertBikeMat);
+      mesh.material = mesh.material.map(convertWeaponMat);
     } else if (mesh.material) {
-      mesh.material = convertBikeMat(mesh.material);
+      mesh.material = convertWeaponMat(mesh.material);
     }
   });
   return scene;
@@ -594,9 +799,9 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           superbikeScene: prepareSuperbikeMaster(superbikeRaw),
           deliveryMeituanScene: deliveryMeituanRaw ? prepareSuperbikeMaster(deliveryMeituanRaw) : null,
           deliveryElemeScene: deliveryElemeRaw ? prepareSuperbikeMaster(deliveryElemeRaw) : null,
-          weaponFistScene: weaponFistRaw ? prepareSuperbikeMaster(weaponFistRaw) : null,
-          weaponBatScene: weaponBatRaw ? prepareSuperbikeMaster(weaponBatRaw) : null,
-          weaponChainScene: weaponChainRaw ? prepareSuperbikeMaster(weaponChainRaw) : null,
+          weaponFistScene: weaponFistRaw ? prepareWeaponMaster(weaponFistRaw) : null,
+          weaponBatScene: weaponBatRaw ? prepareWeaponMaster(weaponBatRaw) : null,
+          weaponChainScene: weaponChainRaw ? prepareWeaponMaster(weaponChainRaw) : null,
           pine: extractInstancedSpec(pineRaw, {
             rimColor: 0xfff3b8,
             rimStrength: 0.34,
@@ -747,10 +952,14 @@ export function cloneHqSuperbike(
     : createZeldaToonMaterial({
         name: 'bike_primary',
         color: zeldaToneHex(primaryHex, 1.06, 0.82),
-        rimColor: 0xfff6d8,
-        rimStrength: 0.46,
-        rimPower: 2.3,
-        shadowTint: 0x7294dc,
+        rimColor: 0xfff7dc,
+        rimStrength: 0.5,
+        rimPower: 2.2,
+        shadowTint: 0x6c90df,
+        shadowTintStrength: 0.5,
+        specularColor: 0xfff9ea,
+        specularStrength: 0.36,
+        specularPower: 34,
       });
   if (primaryMat) primaryMat.userData.hqOwned = true;
 
@@ -760,9 +969,13 @@ export function cloneHqSuperbike(
         name: 'bike_accent',
         color: zeldaToneHex(accentHex, 1.04, 0.84),
         rimColor: 0xfff8e2,
-        rimStrength: 0.4,
-        rimPower: 2.4,
-        shadowTint: 0x7596dc,
+        rimStrength: 0.46,
+        rimPower: 2.25,
+        shadowTint: 0x6f92df,
+        shadowTintStrength: 0.5,
+        specularColor: 0xfff9ea,
+        specularStrength: 0.34,
+        specularPower: 32,
       });
   if (accentMat) accentMat.userData.hqOwned = true;
 
@@ -913,13 +1126,40 @@ export function cloneHqHumanCharacter(
     const key = `${m.uuid}|${hasVC ? 1 : 0}`;
     const existing = convertedCache.get(key);
     if (existing) return existing;
+
+    const lname = (m.name || '').toLowerCase();
+    const isGlint = lname.includes('glint');
+    const isEyeOrVisor =
+      !isGlint &&
+      (lname.includes('shades') ||
+        lname.includes('visor') ||
+        lname.includes('eye') ||
+        lname.includes('mint') ||
+        lname.includes('blk') ||
+        lname.includes('dark'));
+    const isMetal =
+      lname.includes('gold') ||
+      lname.includes('metal') ||
+      lname.includes('chrome') ||
+      lname.includes('steel') ||
+      lname.includes('bell');
+    const isBodySkin = hasVC || lname.includes('skinmat') || lname.includes('hand_mat');
+
     const toon = convertMaterialToZeldaToon(m, hasVC, {
-      rimColor: 0xfff4d2,
-      rimStrength: 0.44,
-      rimPower: 2.35,
-      shadowTint: 0x7b9ce0,
+      rimColor: isMetal ? 0xfff0b2 : 0xfff7dc,
+      rimStrength: isGlint ? 0.16 : isMetal ? 0.54 : isBodySkin ? 0.5 : 0.46,
+      rimPower: isMetal ? 2.0 : isBodySkin ? 2.15 : 2.25,
+      shadowTint: 0x6c92e4,
+      shadowTintStrength: isGlint ? 0.12 : 0.52,
+      specularColor: isMetal ? 0xfff2b8 : 0xffffff,
+      specularStrength: isGlint ? 0 : isMetal ? 0.54 : isEyeOrVisor ? 0.48 : isBodySkin ? 0 : undefined,
+      specularPower: isMetal ? 40 : isEyeOrVisor ? 46 : undefined,
       preserveVertexColors: true,
     });
+    if (isGlint) {
+      toon.emissive.setHex(0xffffff);
+      toon.emissiveIntensity = Math.max(0.65, toon.emissiveIntensity);
+    }
     toon.userData.hqOwned = true;
     convertedCache.set(key, toon);
     mats.all.push(toon);
@@ -1204,83 +1444,256 @@ export function poseHqHumanRiding(
   const hips = rig.bones['hips'];
   if (hips) {
     hips.position.y = rig.restHipsY;
+    applyBoneEulerDelta(rig, 'Hips', 0, 0, 0);
   }
   rig.model.position.y = -tuck * 0.02;
+  rig.model.scale.set(1, 1, 1);
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
 }
 
 /**
- * Poses & animates the sculpted rigged character standing / walking / sprinting / building on foot.
- * Smooth counter-swinging arms, anatomically forward-bending elbows, natural knee bend,
- * grounded stride dip, and forward right-hand build punch!
+ * Poses & animates the sculpted rigged character standing / walking / sprinting / jumping / landing on foot.
+ * Features a full 5-phase procedural jump arc:
+ *  1. Takeoff launch: volume-preserving upward stretch, asymmetric athletic knee drive + push-off leg, upward arm lift
+ *  2. Ascent & Apex hang: coiled mid-air double-knee tuck, open balancing arms, torso lean & hip tilt
+ *  3. Descent / Falling: wind-lifted arms with organic air-balance flutter, legs reaching down for impact, head looking down
+ *  4. Landing cushion: deep velocity-scaled knee/hip squat, forward torso fold, counterbalance arm sweep & elastic rebound
+ *  5. Alive idle & stride: smooth counter-swinging walk/sprint + subtle breathing so the body never looks frozen!
  */
 export function poseHqHumanWalking(
   rig: HqHumanRig,
   walkPhase: number,
   moveSpeed: number,
-  swingTimer: number
+  swingTimer: number,
+  jump?: HqJumpAnimState
 ): void {
+  const air = jump ? clamp01(jump.airBlend) : 0;
+  const groundedWeight = 1 - air;
+  const vy = jump ? jump.vy : 0;
+  const takeoff = jump ? clamp01(jump.takeoffBurst) : 0;
+  const land = jump ? Math.max(0, Math.min(1.2, jump.landCompress)) : 0;
+  const airTime = jump ? Math.max(0, jump.airTime) : 0;
+  const lead: 1 | -1 = jump ? jump.leadSide : 1;
+  const timeSec = jump ? jump.timeSec : 0;
+
   const moveBlend = Math.min(1, moveSpeed / 4.2);
-  const stride = Math.sin(walkPhase) * 0.62 * moveBlend;
-  const kneeL = Math.max(0, -Math.cos(walkPhase)) * 0.72 * moveBlend;
-  const kneeR = Math.max(0, Math.cos(walkPhase)) * 0.72 * moveBlend;
+  const runFactor = Math.min(1.2, moveSpeed / 7.2);
+  const gMove = moveBlend * groundedWeight;
+  const stride = Math.sin(walkPhase) * 0.64 * gMove;
+  const kneeWalkL = Math.max(0, -Math.cos(walkPhase)) * 0.74 * gMove;
+  const kneeWalkR = Math.max(0, Math.cos(walkPhase)) * 0.74 * gMove;
   const punch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
 
-  // Lively forward lean, natural shoulder counter-twist (follows swinging arm), and subtle side sway
-  const sway = Math.cos(walkPhase) * 0.04 * moveBlend;
-  applyBoneEulerDelta(rig, 'Torso', 0.04 + moveBlend * 0.08, -stride * 0.14 + punch * 0.16, sway);
-  applyBoneEulerDelta(rig, 'Chest', 0.02 + moveBlend * 0.04, -stride * 0.1 + punch * 0.12, -sway * 0.5);
-  applyBoneEulerDelta(rig, 'Head', -0.04 - moveBlend * 0.04, stride * 0.18 - punch * 0.12, -sway * 0.4);
+  // Continuous 5-phase jump envelopes driven by vertical velocity & hang time
+  const rise = clamp01(vy / 9.0);
+  const apex = Math.exp(-((vy / 3.4) * (vy / 3.4)));
+  const fall = Math.max(0, Math.min(1.35, -vy / 10.5));
+  const longFall = clamp01((airTime - 0.38) / 0.55) * clamp01(fall);
+  const flutterA = Math.sin(airTime * 11.2);
+  const flutterB = Math.cos(airTime * 8.4);
 
-  // Relaxed arms hanging from T-pose + counter-swing + anatomically forward elbow bend + forward punch
-  // Note: when hanging down (rx ~ -1.28), UpperArm.L/LowerArm.L local +Z points Left (-X), so rz < 0 swings/bends FORWARD (-Z);
-  // UpperArm.R/LowerArm.R local +Z points Right (+X), so rz > 0 swings/bends FORWARD (-Z).
-  applyBoneEulerDelta(rig, 'UpperArm.L', -1.28, 0, -stride * 0.72 + punch * 0.16);
-  applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, -0.18 - Math.max(0, stride) * 0.45);
+  // Subtle living breath while idle/grounded so character never looks like a statue
+  const idleFactor = (1 - moveBlend) * groundedWeight * (1 - clamp01(land * 1.6));
+  const breath = Math.sin(timeSec * 2.5) * 0.028 * idleFactor;
+
+  // --- 1. HIPS / PELVIS (asymmetric athletic tilt & yaw kills robotic stiffness!) ---
+  const hipsPitchAir =
+    0.06 * runFactor + 0.05 * apex - 0.10 * takeoff * (1 - runFactor * 0.4) - 0.12 * fall;
+  const hipsYawAir = lead * (0.16 * (0.35 + 0.65 * runFactor) * (rise * 0.9 + apex * 0.7) - 0.06 * fall);
+  const hipsRollAir = lead * (0.11 * rise + 0.08 * apex) + flutterB * 0.045 * (apex + fall);
+  const hipsPitch = lerpNum(land * 0.16, hipsPitchAir, air);
+  const hipsYaw = lerpNum(-stride * 0.08, hipsYawAir, air);
+  const hipsRoll = lerpNum(Math.cos(walkPhase) * 0.035 * gMove, hipsRollAir, air);
+  applyBoneEulerDelta(rig, 'Hips', hipsPitch, hipsYaw, hipsRoll);
+
+  // --- 2. TORSO, CHEST & HEAD (proud open jump posture -> coiled apex -> landing fold + eye tracking!) ---
+  const sway = Math.cos(walkPhase) * 0.04 * gMove;
+  const torsoRxWalk = 0.04 + gMove * 0.09 + breath * 0.5 + land * 0.34;
+  const torsoRxAir =
+    0.04 + runFactor * 0.14 - takeoff * 0.14 + apex * 0.08 - fall * 0.14;
+  const torsoRyWalk = -stride * 0.14 + punch * 0.16;
+  const torsoRyAir = -lead * (0.20 * rise + 0.14 * apex) + punch * 0.16;
+  const torsoRzAir = -lead * 0.08 * (rise + apex * 0.6) - flutterB * 0.05 * fall;
+  applyBoneEulerDelta(
+    rig,
+    'Torso',
+    lerpNum(torsoRxWalk, torsoRxAir, air),
+    lerpNum(torsoRyWalk, torsoRyAir, air),
+    lerpNum(sway, torsoRzAir, air)
+  );
+
+  const chestRxWalk = 0.02 + gMove * 0.05 + breath + land * 0.22;
+  const chestRxAir = -0.16 * rise + 0.04 * apex - 0.12 * fall;
+  applyBoneEulerDelta(
+    rig,
+    'Chest',
+    lerpNum(chestRxWalk, chestRxAir, air),
+    lerpNum(-stride * 0.1 + punch * 0.12, -lead * 0.12 * rise + punch * 0.12, air),
+    lerpNum(-sway * 0.5, -torsoRzAir * 0.5, air)
+  );
+
+  // Head looks proudly UP/AHEAD on takeoff & apex, looks slightly down toward ground on descent,
+  // and counter-tilts upward during deep landing squat so eyes stay locked on the horizon!
+  const headRxWalk = -0.04 - gMove * 0.05 - breath * 0.8 - land * 0.42;
+  const headRxAir = -0.22 * rise - 0.14 * apex + 0.16 * fall;
+  applyBoneEulerDelta(
+    rig,
+    'Head',
+    lerpNum(headRxWalk, headRxAir, air),
+    lerpNum(stride * 0.18 - punch * 0.12, lead * 0.14 * rise - punch * 0.12, air),
+    lerpNum(-sway * 0.4, -lead * 0.06 * apex, air)
+  );
+
+  // --- 3. LEGS & KNEES (heroic high-knee split launch -> bold apex tuck -> prepared landing reach -> deep squat!) ---
+  // Verified armature signs:
+  //   UpperLeg.L: +rz swings FORWARD, -rz swings BACKWARD; rx < 0 splays outward
+  //   UpperLeg.R: -rz swings FORWARD, +rz swings BACKWARD; rx < 0 splays outward
+  //   LowerLeg.L/R: +rx bends knee ANATOMICALLY BACKWARD
+  const leadThighFwdAir =
+    rise * (0.98 + 0.26 * runFactor) +
+    apex * 1.04 +
+    fall * (0.34 + 0.10 * flutterA);
+  const trailThighFwdAir =
+    rise * (-0.54 - 0.24 * runFactor) +
+    apex * (0.64 - 0.14 * runFactor) +
+    fall * (0.14 - 0.10 * flutterA);
+  const leadKneeAir =
+    rise * (1.28 + 0.18 * takeoff) +
+    apex * 1.46 +
+    fall * (0.48 + 0.18 * longFall + 0.14 * flutterA);
+  const trailKneeAir =
+    rise * (0.36 + 0.26 * (1 - takeoff)) +
+    apex * 1.24 +
+    fall * (0.38 + 0.18 * longFall - 0.14 * flutterA);
+
+  const thighFwdAirL = lead > 0 ? leadThighFwdAir : trailThighFwdAir;
+  const thighFwdAirR = lead > 0 ? trailThighFwdAir : leadThighFwdAir;
+  const kneeAirL = lead > 0 ? leadKneeAir : trailKneeAir;
+  const kneeAirR = lead > 0 ? trailKneeAir : leadKneeAir;
+
+  // Grounded thighs: walk stride + deep symmetric shock-absorbing landing squat!
+  const thighFwdGroundL = -stride + land * 0.78;
+  const thighFwdGroundR = stride + land * 0.78;
+  const kneeGroundL = kneeWalkL + land * 1.32;
+  const kneeGroundR = kneeWalkR + land * 1.32;
+
+  const splayLeg = -(land * 0.24 + air * (0.18 + 0.10 * apex + 0.06 * fall));
+
+  const finalThighFwdL = lerpNum(thighFwdGroundL, thighFwdAirL, air);
+  const finalThighFwdR = lerpNum(thighFwdGroundR, thighFwdAirR, air);
+  applyBoneEulerDelta(rig, 'UpperLeg.L', splayLeg, 0, finalThighFwdL);
+  applyBoneEulerDelta(rig, 'LowerLeg.L', Math.max(0, lerpNum(kneeGroundL, kneeAirL, air)), 0, 0);
+
+  applyBoneEulerDelta(rig, 'UpperLeg.R', splayLeg, 0, -finalThighFwdR);
+  applyBoneEulerDelta(rig, 'LowerLeg.R', Math.max(0, lerpNum(kneeGroundR, kneeAirR, air)), 0, 0);
+
+  // --- 4. ARMS & ELBOWS (bold joyful upward-outward lift above shoulders, wide apex balance, high wind-flail on fall!) ---
+  // Verified armature signs:
+  //   UpperArm.L/R: rx = -1.28 hangs down; rx = 0 is horizontal T; rx = +0.55..+0.85 lifts boldly ABOVE shoulders!
+  //   UpperArm.L: rz < 0 swings FORWARD, rz > 0 swings BACKWARD; LowerArm.L rz < 0 bends elbow forward
+  //   UpperArm.R: rz > 0 swings FORWARD, rz < 0 swings BACKWARD; LowerArm.R rz > 0 bends elbow forward
+  const armLiftBase =
+    rise * (1.38 + 0.42 * takeoff) +
+    apex * 1.48 +
+    fall * (1.68 + 0.36 * longFall);
+  const armLiftAirL = Math.min(2.12, armLiftBase + (lead < 0 ? 0.28 * rise : -0.14 * rise) + flutterA * (0.14 + 0.18 * fall));
+  const armLiftAirR = Math.min(2.12, armLiftBase + (lead > 0 ? 0.28 * rise : -0.14 * rise) - flutterA * (0.14 + 0.18 * fall));
+
+  // Opposite arm drives forward-high relative to lead leg on takeoff/run-jump; wide airy balance at apex/fall
+  const armFwdAirL =
+    rise * (lead < 0 ? 0.56 + 0.28 * runFactor : -0.44 - 0.18 * runFactor) +
+    apex * (lead < 0 ? 0.22 : -0.18) +
+    fall * (0.12 + 0.16 * flutterB);
+  const armFwdAirR =
+    rise * (lead > 0 ? 0.56 + 0.28 * runFactor : -0.44 - 0.18 * runFactor) +
+    apex * (lead > 0 ? 0.22 : -0.18) +
+    fall * (0.12 - 0.16 * flutterB);
+
+  const elbowAirL = 0.68 * rise + 0.72 * apex + (0.48 + 0.16 * flutterB) * fall;
+  const elbowAirR = 0.68 * rise + 0.72 * apex + (0.48 - 0.16 * flutterB) * fall;
+
+  // Grounded arms: relaxed hang + subtle idle breathing + walk swing + landing counterbalance sweep
+  const armLiftGround = land * 0.52 + breath * 1.4;
+  const armFwdGroundL = stride * 0.72 - land * 0.54 - punch * 0.16;
+  const armFwdGroundR = -stride * 0.72 + 0.12 - land * 0.54;
+
+  const finalArmLiftL = lerpNum(armLiftGround, armLiftAirL, air);
+  const finalArmLiftR = lerpNum(armLiftGround, armLiftAirR, air);
+  const finalArmFwdL = lerpNum(armFwdGroundL, armFwdAirL, air);
+  const finalArmFwdR = lerpNum(armFwdGroundR, armFwdAirR, air);
+  const finalElbowL = lerpNum(0.18 + Math.max(0, stride) * 0.45 + land * 0.54, elbowAirL, air);
+  const finalElbowR = lerpNum(0.22 + Math.max(0, -stride) * 0.45 + land * 0.54, elbowAirR, air);
+
+  applyBoneEulerDelta(rig, 'UpperArm.L', -1.28 + finalArmLiftL, 0, -finalArmFwdL);
+  applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, -finalElbowL);
 
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -1.26 + punch * 0.28,
+    -1.26 + finalArmLiftR * (1 - punch * 0.45) + punch * 0.28,
     punch * 0.14,
-    -stride * 0.72 + 0.12 + punch * 1.15
+    finalArmFwdR * (1 - punch * 0.65) + punch * 1.15
   );
-  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, 0.22 + Math.max(0, -stride) * 0.45 + punch * 0.42);
+  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, finalElbowR + punch * 0.42);
 
-  // Natural striding thighs + backward-bending knees on forward swing pass
-  applyBoneEulerDelta(rig, 'UpperLeg.L', 0, 0, -stride);
-  applyBoneEulerDelta(rig, 'LowerLeg.L', kneeL, 0, 0);
+  // Expressive finger grip: right hand lightly holds voxel block, left hand tenses slightly on takeoff/landing!
+  setHqHumanGrip(
+    rig,
+    0.12 + takeoff * 0.38 + land * 0.32 + gMove * 0.12,
+    0.55 + punch * 0.35 + takeoff * 0.15
+  );
 
-  applyBoneEulerDelta(rig, 'UpperLeg.R', 0, 0, -stride);
-  applyBoneEulerDelta(rig, 'LowerLeg.R', kneeR, 0, 0);
-
-  // Subtle meter-scale stride dip on model (NOT hips.position.y, which is under ~95x CharacterArmature scale!)
+  // --- 5. VERTICAL OFFSET & VOLUME-PRESERVING SQUASH-AND-STRETCH (anchored cleanly at feet y = 0!) ---
   const hips = rig.bones['hips'];
   if (hips) {
     hips.position.y = rig.restHipsY;
   }
-  rig.model.position.y = -Math.abs(Math.sin(walkPhase)) * 0.06 * moveBlend;
+  const strideDip = -Math.abs(Math.sin(walkPhase)) * 0.06 * gMove;
+  const landDip = -land * 0.175;
+  const apexFloat = apex * 0.09 * air;
+  rig.model.position.y = strideDip + landDip + apexFloat;
+
+  const stretchY = 1 + takeoff * 0.095 * air - land * 0.12;
+  const clampedSY = Math.max(0.84, Math.min(1.11, stretchY));
+  const scaleXZ = 1 / Math.sqrt(clampedSY);
+  rig.model.scale.set(scaleXZ, clampedSY, scaleXZ);
 }
 
 export function cloneHqDeliveryBox(
   bank: HqAssetBank,
   bodyHex: number,
   accentHex: number
-): { group: THREE.Group; bodyMat: THREE.MeshStandardMaterial; accentMat: THREE.MeshStandardMaterial } {
+): { group: THREE.Group; bodyMat: THREE.MeshToonMaterial; accentMat: THREE.MeshToonMaterial } {
   const group = bank.deliveryBoxScene.clone(true);
-  const bodyMat = new THREE.MeshStandardMaterial({
+  const bodyMat = createZeldaToonMaterial({
     name: 'deliv_body',
-    color: zeldaToneHex(bodyHex, 1.02, 0.82),
-    metalness: 0.04,
-    roughness: 0.68,
-    envMapIntensity: 0.55,
+    color: zeldaToneHex(bodyHex, 1.04, 0.82),
+    rimColor: 0xfff6d8,
+    rimStrength: 0.44,
+    rimPower: 2.3,
+    shadowTint: 0x6e92de,
+    shadowTintStrength: 0.48,
+    specularStrength: 0.24,
+    specularPower: 28,
   });
   bodyMat.userData.hqOwned = true;
-  const accentMat = new THREE.MeshStandardMaterial({
+  const accentMat = createZeldaToonMaterial({
     name: 'deliv_accent',
-    color: zeldaToneHex(accentHex, 1.0, 0.86),
-    metalness: 0.04,
-    roughness: 0.62,
-    envMapIntensity: 0.55,
+    color: zeldaToneHex(accentHex, 1.02, 0.86),
+    rimColor: 0xfff8e2,
+    rimStrength: 0.4,
+    rimPower: 2.35,
+    shadowTint: 0x7094de,
+    shadowTintStrength: 0.46,
+    specularStrength: 0.2,
+    specularPower: 26,
   });
   accentMat.userData.hqOwned = true;
   group.traverse((obj) => {

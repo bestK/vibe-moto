@@ -151,22 +151,33 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
       }
       if (tireWear > 1) tireWear = 1;
 
-      // Subtle cool slate edge shading along shoulders
+      // Subtle cool slate edge shading + warm sunlit Hyrule dust/sand verge wear along road edges
       const edgeDist = Math.min(u, 1 - u);
-      const shoulderShade = edgeDist < 0.065 ? (0.065 - edgeDist) / 0.065 : 0;
+      const shoulderShade = edgeDist < 0.068 ? (0.068 - edgeDist) / 0.068 : 0;
+      const dustNoise = tileFbm(u * 2.0 + 0.31, v * 2.0, 12, 2, 199);
+      const dustWear =
+        edgeDist < 0.095
+          ? Math.pow((0.095 - edgeDist) / 0.095, 1.5) * (0.48 + dustNoise * 0.72)
+          : 0;
 
-      // Clean Hyrule slate-blue-charcoal tarmac that reads crisply against sunlit emerald grass
-      const grain = (macro - 0.5) * 11 + (fine - 0.5) * 6 + (micro - 0.5) * 5;
-      const wearTint = tireWear * 6 + shoulderShade * 9;
+      // Painterly Hyrule slate-blue-charcoal tarmac with gentle sunlit aggregate & dusty shoulder wear
+      const brush = (tileFbm(u * 0.65, v * 1.85, 10, 2, 163) - 0.5) * 10;
+      const grain = (macro - 0.5) * 14 + (fine - 0.5) * 8 + (micro - 0.5) * 6 + brush;
+      const wearTint = tireWear * 7 + shoulderShade * 4;
 
-      const r = clampByte(66 + grain - wearTint);
-      const g = clampByte(71 + grain - wearTint);
-      const b = clampByte(84 + grain * 0.96 - wearTint * 0.85);
+      const baseR = 74 + grain - wearTint;
+      const baseG = 79 + grain - wearTint;
+      const baseB = 92 + grain * 0.94 - wearTint * 0.84;
 
-      // Smooth matte cel finish (0.86..0.97) — zero plastic glare or harsh specular washout!
+      // Blend warm sunlit Hyrule limestone dust gently into outer shoulder verge
+      const r = clampByte(baseR + dustWear * 54);
+      const g = clampByte(baseG + dustWear * 46);
+      const b = clampByte(baseB + dustWear * 26);
+
+      // Smooth matte cel finish (0.85..0.98) — zero plastic glare or harsh specular washout!
       const roughNorm = Math.max(
         0.84,
-        Math.min(0.98, 0.92 - tireWear * 0.06 + (fine - 0.5) * 0.05 + shoulderShade * 0.04)
+        Math.min(0.98, 0.92 - tireWear * 0.06 + (fine - 0.5) * 0.05 + shoulderShade * 0.04 + dustWear * 0.05)
       );
       const roughByte = clampByte(roughNorm * 255);
 
@@ -280,18 +291,20 @@ function createTerrainTexture(): THREE.CanvasTexture {
 
       // Rolling sunlit Hyrule wind-wave grass fields (tileable across edges)
       const broad = tileFbm(u, v, 4, 3, 211);
-      const windWave = tileFbm(u + 0.14, v * 0.75 + 0.27, 8, 3, 307);
+      const windWave = tileFbm(u + 0.14, v * 0.72 + 0.27, 8, 3, 307);
+      const painterly = tileFbm(u * 1.4 - 0.22, v * 0.85 + 0.11, 14, 2, 353);
       const fine = tileNoise2D(u, v, 48, 48, 419);
-      const blades = tileNoise2D(u, v, 32, 96, 521);
+      const blades = tileNoise2D(u, v, 28, 96, 521);
 
-      // Luminous warm-emerald neutral meadow base (~#d9ecc7) so biome tints stay vibrant!
-      const sunPatch = (broad - 0.5) * 28;
-      const windShift = (windWave - 0.5) * 22;
-      const microShift = (fine - 0.5) * 8 + (blades - 0.5) * 9;
+      // Balanced painterly sage-emerald neutral meadow base so biome tints glow richly without neon blowout!
+      const sunPatch = (broad - 0.5) * 34;
+      const windShift = (windWave - 0.5) * 28;
+      const strokeShift = (painterly - 0.5) * 20;
+      const microShift = (fine - 0.5) * 9 + (blades - 0.5) * 12;
 
-      const r = clampByte(214 + sunPatch * 1.05 + windShift * 0.8 + microShift * 0.9);
-      const g = clampByte(238 + sunPatch * 0.85 + windShift * 0.95 + microShift * 1.05);
-      const b = clampByte(196 + sunPatch * 0.48 + windShift * 0.58 + microShift * 0.72);
+      const r = clampByte(198 + sunPatch * 1.02 + windShift * 0.86 + strokeShift * 0.75 + microShift * 0.85);
+      const g = clampByte(226 + sunPatch * 0.84 + windShift * 0.96 + strokeShift * 0.82 + microShift * 1.05);
+      const b = clampByte(188 + sunPatch * 0.50 + windShift * 0.56 + strokeShift * 0.52 + microShift * 0.74);
 
       const idx = (y * W + x) * 4;
       data[idx] = r;
@@ -302,15 +315,20 @@ function createTerrainTexture(): THREE.CanvasTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Painterly Ghibli/Zelda sunlit grass sweeps (wrapped seamlessly across edges)
-  for (let i = 0; i < 140; i++) {
+  // Painterly Ghibli/Zelda gouache sunlit & emerald grass sweeps (wrapped seamlessly across edges)
+  for (let i = 0; i < 185; i++) {
     const cx = hash2(i, 1, 1024, 1024, 901) * W;
     const cy = hash2(i, 2, 1024, 1024, 907) * H;
-    const rx = 14 + hash2(i, 3, 1024, 1024, 911) * 26;
-    const ry = 5 + hash2(i, 4, 1024, 1024, 919) * 11;
-    const angle = (hash2(i, 5, 1024, 1024, 929) - 0.5) * 0.55 - 0.18;
-    const bright = hash2(i, 6, 1024, 1024, 937) > 0.42;
-    const fill = bright ? 'rgba(248, 255, 212, 0.14)' : 'rgba(130, 184, 128, 0.12)';
+    const rx = 16 + hash2(i, 3, 1024, 1024, 911) * 30;
+    const ry = 4.5 + hash2(i, 4, 1024, 1024, 919) * 10;
+    const angle = (hash2(i, 5, 1024, 1024, 929) - 0.5) * 0.52 - 0.22;
+    const kind = hash2(i, 6, 1024, 1024, 937);
+    const fill =
+      kind > 0.56
+        ? 'rgba(242, 250, 198, 0.16)'
+        : kind > 0.20
+          ? 'rgba(112, 168, 118, 0.15)'
+          : 'rgba(176, 158, 118, 0.10)'; // subtle warm earthen undertone dapples
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
@@ -331,13 +349,13 @@ function createTerrainTexture(): THREE.CanvasTexture {
 
   // Crisp botanical grass tuft strokes (3-blade painterly clusters)
   ctx.lineCap = 'round';
-  for (let i = 0; i < 190; i++) {
+  for (let i = 0; i < 240; i++) {
     const cx = hash2(i, 10, 1024, 1024, 1103) * W;
     const cy = hash2(i, 11, 1024, 1024, 1109) * H;
-    const len = 7 + hash2(i, 12, 1024, 1024, 1117) * 9;
-    const isSunlit = hash2(i, 13, 1024, 1024, 1123) > 0.45;
-    ctx.strokeStyle = isSunlit ? 'rgba(246, 255, 206, 0.28)' : 'rgba(124, 178, 120, 0.24)';
-    ctx.lineWidth = 1.6;
+    const len = 7 + hash2(i, 12, 1024, 1024, 1117) * 10;
+    const isSunlit = hash2(i, 13, 1024, 1024, 1123) > 0.44;
+    ctx.strokeStyle = isSunlit ? 'rgba(244, 252, 194, 0.32)' : 'rgba(104, 158, 108, 0.28)';
+    ctx.lineWidth = 1.7;
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
@@ -390,51 +408,51 @@ function createCurbTexture(): THREE.CanvasTexture {
   const H = 256;
   const [c, ctx] = makeSmoothCanvas(W, H);
 
-  // Top half: vibrant anime crimson racing paint
+  // Top half: painterly Hyrule vermilion-crimson dressed stone racing block
   const redGrad = ctx.createLinearGradient(0, 0, W, 0);
-  redGrad.addColorStop(0, '#c82838');
-  redGrad.addColorStop(0.14, '#ef4758');
-  redGrad.addColorStop(0.5, '#ff5c6c');
-  redGrad.addColorStop(0.86, '#ef4758');
-  redGrad.addColorStop(1, '#bd2232');
+  redGrad.addColorStop(0, '#b52e3a');
+  redGrad.addColorStop(0.14, '#d94854');
+  redGrad.addColorStop(0.5, '#e85b64');
+  redGrad.addColorStop(0.86, '#d64450');
+  redGrad.addColorStop(1, '#a92834');
   ctx.fillStyle = redGrad;
   ctx.fillRect(0, 0, W, 128);
 
-  // Bottom half: bright warm sunlit ivory racing paint
+  // Bottom half: warm dressed Hyrule sunlit limestone & cream block
   const whiteGrad = ctx.createLinearGradient(0, 0, W, 0);
-  whiteGrad.addColorStop(0, '#dbd4c2');
-  whiteGrad.addColorStop(0.14, '#fbf8ee');
-  whiteGrad.addColorStop(0.5, '#fffdf6');
-  whiteGrad.addColorStop(0.86, '#f8f4e8');
-  whiteGrad.addColorStop(1, '#d5cebc');
+  whiteGrad.addColorStop(0, '#cfc5ad');
+  whiteGrad.addColorStop(0.14, '#efe7d2');
+  whiteGrad.addColorStop(0.5, '#f7f1e0');
+  whiteGrad.addColorStop(0.86, '#eae1cb');
+  whiteGrad.addColorStop(1, '#c6bba2');
   ctx.fillStyle = whiteGrad;
   ctx.fillRect(0, 128, W, 128);
 
-  // Clean cel-shaded seam joints between curb blocks
+  // Clean cel-shaded chiseled stone seam joints & subtle sunlit edge wear between curb blocks
   const drawJoint = (y: number) => {
-    const g = ctx.createLinearGradient(0, y - 5, 0, y + 5);
-    g.addColorStop(0, 'rgba(32, 42, 68, 0)');
-    g.addColorStop(0.42, 'rgba(32, 42, 68, 0.30)');
-    g.addColorStop(0.58, 'rgba(255, 255, 245, 0.26)');
-    g.addColorStop(1, 'rgba(255, 255, 245, 0)');
+    const g = ctx.createLinearGradient(0, y - 6, 0, y + 6);
+    g.addColorStop(0, 'rgba(38, 46, 68, 0)');
+    g.addColorStop(0.42, 'rgba(38, 46, 68, 0.36)');
+    g.addColorStop(0.58, 'rgba(255, 250, 232, 0.30)');
+    g.addColorStop(1, 'rgba(255, 250, 232, 0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, y - 5, W, 10);
+    ctx.fillRect(0, y - 6, W, 12);
   };
   drawJoint(128);
   drawJoint(254);
 
-  // Subtle brushed stone grain
+  // Subtle chiseled limestone grain & sunlit crown bevel
   const img = ctx.getImageData(0, 0, W, H);
   const d = img.data;
   for (let y = 0; y < H; y++) {
     const v = y / H;
     for (let x = 0; x < W; x++) {
       const u = x / W;
-      const n = (tileNoise2D(u, v, 56, 56, 601) - 0.5) * 9;
+      const n = (tileFbm(u, v, 14, 2, 601) - 0.5) * 14 + (tileNoise2D(u, v, 56, 56, 617) - 0.5) * 8;
       const idx = (y * W + x) * 4;
       d[idx] = clampByte(d[idx] + n);
-      d[idx + 1] = clampByte(d[idx + 1] + n);
-      d[idx + 2] = clampByte(d[idx + 2] + n);
+      d[idx + 1] = clampByte(d[idx + 1] + n * 0.96);
+      d[idx + 2] = clampByte(d[idx + 2] + n * 0.88);
     }
   }
   ctx.putImageData(img, 0, 0);

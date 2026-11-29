@@ -42,6 +42,7 @@ export interface OnFootState {
   yaw: number;
   pitch: number;
   grounded: boolean;
+  supportY: number;
   walkPhase: number;
   moveSpeed: number;
   swingTimer: number; // > 0 when breaking/placing block
@@ -86,6 +87,7 @@ export class OnFootController {
     yaw: 0,
     pitch: -0.1,
     grounded: true,
+    supportY: 0,
     walkPhase: 0,
     moveSpeed: 0,
     swingTimer: 0,
@@ -215,6 +217,7 @@ export class OnFootController {
     st.yaw = bikeYaw;
     st.pitch = -0.28;
     st.grounded = true;
+    st.supportY = spawnWy;
     st.walkPhase = 0;
     st.moveSpeed = 0;
     st.swingTimer = 0;
@@ -309,6 +312,7 @@ export class OnFootController {
     st.vy = 0;
     st.vs = 0;
     st.grounded = true;
+    st.supportY = safeY;
     st.moveSpeed = 0;
     st.swingTimer = 0;
     st.aimHit = null;
@@ -496,6 +500,7 @@ export class OnFootController {
     st.wy = gy + 1.0;
     if (st.vy < 0) st.vy = 0;
     st.grounded = true;
+    st.supportY = st.wy;
     this.coyoteTimer = COYOTE_TIME;
   }
 
@@ -658,6 +663,26 @@ export class OnFootController {
     let nextWy = st.wy + st.vy * step;
     const groundY = openWorldGroundY(st.wx, st.ws);
 
+    let staticSupport = groundY;
+    for (let i = 0; i < this._nearbyObs.length; i++) {
+      const o = this._nearbyObs[i];
+      const effHalfX = o.kind === 'pole' ? o.halfX * 0.72 : o.halfX;
+      const effHalfZ = o.kind === 'pole' ? o.halfZ * 0.72 : o.halfZ;
+      if (
+        Math.abs(st.wx - o.wx) < effHalfX + PLAYER_HALF_W - 0.02 &&
+        Math.abs(signedTrackDelta(st.ws, o.ws)) < effHalfZ + PLAYER_HALF_W - 0.02
+      ) {
+        const top = o.wy + o.height;
+        if (top > staticSupport && top <= prevWy + 0.22) {
+          staticSupport = top;
+        }
+      }
+    }
+    const supportY = Math.max(
+      staticSupport,
+      voxels.getSupportHeight(st.wx, st.ws, PLAYER_HALF_W, PLAYER_HALF_W, prevWy + 0.22)
+    );
+
     if (st.vy > 0) {
       // Head bump check against ceiling blocks
       if (voxels.overlapsBox(st.wx, nextWy, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT, PLAYER_HALF_W)) {
@@ -667,25 +692,6 @@ export class OnFootController {
       }
       st.grounded = false;
     } else {
-      let staticSupport = groundY;
-      for (let i = 0; i < this._nearbyObs.length; i++) {
-        const o = this._nearbyObs[i];
-        const effHalfX = o.kind === 'pole' ? o.halfX * 0.72 : o.halfX;
-        const effHalfZ = o.kind === 'pole' ? o.halfZ * 0.72 : o.halfZ;
-        if (
-          Math.abs(st.wx - o.wx) < effHalfX + PLAYER_HALF_W - 0.02 &&
-          Math.abs(signedTrackDelta(st.ws, o.ws)) < effHalfZ + PLAYER_HALF_W - 0.02
-        ) {
-          const top = o.wy + o.height;
-          if (top > staticSupport && top <= prevWy + 0.22) {
-            staticSupport = top;
-          }
-        }
-      }
-      const supportY = Math.max(
-        staticSupport,
-        voxels.getSupportHeight(st.wx, st.ws, PLAYER_HALF_W, PLAYER_HALF_W, prevWy + 0.22)
-      );
       if (nextWy <= supportY + 0.002) {
         nextWy = supportY;
         st.vy = 0;
@@ -702,6 +708,7 @@ export class OnFootController {
       st.grounded = true;
     }
     st.wy = nextWy;
+    st.supportY = st.grounded ? nextWy : Math.min(nextWy, Math.max(groundY, supportY));
 
     // 6. Landing detection, buffered touchdown jump & surface-aware walking / sprinting footsteps
     if (!wasGrounded && st.grounded) {

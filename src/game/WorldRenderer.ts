@@ -25,7 +25,9 @@ import { getPixelAtlas } from './PixelTextures';
 import { getChinaAtlas } from './ChinaTextures';
 import { getHqAssetBankSync, loadHqAssetBank, type HqAssetBank } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
-import { createZeldaToonMaterial, setZeldaToonSpecular } from './ZeldaToon';
+import { createZeldaToonMaterial, setZeldaToonSpecular, updateZeldaWorldUniforms } from './ZeldaToon';
+import { ZeldaGrassSystem } from './ZeldaGrass';
+import { ZeldaSkySystem } from './ZeldaSky';
 import { CrossingAnimal } from './AnimalSystem';
 import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
@@ -124,7 +126,7 @@ const QUALITY_PROFILES: readonly QualityProfile[] = [
     dprMobile: 0.85,
     roadSlices: 80, // 264m ahead + 144m behind
     propRange: 242,
-    maxFogFar: 258,
+    maxFogFar: 278,
     maxWeatherDrops: 120,
     maxParticles: 76,
   },
@@ -134,7 +136,7 @@ const QUALITY_PROFILES: readonly QualityProfile[] = [
     dprMobile: 1.0,
     roadSlices: ROAD_SLICES, // 324m ahead + 144m behind
     propRange: 285,
-    maxFogFar: 345,
+    maxFogFar: 368,
     maxWeatherDrops: MAX_WEATHER_DROPS,
     maxParticles: MAX_PARTICLES,
   },
@@ -257,10 +259,10 @@ const BIOME_FOG = [
 ];
 
 const BIOME_FOG_HQ = [
-  new THREE.Color('#aee0f7'), // 0 Hyrule Field luminous azure-teal painterly mist
-  new THREE.Color('#b4e2d5'), // 1 Korok/Faron emerald-jade highland mist
-  new THREE.Color('#efc598'), // 2 Gerudo/Eldin golden sunlit canyon haze
-  new THREE.Color('#2d3b6e'), // 3 Lanayru vibrant twilight/night cobalt mist
+  new THREE.Color('#9ad5f5'), // 0 Hyrule Field crisp azure-sky atmospheric perspective mist
+  new THREE.Color('#9cd8cc'), // 1 Korok/Faron fresh emerald-jade highland mist
+  new THREE.Color('#ecc092'), // 2 Gerudo/Eldin golden sunlit canyon haze
+  new THREE.Color('#2a3b70'), // 3 Lanayru vibrant twilight/night cobalt mist
 ];
 
 const BIOME_TERRAIN_TINT = [
@@ -271,10 +273,10 @@ const BIOME_TERRAIN_TINT = [
 ];
 
 const BIOME_TERRAIN_HQ = [
-  new THREE.Color('#6ebe46'), // sunlit Hyrule Field emerald-gold meadow
-  new THREE.Color('#449854'), // Korok/Faron lush spruce highland
-  new THREE.Color('#d88f52'), // Gerudo/Eldin warm sandstone-gold
-  new THREE.Color('#445f94'), // Lanayru moonlit twilight ridge
+  new THREE.Color('#58a63f'), // authentic Breath of the Wild Hyrule Field sage-emerald meadow
+  new THREE.Color('#3e8f4e'), // Korok/Faron lush spruce highland
+  new THREE.Color('#ce894e'), // Gerudo/Eldin warm sandstone-ochre
+  new THREE.Color('#3e598c'), // Lanayru moonlit twilight ridge
 ];
 
 interface HqAtmoPreset {
@@ -290,14 +292,14 @@ interface HqAtmoPreset {
 
 const HQ_ATMO_PRESETS: Readonly<Record<WeatherId, HqAtmoPreset>> = {
   clear: {
-    sunColor: new THREE.Color('#fff2cc'),
-    sunIntensity: 2.32,
-    hemiSky: new THREE.Color('#82ccff'),
-    hemiGround: new THREE.Color('#4e7452'),
-    hemiIntensity: 0.94,
-    rimColor: new THREE.Color('#a5d8ff'),
-    rimIntensity: 0.65,
-    fogBiomeBlend: 0.68,
+    sunColor: new THREE.Color('#fff3d4'),
+    sunIntensity: 2.38,
+    hemiSky: new THREE.Color('#7cc8ff'),
+    hemiGround: new THREE.Color('#4a6e50'),
+    hemiIntensity: 0.98,
+    rimColor: new THREE.Color('#98d2ff'),
+    rimIntensity: 0.68,
+    fogBiomeBlend: 0.72,
   },
   sunset: {
     sunColor: new THREE.Color('#ffad5e'),
@@ -427,6 +429,10 @@ export class WorldRenderer {
   private readonly skyDomeMat: THREE.MeshBasicMaterial;
   private readonly skyDomeBlend: THREE.Mesh;
   private readonly skyDomeBlendMat: THREE.MeshBasicMaterial;
+  private readonly zeldaSky: ZeldaSkySystem;
+  private readonly zeldaGrass: ZeldaGrassSystem;
+  private readonly pixelPostMat: THREE.MeshLambertMaterial;
+  private readonly hqPostMat: THREE.MeshToonMaterial;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -631,7 +637,7 @@ export class WorldRenderer {
   private readonly remoteCharMap = new Map<string, PlayerCharacterVisual>();
   private readonly remoteCharAnim = new Map<
     string,
-    { lastWx: number; lastWs: number; smoothSpeed: number }
+    { lastWx: number; lastWy: number; lastWs: number; smoothSpeed: number; smoothVy: number }
   >();
   private readonly activeRemoteFootIds = new Set<string>();
 
@@ -735,7 +741,7 @@ export class WorldRenderer {
     this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
-    this.fog = new THREE.Fog('#b8e0f5', 112, QUALITY_PROFILES[this.qualityTier].maxFogFar);
+    this.fog = new THREE.Fog('#9ad5f5', 124, QUALITY_PROFILES[this.qualityTier].maxFogFar);
     this.scene.fog = this.fog;
 
     // Lightweight procedural studio IBL via PMREMGenerator + RoomEnvironment (generated once on boot!)
@@ -747,13 +753,13 @@ export class WorldRenderer {
     pmrem.dispose();
     this.scene.environment = this.hqEnvMap;
 
-    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.15, 620);
+    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.15, 760);
     this.scene.add(this.camera);
 
     const atlas = getPixelAtlas();
     const hqAtlas = getHqAtlas();
 
-    // Dual-layer sky domes (smooth HQ atmospheric sky in 'hq' mode, retro pixel sky in 'pixel' mode)
+    // Dual-layer legacy sky domes (active in 'pixel' mode; replaced by ZeldaSkySystem in 'hq' mode)
     const initialSky = hqAtlas.skyTextures.clear;
     const skyGeo = new THREE.SphereGeometry(460, 24, 16);
     this.skyDomeMat = new THREE.MeshBasicMaterial({
@@ -780,32 +786,40 @@ export class WorldRenderer {
     this.skyDomeBlend.visible = false;
     this.scene.add(this.skyDomeBlend);
 
+    // Painterly Breath of the Wild Sky Dome, 3D Cel-Shaded Clouds & Distant Hyrule Mountain Silhouettes
+    this.zeldaSky = new ZeldaSkySystem();
+    this.scene.add(this.zeldaSky.group);
+
+    // Wind-Swept Hyrule Grass & Wildflower Meadow System
+    this.zeldaGrass = new ZeldaGrassSystem();
+    this.scene.add(this.zeldaGrass.group);
+
     // Zelda: Breath of the Wild Hyrule golden-sun lighting + cool sky hemisphere bounce + shadowless back-rim light
-    this.hemiLight = new THREE.HemisphereLight('#82ccff', '#4e7452', 0.94);
+    this.hemiLight = new THREE.HemisphereLight('#7cc8ff', '#4a6e50', 0.98);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff2cc', 2.32);
-    this.sunLight.position.set(-48, 38, 28);
-    this.sunLight.target.position.set(0, 0, -18);
+    this.sunLight = new THREE.DirectionalLight('#fff3d4', 2.38);
+    this.sunLight.position.set(-54, 42, 22);
+    this.sunLight.target.position.set(0, 0, -14);
     this.sunLight.castShadow = true;
     const shadowRes = this.isCoarsePointer ? 1024 : 1536;
     this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 165;
-    this.sunLight.shadow.camera.left = -46;
-    this.sunLight.shadow.camera.right = 46;
-    this.sunLight.shadow.camera.top = 46;
-    this.sunLight.shadow.camera.bottom = -46;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.camera.left = -42;
+    this.sunLight.shadow.camera.right = 42;
+    this.sunLight.shadow.camera.top = 42;
+    this.sunLight.shadow.camera.bottom = -42;
+    this.sunLight.shadow.bias = -0.00038;
+    this.sunLight.shadow.normalBias = 0.036;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
     // Shadowless cool-sky back-rim light opposite the golden sun (0 shadow cost!)
     // Separates avatars, bikes, race cars, animals, Relic crystal & trees cleanly off the landscape
-    this.rimLight = new THREE.DirectionalLight('#a5d8ff', 0.65);
+    this.rimLight = new THREE.DirectionalLight('#98d2ff', 0.68);
     this.rimLight.position.set(52, 22, -34);
-    this.rimLight.target.position.set(0, 0, -18);
+    this.rimLight.target.position.set(0, 0, -14);
     this.rimLight.castShadow = false;
     this.scene.add(this.rimLight);
     this.scene.add(this.rimLight.target);
@@ -818,11 +832,13 @@ export class WorldRenderer {
       map: hqAtlas.roadMap,
       color: 0xffffff,
       rimColor: 0xfff3cf,
-      rimStrength: 0.14,
+      rimStrength: 0.12,
       rimPower: 3.2,
+      coolRimStrength: 0.08,
       shadowTint: 0x6f9ad8,
-      shadowTintStrength: 0.42,
+      shadowTintStrength: 0.44,
       specularStrength: 0,
+      worldCloudShadows: true,
     });
     this.roadMesh = new THREE.Mesh(this.roadGeo, this.hqRoadMat);
     this.roadMesh.frustumCulled = false;
@@ -903,11 +919,14 @@ export class WorldRenderer {
       color: this.smoothTerrainTint,
       vertexColors: true,
       rimColor: 0xfff4c4,
-      rimStrength: 0.22,
-      rimPower: 3.0,
-      shadowTint: 0x66a3c9,
-      shadowTintStrength: 0.46,
+      rimStrength: 0.18,
+      rimPower: 3.2,
+      coolRimStrength: 0.12,
+      shadowTint: 0x629cd4,
+      shadowTintStrength: 0.48,
       specularStrength: 0,
+      worldCloudShadows: true,
+      terrainCliffBlend: true,
     });
     this.infiniteTerrainGeo = this.createInfiniteTerrainGeometry(INF_TERRAIN_N, INF_TERRAIN_CELL);
     this.infiniteTerrainMesh = new THREE.Mesh(this.infiniteTerrainGeo, this.hqTerrainMat);
@@ -1249,7 +1268,18 @@ export class WorldRenderer {
 
     const postGeo = new THREE.BoxGeometry(0.32, 1.25, 0.32);
     postGeo.translate(0, 0.62, 0);
-    this.postInst = this.makeInstanced(postGeo, new THREE.MeshLambertMaterial({ color: 0xe9ecef, flatShading: true }), MAX_PROPS_PER_POOL * 2);
+    this.pixelPostMat = new THREE.MeshLambertMaterial({ color: 0xe9ecef, flatShading: true });
+    this.hqPostMat = createZeldaToonMaterial({
+      name: 'hq_stone_post',
+      color: 0xdfd8c4,
+      rimColor: 0xfff4d0,
+      rimStrength: 0.28,
+      rimPower: 2.6,
+      shadowTint: 0x6e98d8,
+      shadowTintStrength: 0.48,
+      specularStrength: 0,
+    });
+    this.postInst = this.makeInstanced(postGeo, this.hqPostMat, MAX_PROPS_PER_POOL * 2);
 
     const lampGeo = new THREE.BoxGeometry(0.38, 6.4, 0.38);
     lampGeo.translate(0, 3.2, 0);
@@ -2428,7 +2458,7 @@ export class WorldRenderer {
       this.renderer.toneMappingExposure = 1.02;
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
-      this.sunLight.position.set(-48, 38, 28);
+      this.sunLight.position.set(-54, 42, 22);
       this.rimLight.visible = true;
       this.rimLight.castShadow = false;
       this.rimLight.position.set(52, 22, -34);
@@ -2442,6 +2472,17 @@ export class WorldRenderer {
       this.rimLight.visible = false;
       this.scene.environment = null;
     }
+
+    // Toggle painterly Zelda BOTW sky, 3D clouds, distant mountains & wind-swept grass in HQ mode
+    this.zeldaSky.setEnabled(isHq);
+    this.zeldaGrass.setEnabled(isHq);
+    this.skyDome.visible = !isHq;
+    if (isHq) {
+      this.skyDomeBlend.visible = false;
+    }
+    this.postInst.material = isHq ? this.hqPostMat : this.pixelPostMat;
+    this.postInst.castShadow = isHq;
+    this.postInst.receiveShadow = isHq;
 
     // Shadow casting & receiving on instanced trees, rocks, traffic, crates & curbs
     this.curbLMesh.receiveShadow = isHq;
@@ -3367,7 +3408,10 @@ export class WorldRenderer {
         onFoot.moveSpeed,
         onFoot.swingTimer,
         timeSec,
-        isFirstPerson
+        isFirstPerson,
+        onFoot.grounded,
+        onFoot.vy,
+        Math.max(0, onFoot.wy - onFoot.supportY)
       );
       if (isFirstPerson) {
         this.charVisual.root.visible = false;
@@ -3409,16 +3453,77 @@ export class WorldRenderer {
     // 7. Update arcade / open-world / on-foot camera
     this.updateCamera(local, originS, originX, originY, dt, onFoot);
 
+    // 7b. Sync shared BOTW world-space uniforms (drifting cloud shadows, wind-swept grass & painterly sky/mountains!)
+    const isHq = this.visualStyle === 'hq';
+    if (isHq) {
+      const targetZ = onFoot?.active ? 0 : -14;
+      this.sunLight.target.position.set(0, 0, targetZ);
+      this.sunLight.position.set(-54, 42, targetZ + 36);
+      this.rimLight.target.position.set(0, 0, targetZ);
+
+      const curWeather = weather?.current ?? 'clear';
+      let cloudShadowStrength =
+        curWeather === 'clear'
+          ? 0.25
+          : curWeather === 'sunset'
+            ? 0.21
+            : curWeather === 'snow'
+              ? 0.17
+              : curWeather === 'storm'
+                ? 0.14
+                : 0.08;
+      if (biome === 3) {
+        cloudShadowStrength *= 0.42;
+      }
+      const windX = weather?.windX ?? 0;
+      updateZeldaWorldUniforms(
+        originX,
+        originY,
+        originS,
+        timeSec,
+        cloudShadowStrength,
+        4.2 + windX * 0.45,
+        2.6
+      );
+      this.zeldaGrass.update(
+        originS,
+        originX,
+        originY,
+        this.camera,
+        this.qualityTier,
+        biome,
+        this.smoothTerrainTint,
+        this.fog,
+        this.sunLight,
+        this.hemiLight,
+        daylight,
+        windX
+      );
+      this.zeldaSky.update(
+        this.camera.position,
+        originX,
+        originS,
+        biome,
+        weather,
+        this.fog.color,
+        dt,
+        timeSec,
+        this.qualityTier
+      );
+    }
+
     // 8. Update local bike headlight beam & 3D weather precipitation
     if (weather) {
       this.updateHeadlightBeam(local, originS, originX, originY, weather);
       this.updateWeatherPrecipitation(weather, onFoot?.active ? onFoot.moveSpeed : local.speed, dt, timeSec);
     }
 
-    // Keep sky domes centered on camera
-    this.skyDome.position.copy(this.camera.position);
-    if (this.skyDomeBlend.visible) {
-      this.skyDomeBlend.position.copy(this.camera.position);
+    // Keep legacy pixel sky domes centered on camera when active
+    if (!isHq) {
+      this.skyDome.position.copy(this.camera.position);
+      if (this.skyDomeBlend.visible) {
+        this.skyDomeBlend.position.copy(this.camera.position);
+      }
     }
 
     // 9. Update atmospheric dust motes, GPU particles, pooled lights, ground decals, item GLSL VFX & auto-quality
@@ -3445,7 +3550,8 @@ export class WorldRenderer {
   private applyWeatherAtmosphere(biome: number, w: WeatherRenderSnapshot, dt: number): void {
     const rate = Math.min(1, dt * 2.2);
 
-    // Crossfade sky dome textures cleanly with 0 extra draw calls when steady
+    // Crossfade legacy sky dome textures cleanly in pixel mode (HQ uses ZeldaSkySystem)
+    const isHqStyle = this.visualStyle === 'hq';
     if (w.transition < 0.999) {
       if (this.lastSkyPrev !== w.prev || this.lastSkyWeather !== w.current) {
         this.lastSkyPrev = w.prev;
@@ -3455,7 +3561,7 @@ export class WorldRenderer {
         this.skyDomeBlendMat.map = this.getSkyTexture(w.current);
         this.skyDomeBlendMat.needsUpdate = true;
       }
-      this.skyDomeBlend.visible = true;
+      this.skyDomeBlend.visible = !isHqStyle;
       this.skyDomeBlendMat.opacity = w.transition;
     } else {
       const targetSky = this.getSkyTexture(w.current);
@@ -5108,8 +5214,9 @@ export class WorldRenderer {
         }
 
         let anim = this.remoteCharAnim.get(r.id);
+        let instVy = 0;
         if (!anim) {
-          anim = { lastWx: r.footWx, lastWs: r.footWs, smoothSpeed: 0 };
+          anim = { lastWx: r.footWx, lastWy: r.footWy, lastWs: r.footWs, smoothSpeed: 0, smoothVy: 0 };
           this.remoteCharAnim.set(r.id, anim);
         } else if (dt > 0.0001) {
           const stepDist = Math.hypot(
@@ -5119,7 +5226,11 @@ export class WorldRenderer {
           const instSpeed = Math.min(12, stepDist / dt);
           anim.smoothSpeed += (instSpeed - anim.smoothSpeed) * Math.min(1, dt * 12);
           if (anim.smoothSpeed < 0.08 && instSpeed < 0.08) anim.smoothSpeed = 0;
+          instVy = THREE.MathUtils.clamp((r.footWy - anim.lastWy) / dt, -26, 16);
+          anim.smoothVy += (instVy - anim.smoothVy) * Math.min(1, dt * 16);
+          if (Math.abs(anim.smoothVy) < 0.12 && Math.abs(instVy) < 0.12) anim.smoothVy = 0;
           anim.lastWx = r.footWx;
+          anim.lastWy = r.footWy;
           anim.lastWs = r.footWs;
         }
 
@@ -5133,12 +5244,19 @@ export class WorldRenderer {
           const rawBlock = r.footBlock !== undefined ? Math.trunc(r.footBlock) : 3;
           const blockId = (rawBlock >= 1 && rawBlock <= 10 ? rawBlock : 3) as BlockType;
           charVis.setHeldBlock(blockId);
+          const remoteGroundY = openWorldGroundY(r.footWx, r.footWs);
+          const remoteClearance = Math.max(0, r.footWy - remoteGroundY);
+          const remoteGrounded =
+            Math.abs(anim.smoothVy) < 0.75 && (remoteClearance < 0.16 || Math.abs(instVy) < 0.25);
           charVis.updateAnimation(
             r.footWalkPhase ?? 0,
             anim.smoothSpeed,
             r.footSwing ?? 0,
             timeSec,
-            false
+            false,
+            remoteGrounded,
+            anim.smoothVy,
+            remoteGrounded ? 0 : remoteClearance
           );
           worldAbsToLocal(r.footWx, r.footWy, r.footWs, originS, originX, originY, pos);
           charVis.root.position.copy(pos);
