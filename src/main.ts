@@ -1170,14 +1170,12 @@ function breakAimedBlock(): boolean {
   const hit = onFoot.state.aimHit;
   onFoot.triggerSwing();
   if (!hit || hit.hitType !== 'block') {
-    audio.playMeleeStrike(false);
-    audio.playAttackVoice(false, getLocalVoiceAvatarIdx());
+    audio.playEmptySwing();
     return false;
   }
   const removed = voxels.removeBlock(hit.gx, hit.gy, hit.gz);
   if (!removed) return false;
 
-  audio.playMeleeStrike(false);
   audio.playBlockBreak();
   const nextEco = serverClient.adjustLocalInventory(removed, 1);
   syncEconomyUi(nextEco);

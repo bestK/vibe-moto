@@ -73,7 +73,9 @@ type SfxKey =
   | 'jump'
   | 'land_soft'
   | 'land_heavy'
-  | 'melee_strike';
+  | 'melee_strike'
+  | 'empty_swing'
+  | 'thunder';
 
 const SFX_MANIFEST: Record<SfxKey, string> = {
   swing: 'swing.mp3',
@@ -144,9 +146,38 @@ const SFX_MANIFEST: Record<SfxKey, string> = {
   land_soft: 'land_soft.mp3',
   land_heavy: 'land_heavy.mp3',
   melee_strike: 'melee_strike.mp3',
+  empty_swing: 'empty_swing.mp3',
+  thunder: 'thunder.mp3',
 };
 
 const SFX_KEYS = Object.keys(SFX_MANIFEST) as SfxKey[];
+
+const SKILL_SFX_KINDS = [
+  'rift_sever',
+  'rift_burst',
+  'phoenix_cast',
+  'phoenix_impact',
+  'singularity_cast',
+  'singularity_burst',
+  'worldroot_cast',
+  'worldroot_bloom',
+  'ice_cast',
+  'ice_impact',
+  'storm_cast',
+  'storm_impact',
+  'meteor_cast',
+  'meteor_impact',
+  'beam_charge',
+  'beam_fire',
+  'snare_cast',
+  'snare_snap',
+  'glacier_cast',
+  'glacier_bloom',
+  'skill_arm',
+  'relic_start',
+  'relic_wave_clear',
+  'relic_upgrade',
+] as const;
 
 interface SamplePlayOptions {
   volume?: number;
@@ -229,8 +260,10 @@ export class RetroAudio {
 
   // Lazy non-blocking studio sample bank (CC0 Freesound SFX curated via vibe-motion/sound)
   private samples = new Map<SfxKey, AudioBuffer>();
+  private skillSamples = new Map<string, AudioBuffer>();
   private preloadStarted = false;
   private lastPlayedMs = new Map<SfxKey, number>();
+  private lastSkillPlayedMs = new Map<string, number>();
   private lastAttackVoiceMs = -1e9;
   private lastHurtVoiceMs = -1e9;
   private footstepParity = 1;
@@ -471,6 +504,28 @@ export class RetroAudio {
           }
         } catch {
           // Offline or decode issue: silently retain procedural Web Audio fallback
+        }
+      })
+    );
+
+    // Load the 24 elemental skill & relic samples asynchronously right after core SFX
+    void this.preloadSkillSamples();
+  }
+
+  private async preloadSkillSamples(): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    await Promise.allSettled(
+      SKILL_SFX_KINDS.map(async (kind) => {
+        try {
+          const res = await fetch(resolveSfxUrl(`skill_${kind}.mp3`), { cache: 'force-cache' });
+          if (!res.ok) return;
+          const raw = await res.arrayBuffer();
+          if (!this.ctx) return;
+          const decoded = await this.ctx.decodeAudioData(raw.slice(0));
+          this.skillSamples.set(kind, decoded);
+        } catch {
+          // Retain procedural SkillAudioSynth fallback cleanly
         }
       })
     );
@@ -792,10 +847,25 @@ export class RetroAudio {
   }
 
   playThunder(intensity = 0.75): void {
-    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const lvl = clamp(intensity, 0.35, 1.0);
+    if (
+      this.playSample('thunder', {
+        volume: 0.34 + lvl * 0.36,
+        rate: 0.94 + (1 - lvl) * 0.08,
+        rateJitter: 0.06,
+        pan: (Math.random() * 2 - 1) * 0.45,
+        lowpassHz: 1800 + lvl * 2400,
+        cooldownMs: 900,
+      })
+    ) {
+      this.playSubPunch(82, 26, 0.42, 0.16 * lvl);
+      return;
+    }
+
+    if (!this.noiseBuffer) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const lvl = clamp(intensity, 0.35, 1.0);
 
     // Distant rolling low-pass thunder rumble
     const src = ctx.createBufferSource();
@@ -1488,13 +1558,13 @@ export class RetroAudio {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     if (
       this.playSample('explosion', {
-        volume: 0.9,
+        volume: 0.78,
         rateJitter: 0.06,
         pan: (Math.random() * 2 - 1) * 0.18,
-        cooldownMs: 55,
+        cooldownMs: 65,
       })
     ) {
-      this.playSubPunch(98, 26, 0.36, 0.42);
+      this.playSubPunch(92, 26, 0.32, 0.3);
       return;
     }
 
@@ -1523,9 +1593,9 @@ export class RetroAudio {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     if (
       this.playSample('sniper_lock', {
-        volume: 0.58,
-        rateJitter: 0.03,
-        cooldownMs: 70,
+        volume: 0.5,
+        rateJitter: 0.025,
+        cooldownMs: 80,
       })
     ) {
       return;
@@ -1550,11 +1620,12 @@ export class RetroAudio {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     if (
       this.playSample('sniper_shot', {
-        volume: 0.88,
+        volume: 0.82,
         rateJitter: 0.04,
-        cooldownMs: 60,
+        cooldownMs: 75,
       })
     ) {
+      this.playSubPunch(118, 34, 0.15, 0.22);
       return;
     }
 
@@ -1592,12 +1663,13 @@ export class RetroAudio {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     if (
       this.playSample('siren', {
-        volume: 0.56,
+        volume: 0.48,
         rateJitter: 0.03,
-        pan: -0.22,
-        panEnd: 0.22,
-        panDuration: 0.72,
-        cooldownMs: 140,
+        pan: -0.24,
+        panEnd: 0.24,
+        panDuration: 0.78,
+        lowpassHz: 3800,
+        cooldownMs: 160,
       })
     ) {
       return;
@@ -1654,12 +1726,12 @@ export class RetroAudio {
     const dir = Math.random() < 0.5 ? -1 : 1;
     if (
       this.playSample('jet_flyby', {
-        volume: 0.82,
+        volume: 0.7,
         rateJitter: 0.04,
-        pan: dir * 0.82,
-        panEnd: -dir * 0.82,
-        panDuration: 1.32,
-        cooldownMs: 250,
+        pan: dir * 0.84,
+        panEnd: -dir * 0.84,
+        panDuration: 1.55,
+        cooldownMs: 280,
       })
     ) {
       return;
@@ -2107,8 +2179,8 @@ export class RetroAudio {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     if (
       this.playSample('jump', {
-        volume: sprinting ? 0.56 : 0.46,
-        rate: sprinting ? 1.06 : 1.0,
+        volume: sprinting ? 0.5 : 0.42,
+        rate: sprinting ? 1.05 : 1.0,
         rateJitter: 0.05,
         cooldownMs: 140,
       })
@@ -2116,52 +2188,59 @@ export class RetroAudio {
       return;
     }
 
+    // Natural cloth-air pushoff fallback (no cartoon synth boing)
+    if (!this.noiseBuffer) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(320, now);
+    bp.frequency.exponentialRampToValueAtTime(920, now + 0.11);
+    bp.Q.value = 1.2;
     const g = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(190, now);
-    osc.frequency.exponentialRampToValueAtTime(430, now + 0.11);
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.18, now + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-    osc.connect(g);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    src.connect(bp);
+    bp.connect(g);
     g.connect(this.sfxBus);
-    osc.start(now);
-    osc.stop(now + 0.14);
+    src.start(now, Math.random() * 1.1, 0.13);
   }
 
   playLand(impactSpeed: number, surface: FootSurface = 'stone', avatarIdx?: number): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
-    const heavy = impactSpeed >= 11.5;
-    const intensity = clamp((impactSpeed - 1.8) / 14.0, 0.25, 1.0);
+    // Flat jumps land around ~9.2 m/s; reserve heavy landing for real 3+ block drops
+    const heavy = impactSpeed >= 14.5;
+    const intensity = clamp((impactSpeed - 2.2) / 12.5, 0.2, 1.0);
     const key: SfxKey = heavy ? 'land_heavy' : 'land_soft';
 
     const played = this.playSample(key, {
-      volume: heavy ? 0.72 : 0.36 + intensity * 0.32,
-      rate: surface === 'wood' ? 1.08 : surface === 'grass' ? 0.92 : 1.0,
+      volume: heavy ? 0.56 : 0.26 + intensity * 0.18,
+      rate: surface === 'wood' ? 1.08 : surface === 'grass' ? 0.94 : 1.0,
       rateJitter: 0.05,
+      lowpassHz: surface === 'grass' ? 2400 : undefined,
       cooldownMs: 140,
     });
 
     if (surface !== 'stone') {
       this.playSample(surface === 'grass' ? 'footstep_grass' : 'footstep_wood', {
-        volume: 0.28 + intensity * 0.2,
-        rate: 0.88,
+        volume: 0.16 + intensity * 0.1,
+        rate: 0.9,
         rateJitter: 0.06,
         cooldownMs: 120,
       });
     }
 
     if (heavy) {
-      this.playSubPunch(105, 34, 0.16, 0.24);
+      this.playSubPunch(96, 36, 0.13, 0.14);
       this.playHurtVoice(false, true, avatarIdx);
     }
 
     if (played) return;
 
-    this.playSubPunch(heavy ? 115 : 140, 42, heavy ? 0.16 : 0.08, heavy ? 0.32 : 0.18);
+    this.playSubPunch(heavy ? 105 : 130, 42, heavy ? 0.13 : 0.07, heavy ? 0.2 : 0.12);
   }
 
   playMeleeStrike(heavy = false): void {
@@ -2178,6 +2257,39 @@ export class RetroAudio {
       return;
     }
     this.playSwing();
+  }
+
+  playEmptySwing(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    if (
+      this.playSample('empty_swing', {
+        volume: 0.42,
+        rate: 1.04,
+        rateJitter: 0.08,
+        pan: (Math.random() * 2 - 1) * 0.12,
+        cooldownMs: 110,
+      })
+    ) {
+      return;
+    }
+    if (!this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(980, now);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.1);
+    bp.Q.value = 1.4;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.12, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxBus);
+    src.start(now, Math.random() * 1.1, 0.12);
   }
 
   playDismount(dismounting: boolean): void {
@@ -2292,6 +2404,62 @@ export class RetroAudio {
 
   playSkillSfx(kind: string, pan = 0): boolean {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return false;
+    const buffer = this.skillSamples.get(kind);
+    if (buffer) {
+      const cooldown = kind === 'skill_arm' ? 50 : 60;
+      const perfNow = performance.now();
+      const prev = this.lastSkillPlayedMs.get(kind) ?? -1e9;
+      if (perfNow - prev < cooldown) return true;
+      this.lastSkillPlayedMs.set(kind, perfNow);
+
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      const rate = clamp(1 + (Math.random() * 2 - 1) * 0.04, 0.85, 1.15);
+      src.playbackRate.setValueAtTime(rate, now);
+
+      const isImpact =
+        kind.endsWith('_impact') ||
+        kind.endsWith('_burst') ||
+        kind === 'beam_fire' ||
+        kind === 'snare_snap';
+      const vol =
+        kind === 'skill_arm'
+          ? 0.46
+          : kind.startsWith('relic_')
+            ? 0.68
+            : isImpact
+              ? 0.76
+              : 0.64;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(vol, now);
+      src.connect(gain);
+
+      if (typeof ctx.createStereoPanner === 'function' && Math.abs(pan) > 0.02) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(clamp(pan, -0.85, 0.85), now);
+        gain.connect(panner);
+        panner.connect(this.sfxBus);
+      } else {
+        gain.connect(this.sfxBus);
+      }
+
+      src.start(now);
+
+      if (
+        kind === 'meteor_impact' ||
+        kind === 'singularity_burst' ||
+        kind === 'beam_fire' ||
+        kind === 'rift_burst'
+      ) {
+        this.playSubPunch(96, 28, 0.24, 0.22);
+      }
+      return true;
+    }
+
     return this.skillSynth.play(kind, this.ctx, this.sfxBus, this.noiseBuffer, pan);
   }
 
