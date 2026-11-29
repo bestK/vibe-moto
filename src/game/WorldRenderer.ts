@@ -1613,6 +1613,11 @@ export class WorldRenderer {
         { w: 1.85, h: 0.66, d: 2.2, x: 0, y: 1.38, z: 0.12, colorHex: 0x1e2c42 },
         { w: 0.6, h: 0.24, d: 0.3, x: -0.36, y: 1.82, z: 0.05, colorHex: 0xff1e42 },
         { w: 0.6, h: 0.24, d: 0.3, x: 0.36, y: 1.82, z: 0.05, colorHex: 0x00b4ff },
+        // 4 grounded tires so Pixel-mode police interceptors sit flush on the road/terrain
+        { w: 0.34, h: 0.56, d: 0.68, x: -1.04, y: 0.28, z: -1.36, colorHex: 0x1b1f2a },
+        { w: 0.34, h: 0.56, d: 0.68, x: 1.04, y: 0.28, z: -1.36, colorHex: 0x1b1f2a },
+        { w: 0.34, h: 0.56, d: 0.68, x: -1.04, y: 0.28, z: 1.36, colorHex: 0x1b1f2a },
+        { w: 0.34, h: 0.56, d: 0.68, x: 1.04, y: 0.28, z: 1.36, colorHex: 0x1b1f2a },
       ],
       true
     );
@@ -4087,6 +4092,54 @@ export class WorldRenderer {
     outQ.setFromRotationMatrix(this._m4);
   }
 
+  /**
+   * Grounds an item entity (police interceptor, hazard, bomb/warning ring) seamlessly onto either
+   * the banked highway surface or the open-world meadow/hillside (`openWorldGroundY`), with a
+   * slope-conformed basis so off-road interceptors & hazards never hover on curves or hills.
+   */
+  private placeItemOnSurface(
+    s: number,
+    relX: number,
+    heightAboveGround: number,
+    originS: number,
+    originX: number,
+    originY: number,
+    outPos: THREE.Vector3,
+    outQuat: THREE.Quaternion,
+    f: RoadFrame
+  ): void {
+    sampleRoadFrame(s, f);
+    const wx = f.x + relX;
+    const groundY = openWorldGroundY(wx, s);
+    worldAbsToLocal(wx, groundY + heightAboveGround, s, originS, originX, originY, outPos);
+
+    if (Math.abs(relX) <= ROAD_HALF_WIDTH + CURB_WIDTH) {
+      this.setRoadBasisQuaternion(f, outQuat);
+      return;
+    }
+
+    const eps = 0.85;
+    const dYdX = (openWorldGroundY(wx + eps, s) - openWorldGroundY(wx - eps, s)) / (2 * eps);
+    const dYdZ = -(openWorldGroundY(wx, s + eps) - openWorldGroundY(wx, s - eps)) / (2 * eps);
+    this._vU.set(-dYdX, 1, -dYdZ).normalize();
+
+    this._vB.set(-f.tx, 0, -f.tz);
+    if (this._vB.lengthSq() < 1e-6) {
+      this._vB.set(0, 0, 1);
+    } else {
+      this._vB.normalize();
+    }
+    this._vR.crossVectors(this._vU, this._vB);
+    if (this._vR.lengthSq() < 1e-6) {
+      this._vR.set(1, 0, 0);
+    } else {
+      this._vR.normalize();
+    }
+    this._vB.crossVectors(this._vR, this._vU).normalize();
+    this._m4.makeBasis(this._vR, this._vU, this._vB);
+    outQuat.setFromRotationMatrix(this._m4);
+  }
+
   private updateResourceNodeVisuals(
     nodes: readonly ResourceNode[] | undefined,
     originS: number,
@@ -5044,14 +5097,12 @@ export class WorldRenderer {
     for (let i = 0; i < vis.bombs.length && bombC < 16; i++) {
       const b = vis.bombs[i];
       if (!b.active) continue;
-      sampleRoadFrame(b.s, f);
-      roadFrameToLocalWorld(f, b.s, b.x, b.y, originS, originX, originY, pos);
-      this.setRoadBasisQuaternion(f, this._q);
+      this.placeItemOnSurface(b.s, b.x, b.y, originS, originX, originY, pos, this._q, f);
       this._scale.set(1, 1, 1);
       this._m4.compose(pos, this._q, this._scale);
       this.bombInst.setMatrixAt(bombC, this._m4);
 
-      roadFrameToLocalWorld(f, b.s, b.x, 0.08, originS, originX, originY, pos);
+      this.placeItemOnSurface(b.s, b.x, 0.08, originS, originX, originY, pos, this._q, f);
       const pulse = 0.72 + 0.42 * (b.fuse / Math.max(0.1, b.maxFuse)) + 0.1 * Math.sin(timeSec * 28);
       this._scale.set(pulse, 1, pulse);
       this._m4.compose(pos, this._q, this._scale);
@@ -5073,9 +5124,7 @@ export class WorldRenderer {
       if (!cop.active) continue;
       const ds = signedTrackDelta(cop.s, originS);
       if (ds < -35 || ds > 290) continue;
-      sampleRoadFrame(cop.s, f);
-      roadFrameToLocalWorld(f, cop.s, cop.x, 0, originS, originX, originY, pos);
-      this.setRoadBasisQuaternion(f, this._q);
+      this.placeItemOnSurface(cop.s, cop.x, 0, originS, originX, originY, pos, this._q, f);
       this._scale.set(1, 1, 1);
       this._m4.compose(pos, this._q, this._scale);
       this.interceptorInst.setMatrixAt(copC++, this._m4);
@@ -5094,9 +5143,7 @@ export class WorldRenderer {
       if (!h.active) continue;
       const ds = signedTrackDelta(h.s, originS);
       if (ds < -24 || ds > 260) continue;
-      sampleRoadFrame(h.s, f);
-      roadFrameToLocalWorld(f, h.s, h.x, 0.04, originS, originX, originY, pos);
-      this.setRoadBasisQuaternion(f, this._q);
+      this.placeItemOnSurface(h.s, h.x, 0.04, originS, originX, originY, pos, this._q, f);
       this._scale.set(1, 1, 1);
       this._m4.compose(pos, this._q, this._scale);
       if (h.kind === 'trap' && trapC < 16) {
