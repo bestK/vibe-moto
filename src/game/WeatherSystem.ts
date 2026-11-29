@@ -170,24 +170,63 @@ const WEATHER_SPECS: Readonly<Record<WeatherId, WeatherVisualSpec>> = {
 
 const AUTO_CYCLE_SEC = 240.0;
 const MANUAL_HOLD_SEC = 360.0;
+export const WEATHER_PHASE_MS = AUTO_CYCLE_SEC * 1000;
+export const WEATHER_MANUAL_HOLD_MS = MANUAL_HOLD_SEC * 1000;
 const AUTO_TRANSITION_SEC = 8.0;
 const MANUAL_TRANSITION_SEC = 0.85;
+const LIGHTNING_SLOT_MS = 8_000;
+
+export function isValidWeatherId(val: unknown): val is WeatherId {
+  return (
+    val === 'clear' ||
+    val === 'sunset' ||
+    val === 'storm' ||
+    val === 'fog' ||
+    val === 'snow'
+  );
+}
+
+export function hashRoomSeed(room: string): number {
+  const key = (room || 'global').trim().toLowerCase() || 'global';
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function detUnit(seed: number): number {
+  let x = (seed | 0) ^ 0x27d4eb2d;
+  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b);
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+  x = (x ^ (x >>> 16)) >>> 0;
+  return x / 4294967296;
+}
 
 export interface WeatherCallbacks {
   onWeatherChange?(weather: WeatherId, manual: boolean): void;
   onThunder?(intensity: number): void;
 }
 
+interface ManualWeatherOverride {
+  weather: WeatherId;
+  expiresAtMs: number;
+  ts: number;
+}
+
 export class WeatherSystem {
+  private room = 'global';
+  private roomHash = hashRoomSeed('global');
   private current: WeatherId = 'clear';
   private prev: WeatherId = 'clear';
   private transition = 1.0;
   private transitionDuration = AUTO_TRANSITION_SEC;
-  private cycleTimer = AUTO_CYCLE_SEC;
+  private manualOverride: ManualWeatherOverride | null = null;
   private windPhase = 0;
 
-  // Storm lightning state
-  private lightningCooldown = 5.5;
+  // Deterministic storm lightning state
+  private lastLightningSlot = -1;
   private lightningFlash = 0;
   private thunderDelay = -1;
   private pendingThunderIntensity = 0.7;
@@ -202,7 +241,10 @@ export class WeatherSystem {
 
   readonly render: WeatherRenderSnapshot;
 
-  constructor(initial: WeatherId = 'clear') {
+  constructor(initialRoom = 'global', nowMs = Date.now()) {
+    this.room = (initialRoom || 'global').trim().toLowerCase() || 'global';
+    this.roomHash = hashRoomSeed(this.room);
+    const initial = this.getDeterministicWeather(nowMs);
     this.current = initial;
     this.prev = initial;
     const spec = WEATHER_SPECS[initial];
@@ -239,50 +281,173 @@ export class WeatherSystem {
               : 'none',
       ambienceLevel: spec.ambienceLevel,
     };
+    this.windPhase = ((nowMs * 0.001) % 86400 + 86400) % 86400;
+  }
+
+  getRoom(): string {
+    return this.room;
+  }
+
+  getManualHoldMs(): number {
+    return WEATHER_MANUAL_HOLD_MS;
+  }
+
+  getDeterministicWeather(nowMs = Date.now()): WeatherId {
+    const phaseIdx = Math.floor(nowMs / WEATHER_PHASE_MS);
+    const offset = this.roomHash % WEATHER_ORDER.length;
+    const idx = (((phaseIdx + offset) % WEATHER_ORDER.length) + WEATHER_ORDER.length) % WEATHER_ORDER.length;
+    return WEATHER_ORDER[idx];
+  }
+
+  setRoom(room: string, nowMs = Date.now()): WeatherId {
+    const clean = (room || 'global').trim().toLowerCase() || 'global';
+    this.room = clean;
+    this.roomHash = hashRoomSeed(clean);
+    this.manualOverride = null;
+    this.lastLightningSlot = -1;
+    const target = this.getDeterministicWeather(nowMs);
+    this.snapToWeather(target);
+    return target;
+  }
+
+  private snapToWeather(target: WeatherId): void {
+    const spec = WEATHER_SPECS[target];
+    this.current = target;
+    this.prev = target;
+    this.transition = 1.0;
+    this.transitionDuration = AUTO_TRANSITION_SEC;
+    this.lightningFlash = 0;
+    this.thunderDelay = -1;
+
+    const r = this.render;
+    r.current = target;
+    r.prev = target;
+    r.transition = 1.0;
+    r.fogColor.copy(spec.fogColor);
+    r.fogBlendBiome = spec.fogBlendBiome;
+    r.fogNear = spec.fogNear;
+    r.fogFar = spec.fogFar;
+    r.sunColor.copy(spec.sunColor);
+    r.sunIntensity = spec.sunIntensity;
+    r.hemiSky.copy(spec.hemiSky);
+    r.hemiGround.copy(spec.hemiGround);
+    r.hemiIntensity = spec.hemiIntensity;
+    r.roadTint.copy(spec.roadTint);
+    r.terrainTint.copy(spec.terrainTint);
+    r.terrainBlend = spec.terrainBlend;
+    r.headlightOpacity = spec.headlightOpacity;
+    r.lampBoost = spec.lampBoost;
+    r.rainIntensity = spec.precipKind === 'rain' ? spec.precipDensity : 0;
+    r.snowIntensity = spec.precipKind === 'snow' ? spec.precipDensity : 0;
+    r.fogWispIntensity = spec.precipKind === 'fog' ? spec.precipDensity : 0;
+    r.lightningFlash = 0;
+    r.ambienceMode =
+      spec.precipKind === 'rain'
+        ? 'rain'
+        : spec.precipKind === 'snow'
+          ? 'snow'
+          : spec.precipKind === 'fog'
+            ? 'fog'
+            : 'none';
+    r.ambienceLevel = spec.ambienceLevel;
   }
 
   getWeather(): WeatherId {
     return this.current;
   }
 
-  setWeather(next: WeatherId, manual: boolean, cb?: WeatherCallbacks): void {
+  setWeather(
+    next: WeatherId,
+    manual: boolean,
+    cb?: WeatherCallbacks,
+    durationMs = WEATHER_MANUAL_HOLD_MS,
+    eventTs = Date.now()
+  ): void {
+    const safeDur = Math.max(1_000, Math.min(3_600_000, Number.isFinite(durationMs) ? durationMs : WEATHER_MANUAL_HOLD_MS));
+    if (manual) {
+      this.manualOverride = {
+        weather: next,
+        expiresAtMs: eventTs + safeDur,
+        ts: eventTs,
+      };
+    }
+
     if (next === this.current) {
-      if (manual) {
-        this.cycleTimer = MANUAL_HOLD_SEC;
-      }
       return;
     }
     this.prev = this.current;
     this.current = next;
     this.transition = 0.0;
     this.transitionDuration = manual ? MANUAL_TRANSITION_SEC : AUTO_TRANSITION_SEC;
-    this.cycleTimer = manual ? MANUAL_HOLD_SEC : AUTO_CYCLE_SEC;
-    if (next === 'storm') {
-      this.lightningCooldown = 2.6 + Math.random() * 2.5;
-    } else {
+    if (next !== 'storm') {
       this.lightningFlash = 0;
       this.thunderDelay = -1;
     }
     cb?.onWeatherChange?.(next, manual);
   }
 
-  cycleWeather(cb?: WeatherCallbacks): WeatherId {
+  applyRemoteWeatherSync(
+    next: WeatherId,
+    durationMs: number,
+    ts: number,
+    cb?: WeatherCallbacks,
+    nowMs = Date.now()
+  ): boolean {
+    if (!isValidWeatherId(next)) return false;
+    const safeDur = Math.max(1_000, Math.min(3_600_000, Number.isFinite(durationMs) ? durationMs : WEATHER_MANUAL_HOLD_MS));
+    const safeTs = Number.isFinite(ts) ? ts : nowMs;
+    const expiresAtMs = safeTs + safeDur;
+    if (expiresAtMs <= nowMs) return false;
+    if (this.manualOverride && safeTs < this.manualOverride.ts) return false;
+    if (
+      this.manualOverride &&
+      safeTs === this.manualOverride.ts &&
+      this.manualOverride.weather === next
+    ) {
+      return false;
+    }
+
+    this.manualOverride = {
+      weather: next,
+      expiresAtMs,
+      ts: safeTs,
+    };
+    if (next === this.current) {
+      return true;
+    }
+    this.prev = this.current;
+    this.current = next;
+    this.transition = 0.0;
+    this.transitionDuration = MANUAL_TRANSITION_SEC;
+    if (next !== 'storm') {
+      this.lightningFlash = 0;
+      this.thunderDelay = -1;
+    }
+    cb?.onWeatherChange?.(next, true);
+    return true;
+  }
+
+  cycleWeather(cb?: WeatherCallbacks, nowMs = Date.now()): WeatherId {
     const idx = WEATHER_ORDER.indexOf(this.current);
     const next = WEATHER_ORDER[(idx + 1) % WEATHER_ORDER.length];
-    this.setWeather(next, true, cb);
+    this.setWeather(next, true, cb, WEATHER_MANUAL_HOLD_MS, nowMs);
     return next;
   }
 
-  update(dt: number, cb?: WeatherCallbacks): void {
+  update(dt: number, cb?: WeatherCallbacks, nowMs = Date.now()): void {
     const step = dt > 0.05 ? 0.05 : dt < 0.0001 ? 0.0001 : dt;
-    this.windPhase += step;
+    // Shared UTC wind phase so crosswind gusts feel identical across clients
+    this.windPhase = ((nowMs * 0.001) % 86400 + 86400) % 86400;
 
-    // Natural dynamic weather progression
-    this.cycleTimer -= step;
-    if (this.cycleTimer <= 0) {
-      const idx = WEATHER_ORDER.indexOf(this.current);
-      const next = WEATHER_ORDER[(idx + 1) % WEATHER_ORDER.length];
-      this.setWeather(next, false, cb);
+    // Expire manual room override and follow deterministic UTC weather progression
+    if (this.manualOverride && nowMs >= this.manualOverride.expiresAtMs) {
+      this.manualOverride = null;
+    }
+    const targetWeather = this.manualOverride
+      ? this.manualOverride.weather
+      : this.getDeterministicWeather(nowMs);
+    if (targetWeather !== this.current) {
+      this.setWeather(targetWeather, false, cb, WEATHER_MANUAL_HOLD_MS, nowMs);
     }
 
     if (this.transition < 1.0) {
@@ -326,14 +491,18 @@ export class WeatherSystem {
     if (r.snowIntensity < 0.01) r.snowIntensity = 0;
     if (r.fogWispIntensity < 0.01) r.fogWispIntensity = 0;
 
-    // Storm lightning flashes + delayed thunder rumble
+    // Deterministic UTC storm lightning flashes + delayed thunder rumble
     if (this.current === 'storm' && r.rainIntensity > 0.45) {
-      this.lightningCooldown -= step;
-      if (this.lightningCooldown <= 0) {
-        this.lightningFlash = 0.85 + Math.random() * 0.15;
-        this.pendingThunderIntensity = 0.6 + Math.random() * 0.4;
-        this.thunderDelay = 0.24 + Math.random() * 0.45;
-        this.lightningCooldown = 5.5 + Math.random() * 7.5;
+      const slot = Math.floor(nowMs / LIGHTNING_SLOT_MS);
+      const slotElapsedMs = nowMs - slot * LIGHTNING_SLOT_MS;
+      const seed = Math.imul(slot, 2654435761) ^ this.roomHash;
+      const shouldStrike = detUnit(seed ^ 0x1337) < 0.72;
+      const strikeAtMs = 1_200 + detUnit(seed ^ 0x51f1) * 5_400;
+      if (shouldStrike && slot !== this.lastLightningSlot && slotElapsedMs >= strikeAtMs && slotElapsedMs <= strikeAtMs + 600) {
+        this.lastLightningSlot = slot;
+        this.lightningFlash = 0.85 + detUnit(seed ^ 0x91a3) * 0.15;
+        this.pendingThunderIntensity = 0.6 + detUnit(seed ^ 0x77b1) * 0.4;
+        this.thunderDelay = 0.24 + detUnit(seed ^ 0x33d9) * 0.45;
       }
     }
     if (this.lightningFlash > 0) {

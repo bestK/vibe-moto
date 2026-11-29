@@ -142,7 +142,7 @@ body {
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  max-width: calc(100vw - 240px);
+  max-width: calc(100vw - 284px);
   pointer-events: none;
   contain: layout style;
 }

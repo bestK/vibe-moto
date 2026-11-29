@@ -3,6 +3,8 @@ import { SkillAudioSynth } from './SkillAudioSynth';
 
 const GEAR_BOUNDS = [0, 16, 28, 41, 54, 78] as const;
 
+export type FootSurface = 'stone' | 'grass' | 'wood';
+
 type SfxKey =
   | 'swing'
   | 'hit_punch'
@@ -64,7 +66,14 @@ type SfxKey =
   | 'voice_hurt_5'
   | 'voice_hurt_6'
   | 'voice_hurt_7'
-  | 'voice_hurt_8';
+  | 'voice_hurt_8'
+  | 'footstep_run'
+  | 'footstep_grass'
+  | 'footstep_wood'
+  | 'jump'
+  | 'land_soft'
+  | 'land_heavy'
+  | 'melee_strike';
 
 const SFX_MANIFEST: Record<SfxKey, string> = {
   swing: 'swing.mp3',
@@ -128,6 +137,13 @@ const SFX_MANIFEST: Record<SfxKey, string> = {
   voice_hurt_6: 'voice_hurt_6.mp3',
   voice_hurt_7: 'voice_hurt_7.mp3',
   voice_hurt_8: 'voice_hurt_8.mp3',
+  footstep_run: 'footstep_run.mp3',
+  footstep_grass: 'footstep_grass.mp3',
+  footstep_wood: 'footstep_wood.mp3',
+  jump: 'jump.mp3',
+  land_soft: 'land_soft.mp3',
+  land_heavy: 'land_heavy.mp3',
+  melee_strike: 'melee_strike.mp3',
 };
 
 const SFX_KEYS = Object.keys(SFX_MANIFEST) as SfxKey[];
@@ -217,6 +233,7 @@ export class RetroAudio {
   private lastPlayedMs = new Map<SfxKey, number>();
   private lastAttackVoiceMs = -1e9;
   private lastHurtVoiceMs = -1e9;
+  private footstepParity = 1;
 
   private muted = false;
   private bgPaused = false;
@@ -2008,19 +2025,67 @@ export class RetroAudio {
     osc.stop(now + 0.1);
   }
 
-  playFootstep(): void {
+  playFootstep(sprinting = false, surface: FootSurface = 'stone'): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    this.footstepParity = -this.footstepParity;
+    const pan = this.footstepParity * (sprinting ? 0.2 : 0.14);
+
+    const key: SfxKey =
+      surface === 'grass'
+        ? 'footstep_grass'
+        : surface === 'wood'
+          ? 'footstep_wood'
+          : sprinting
+            ? 'footstep_run'
+            : 'footstep';
+
+    const volume =
+      surface === 'grass'
+        ? sprinting
+          ? 0.48
+          : 0.34
+        : surface === 'wood'
+          ? sprinting
+            ? 0.48
+            : 0.36
+          : sprinting
+            ? 0.46
+            : 0.34;
+
+    const rate =
+      surface === 'stone'
+        ? sprinting
+          ? 1.04
+          : 0.98
+        : sprinting
+          ? 1.14
+          : 0.96;
+
     if (
-      this.playSample('footstep', {
-        volume: 0.24,
-        rate: 1.0,
-        rateJitter: 0.14,
-        pan: (Math.random() - 0.5) * 0.22,
-        cooldownMs: 140,
+      this.playSample(key, {
+        volume,
+        rate,
+        rateJitter: 0.1,
+        pan,
+        cooldownMs: sprinting ? 105 : 145,
       })
     ) {
       return;
     }
+
+    if (
+      key !== 'footstep' &&
+      this.playSample('footstep', {
+        volume: sprinting ? 0.38 : 0.28,
+        rate: sprinting ? 1.12 : 1.0,
+        rateJitter: 0.12,
+        pan,
+        cooldownMs: sprinting ? 105 : 145,
+      })
+    ) {
+      return;
+    }
+
     if (!this.noiseBuffer) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
@@ -2028,14 +2093,91 @@ export class RetroAudio {
     src.buffer = this.noiseBuffer;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(420 + Math.random() * 140, now);
+    lp.frequency.setValueAtTime((sprinting ? 580 : 420) + Math.random() * 140, now);
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.09, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    g.gain.setValueAtTime(sprinting ? 0.15 : 0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     src.connect(lp);
     lp.connect(g);
     g.connect(this.sfxBus);
-    src.start(now, Math.random() * 1.2, 0.06);
+    src.start(now, Math.random() * 1.2, 0.065);
+  }
+
+  playJump(sprinting = false): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    if (
+      this.playSample('jump', {
+        volume: sprinting ? 0.56 : 0.46,
+        rate: sprinting ? 1.06 : 1.0,
+        rateJitter: 0.05,
+        cooldownMs: 140,
+      })
+    ) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(430, now + 0.11);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  playLand(impactSpeed: number, surface: FootSurface = 'stone', avatarIdx?: number): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const heavy = impactSpeed >= 11.5;
+    const intensity = clamp((impactSpeed - 1.8) / 14.0, 0.25, 1.0);
+    const key: SfxKey = heavy ? 'land_heavy' : 'land_soft';
+
+    const played = this.playSample(key, {
+      volume: heavy ? 0.72 : 0.36 + intensity * 0.32,
+      rate: surface === 'wood' ? 1.08 : surface === 'grass' ? 0.92 : 1.0,
+      rateJitter: 0.05,
+      cooldownMs: 140,
+    });
+
+    if (surface !== 'stone') {
+      this.playSample(surface === 'grass' ? 'footstep_grass' : 'footstep_wood', {
+        volume: 0.28 + intensity * 0.2,
+        rate: 0.88,
+        rateJitter: 0.06,
+        cooldownMs: 120,
+      });
+    }
+
+    if (heavy) {
+      this.playSubPunch(105, 34, 0.16, 0.24);
+      this.playHurtVoice(false, true, avatarIdx);
+    }
+
+    if (played) return;
+
+    this.playSubPunch(heavy ? 115 : 140, 42, heavy ? 0.16 : 0.08, heavy ? 0.32 : 0.18);
+  }
+
+  playMeleeStrike(heavy = false): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    if (
+      this.playSample('melee_strike', {
+        volume: heavy ? 0.72 : 0.54,
+        rate: heavy ? 0.94 : 1.06,
+        rateJitter: 0.07,
+        pan: (Math.random() * 2 - 1) * 0.18,
+        cooldownMs: 90,
+      })
+    ) {
+      return;
+    }
+    this.playSwing();
   }
 
   playDismount(dismounting: boolean): void {

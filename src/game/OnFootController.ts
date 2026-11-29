@@ -1,9 +1,17 @@
 import {
   openWorldGroundY,
+  roadX,
   signedTrackDelta,
 } from './RoadMath';
-import { BlockType, VoxelRaycastHit, VoxelWorld } from './VoxelWorld';
+import { BlockType, VoxelRaycastHit, VoxelWorld, wrapGridZ } from './VoxelWorld';
 import { StaticObstacle, collectNearbyStaticObstacles } from './WorldObstacles';
+import type { FootSurface } from '../audio/RetroAudio';
+
+export interface OnFootActionCallbacks {
+  onFootstep?: (sprinting: boolean, surface: FootSurface) => void;
+  onJump?: (sprinting: boolean) => void;
+  onLand?: (impactSpeed: number, surface: FootSurface) => void;
+}
 
 export interface OnFootInput {
   forward: number; // -1..1
@@ -50,6 +58,12 @@ const WALK_SPEED = 6.4;
 const SPRINT_SPEED = 9.8;
 const JUMP_VEL = 9.2; // clears ground-aligned 1m voxel blocks + sloped road plinths (~1.76m peak)
 const GRAVITY = 24.0;
+const GROUND_ACCEL = 48.0; // m/s² crisp Zelda-style ground acceleration
+const GROUND_DECEL = 42.0; // m/s² high-traction ground stopping deceleration
+const AIR_ACCEL = 18.0; // m/s² controllable mid-air strafing
+const AIR_DRAG = 3.5; // m/s² light air drag when releasing directional input
+const COYOTE_TIME = 0.12; // 120ms ledge forgiveness window
+const JUMP_BUFFER_TIME = 0.13; // 130ms pre-landing jump input buffer
 const PLAYER_HALF_W = 0.34;
 const PLAYER_HEIGHT = 1.72;
 const EYE_HEIGHT = 1.54;
@@ -85,9 +99,27 @@ export class OnFootController {
   };
 
   private prevJump = false;
+  private coyoteTimer = 0;
+  private jumpBufferTimer = 0;
   private stepAccum = 0;
   private knockbackTimer = 0;
+  private peakFallSpeed = 0;
   private readonly _nearbyObs: StaticObstacle[] = [];
+
+  private detectFootSurface(voxels: VoxelWorld): FootSurface {
+    const st = this.state;
+    const gx = Math.floor(st.wx);
+    const gy = Math.floor(st.wy - 0.14);
+    const gz = wrapGridZ(Math.floor(st.ws));
+    const underBlock = voxels.getBlock(gx, gy, gz);
+    if (underBlock !== null) {
+      if (underBlock === 3 || underBlock === 5) return 'wood';
+      if (underBlock === 1 || underBlock === 6) return 'grass';
+      return 'stone';
+    }
+    const distFromRoad = Math.abs(st.wx - roadX(st.ws));
+    return distFromRoad <= 7.8 ? 'stone' : 'grass';
+  }
 
   private overlapsStaticObstacles(
     wx: number,
@@ -188,15 +220,21 @@ export class OnFootController {
     st.swingTimer = 0;
     st.distToBike = 1.45;
     this.prevJump = false;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpBufferTimer = 0;
     this.stepAccum = 0;
     this.knockbackTimer = 0;
+    this.peakFallSpeed = 0;
   }
 
   mountBike(): ParkedBikeState {
     const st = this.state;
     st.active = false;
     st.aimHit = null;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
     this.knockbackTimer = 0;
+    this.peakFallSpeed = 0;
     return { ...st.parkedBike };
   }
 
@@ -275,8 +313,11 @@ export class OnFootController {
     st.swingTimer = 0;
     st.aimHit = null;
     this.prevJump = false;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpBufferTimer = 0;
     this.stepAccum = 0;
     this.knockbackTimer = 0;
+    this.peakFallSpeed = 0;
 
     // Move parked bike cleanly beside the player on safe ground
     const rightX = Math.cos(st.yaw);
@@ -326,6 +367,7 @@ export class OnFootController {
     if (Number.isFinite(jumpVy) && jumpVy > 0) {
       st.vy = Math.max(st.vy, clamp(jumpVy, 0, 12));
       st.grounded = false;
+      this.coyoteTimer = 0;
     }
 
     this.knockbackTimer = Math.max(this.knockbackTimer, 0.28);
@@ -454,6 +496,7 @@ export class OnFootController {
     st.wy = gy + 1.0;
     if (st.vy < 0) st.vy = 0;
     st.grounded = true;
+    this.coyoteTimer = COYOTE_TIME;
   }
 
   refreshAim(voxels: VoxelWorld): void {
@@ -482,12 +525,16 @@ export class OnFootController {
     dt: number,
     input: OnFootInput,
     voxels: VoxelWorld,
-    onFootstep?: () => void
+    callbacks?: OnFootActionCallbacks | (() => void)
   ): void {
     const st = this.state;
     if (!st.active) return;
 
+    const cb: OnFootActionCallbacks =
+      typeof callbacks === 'function' ? { onFootstep: () => callbacks() } : (callbacks ?? {});
+
     const step = dt > 0.05 ? 0.05 : dt < 0.0001 ? 0.0001 : dt;
+    const wasGrounded = st.grounded;
 
     // 1. Update look orientation
     st.yaw += input.lookYawDelta;
@@ -516,28 +563,68 @@ export class OnFootController {
 
     const maxSpd = input.sprint ? SPRINT_SPEED : WALK_SPEED;
     const inKnockback = this.knockbackTimer > 0;
-    const accel = inKnockback ? 3.5 : st.grounded ? 18.0 : 6.0;
-    const targetVx = moveX * maxSpd;
-    const targetVs = moveS * maxSpd;
+    const hasMoveInput = moveLen >= 0.02;
+    const targetVx = hasMoveInput ? moveX * maxSpd : 0;
+    const targetVs = hasMoveInput ? moveS * maxSpd : 0;
 
-    st.vx += (targetVx - st.vx) * Math.min(1, step * accel);
-    st.vs += (targetVs - st.vs) * Math.min(1, step * accel);
-    if (moveLen < 0.02 && st.grounded) {
-      const damp = Math.exp((inKnockback ? -3.5 : -14.0) * step);
-      st.vx *= damp;
-      st.vs *= damp;
+    // Smooth high-traction ground accel/decel & controllable Zelda-style air-strafe
+    let accelRate: number;
+    if (inKnockback) {
+      accelRate = st.grounded ? (hasMoveInput ? 14.0 : 18.0) : hasMoveInput ? 7.0 : 3.0;
+    } else if (st.grounded) {
+      if (hasMoveInput) {
+        const velDot = st.vx * moveX + st.vs * moveS;
+        accelRate = velDot < -0.5 ? GROUND_ACCEL * 1.25 : GROUND_ACCEL;
+      } else {
+        accelRate = GROUND_DECEL;
+      }
+    } else {
+      accelRate = hasMoveInput ? AIR_ACCEL : AIR_DRAG;
     }
 
-    // 3. Jump
-    if (input.jump && st.grounded && !this.prevJump) {
+    const dvx = targetVx - st.vx;
+    const dvs = targetVs - st.vs;
+    const dvLen = Math.hypot(dvx, dvs);
+    const maxDelta = accelRate * step;
+    if (dvLen <= maxDelta || dvLen < 1e-6) {
+      st.vx = targetVx;
+      st.vs = targetVs;
+    } else {
+      const scale = maxDelta / dvLen;
+      st.vx += dvx * scale;
+      st.vs += dvs * scale;
+    }
+
+    // 3. Coyote Time (0.12s) & Jump Input Buffer (0.13s)
+    if (st.grounded) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else if (this.coyoteTimer > 0) {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - step);
+    }
+
+    const jumpPressed = input.jump && !this.prevJump;
+    this.prevJump = input.jump;
+    if (jumpPressed) {
+      this.jumpBufferTimer = JUMP_BUFFER_TIME;
+    } else if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - step);
+    }
+
+    if (this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
       st.vy = JUMP_VEL;
       st.grounded = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.peakFallSpeed = 0;
+      cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > WALK_SPEED * 0.9);
     }
-    this.prevJump = input.jump;
 
     // 4. Gravity
     st.vy -= GRAVITY * step;
     if (st.vy < -32) st.vy = -32;
+    if (!st.grounded && st.vy < 0) {
+      this.peakFallSpeed = Math.max(this.peakFallSpeed, -st.vy);
+    }
 
     // 5. Axis-separated AABB collision resolution (X -> S -> Y) against voxels + static world obstacles
     collectNearbyStaticObstacles(st.wx, st.ws, 16, this._nearbyObs);
@@ -616,15 +703,35 @@ export class OnFootController {
     }
     st.wy = nextWy;
 
-    // 6. Walking animation phase & subtle footsteps
+    // 6. Landing detection, buffered touchdown jump & surface-aware walking / sprinting footsteps
+    if (!wasGrounded && st.grounded) {
+      if (this.peakFallSpeed >= 1.8) {
+        cb.onLand?.(this.peakFallSpeed, this.detectFootSurface(voxels));
+      }
+      this.peakFallSpeed = 0;
+      this.coyoteTimer = COYOTE_TIME;
+      if (this.jumpBufferTimer > 0) {
+        // Effortless buffered landing-jump combo immediately on touchdown!
+        st.vy = JUMP_VEL;
+        st.grounded = false;
+        this.coyoteTimer = 0;
+        this.jumpBufferTimer = 0;
+        cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > WALK_SPEED * 0.9);
+      }
+    } else if (st.grounded) {
+      this.peakFallSpeed = 0;
+      this.coyoteTimer = COYOTE_TIME;
+    }
+
     st.moveSpeed = Math.hypot(st.vx, st.vs);
     if (st.grounded && st.moveSpeed > 0.45) {
-      const dPhase = st.moveSpeed * step * 1.65;
+      const isSprinting = input.sprint && st.moveSpeed > WALK_SPEED * 1.06;
+      const dPhase = st.moveSpeed * step * (isSprinting ? 1.52 : 1.65);
       st.walkPhase += dPhase;
       this.stepAccum += dPhase;
       if (this.stepAccum >= FOOTSTEP_STEP_RAD) {
         this.stepAccum -= FOOTSTEP_STEP_RAD;
-        onFootstep?.();
+        cb.onFootstep?.(isSprinting, this.detectFootSurface(voxels));
       }
     } else {
       this.stepAccum = 0;

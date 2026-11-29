@@ -7,6 +7,7 @@ import {
   wrapTrackS,
 } from './RoadMath';
 import { FallenCargo, TrafficCar } from './types';
+import { hashRoomSeed } from './WeatherSystem';
 
 interface TrafficSlot {
   car: TrafficCar;
@@ -50,9 +51,12 @@ export class TrafficSystem {
   private readonly byId = new Map<number, TrafficSlot>();
   private readonly activeCars: TrafficCar[] = [];
   private readonly fallenCargo: FallenCargo[] = [];
+  private readonly laneShifts = new Float64Array(4);
+  private roomSeed = hashRoomSeed('global');
   private stamp = 0;
 
-  constructor() {
+  constructor(initialRoom = 'global') {
+    this.roomSeed = hashRoomSeed(initialRoom);
     for (let i = 0; i < POOL_CAPACITY; i++) {
       this.freeList.push({
         seenStamp: 0,
@@ -92,33 +96,75 @@ export class TrafficSystem {
     }
   }
 
+  setRoom(room: string): void {
+    const nextSeed = hashRoomSeed(room);
+    if (nextSeed === this.roomSeed) return;
+    this.roomSeed = nextSeed;
+    this.reset();
+  }
+
+  getRoomSeed(): number {
+    return this.roomSeed;
+  }
+
+  reset(): void {
+    for (let i = this.activeSlots.length - 1; i >= 0; i--) {
+      const slot = this.activeSlots[i];
+      this.byId.delete(slot.car.id);
+      slot.sLag = 0;
+      this.freeList.push(slot);
+    }
+    this.activeSlots.length = 0;
+    this.activeCars.length = 0;
+    for (let i = 0; i < this.fallenCargo.length; i++) {
+      this.fallenCargo[i].active = false;
+    }
+  }
+
   getFallenCargo(): readonly FallenCargo[] {
     return this.fallenCargo;
   }
 
-  update(originS: number, nowSec: number, dt: number): TrafficCar[] {
+  private getSlotBaseS(lane: number, k: number, shiftS: number): number {
+    const slotCount = LANE_SLOT_COUNT[lane];
+    const slotLen = TRACK_LENGTH / slotCount;
+    const hJitter = hash1(Math.imul(k, 3571) ^ Math.imul(lane + 3, 4099) ^ this.roomSeed);
+    const jitter = 12.0 + hJitter * (slotLen - 24.0);
+    return wrapTrackS(k * slotLen + jitter + shiftS);
+  }
+
+  private isSlotSpawned(lane: number, k: number): boolean {
+    const hSpawn = hash1(
+      Math.imul(k, 7919) ^ Math.imul(lane + 1, 104729) ^ this.roomSeed ^ 0x51f
+    );
+    return hSpawn < LANE_SPAWN_CHANCE[lane];
+  }
+
+  update(originS: number, nowSec = Date.now() * 0.001, dt = 0): TrafficCar[] {
     const step = dt > 0.05 ? 0.05 : dt < 0 ? 0 : dt;
     this.stamp++;
     this.activeCars.length = 0;
 
     const wrappedOrigin = wrapTrackS(originS);
 
+    // Precompute precision-safe cyclic lane shifts from shared UTC clock
+    for (let lane = 0; lane < 4; lane++) {
+      const baseSpeed = LANE_SPEEDS[lane];
+      const cycleSec = TRACK_LENGTH / baseSpeed;
+      const phaseSec = ((nowSec % cycleSec) + cycleSec) % cycleSec;
+      this.laneShifts[lane] = wrapTrackS(phaseSec * baseSpeed);
+    }
+
     for (let lane = 0; lane < 4; lane++) {
       const baseSpeed = LANE_SPEEDS[lane];
       const slotCount = LANE_SLOT_COUNT[lane];
-      const slotLen = TRACK_LENGTH / slotCount;
-      const chance = LANE_SPAWN_CHANCE[lane];
       const laneX = LANE_CENTERS[lane];
-
-      const shiftS = wrapTrackS(baseSpeed * nowSec);
+      const shiftS = this.laneShifts[lane];
 
       for (let k = 0; k < slotCount; k++) {
-        const hSpawn = hash1(Math.imul(k, 7919) ^ Math.imul(lane + 1, 104729) ^ 0x51f);
-        if (hSpawn >= chance) continue;
+        if (!this.isSlotSpawned(lane, k)) continue;
 
-        const hJitter = hash1(Math.imul(k, 3571) ^ Math.imul(lane + 3, 4099));
-        const jitter = 12.0 + hJitter * (slotLen - 24.0);
-        const baseCarS = wrapTrackS(k * slotLen + jitter + shiftS);
+        const baseCarS = this.getSlotBaseS(lane, k, shiftS);
 
         const carId = k * 4 + lane;
         let slot = this.byId.get(carId);
@@ -127,8 +173,8 @@ export class TrafficSystem {
         const ds = signedTrackDelta(effectiveS, wrappedOrigin);
         if (ds < -VIEW_BEHIND || ds > VIEW_AHEAD) continue;
 
-        // Deterministic anti-wall safeguard on outer lane across cyclic ring
-        if (lane === 3 && this.wouldFormFourLaneWall(effectiveS)) {
+        // Purely deterministic anti-wall safeguard on outer lane (independent of originS & local reactions!)
+        if (lane === 3 && this.wouldFormFourLaneWallDeterministic(baseCarS)) {
           continue;
         }
 
@@ -136,7 +182,7 @@ export class TrafficSystem {
           slot = this.acquireSlot(wrappedOrigin);
           if (!slot) continue;
 
-          const hType = hash1(Math.imul(k, 1301) ^ Math.imul(lane + 5, 6133));
+          const hType = hash1(Math.imul(k, 1301) ^ Math.imul(lane + 5, 6133) ^ this.roomSeed);
           let carType: 0 | 1 | 2 | 3 | 4 = 0;
           const isOuterLane = lane === 0 || lane === 3;
           if (isOuterLane && hType < 0.34) {
@@ -151,10 +197,10 @@ export class TrafficSystem {
           }
 
           const colorIdx = Math.floor(
-            hash1(Math.imul(k, 2029) ^ Math.imul(lane + 7, 997)) * 8
+            hash1(Math.imul(k, 2029) ^ Math.imul(lane + 7, 997) ^ this.roomSeed) * 8
           );
           const cargoStyle = Math.floor(
-            hash1(Math.imul(k, 4999) ^ Math.imul(lane + 11, 353)) * 3
+            hash1(Math.imul(k, 4999) ^ Math.imul(lane + 11, 353) ^ this.roomSeed) * 3
           );
 
           slot.sLag = 0;
@@ -365,12 +411,22 @@ export class TrafficSystem {
     f.colorIdx = (cargoStyle * 2 + idx) % 6;
   }
 
-  private wouldFormFourLaneWall(carS: number): boolean {
+  private wouldFormFourLaneWallDeterministic(carS: number): boolean {
     let lanesBlocked = 0;
-    for (let i = 0; i < this.activeCars.length; i++) {
-      const other = this.activeCars[i];
-      if (Math.abs(signedTrackDelta(other.s, carS)) < 10.0) {
-        lanesBlocked |= 1 << other.lane;
+    for (let lane = 0; lane < 3; lane++) {
+      const slotCount = LANE_SLOT_COUNT[lane];
+      const slotLen = TRACK_LENGTH / slotCount;
+      const shiftS = this.laneShifts[lane];
+      const localPos = wrapTrackS(carS - shiftS);
+      const centerK = Math.floor(localPos / slotLen) % slotCount;
+      for (let d = -1; d <= 1; d++) {
+        const k = (centerK + d + slotCount) % slotCount;
+        if (!this.isSlotSpawned(lane, k)) continue;
+        const otherS = this.getSlotBaseS(lane, k, shiftS);
+        if (Math.abs(signedTrackDelta(otherS, carS)) < 10.0) {
+          lanesBlocked |= 1 << lane;
+          break;
+        }
       }
     }
     return (lanesBlocked & 0b0111) === 0b0111;

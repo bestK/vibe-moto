@@ -82,6 +82,10 @@ const REMOUNT_INVULN = 1.8;
 const SPAWN_INVULN = 1.6;
 const GRAVITY = 25.0;
 const HOP_VELOCITY = 8.4; // peak height ~1.41m
+const ATTACK_BUFFER_WINDOW = 0.14; // melee input buffer window before cooldown finishes
+const COUNTER_STEER_MULTIPLIER = 1.65; // crisp snap responsiveness when reversing steer direction
+const DRIFT_FX_MIN_SPEED = 32.0;
+const DRIFT_FX_MIN_STEER = 0.65;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -136,9 +140,24 @@ export class PlayerPhysics {
   private wheelieHoldTime = 0;
   private attackTimer = 0;
   private attackCooldown = 0;
+  private bufferedAttackSide: 0 | 1 | 2 | null = null;
+  private bufferedAttackTimer = 0;
+  private prevAttackLeft = false;
+  private prevAttackRight = false;
+  private prevAttackAuto = false;
   private pendingSwingSide: 0 | 1 | 2 = 0;
   private lastAutoSide: 1 | 2 = 2;
   private nitroDepleted = false;
+  private prevThrottle = false;
+  private prevBrake = false;
+  private prevNitroActive = false;
+  private throttleKickTimer = 0;
+  private brakeKickTimer = 0;
+  private nitroKickTimer = 0;
+  private smoothSteer = 0;
+  private _landingImpulse = 0;
+  private driftParticleTimer = 0;
+  private driftFxToggle = false;
   private boostPadTimer = 0;
   private lastBoostSlot = -999;
   private particleTimer = 0;
@@ -198,6 +217,31 @@ export class PlayerPhysics {
       heading: 0,
       onFoot: false,
     };
+  }
+
+  /**
+   * Read-only normalized (0..1) landing squash impulse after hops & wheelie slams.
+   * Smoothly decays over time so renderers can animate crisp suspension compression without Y snaps.
+   */
+  get landingImpulse(): number {
+    return this._landingImpulse;
+  }
+
+  private resetFeelTimers(): void {
+    this.bufferedAttackSide = null;
+    this.bufferedAttackTimer = 0;
+    this.prevAttackLeft = false;
+    this.prevAttackRight = false;
+    this.prevAttackAuto = false;
+    this.prevThrottle = false;
+    this.prevBrake = false;
+    this.prevNitroActive = false;
+    this.throttleKickTimer = 0;
+    this.brakeKickTimer = 0;
+    this.nitroKickTimer = 0;
+    this.smoothSteer = 0;
+    this._landingImpulse = 0;
+    this.driftParticleTimer = 0;
   }
 
   setInput(input: InputState): void {
@@ -271,6 +315,7 @@ export class PlayerPhysics {
     this.asphaltBoostTimer = 0;
     this.voxelSupportY = 0;
     this.hitIdsThisSwing.clear();
+    this.resetFeelTimers();
   }
 
   getWorldPose(): { wx: number; wy: number; ws: number; yaw: number } {
@@ -318,6 +363,7 @@ export class PlayerPhysics {
     this.wheelieHoldTime = 0;
     this.attackTimer = 0;
     this.pendingSwingSide = 0;
+    this.resetFeelTimers();
     return { wx: this.freeWx, wy: this.freeWy, ws: this.freeWs, yaw: this.freeYaw };
   }
 
@@ -353,6 +399,7 @@ export class PlayerPhysics {
     this.vy = 0;
     this.prevWheelieKey = false;
     this.wheelieHoldTime = 0;
+    this.resetFeelTimers();
   }
 
   returnToTrack(): void {
@@ -420,6 +467,7 @@ export class PlayerPhysics {
     this.asphaltBoostTimer = 0;
     this.voxelSupportY = 0;
     this.hitIdsThisSwing.clear();
+    this.resetFeelTimers();
 
     // Prevent stale held/tapped controls from firing on the post-teleport frame
     this.input.brake = false;
@@ -521,7 +569,16 @@ export class PlayerPhysics {
 
   triggerAttack(side: 0 | 1 | 2, targets: RiderRenderState[]): void {
     const st = this.state;
-    if (st.crashed || st.attackSide !== 0 || this.attackCooldown > 0) return;
+    if (st.crashed || st.onFoot) return;
+    if (st.attackSide !== 0 || this.attackCooldown > 0) {
+      // Buffer melee click so inputs slightly before cooldown finishes execute immediately when ready
+      this.bufferedAttackSide = side;
+      this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      return;
+    }
+
+    this.bufferedAttackSide = null;
+    this.bufferedAttackTimer = 0;
 
     const spec = WEAPONS[st.weapon];
     let chosenSide: 1 | 2;
@@ -613,6 +670,7 @@ export class PlayerPhysics {
     this.asphaltBoostTimer = 0;
     this.voxelSupportY = 0;
     this.hitIdsThisSwing.clear();
+    this.resetFeelTimers();
   }
 
   update(
@@ -673,6 +731,25 @@ export class PlayerPhysics {
     if (this.attackCooldown > 0) {
       this.attackCooldown = Math.max(0, this.attackCooldown - step);
     }
+    if (this.bufferedAttackTimer > 0) {
+      this.bufferedAttackTimer = Math.max(0, this.bufferedAttackTimer - step);
+      if (this.bufferedAttackTimer <= 0) {
+        this.bufferedAttackSide = null;
+      }
+    }
+    if (this.throttleKickTimer > 0) {
+      this.throttleKickTimer = Math.max(0, this.throttleKickTimer - step);
+    }
+    if (this.brakeKickTimer > 0) {
+      this.brakeKickTimer = Math.max(0, this.brakeKickTimer - step);
+    }
+    if (this.nitroKickTimer > 0) {
+      this.nitroKickTimer = Math.max(0, this.nitroKickTimer - step);
+    }
+    if (this._landingImpulse > 0) {
+      this._landingImpulse *= Math.exp(-10.5 * step);
+      if (this._landingImpulse < 0.005) this._landingImpulse = 0;
+    }
     if (this.hopCooldown > 0) {
       this.hopCooldown = Math.max(0, this.hopCooldown - step);
     }
@@ -731,13 +808,40 @@ export class PlayerPhysics {
         st.speed = Math.max(16, st.speed);
         st.x = clamp(st.x, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
         this.vy = 0;
+        this.resetFeelTimers();
       }
       return;
     }
 
-    // Trigger attacks from held/tapped inputs
+    // Buffer melee input rising edges from InputState when clicked slightly before cooldown finishes
+    const atkLeftPressed = inp.attackLeft && !this.prevAttackLeft;
+    const atkRightPressed = inp.attackRight && !this.prevAttackRight;
+    const atkAutoPressed = inp.attackAuto && !this.prevAttackAuto;
+    this.prevAttackLeft = inp.attackLeft;
+    this.prevAttackRight = inp.attackRight;
+    this.prevAttackAuto = inp.attackAuto;
+
+    if (st.attackSide !== 0 || this.attackCooldown > 0) {
+      if (atkLeftPressed) {
+        this.bufferedAttackSide = 1;
+        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      } else if (atkRightPressed) {
+        this.bufferedAttackSide = 2;
+        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      } else if (atkAutoPressed) {
+        this.bufferedAttackSide = 0;
+        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      }
+    }
+
+    // Trigger attacks from buffered click or held/tapped inputs immediately when ready
     if (st.attackSide === 0 && this.attackCooldown <= 0) {
-      if (inp.attackLeft) {
+      if (this.bufferedAttackTimer > 0 && this.bufferedAttackSide !== null) {
+        const bufferedSide = this.bufferedAttackSide;
+        this.bufferedAttackSide = null;
+        this.bufferedAttackTimer = 0;
+        this.triggerAttack(bufferedSide, targets);
+      } else if (inp.attackLeft) {
         this.triggerAttack(1, targets);
       } else if (inp.attackRight) {
         this.triggerAttack(2, targets);
@@ -760,6 +864,21 @@ export class PlayerPhysics {
     }
 
     const wantsNitro = inp.nitro && !inp.brake && !this.nitroDepleted && st.nitro > 0.5;
+    if (wantsNitro && !this.prevNitroActive) {
+      this.nitroKickTimer = 0.24;
+    }
+    if (inp.throttle && !this.prevThrottle && !inp.brake) {
+      this.throttleKickTimer = 0.16;
+    }
+    if (inp.brake && !this.prevBrake && st.speed > 4.0) {
+      this.brakeKickTimer = 0.14;
+      this.nitroKickTimer = 0;
+      this.throttleKickTimer = 0;
+    }
+    this.prevNitroActive = wantsNitro;
+    this.prevThrottle = inp.throttle;
+    this.prevBrake = inp.brake;
+
     st.nitroActive = wantsNitro;
     if (st.nitroActive) {
       st.nitro = Math.max(0, st.nitro - 24.0 * step);
@@ -777,7 +896,7 @@ export class PlayerPhysics {
       if (st.turboShieldTimer > 0 && st.wheelieCharge > 0.94) {
         st.wheelieCharge = 0.94;
       }
-      st.wheelie += (Math.max(0.45, st.wheelieCharge) - st.wheelie) * Math.min(1, step * 12);
+      st.wheelie += (Math.max(0.45, st.wheelieCharge) - st.wheelie) * (1 - Math.exp(-12.0 * step));
 
       // Over-wheelie flip crash if held past 100%!
       if (st.wheelieCharge >= 1.0) {
@@ -792,14 +911,15 @@ export class PlayerPhysics {
       if (this.wheelieHoldTime < 0.2 && grounded && this.hopCooldown <= 0 && st.spinOutTimer <= 0) {
         // Short tap Space (< 0.2s) -> crisp hop to dodge bananas/traps/snipers!
         this.vy = HOP_VELOCITY;
-        st.y = 0.01;
+        st.y = Math.max(st.y, this.voxelSupportY) + 0.01;
         st.speed = Math.min(TOP_SPEED_TURBO_SHIELD, st.speed + 2.2);
         st.wheelieCharge = 0;
       } else if (st.wheelieCharge >= 0.32 && grounded) {
-        // Charge-Slam Attack! Slam front wheel down violently
+        // Charge-Slam Attack! Slam front wheel down with tactile squash recovery
         const charge = st.wheelieCharge;
         st.wheelieCharge = 0;
-        st.wheelie = 0;
+        st.wheelie *= 0.22; // smooth fork-compression follow-through instead of jarring snap
+        this._landingImpulse = Math.max(this._landingImpulse, clamp(0.48 + charge * 0.52, 0.48, 1.0));
         this.hopCooldown = 0.2;
 
         cb.onParticles('spark', st.s + 1.0, st.x - 1.2, 0.2, st.speed * 0.45);
@@ -839,25 +959,42 @@ export class PlayerPhysics {
     this.prevWheelieKey = wheeliePressed;
 
     if (st.y > 0 || this.vy > 0) {
+      const prevVy = this.vy;
       st.y += this.vy * step;
       this.vy -= GRAVITY * step;
       if (st.y <= 0) {
         st.y = 0;
         this.vy = 0;
         this.hopCooldown = 0.18;
-        if (st.speed > 20) {
+        const impactSpeed = Math.max(0, -prevVy);
+        if (impactSpeed > 1.8) {
+          this._landingImpulse = Math.max(
+            this._landingImpulse,
+            clamp(impactSpeed / 10.5, 0.22, 1.0)
+          );
+          if (
+            impactSpeed > 3.2 &&
+            !inp.brake &&
+            (inp.throttle || st.nitroActive) &&
+            st.spinOutTimer <= 0
+          ) {
+            // Subtle traction boost kick on clean hop touchdown
+            st.speed = Math.min(TOP_SPEED_TURBO_SHIELD, st.speed + 1.5);
+          }
+        }
+        if (st.speed > 16 || impactSpeed > 4.5) {
           cb.onParticles('dust', st.s - 0.5, st.x, 0.12, st.speed * 0.25);
         }
       }
       const airAboveSupport = Math.max(0, st.y - this.voxelSupportY);
       if (airAboveSupport > 0.12 || this.vy > 0) {
         const airPitch = this.vy > 0 ? 1.0 : clamp(airAboveSupport / 1.1, 0.15, 0.85);
-        st.wheelie += (airPitch - st.wheelie) * Math.min(1, step * 14);
+        st.wheelie += (airPitch - st.wheelie) * (1 - Math.exp(-14.0 * step));
       } else if (!wheeliePressed) {
-        st.wheelie += (0 - st.wheelie) * Math.min(1, step * 12);
+        st.wheelie += (0 - st.wheelie) * (1 - Math.exp(-13.5 * step));
       }
     } else if (!wheeliePressed) {
-      st.wheelie += (0 - st.wheelie) * Math.min(1, step * 12);
+      st.wheelie += (0 - st.wheelie) * (1 - Math.exp(-13.5 * step));
     }
 
     // Longitudinal acceleration / braking / off-road drag / wheelie boost / turbo shield
@@ -893,12 +1030,20 @@ export class PlayerPhysics {
     if (st.spinOutTimer > 0) {
       st.speed = Math.max(10, st.speed - 22.0 * step);
     } else if (inp.brake) {
-      st.speed = Math.max(0, st.speed - 44.0 * weatherBrake * step);
+      const brakeBite = 1.0 + 0.32 * (this.brakeKickTimer / 0.14);
+      st.speed = Math.max(0, st.speed - 44.0 * brakeBite * weatherBrake * step);
     } else if (inp.throttle || st.nitroActive || this.boostPadTimer > 0 || st.turboShieldTimer > 0) {
       const speedRatio = clamp(st.speed / topSpeed, 0, 1.2);
-      let accel = 28.0 * (1.08 - 0.68 * Math.min(1, speedRatio));
+      let accel = 29.0 * (1.14 - 0.68 * Math.pow(Math.min(1, speedRatio), 0.88));
+      if (this.throttleKickTimer > 0 && inp.throttle) {
+        accel += 9.5 * (this.throttleKickTimer / 0.16);
+      }
       if (wheelieBoosting) accel *= 1.18;
-      if (st.nitroActive) accel += 20.0;
+      if (st.nitroActive) {
+        const nitroCurve = 22.0 + 8.0 * (1.0 - clamp(st.speed / TOP_SPEED_NITRO, 0, 1));
+        const nitroKick = this.nitroKickTimer > 0 ? 18.0 * (this.nitroKickTimer / 0.24) : 0;
+        accel += nitroCurve + nitroKick;
+      }
       if (this.boostPadTimer > 0) accel += 26.0;
       if (st.turboShieldTimer > 0) accel += 36.0;
       if (onShoulder && !st.nitroActive && st.turboShieldTimer <= 0) accel *= 0.55;
@@ -914,15 +1059,48 @@ export class PlayerPhysics {
       st.speed = Math.max(0, st.speed - coastDrag * step);
     }
 
-    // Steering (digital keys take priority, else smooth analog gyro steer), corner drift & bike lean
+    // Progressive steering + ~1.65x snappy counter-steer & exponential speed-scaled bike lean
     const digitalSteer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
     const steer = digitalSteer !== 0 ? digitalSteer : clamp(inp.analogSteer ?? 0, -1, 1);
+    const reversingInput = Math.abs(steer) > 0.05 && steer * this.smoothSteer < -0.02;
+    const steerRampRate =
+      digitalSteer === 0
+        ? 24.0
+        : Math.abs(steer) <= 0.05
+          ? 19.0
+          : reversingInput
+            ? 26.0
+            : 15.5;
+    this.smoothSteer += (steer - this.smoothSteer) * (1 - Math.exp(-steerRampRate * step));
+    if (Math.abs(steer) < 0.01 && Math.abs(this.smoothSteer) < 0.01) {
+      this.smoothSteer = 0;
+    }
+
+    const opposingVx = Math.abs(steer) > 0.05 && steer * st.vx < -0.35;
+    const counterBlend = opposingVx
+      ? clamp((Math.abs(st.vx) - 0.35) / 2.2, 0.35, 1.0)
+      : reversingInput
+        ? 0.65
+        : 0;
+    const counterSteerMul = 1.0 + (COUNTER_STEER_MULTIPLIER - 1.0) * counterBlend;
+    const effectiveSteer =
+      opposingVx || reversingInput
+        ? steer * (0.65 + 0.35 * clamp(Math.abs(this.smoothSteer), 0, 1))
+        : this.smoothSteer;
+
     const speedAuthority = clamp(st.speed / 12.0, 0, 1);
     const airFactor = st.y > 0.15 ? 0.48 : 1.0;
     const spinFactor = st.spinOutTimer > 0 ? 0.35 : 1.0;
     const asphaltGrip = this.asphaltBoostTimer > 0 ? 1.12 : 1.0;
     const steerGrip = (0.85 + 0.15 * weatherGrip) * asphaltGrip;
-    const steerAccel = steer * 45.0 * steerGrip * (0.45 + 0.72 * speedAuthority) * airFactor * spinFactor;
+    const steerAccel =
+      effectiveSteer *
+      45.0 *
+      steerGrip *
+      counterSteerMul *
+      (0.45 + 0.72 * speedAuthority) *
+      airFactor *
+      spinFactor;
     const spinWobble = st.spinOutTimer > 0 ? Math.sin(st.spinOutTimer * 22) * 14.0 : 0;
 
     // Positive curvature => road bends right => centrifugal force pushes left (-x)
@@ -938,10 +1116,14 @@ export class PlayerPhysics {
       st.vx *= Math.exp(-12.0 * step);
     }
 
+    // Smooth exponential damping on speed-scaled lean (zero jitter across frame rates)
+    const speedLeanScale =
+      clamp(st.speed / 10.0, 0, 1) * (0.82 + 0.18 * clamp((st.speed - 20.0) / 38.0, 0, 1));
     const targetLean =
-      clamp(steer * 0.48 + (st.vx / 15.0) * 0.12, -0.55, 0.55) *
-      clamp(st.speed / 9.0, 0, 1);
-    st.lean += (targetLean - st.lean) * Math.min(1, step * 11.0);
+      clamp(this.smoothSteer * 0.48 + (st.vx / 15.0) * 0.14, -0.56, 0.56) * speedLeanScale;
+    const counterLeaning = targetLean * st.lean < -0.02;
+    const leanRate = counterLeaning ? 17.5 : 12.0;
+    st.lean += (targetLean - st.lean) * (1 - Math.exp(-leanRate * step));
 
     // Integrate road coordinates (save prevS/prevX for strict zero-clipping collision push-out)
     const prevS = st.s;
@@ -1202,6 +1384,30 @@ export class PlayerPhysics {
         cb.onParticles(weatherMod.sprayKind, st.s - 1.05, st.x, 0.14, st.speed * 0.3);
       }
     }
+
+    // Subtle high-speed hard-carve tire drift sparks & dust feedback
+    if (
+      st.speed > DRIFT_FX_MIN_SPEED &&
+      Math.abs(steer) > DRIFT_FX_MIN_STEER &&
+      grounded &&
+      st.spinOutTimer <= 0
+    ) {
+      this.driftParticleTimer += step;
+      if (this.driftParticleTimer >= 0.065) {
+        this.driftParticleTimer = 0;
+        this.driftFxToggle = !this.driftFxToggle;
+        const driftSide = -Math.sign(steer) * 0.24;
+        const driftKind: ParticleKind =
+          onShoulder
+            ? 'dust'
+            : this.driftFxToggle || st.speed > 46
+              ? 'spark'
+              : 'dust';
+        cb.onParticles(driftKind, st.s - 0.85, st.x + driftSide, st.y + 0.12, st.speed * 0.28);
+      }
+    } else {
+      this.driftParticleTimer = Math.min(this.driftParticleTimer, 0.03);
+    }
   }
 
   /**
@@ -1425,6 +1631,12 @@ export class PlayerPhysics {
       const blockRelY = Math.max(0, highestSupport - roadBase);
       finalSupportRelY = blockRelY;
       if (solidHitType === null && blockRelY > st.y + 0.01 && blockRelY <= st.y + 1.15) {
+        if (this.vy < -2.0) {
+          this._landingImpulse = Math.max(
+            this._landingImpulse,
+            clamp(-this.vy / 10.5, 0.22, 1.0)
+          );
+        }
         st.y = blockRelY;
         if (this.vy < 0) this.vy = 0;
       }
@@ -1651,6 +1863,13 @@ export class PlayerPhysics {
     }
     if (st.spinOutTimer > 0) st.spinOutTimer = Math.max(0, st.spinOutTimer - step);
     if (this.hopCooldown > 0) this.hopCooldown = Math.max(0, this.hopCooldown - step);
+    if (this.throttleKickTimer > 0) this.throttleKickTimer = Math.max(0, this.throttleKickTimer - step);
+    if (this.brakeKickTimer > 0) this.brakeKickTimer = Math.max(0, this.brakeKickTimer - step);
+    if (this.nitroKickTimer > 0) this.nitroKickTimer = Math.max(0, this.nitroKickTimer - step);
+    if (this._landingImpulse > 0) {
+      this._landingImpulse *= Math.exp(-10.5 * step);
+      if (this._landingImpulse < 0.005) this._landingImpulse = 0;
+    }
     if (this.freeRejoinCooldown > 0) this.freeRejoinCooldown = Math.max(0, this.freeRejoinCooldown - step);
     if (this.blockHitCooldown > 0) this.blockHitCooldown = Math.max(0, this.blockHitCooldown - step);
     if (this.blockSlowFeedbackTimer > 0) this.blockSlowFeedbackTimer = Math.max(0, this.blockSlowFeedbackTimer - step);
@@ -1697,6 +1916,7 @@ export class PlayerPhysics {
         st.vx = 0;
         st.lean = 0;
         this.vy = 0;
+        this.resetFeelTimers();
       }
       return;
     }
@@ -1706,6 +1926,21 @@ export class PlayerPhysics {
     else if (st.nitro >= 8) this.nitroDepleted = false;
 
     const wantsNitro = inp.nitro && !inp.brake && !this.nitroDepleted && st.nitro > 0.5;
+    if (wantsNitro && !this.prevNitroActive) {
+      this.nitroKickTimer = 0.24;
+    }
+    if (inp.throttle && !this.prevThrottle && !inp.brake) {
+      this.throttleKickTimer = 0.16;
+    }
+    if (inp.brake && !this.prevBrake && st.speed > 4.0) {
+      this.brakeKickTimer = 0.14;
+      this.nitroKickTimer = 0;
+      this.throttleKickTimer = 0;
+    }
+    this.prevNitroActive = wantsNitro;
+    this.prevThrottle = inp.throttle;
+    this.prevBrake = inp.brake;
+
     st.nitroActive = wantsNitro;
     if (st.nitroActive) {
       st.nitro = Math.max(0, st.nitro - 22.0 * step);
@@ -1726,14 +1961,22 @@ export class PlayerPhysics {
 
     if (inp.throttle || st.nitroActive || st.turboShieldTimer > 0) {
       if (st.speed < 0) {
-        st.speed = Math.min(0, st.speed + 32.0 * step);
+        st.speed = Math.min(0, st.speed + 36.0 * step);
       } else {
-        const accel = (st.nitroActive ? 42.0 : 24.0) * (1.05 - 0.55 * clamp(st.speed / topOffroad, 0, 1));
+        const speedRatio = clamp(st.speed / topOffroad, 0, 1);
+        let accel = (st.nitroActive ? 44.0 : 25.5) * (1.1 - 0.55 * Math.pow(speedRatio, 0.9));
+        if (this.throttleKickTimer > 0 && inp.throttle) {
+          accel += 8.5 * (this.throttleKickTimer / 0.16);
+        }
+        if (st.nitroActive && this.nitroKickTimer > 0) {
+          accel += 16.0 * (this.nitroKickTimer / 0.24);
+        }
         st.speed = Math.min(topOffroad, st.speed + accel * step);
       }
     } else if (inp.brake) {
       if (st.speed > 0.4) {
-        st.speed = Math.max(0, st.speed - 38.0 * weatherBrake * step);
+        const brakeBite = 1.0 + 0.3 * (this.brakeKickTimer / 0.14);
+        st.speed = Math.max(0, st.speed - 38.0 * brakeBite * weatherBrake * step);
       } else {
         // Gentle reverse gear so players can back out of buildings / garages
         st.speed = Math.max(-9.5, st.speed - 14.0 * step);
@@ -1744,19 +1987,43 @@ export class PlayerPhysics {
       else if (st.speed < 0) st.speed = Math.min(0, st.speed + drag * step);
     }
 
-    // 360° Free steering (positive yaw turns left, negative turns right)
+    // 360° Free steering (positive yaw turns left, negative turns right) with progressive counter-steer
     const digitalSteer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
     const steer = digitalSteer !== 0 ? digitalSteer : clamp(inp.analogSteer ?? 0, -1, 1);
+    const reversingSteer = Math.abs(steer) > 0.05 && steer * this.smoothSteer < -0.02;
+    const freeSteerRate =
+      digitalSteer === 0
+        ? 24.0
+        : Math.abs(steer) <= 0.05
+          ? 18.0
+          : reversingSteer
+            ? 26.0
+            : 15.0;
+    this.smoothSteer += (steer - this.smoothSteer) * (1 - Math.exp(-freeSteerRate * step));
+    if (Math.abs(steer) < 0.01 && Math.abs(this.smoothSteer) < 0.01) {
+      this.smoothSteer = 0;
+    }
+
     const dirSign = st.speed >= -0.05 ? 1 : -1;
     const speedMag = Math.abs(st.speed);
     const asphaltGrip = this.asphaltBoostTimer > 0 ? 1.12 : 1.0;
     const turnAuthority = (speedMag < 0.35 ? 0.55 : clamp(0.45 + speedMag / 14.0, 0.45, 1.35)) * asphaltGrip;
     const highSpeedTighten = 1.0 / (1.0 + speedMag * 0.014);
-    const turnRate = -steer * dirSign * 2.55 * turnAuthority * highSpeedTighten;
+    const counterLean = Math.abs(steer) > 0.05 && steer * st.lean < -0.04;
+    const effectiveFreeSteer = reversingSteer
+      ? steer * (0.65 + 0.35 * clamp(Math.abs(this.smoothSteer), 0, 1))
+      : this.smoothSteer;
+    const freeCounterMul =
+      (reversingSteer || counterLean) && effectiveFreeSteer * steer > 0 ? 1.45 : 1.0;
+    const turnRate = -effectiveFreeSteer * dirSign * 2.55 * freeCounterMul * turnAuthority * highSpeedTighten;
     this.freeYaw += turnRate * step;
 
-    const targetLean = clamp(steer * 0.45, -0.5, 0.5) * clamp(speedMag / 8.0, 0, 1);
-    st.lean += (targetLean - st.lean) * Math.min(1, step * 10.0);
+    const targetLean =
+      clamp(this.smoothSteer * 0.46, -0.52, 0.52) *
+      clamp(speedMag / 8.5, 0, 1) *
+      (0.84 + 0.16 * clamp((speedMag - 18.0) / 30.0, 0, 1));
+    const freeLeanRate = targetLean * st.lean < -0.02 ? 16.5 : 11.5;
+    st.lean += (targetLean - st.lean) * (1 - Math.exp(-freeLeanRate * step));
 
     // Jump / hop in open world
     const groundY = openWorldGroundY(this.freeWx, this.freeWs);
@@ -2034,6 +2301,7 @@ export class PlayerPhysics {
       ? Math.max(newGround, voxels.getSupportHeight(this.freeWx, this.freeWs, 0.52, 0.52, this.freeWy + 0.35))
       : newGround;
 
+    const prevFreeVy = this.vy;
     if (grounded && this.vy <= 0) {
       // Stick smoothly to climbing slopes & voxel ramps; gently lift off when cresting steep hilltops at high speed
       if (newSupport <= newGround + 0.05 && slopeVy < -6.5 && speedMag > 24) {
@@ -2049,12 +2317,27 @@ export class PlayerPhysics {
     }
 
     if (this.freeWy <= newSupport) {
+      if (!grounded && prevFreeVy < -2.2) {
+        const impactSpeed = -prevFreeVy;
+        this._landingImpulse = Math.max(
+          this._landingImpulse,
+          clamp(impactSpeed / 10.5, 0.22, 1.0)
+        );
+        const curLatLand = this.freeWx - roadX(this.freeWs);
+        cb.onParticles(
+          'dust',
+          this.freeWs - fwdS * 0.5,
+          curLatLand - fwdX * 0.5,
+          Math.max(0.12, newSupport - newGround + 0.12),
+          0
+        );
+      }
       this.freeWy = newSupport;
       this.vy = 0;
     }
 
     const relAirY = Math.max(0, this.freeWy - newSupport);
-    st.wheelie += ((relAirY > 0.15 ? 0.55 : 0) - st.wheelie) * Math.min(1, step * 12);
+    st.wheelie += ((relAirY > 0.15 ? 0.55 : 0) - st.wheelie) * (1 - Math.exp(-12.5 * step));
     st.wheelAngle = (st.wheelAngle + (st.speed / WHEEL_RADIUS) * step) % (Math.PI * 2);
 
     // Sync RiderRenderState fields
@@ -2079,6 +2362,30 @@ export class PlayerPhysics {
         st.y + 0.15,
         0
       );
+    }
+
+    // Subtle high-speed hard-carve drift sparks/dust in free-roam
+    if (
+      speedMag > DRIFT_FX_MIN_SPEED &&
+      Math.abs(steer) > DRIFT_FX_MIN_STEER &&
+      relAirY < 0.2
+    ) {
+      this.driftParticleTimer += step;
+      if (this.driftParticleTimer >= 0.07) {
+        this.driftParticleTimer = 0;
+        this.driftFxToggle = !this.driftFxToggle;
+        const driftKind: ParticleKind =
+          this.asphaltBoostTimer > 0 && this.driftFxToggle ? 'spark' : 'dust';
+        cb.onParticles(
+          driftKind,
+          st.s - fwdS * 0.85,
+          st.x - fwdX * 0.85,
+          st.y + 0.12,
+          0
+        );
+      }
+    } else {
+      this.driftParticleTimer = Math.min(this.driftParticleTimer, 0.03);
     }
 
     // Seamless auto-rejoin highway racing when riding back onto asphalt facing forward!

@@ -25,7 +25,7 @@ import { getPixelAtlas } from './PixelTextures';
 import { getChinaAtlas } from './ChinaTextures';
 import { getHqAssetBankSync, loadHqAssetBank, type HqAssetBank } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
-import { createZeldaToonMaterial } from './ZeldaToon';
+import { createZeldaToonMaterial, setZeldaToonSpecular } from './ZeldaToon';
 import { CrossingAnimal } from './AnimalSystem';
 import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
@@ -257,10 +257,10 @@ const BIOME_FOG = [
 ];
 
 const BIOME_FOG_HQ = [
-  new THREE.Color('#b8e0f5'), // 0 Hyrule Field luminous sky-teal mist
-  new THREE.Color('#bce2d8'), // 1 Korok/Faron highland mist
-  new THREE.Color('#ecc5a0'), // 2 Gerudo/Eldin sunlit canyon haze
-  new THREE.Color('#5b6e9e'), // 3 Lanayru twilight ridge mist
+  new THREE.Color('#aee0f7'), // 0 Hyrule Field luminous azure-teal painterly mist
+  new THREE.Color('#b4e2d5'), // 1 Korok/Faron emerald-jade highland mist
+  new THREE.Color('#efc598'), // 2 Gerudo/Eldin golden sunlit canyon haze
+  new THREE.Color('#2d3b6e'), // 3 Lanayru vibrant twilight/night cobalt mist
 ];
 
 const BIOME_TERRAIN_TINT = [
@@ -271,11 +271,88 @@ const BIOME_TERRAIN_TINT = [
 ];
 
 const BIOME_TERRAIN_HQ = [
-  new THREE.Color('#6cb848'), // sunlit Hyrule Field emerald-chartreuse
-  new THREE.Color('#439452'), // Korok/Faron deep spruce
-  new THREE.Color('#d48c52'), // Gerudo/Eldin warm terracotta-gold
-  new THREE.Color('#4d6996'), // Lanayru twilight ridge
+  new THREE.Color('#6ebe46'), // sunlit Hyrule Field emerald-gold meadow
+  new THREE.Color('#449854'), // Korok/Faron lush spruce highland
+  new THREE.Color('#d88f52'), // Gerudo/Eldin warm sandstone-gold
+  new THREE.Color('#445f94'), // Lanayru moonlit twilight ridge
 ];
+
+interface HqAtmoPreset {
+  sunColor: THREE.Color;
+  sunIntensity: number;
+  hemiSky: THREE.Color;
+  hemiGround: THREE.Color;
+  hemiIntensity: number;
+  rimColor: THREE.Color;
+  rimIntensity: number;
+  fogBiomeBlend: number;
+}
+
+const HQ_ATMO_PRESETS: Readonly<Record<WeatherId, HqAtmoPreset>> = {
+  clear: {
+    sunColor: new THREE.Color('#fff2cc'),
+    sunIntensity: 2.32,
+    hemiSky: new THREE.Color('#82ccff'),
+    hemiGround: new THREE.Color('#4e7452'),
+    hemiIntensity: 0.94,
+    rimColor: new THREE.Color('#a5d8ff'),
+    rimIntensity: 0.65,
+    fogBiomeBlend: 0.68,
+  },
+  sunset: {
+    sunColor: new THREE.Color('#ffad5e'),
+    sunIntensity: 2.15,
+    hemiSky: new THREE.Color('#ffc290'),
+    hemiGround: new THREE.Color('#3f3562'),
+    hemiIntensity: 0.88,
+    rimColor: new THREE.Color('#ff9e5e'),
+    rimIntensity: 0.72,
+    fogBiomeBlend: 0.34,
+  },
+  storm: {
+    sunColor: new THREE.Color('#9ec0e8'),
+    sunIntensity: 1.32,
+    hemiSky: new THREE.Color('#6f8fb8'),
+    hemiGround: new THREE.Color('#25334a'),
+    hemiIntensity: 0.86,
+    rimColor: new THREE.Color('#7dbaff'),
+    rimIntensity: 0.56,
+    fogBiomeBlend: 0.2,
+  },
+  fog: {
+    sunColor: new THREE.Color('#e8f1f7'),
+    sunIntensity: 1.48,
+    hemiSky: new THREE.Color('#cbe0f0'),
+    hemiGround: new THREE.Color('#5a707e'),
+    hemiIntensity: 0.98,
+    rimColor: new THREE.Color('#c8e4f8'),
+    rimIntensity: 0.42,
+    fogBiomeBlend: 0.16,
+  },
+  snow: {
+    sunColor: new THREE.Color('#edf6ff'),
+    sunIntensity: 1.92,
+    hemiSky: new THREE.Color('#b8dcff'),
+    hemiGround: new THREE.Color('#6480a2'),
+    hemiIntensity: 1.02,
+    rimColor: new THREE.Color('#bee6ff'),
+    rimIntensity: 0.68,
+    fogBiomeBlend: 0.22,
+  },
+};
+
+const HQ_NIGHT_ATMO: HqAtmoPreset = {
+  sunColor: new THREE.Color('#9cc4ff'),
+  sunIntensity: 1.48,
+  hemiSky: new THREE.Color('#5074ba'),
+  hemiGround: new THREE.Color('#242e52'),
+  hemiIntensity: 0.82,
+  rimColor: new THREE.Color('#60a5fa'),
+  rimIntensity: 0.74,
+  fogBiomeBlend: 0.82,
+};
+
+const MAX_CAM_ROLL_RAD = THREE.MathUtils.degToRad(2.2);
 
 interface WeatherDrop {
   rx: number;
@@ -351,6 +428,7 @@ export class WorldRenderer {
   private readonly skyDomeBlend: THREE.Mesh;
   private readonly skyDomeBlendMat: THREE.MeshBasicMaterial;
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly headlightBeam: THREE.Mesh;
   private readonly headlightBeamMat: THREE.MeshBasicMaterial;
@@ -584,8 +662,13 @@ export class WorldRenderer {
   private lastPixelScale = 0;
   private shakeTime = 0;
   private shakeIntensity = 0;
-  private currentFov = 70;
+  private currentFov = 68;
   private currentCamRoll = 0;
+  private footWasGrounded = true;
+  private footLastVy = 0;
+  private footLandDip = 0;
+  private footLandDipVel = 0;
+  private footWalkBob = 0;
   private smoothFogColor = BIOME_FOG_HQ[0].clone();
   private smoothTerrainTint = BIOME_TERRAIN_HQ[0].clone();
 
@@ -614,6 +697,10 @@ export class WorldRenderer {
   private readonly _tmpColor = new THREE.Color();
   private readonly _targetFogColor = new THREE.Color();
   private readonly _targetTerrainColor = new THREE.Color();
+  private readonly _atmoSunColor = new THREE.Color();
+  private readonly _atmoHemiSky = new THREE.Color();
+  private readonly _atmoHemiGround = new THREE.Color();
+  private readonly _atmoRimColor = new THREE.Color();
   private readonly _flashColor = new THREE.Color('#eef6ff');
 
   constructor(canvas: HTMLCanvasElement) {
@@ -660,7 +747,7 @@ export class WorldRenderer {
     pmrem.dispose();
     this.scene.environment = this.hqEnvMap;
 
-    this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.15, 620);
+    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.15, 620);
     this.scene.add(this.camera);
 
     const atlas = getPixelAtlas();
@@ -693,11 +780,11 @@ export class WorldRenderer {
     this.skyDomeBlend.visible = false;
     this.scene.add(this.skyDomeBlend);
 
-    // Zelda: Breath of the Wild Hyrule golden-sun lighting + cool sky hemisphere bounce with crisp soft shadows
-    this.hemiLight = new THREE.HemisphereLight('#7cc4ff', '#4a6b52', 0.96);
+    // Zelda: Breath of the Wild Hyrule golden-sun lighting + cool sky hemisphere bounce + shadowless back-rim light
+    this.hemiLight = new THREE.HemisphereLight('#82ccff', '#4e7452', 0.94);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff0c8', 2.25);
+    this.sunLight = new THREE.DirectionalLight('#fff2cc', 2.32);
     this.sunLight.position.set(-48, 38, 28);
     this.sunLight.target.position.set(0, 0, -18);
     this.sunLight.castShadow = true;
@@ -709,10 +796,19 @@ export class WorldRenderer {
     this.sunLight.shadow.camera.right = 46;
     this.sunLight.shadow.camera.top = 46;
     this.sunLight.shadow.camera.bottom = -46;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.045;
+    this.sunLight.shadow.bias = -0.00045;
+    this.sunLight.shadow.normalBias = 0.04;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    // Shadowless cool-sky back-rim light opposite the golden sun (0 shadow cost!)
+    // Separates avatars, bikes, race cars, animals, Relic crystal & trees cleanly off the landscape
+    this.rimLight = new THREE.DirectionalLight('#a5d8ff', 0.65);
+    this.rimLight.position.set(52, 22, -34);
+    this.rimLight.target.position.set(0, 0, -18);
+    this.rimLight.castShadow = false;
+    this.scene.add(this.rimLight);
+    this.scene.add(this.rimLight.target);
 
     // Sliding ribbon meshes (road, curbs, terrain shoulders) with Zelda BOTW cel-shaded HQ & Pixel materials
     this.roadGeo = this.createRibbonGeometry(ROAD_SLICES);
@@ -726,6 +822,7 @@ export class WorldRenderer {
       rimPower: 3.2,
       shadowTint: 0x6f9ad8,
       shadowTintStrength: 0.42,
+      specularStrength: 0,
     });
     this.roadMesh = new THREE.Mesh(this.roadGeo, this.hqRoadMat);
     this.roadMesh.frustumCulled = false;
@@ -783,6 +880,7 @@ export class WorldRenderer {
       rimPower: 2.8,
       shadowTint: 0x729cd8,
       shadowTintStrength: 0.42,
+      specularStrength: 0,
     });
     this.curbLGeo = this.createRibbonGeometry(ROAD_SLICES);
     this.curbLMesh = new THREE.Mesh(this.curbLGeo, this.hqCurbMat);
@@ -809,6 +907,7 @@ export class WorldRenderer {
       rimPower: 3.0,
       shadowTint: 0x66a3c9,
       shadowTintStrength: 0.46,
+      specularStrength: 0,
     });
     this.infiniteTerrainGeo = this.createInfiniteTerrainGeometry(INF_TERRAIN_N, INF_TERRAIN_CELL);
     this.infiniteTerrainMesh = new THREE.Mesh(this.infiniteTerrainGeo, this.hqTerrainMat);
@@ -2259,6 +2358,10 @@ export class WorldRenderer {
     }
   }
 
+  getCameraFov(): number {
+    return this.camera.fov;
+  }
+
   getViewportMetrics(): { cssW: number; cssH: number; bufW: number; bufH: number; camAspect: number; aspectDiff: number } {
     const dom = this.renderer.domElement;
     const cssW = Math.max(1, dom.clientWidth || this.lastCssW || window.innerWidth);
@@ -2326,6 +2429,9 @@ export class WorldRenderer {
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.position.set(-48, 38, 28);
+      this.rimLight.visible = true;
+      this.rimLight.castShadow = false;
+      this.rimLight.position.set(52, 22, -34);
       this.scene.environment = this.hqEnvMap;
     } else {
       this.renderer.toneMapping = THREE.NoToneMapping;
@@ -2333,6 +2439,7 @@ export class WorldRenderer {
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       this.sunLight.position.set(18, 42, -90);
+      this.rimLight.visible = false;
       this.scene.environment = null;
     }
 
@@ -2402,6 +2509,15 @@ export class WorldRenderer {
 
     // 4. Traffic sedans, futuristic race cars & cargo trucks
     if (useHqModels) {
+      // Subtle sun-aligned stylized lacquer sheen on glossy vehicles while keeping trees/rocks strictly matte
+      setZeldaToonSpecular(bank.sedan.material, 0.24, 30, 0xfff7e2);
+      setZeldaToonSpecular(bank.raceCar.material, 0.32, 34, 0xfff8e8);
+      setZeldaToonSpecular(bank.police.material, 0.28, 34, 0xf0f8ff);
+      setZeldaToonSpecular(bank.crystal.material, 0.4, 44, 0xe6fbff);
+      setZeldaToonSpecular(bank.pine.material, 0, 32);
+      setZeldaToonSpecular(bank.palm.material, 0, 32);
+      setZeldaToonSpecular(bank.boulder.material, 0, 32);
+
       this.carBodyInst.geometry = bank.sedan.geometry;
       this.carBodyInst.material = bank.sedan.material;
       this.carCabinInst.visible = false;
@@ -3172,14 +3288,25 @@ export class WorldRenderer {
       this.applyWeatherAtmosphere(biome, weather, dt);
     } else {
       const isHq = this.visualStyle === 'hq';
-      this.smoothFogColor.lerp(isHq ? BIOME_FOG_HQ[biome] : BIOME_FOG[biome], Math.min(1, dt * 1.4));
+      const atmoRate = Math.min(1, dt * 1.8);
+      this.smoothFogColor.lerp(isHq ? BIOME_FOG_HQ[biome] : BIOME_FOG[biome], atmoRate);
       this.fog.color.copy(this.smoothFogColor);
       this.smoothTerrainTint.lerp(
         isHq ? BIOME_TERRAIN_HQ[biome] : BIOME_TERRAIN_TINT[biome],
-        Math.min(1, dt * 1.4)
+        atmoRate
       );
       this.pixelTerrainMat.color.copy(this.smoothTerrainTint);
       this.hqTerrainMat.color.copy(this.smoothTerrainTint);
+      if (isHq) {
+        const preset = biome === 3 ? HQ_NIGHT_ATMO : HQ_ATMO_PRESETS.clear;
+        this.sunLight.color.lerp(preset.sunColor, atmoRate);
+        this.sunLight.intensity += (preset.sunIntensity - this.sunLight.intensity) * atmoRate;
+        this.hemiLight.color.lerp(preset.hemiSky, atmoRate);
+        this.hemiLight.groundColor.lerp(preset.hemiGround, atmoRate);
+        this.hemiLight.intensity += (preset.hemiIntensity - this.hemiLight.intensity) * atmoRate;
+        this.rimLight.color.lerp(preset.rimColor, atmoRate);
+        this.rimLight.intensity += (preset.rimIntensity - this.rimLight.intensity) * atmoRate;
+      }
     }
 
     // 1. Update infinite procedural open-world terrain + sliding highway ribbons
@@ -3352,44 +3479,87 @@ export class WorldRenderer {
       this.skyDomeMat.color.setHex(0xffffff);
     }
 
-    // Fog color & visibility depth (Art-of-Rally golden coastal mist in HQ mode)
+    // Fog color & visibility depth (painterly Hyrule atmospheric haze in HQ mode across Clear/Sunset/Night/Rain/Fog/Snow)
     const isHq = this.visualStyle === 'hq';
     const tierFogMax = QUALITY_PROFILES[this.qualityTier].maxFogFar;
     const biomeFog = isHq ? BIOME_FOG_HQ[biome] : BIOME_FOG[biome];
-    this._targetFogColor.copy(w.fogColor).lerp(biomeFog, isHq ? Math.max(0.72, w.fogBlendBiome) : w.fogBlendBiome);
+    const t = THREE.MathUtils.clamp(w.transition, 0, 1);
+    const prevAtmo = HQ_ATMO_PRESETS[w.prev] ?? HQ_ATMO_PRESETS.clear;
+    const curAtmo = HQ_ATMO_PRESETS[w.current] ?? HQ_ATMO_PRESETS.clear;
+    const isNightBiome = biome === 3;
+
+    let fogBlend = w.fogBlendBiome;
+    if (isHq) {
+      fogBlend = prevAtmo.fogBiomeBlend + (curAtmo.fogBiomeBlend - prevAtmo.fogBiomeBlend) * t;
+      if (isNightBiome) {
+        fogBlend = Math.max(fogBlend, HQ_NIGHT_ATMO.fogBiomeBlend);
+      }
+    }
+    this._targetFogColor.copy(w.fogColor).lerp(biomeFog, fogBlend);
     if (flash > 0.01) {
       this._targetFogColor.lerp(this._flashColor, flash * 0.55);
     }
     this.smoothFogColor.lerp(this._targetFogColor, rate);
     this.fog.color.copy(this.smoothFogColor);
-    this.fog.near = Math.min(w.fogNear, tierFogMax * 0.44);
-    this.fog.far = Math.min(w.fogFar, tierFogMax);
+    const targetFogNear = isHq && w.current === 'fog' ? Math.max(w.fogNear, 24) : w.fogNear;
+    const targetFogFar = isHq && w.current === 'fog' ? Math.max(w.fogFar, 132) : w.fogFar;
+    const clampedNear = Math.min(targetFogNear, tierFogMax * 0.44);
+    const clampedFar = Math.min(targetFogFar, tierFogMax);
+    this.fog.near += (clampedNear - this.fog.near) * rate;
+    this.fog.far += (clampedFar - this.fog.far) * rate;
 
-    // Terrain & road color grading (rich painterly olive/sandstone in HQ mode)
+    // Terrain & road color grading (lush emerald-gold daylight & vivid twilight/snow harmony in HQ mode)
     const biomeTerr = isHq ? BIOME_TERRAIN_HQ[biome] : BIOME_TERRAIN_TINT[biome];
-    this._targetTerrainColor.copy(biomeTerr).lerp(w.terrainTint, isHq ? w.terrainBlend * 0.55 : w.terrainBlend);
+    this._targetTerrainColor.copy(biomeTerr).lerp(w.terrainTint, isHq ? w.terrainBlend * 0.58 : w.terrainBlend);
     this.smoothTerrainTint.lerp(this._targetTerrainColor, rate);
     this.pixelTerrainMat.color.copy(this.smoothTerrainTint);
     this.hqTerrainMat.color.copy(this.smoothTerrainTint);
     this.pixelRoadMat.color.copy(w.roadTint);
     this.hqRoadMat.color.copy(w.roadTint);
 
-    // Crisp bright golden-sun directional light + cool Hyrule sky hemisphere bounce!
-    this.sunLight.color.copy(w.sunColor);
+    // Sculptural BOTW lighting: golden sun + cool sky hemisphere bounce + shadowless opposite back-rim
     if (isHq) {
-      this._tmpColor.setHex(0xfff0c8);
-      this.sunLight.color.lerp(this._tmpColor, 0.56);
+      this._atmoSunColor.copy(prevAtmo.sunColor).lerp(curAtmo.sunColor, t);
+      this._atmoHemiSky.copy(prevAtmo.hemiSky).lerp(curAtmo.hemiSky, t);
+      this._atmoHemiGround.copy(prevAtmo.hemiGround).lerp(curAtmo.hemiGround, t);
+      this._atmoRimColor.copy(prevAtmo.rimColor).lerp(curAtmo.rimColor, t);
+
+      let targetSunInt = prevAtmo.sunIntensity + (curAtmo.sunIntensity - prevAtmo.sunIntensity) * t;
+      let targetHemiInt = prevAtmo.hemiIntensity + (curAtmo.hemiIntensity - prevAtmo.hemiIntensity) * t;
+      let targetRimInt = prevAtmo.rimIntensity + (curAtmo.rimIntensity - prevAtmo.rimIntensity) * t;
+
+      // Biome 3 (Lanayru Twilight Ridge) shifts smoothly into vibrant moonlit night harmony
+      if (isNightBiome) {
+        this._atmoSunColor.lerp(HQ_NIGHT_ATMO.sunColor, 0.78);
+        this._atmoHemiSky.lerp(HQ_NIGHT_ATMO.hemiSky, 0.78);
+        this._atmoHemiGround.lerp(HQ_NIGHT_ATMO.hemiGround, 0.78);
+        this._atmoRimColor.lerp(HQ_NIGHT_ATMO.rimColor, 0.85);
+        targetSunInt = THREE.MathUtils.lerp(targetSunInt, HQ_NIGHT_ATMO.sunIntensity, 0.75);
+        targetHemiInt = THREE.MathUtils.lerp(targetHemiInt, HQ_NIGHT_ATMO.hemiIntensity, 0.75);
+        targetRimInt = THREE.MathUtils.lerp(targetRimInt, HQ_NIGHT_ATMO.rimIntensity, 0.82);
+      }
+
+      if (flash > 0.01) {
+        this._atmoSunColor.lerp(this._flashColor, flash * 0.55);
+        this._atmoRimColor.lerp(this._flashColor, flash * 0.45);
+      }
+
+      this.sunLight.color.lerp(this._atmoSunColor, rate);
+      this.sunLight.intensity += (targetSunInt + flash * 2.1 - this.sunLight.intensity) * rate;
+
+      this.hemiLight.color.lerp(this._atmoHemiSky, rate);
+      this.hemiLight.groundColor.lerp(this._atmoHemiGround, rate);
+      this.hemiLight.intensity += (targetHemiInt + flash * 0.65 - this.hemiLight.intensity) * rate;
+
+      this.rimLight.color.lerp(this._atmoRimColor, rate);
+      this.rimLight.intensity += (targetRimInt + flash * 0.45 - this.rimLight.intensity) * rate;
+    } else {
+      this.sunLight.color.copy(w.sunColor);
+      this.sunLight.intensity = w.sunIntensity + flash * 1.75;
+      this.hemiLight.color.copy(w.hemiSky);
+      this.hemiLight.groundColor.copy(w.hemiGround);
+      this.hemiLight.intensity = w.hemiIntensity + flash * 0.95;
     }
-    this.sunLight.intensity = (w.sunIntensity + flash * 1.75) * (isHq ? 1.56 : 1.0);
-    this.hemiLight.color.copy(w.hemiSky);
-    this.hemiLight.groundColor.copy(w.hemiGround);
-    if (isHq) {
-      this._tmpColor.setHex(0x7cc4ff);
-      this.hemiLight.color.lerp(this._tmpColor, 0.5);
-      this._tmpColor.setHex(0x4a6b52);
-      this.hemiLight.groundColor.lerp(this._tmpColor, 0.56);
-    }
-    this.hemiLight.intensity = (w.hemiIntensity + flash * 0.95) * (isHq ? 0.72 : 1.0);
 
     this.lastWeatherLampBoost = w.lampBoost;
   }
@@ -5070,25 +5240,52 @@ export class WorldRenderer {
     dt: number,
     onFoot?: OnFootState
   ): void {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     const portraitBoost = this.camera.aspect < 0.85 ? Math.min(18, (0.85 - this.camera.aspect) * 42) : 0;
 
     // MODE A: On-Foot Minecraft-Style 3-Mode Camera (0: 1st-Person, 1: 3rd-Person Rear, 2: 3rd-Person Front/Selfie)
     if (onFoot?.active) {
       this.freeCamYawInit = false;
       const footCamMode = onFoot.cameraMode ?? (onFoot.firstPerson ? 0 : 1);
-      const targetFov = (footCamMode === 0 ? 74 : footCamMode === 2 ? 64 : 70) + portraitBoost;
-      this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 10);
-      if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      const sprintBoost = onFoot.grounded && onFoot.moveSpeed > 7.4 ? 2.0 : 0;
+      const baseFootFov = footCamMode === 2 ? 65 : 70;
+      const targetFov = baseFootFov + sprintBoost + portraitBoost;
+      this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-9.0 * safeDt));
+      if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
         this.camera.fov = this.currentFov;
         this.camera.updateProjectionMatrix();
       }
-      this.currentCamRoll += (0 - this.currentCamRoll) * Math.min(1, dt * 12);
+      this.currentCamRoll += (0 - this.currentCamRoll) * (1 - Math.exp(-12.0 * safeDt));
+
+      // Subtle vertical walk/sprint bob + critically-damped landing dip spring (motion-sickness-safe)
+      if (onFoot.grounded && !this.footWasGrounded) {
+        const impact = Math.max(0, -this.footLastVy);
+        if (impact > 2.2) {
+          this.footLandDipVel -= Math.min(1.3, (impact - 2.2) * 0.13);
+        }
+      }
+      this.footWasGrounded = onFoot.grounded;
+      this.footLastVy = onFoot.vy;
+
+      this.footLandDipVel += (-145.0 * this.footLandDip - 22.0 * this.footLandDipVel) * safeDt;
+      this.footLandDip = THREE.MathUtils.clamp(this.footLandDip + this.footLandDipVel * safeDt, -0.13, 0.04);
+
+      if (onFoot.grounded && onFoot.moveSpeed > 0.45) {
+        const moveRatio = Math.min(1.0, onFoot.moveSpeed / 9.8);
+        const bobAmp = footCamMode === 0 ? 0.03 : 0.02;
+        const targetBob = Math.sin(onFoot.walkPhase * 2.0) * bobAmp * moveRatio;
+        this.footWalkBob += (targetBob - this.footWalkBob) * (1 - Math.exp(-14.0 * safeDt));
+      } else {
+        this.footWalkBob += (0 - this.footWalkBob) * (1 - Math.exp(-10.0 * safeDt));
+      }
+
+      const footSpringY = this.footWalkBob + this.footLandDip;
 
       const cp = Math.cos(onFoot.pitch);
       const lookX = -Math.sin(onFoot.yaw) * cp;
       const lookY = Math.sin(onFoot.pitch);
       const lookS = Math.cos(onFoot.yaw) * cp;
-      const eyeWy = onFoot.wy + 1.54;
+      const eyeWy = onFoot.wy + 1.54 + footSpringY * (footCamMode === 0 ? 1.0 : 0.65);
 
       if (footCamMode === 0) {
         // First-Person camera
@@ -5126,7 +5323,7 @@ export class WorldRenderer {
           eyeWy + 0.14 + frontDist * Math.sin(selfiePitch)
         );
         worldAbsToLocal(camWx, camWy, camWs, originS, originX, originY, this._v1);
-        worldAbsToLocal(onFoot.wx, onFoot.wy + 1.26, onFoot.ws, originS, originX, originY, this._v2);
+        worldAbsToLocal(onFoot.wx, onFoot.wy + 1.26 + footSpringY * 0.5, onFoot.ws, originS, originX, originY, this._v2);
       }
 
       if (this.shakeTime > 0) {
@@ -5141,6 +5338,39 @@ export class WorldRenderer {
       return;
     }
 
+    // Reset on-foot spring state cleanly when mounted on motorcycle
+    this.footWasGrounded = true;
+    this.footLastVy = 0;
+    this.footLandDip = 0;
+    this.footLandDipVel = 0;
+    this.footWalkBob = 0;
+
+    // Shared speed-responsive FOV (68° idle -> 75° cruising -> 83° nitro/turbo overdrive) & ±2.2° corner banking
+    const absSpeed = Math.abs(local.speed);
+    const speedNorm = Math.min(1, absSpeed / 58);
+    const speedEase = speedNorm * (1.35 - 0.35 * speedNorm);
+    const hasOverdrive = local.nitroActive || local.turboShieldTimer > 0;
+    const overdriveBonus =
+      local.nitroActive && local.turboShieldTimer > 0 ? 9.0 : hasOverdrive ? 8.0 : 0;
+    const hoodOffset = this.cameraMode === 2 ? 3.0 : 0;
+    const bikeTargetFov = 68 + hoodOffset + speedEase * 7.0 + overdriveBonus + portraitBoost;
+    this.currentFov += (bikeTargetFov - this.currentFov) * (1 - Math.exp(-7.5 * safeDt));
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const speedBankScale = THREE.MathUtils.smoothstep(absSpeed, 6, 38);
+    const targetRoll = THREE.MathUtils.clamp(
+      -THREE.MathUtils.clamp(local.lean, -1, 1) *
+        MAX_CAM_ROLL_RAD *
+        speedBankScale *
+        (this.cameraMode === 2 ? 1.0 : 0.92),
+      -MAX_CAM_ROLL_RAD,
+      MAX_CAM_ROLL_RAD
+    );
+    this.currentCamRoll += (targetRoll - this.currentCamRoll) * (1 - Math.exp(-9.0 * safeDt));
+
     // MODE B: Open-World 360° Free-Roam Motorcycle Camera
     if (local.freeRoam && local.worldX !== undefined && local.worldY !== undefined && local.worldS !== undefined) {
       const heading = local.heading ?? 0;
@@ -5152,18 +5382,6 @@ export class WorldRenderer {
         if (diff > Math.PI) diff -= Math.PI * 2;
         if (diff < -Math.PI) diff += Math.PI * 2;
         this.freeCamYaw += diff * Math.min(1, dt * 6.5);
-      }
-
-      const speedNorm = Math.min(1, Math.abs(local.speed) / 56);
-      const targetFov =
-        (this.cameraMode === 2 ? 78 : 69) +
-        portraitBoost +
-        speedNorm * 11 +
-        (local.nitroActive ? 8 : 0);
-      this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 8);
-      if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
-        this.camera.fov = this.currentFov;
-        this.camera.updateProjectionMatrix();
       }
 
       const camYaw = this.cameraMode === 2 ? heading : this.freeCamYaw;
@@ -5192,25 +5410,12 @@ export class WorldRenderer {
 
       this.camera.position.copy(this._v1);
       this.camera.lookAt(this._v2);
-      const targetRoll = -local.lean * (this.cameraMode === 2 ? 0.3 : 0.12);
-      this.currentCamRoll += (targetRoll - this.currentCamRoll) * Math.min(1, dt * 10);
       this.camera.rotateZ(this.currentCamRoll);
       return;
     }
 
     // MODE C: Classic Highway Arcade Camera
     this.freeCamYawInit = false;
-    const speedNorm = Math.min(1, local.speed / 64);
-    const targetFov =
-      (this.cameraMode === 2 ? 78 : 68) +
-      portraitBoost +
-      speedNorm * 14 +
-      (local.nitroActive ? 9 : 0);
-    this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 8);
-    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
-    }
 
     let backDist = 5.4;
     let camHeight = 2.45;
@@ -5259,10 +5464,6 @@ export class WorldRenderer {
 
     this.camera.position.copy(this._v1);
     this.camera.lookAt(this._v2);
-
-    // Subtle dynamic arcade banking roll into turns
-    const targetRoll = -local.lean * (this.cameraMode === 2 ? 0.36 : 0.14);
-    this.currentCamRoll += (targetRoll - this.currentCamRoll) * Math.min(1, dt * 10);
     this.camera.rotateZ(this.currentCamRoll);
   }
 }

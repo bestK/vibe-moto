@@ -256,11 +256,18 @@ class CdpClient {
     );
   }
 
-  async waitFrames(count = 6) {
+  async waitFrames(count = 6, timeoutMs = 5000) {
     await this.eval(
       `new Promise((resolve) => {
+        let done = false;
         let n = ${count};
-        const step = () => { if (--n <= 0) resolve(true); else requestAnimationFrame(step); };
+        const finish = () => { if (!done) { done = true; resolve(true); } };
+        const timer = setTimeout(finish, ${timeoutMs});
+        const step = () => {
+          if (done) return;
+          if (--n <= 0) { clearTimeout(timer); finish(); }
+          else requestAnimationFrame(step);
+        };
         requestAnimationFrame(step);
       })`,
       true
@@ -305,23 +312,49 @@ class CdpClient {
     });
   }
 
-  async pressKey(key, code, keyCode) {
+  async mouseMove(x, y) {
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: 'none',
+      buttons: 0,
+    });
+  }
+
+  async mouseWheel(x, y, deltaY = 120) {
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x,
+      y,
+      deltaX: 0,
+      deltaY,
+    });
+  }
+
+  async keyDown(key, code, keyCode) {
     await this.send('Input.dispatchKeyEvent', {
       type: 'keyDown',
       key,
       code,
       windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
       text: key.length === 1 ? key : '',
     });
-    await sleep(40);
+  }
+
+  async keyUp(key, code, keyCode) {
     await this.send('Input.dispatchKeyEvent', {
       type: 'keyUp',
       key,
       code,
       windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
     });
+  }
+
+  async pressKey(key, code, keyCode) {
+    await this.keyDown(key, code, keyCode);
+    await sleep(40);
+    await this.keyUp(key, code, keyCode);
   }
 
   async screenshot(name) {
@@ -352,14 +385,25 @@ async function waitForHttp(url, timeoutMs = 15000) {
   throw new Error(`Preview server did not become ready at ${url} within ${timeoutMs}ms`);
 }
 
-async function connectCdp(port, timeoutMs = 15000) {
+async function connectCdpWs(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+  return new CdpClient(ws);
+}
+
+async function connectCdp(port, timeoutMs = 15000, targetId = null) {
   const start = Date.now();
   let wsUrl = null;
   while (Date.now() - start < timeoutMs) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/json/list`);
       const targets = await res.json();
-      const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      const page = targetId
+        ? targets.find((t) => t.id === targetId && t.webSocketDebuggerUrl)
+        : targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) {
         wsUrl = page.webSocketDebuggerUrl;
         break;
@@ -367,13 +411,12 @@ async function connectCdp(port, timeoutMs = 15000) {
     } catch {}
     await sleep(150);
   }
-  if (!wsUrl) throw new Error(`Chrome CDP endpoint not ready on port ${port}`);
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
-  });
-  return new CdpClient(ws);
+  if (!wsUrl) {
+    throw new Error(
+      `Chrome CDP endpoint not ready on port ${port}${targetId ? ` for target ${targetId}` : ''}`
+    );
+  }
+  return connectCdpWs(wsUrl);
 }
 
 function runBuild() {
@@ -656,8 +699,6 @@ async function main() {
       assert(missingGlbs.length === 0, `Missing fetched GLBs: ${missingGlbs.join(', ')}`);
       assert(non200Glbs.length === 0, `Non-200 GLBs: ${non200Glbs.join(', ')}`);
 
-      await cdp.screenshot('01_zelda_bloom_day');
-
       recordPass(
         'Boot & All GLB Assets HTTP 200',
         `${glbResponses.size} models/*.glb fetched 200 OK (all ${REQUIRED_GLBS.length} required verified), 0 pageerrors, 0 shader errors, ${blockedFontRequests} external font reqs blocked`
@@ -792,10 +833,9 @@ async function main() {
       const combo1State = await cdp.eval(`window.__vibeVfx.getState()`);
       peakParticles = Math.max(peakParticles, combo1State.vfxStats?.particles || 0);
       peakActive = Math.max(peakActive, combo1State.activeAbilities || 0);
-      await cdp.screenshot('02_glsl_nova_phoenix');
 
       // Let combo #1 clear before casting combo #2
-      await sleep(2400);
+      await sleep(1600);
 
       // Live action showcase #2: gravity_singularity + worldroot_bloom + rift_sever
       await cdp.eval(`(() => {
@@ -807,7 +847,6 @@ async function main() {
       const combo2State = await cdp.eval(`window.__vibeVfx.getState()`);
       peakParticles = Math.max(peakParticles, combo2State.vfxStats?.particles || 0);
       peakActive = Math.max(peakActive, combo2State.activeAbilities || 0);
-      await cdp.screenshot('03_glsl_singularity_worldroot');
 
       assert(castOk.length === 10, `Expected 10/10 skills cast, got ${castOk.length}`);
       assert(peakParticles > 0, `Expected GPU particles > 0 after casting 10 skills, got ${peakParticles}`);
@@ -904,11 +943,7 @@ async function main() {
         })()`);
         if (probe.drawn > dmgNonZeroPixels) dmgNonZeroPixels = probe.drawn;
         relicCombat = probe;
-        if (!shotTaken && probe.drawn > 0) {
-          await cdp.screenshot('04_relic_last_stand');
-          shotTaken = true;
-        }
-        if (probe.kills > 0 && dmgNonZeroPixels > 0 && shotTaken) break;
+        if (probe.kills > 0 && dmgNonZeroPixels > 0) break;
         if (attempt === 10 && probe.kills === 0) {
           // Follow-up barrage if enemies took a bit longer to reach center
           await cdp.eval(`(() => {
@@ -916,10 +951,6 @@ async function main() {
             window.__vibeVfx.castSkill('nova_beam', { resetCooldown: true, distance: 16 });
           })()`);
         }
-      }
-
-      if (!shotTaken) {
-        await cdp.screenshot('04_relic_last_stand');
       }
 
       assert(
@@ -937,8 +968,7 @@ async function main() {
         `document.querySelector('[data-vfx-upgrade-modal].is-visible') !== null && document.querySelectorAll('.vfx-upgrade-card').length === 3`,
         { timeoutMs: 4000, label: '3-card Upgrade modal visible' }
       );
-      await sleep(320); // allow fade-in transition to settle for crisp screenshot
-      await cdp.screenshot('05_relic_upgrade_modal');
+      await sleep(220);
 
       // Click the first upgrade card via real CDP pointer click
       await cdp.clickSelector('.vfx-upgrade-card');
@@ -1387,6 +1417,647 @@ async function main() {
     }
 
     // -------------------------------------------------------------------------
+    // TEST 16: GAME_FEEL_CONTROLS — Riding Nitro/FOV/Counter-Steer, Wheel+RClick Skills, On-Foot Jump & Z-Toggle
+    // -------------------------------------------------------------------------
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+
+      // Ensure desktop 1280x800, riding mode on sunlit Biome 0 highway (0, 100), clear bright daylight
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.eval(`(() => {
+        window.__VMOTO_WEATHER__?.set?.('clear');
+        window.__vibeVfx?.disarm?.();
+        window.dispatchEvent(new Event('resize'));
+      })()`);
+      const wasOnFoot = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().onFoot`);
+      if (wasOnFoot) {
+        await cdp.pressKey('g', 'KeyG', 71);
+        await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
+          timeoutMs: 4000,
+          label: 'remount bike for GAME_FEEL_CONTROLS',
+        });
+      }
+
+      // Teleport cleanly onto open Biome 0 highway (0, 100) so previous off-road / Biome 3 state & VFX are clear
+      await cdp.pressKey('n', 'KeyN', 78);
+      await cdp.waitFor(`document.querySelector('[aria-label="World Map"].is-open') !== null`, {
+        timeoutMs: 4000,
+        label: 'World Map open for Biome 0 highway reset',
+      });
+      await cdp.eval(`(() => {
+        const xIn = document.querySelector('input[aria-label="X 坐标"]');
+        const zIn = document.querySelector('input[aria-label="Z 坐标"]');
+        if (xIn && zIn) {
+          xIn.value = '0';
+          xIn.dispatchEvent(new Event('input', { bubbles: true }));
+          zIn.value = '100';
+          zIn.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      })()`);
+      const tpDaylight = await cdp.eval(`(() => {
+        const tp = Array.from(document.querySelectorAll('.vm-map-coord-btn')).find(b => b.textContent?.trim() === '传送');
+        if (!tp) return null;
+        const r = tp.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      if (tpDaylight) {
+        await cdp.mouseClick(tpDaylight.x, tpDaylight.y, 'left');
+        await cdp.waitFor(`document.querySelector('[aria-label="World Map"].is-open') === null`, {
+          timeoutMs: 4000,
+          label: 'World Map closed after Biome 0 highway reset',
+        });
+      }
+      await cdp.eval(`window.__VMOTO_OPENWORLD__.returnToTrack()`);
+      // Let Biome 0 daylight atmosphere blend cleanly and prior PERF_FPS VFX finish
+      await sleep(1600);
+      await cdp.waitFrames(10);
+
+      const basePose = await cdp.eval(`window.__vibeSync.localPose`);
+      assert(basePose && Number.isFinite(basePose.cameraFov), `Invalid base localPose: ${JSON.stringify(basePose)}`);
+
+      // Hold W + ShiftLeft (nitro) + counter-steer A -> D while sampling speed, FOV & lean across real rendered frames
+      const rideSamples = [];
+      await cdp.keyDown('w', 'KeyW', 87);
+      await cdp.keyDown('Shift', 'ShiftLeft', 16);
+      try {
+        // Straight nitro launch (builds speed smoothly & widens dynamic FOV > 78°)
+        for (let i = 0; i < 6; i++) {
+          await cdp.waitFrames(5);
+          const p = await cdp.eval(`window.__vibeSync.localPose`);
+          rideSamples.push(p);
+          if (i === 5) {
+            await cdp.screenshot('01_zelda_rim_daylight');
+          }
+        }
+        // Carve left (KeyA) at high speed
+        await cdp.keyDown('a', 'KeyA', 65);
+        for (let i = 0; i < 6; i++) {
+          await cdp.waitFrames(4);
+          rideSamples.push(await cdp.eval(`window.__vibeSync.localPose`));
+        }
+        await cdp.keyUp('a', 'KeyA', 65);
+
+        // Counter-steer right (KeyD) smoothly across center
+        await cdp.keyDown('d', 'KeyD', 68);
+        for (let i = 0; i < 8; i++) {
+          await cdp.waitFrames(4);
+          rideSamples.push(await cdp.eval(`window.__vibeSync.localPose`));
+        }
+        await cdp.keyUp('d', 'KeyD', 68);
+      } finally {
+        await cdp.keyUp('d', 'KeyD', 68).catch(() => {});
+        await cdp.keyUp('a', 'KeyA', 65).catch(() => {});
+        await cdp.keyUp('Shift', 'ShiftLeft', 16).catch(() => {});
+        await cdp.keyUp('w', 'KeyW', 87).catch(() => {});
+      }
+
+      const hasNaN = rideSamples.some(
+        (p) =>
+          !Number.isFinite(p.speed) ||
+          !Number.isFinite(p.cameraFov) ||
+          !Number.isFinite(p.lean) ||
+          !Number.isFinite(p.x) ||
+          !Number.isFinite(p.s)
+      );
+      assert(!hasNaN, `NaN detected in riding feel telemetry samples`);
+
+      const peakSpeed = Math.max(...rideSamples.map((p) => p.speed));
+      const peakFov = Math.max(...rideSamples.map((p) => p.cameraFov));
+      const minLean = Math.min(...rideSamples.map((p) => p.lean));
+      const maxLean = Math.max(...rideSamples.map((p) => p.lean));
+
+      assert(
+        peakSpeed > basePose.speed + 10 && peakSpeed > 28,
+        `Expected smooth speed increase under W+ShiftLeft (base=${basePose.speed}, peak=${peakSpeed})`
+      );
+      assert(
+        peakFov > 71 && peakFov > basePose.cameraFov + 1.5,
+        `Expected dynamic camera FOV > 71° (base=${basePose.cameraFov}°, peak=${peakFov}°)`
+      );
+      assert(
+        minLean < -0.08 && maxLean > 0.08,
+        `Expected smooth left/right counter-steer lean (minLean=${minLean}, maxLean=${maxLean})`
+      );
+
+      // Scroll-wheel cycles the 10 GLSL skills cleanly while right-click casts
+      const canvasCenter = await cdp.eval(`(() => {
+        const c = document.querySelector('canvas');
+        const r = c.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+
+      const wheelSkills = [];
+      wheelSkills.push(await cdp.eval(`window.__vibeVfx.getState().selectedAbility`));
+      for (let i = 0; i < 3; i++) {
+        await sleep(105);
+        await cdp.mouseWheel(canvasCenter.x, canvasCenter.y, 120);
+        await cdp.waitFrames(3);
+        wheelSkills.push(await cdp.eval(`window.__vibeVfx.getState().selectedAbility`));
+      }
+      const uniqueForward = new Set(wheelSkills);
+      assert(
+        uniqueForward.size === 4,
+        `Expected scroll-wheel down x3 to cycle 4 distinct GLSL skills, got [${wheelSkills.join(' -> ')}]`
+      );
+      await sleep(105);
+      await cdp.mouseWheel(canvasCenter.x, canvasCenter.y, -120);
+      await cdp.waitFrames(3);
+      const revSkill = await cdp.eval(`window.__vibeVfx.getState().selectedAbility`);
+      assert(
+        revSkill === wheelSkills[2],
+        `Expected scroll-wheel up to step back to "${wheelSkills[2]}", got "${revSkill}"`
+      );
+
+      // Ensure cooldown is ready, then test real right-click cast while riding
+      await cdp.eval(`(() => {
+        const id = window.__vibeVfx.getState().selectedAbility;
+        window.__vibeVfx.armSkill(id);
+        window.__vibeVfx.disarm();
+      })()`);
+      await cdp.waitFrames(2);
+      await cdp.mouseClick(canvasCenter.x, canvasCenter.y, 'right');
+      await cdp.waitFrames(6);
+      const afterRightClick = await cdp.eval(`window.__vibeVfx.getState()`);
+      assert(
+        afterRightClick.activeAbilities > 0,
+        `Expected right-click while riding to cast selected skill "${revSkill}" (activeAbilities=${afterRightClick.activeAbilities})`
+      );
+
+      // Ensure upright clean pose on sunlit highway before capturing terrain-conforming glowing aim arrow + live GLSL skills
+      await cdp.eval(`window.__VMOTO_OPENWORLD__.returnToTrack()`);
+      await cdp.waitFrames(6);
+      await cdp.eval(`(() => {
+        window.__vibeVfx.castSkill('worldroot_bloom', { resetCooldown: true, distance: 15 });
+        window.__vibeVfx.castSkill('solar_phoenix', { resetCooldown: true, distance: 16 });
+      })()`);
+      await cdp.waitFrames(12);
+      await cdp.mouseMove(canvasCenter.x + 24, canvasCenter.y - 18);
+      await cdp.eval(`window.__vibeVfx.armSkill('frost_lance')`);
+      await cdp.waitFrames(8);
+      await cdp.screenshot('02_aim_arrow_and_skills');
+      await cdp.eval(`window.__vibeVfx.disarm()`);
+
+      // On-Foot Feel: dismount (KeyG), move (KeyW), jump (Space grounded -> airborne -> landed), KeyZ toggle
+      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {
+        timeoutMs: 4000,
+        label: 'on-foot dismount for GAME_FEEL_CONTROLS',
+      });
+      await cdp.waitFrames(8);
+
+      const footStart = await cdp.eval(`window.__vibeSync.localPose`);
+      assert(footStart.onFoot && footStart.grounded, `Expected grounded on-foot start, got ${JSON.stringify(footStart)}`);
+
+      await cdp.keyDown('w', 'KeyW', 87);
+      await sleep(520);
+      await cdp.keyUp('w', 'KeyW', 87);
+      await cdp.waitFrames(4);
+      const footMoved = await cdp.eval(`window.__vibeSync.localPose`);
+      const moveDist = Math.hypot(footMoved.wx - footStart.wx, footMoved.ws - footStart.ws);
+      assert(
+        Number.isFinite(moveDist) && moveDist > 1.2,
+        `Expected smooth on-foot movement > 1.2m under KeyW, got ${moveDist.toFixed(2)}m`
+      );
+
+      // Jump cycle: grounded -> airborne -> landed
+      const baseWy = footMoved.wy;
+      await cdp.keyDown(' ', 'Space', 32);
+      let sawAirborne = false;
+      let peakWy = baseWy;
+      let landed = false;
+      const jumpStartMs = Date.now();
+      let spaceReleased = false;
+      while (Date.now() - jumpStartMs < 1600) {
+        await sleep(35);
+        if (!spaceReleased && Date.now() - jumpStartMs >= 90) {
+          await cdp.keyUp(' ', 'Space', 32);
+          spaceReleased = true;
+        }
+        const jp = await cdp.eval(`window.__vibeSync.localPose`);
+        if (jp.wy > peakWy) peakWy = jp.wy;
+        if (!jp.grounded && jp.wy > baseWy + 0.12) {
+          sawAirborne = true;
+        } else if (sawAirborne && jp.grounded) {
+          landed = true;
+          break;
+        }
+      }
+      if (!spaceReleased) await cdp.keyUp(' ', 'Space', 32).catch(() => {});
+      assert(
+        sawAirborne && landed && peakWy > baseWy + 0.15,
+        `Expected grounded->airborne->landed jump cycle (sawAirborne=${sawAirborne}, landed=${landed}, jumpHeight=${(peakWy - baseWy).toFixed(2)}m)`
+      );
+
+      // KeyZ toggles '1-0: 技能中' <-> '1-0: 建造中' and hides inactive keycap badges cleanly
+      const readZState = () =>
+        cdp.eval(`(() => {
+          const label = document.querySelector('[data-vfx-skill-mode-label]')?.textContent?.trim() || '';
+          const skillBarInactive = document.querySelector('.vfx-skill-bar')?.classList.contains('is-keys-inactive') || false;
+          const buildDockSkillFocus = document.querySelector('.vm-build-dock')?.classList.contains('is-skill-focus') || false;
+          const skillKeyEl = document.querySelector('.vfx-skill-slot__key');
+          const buildKeyEl = document.querySelector('.vm-hotbar-key');
+          const skillKeyOpacity = skillKeyEl ? parseFloat(getComputedStyle(skillKeyEl).opacity) : -1;
+          const buildKeyOpacity = buildKeyEl ? parseFloat(getComputedStyle(buildKeyEl).opacity) : -1;
+          return { label, skillBarInactive, buildDockSkillFocus, skillKeyOpacity, buildKeyOpacity };
+        })()`);
+
+      await sleep(220);
+      const zBefore = await readZState();
+      assert(
+        zBefore.label.includes('1-0: 建造中') &&
+          zBefore.skillBarInactive &&
+          !zBefore.buildDockSkillFocus &&
+          zBefore.skillKeyOpacity < 0.05 &&
+          zBefore.buildKeyOpacity > 0.9,
+        `Unexpected initial on-foot Z-toggle state: ${JSON.stringify(zBefore)}`
+      );
+
+      await cdp.pressKey('z', 'KeyZ', 90);
+      await sleep(240);
+      const zSkill = await readZState();
+      assert(
+        zSkill.label.includes('1-0: 技能中') &&
+          !zSkill.skillBarInactive &&
+          zSkill.buildDockSkillFocus &&
+          zSkill.skillKeyOpacity > 0.9 &&
+          zSkill.buildKeyOpacity < 0.05,
+        `Expected KeyZ to switch to Skill Mode cleanly hiding build keycaps: ${JSON.stringify(zSkill)}`
+      );
+
+      await cdp.pressKey('z', 'KeyZ', 90);
+      await sleep(240);
+      const zBack = await readZState();
+      assert(
+        zBack.label.includes('1-0: 建造中') &&
+          zBack.skillBarInactive &&
+          !zBack.buildDockSkillFocus &&
+          zBack.skillKeyOpacity < 0.05 &&
+          zBack.buildKeyOpacity > 0.9,
+        `Expected second KeyZ to switch back to Build Mode cleanly hiding skill keycaps: ${JSON.stringify(zBack)}`
+      );
+
+      // Remount cleanly
+      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
+        timeoutMs: 4000,
+        label: 'remount after GAME_FEEL_CONTROLS',
+      });
+
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, 'Errors occurred during GAME_FEEL_CONTROLS');
+
+      recordPass(
+        'GAME_FEEL_CONTROLS',
+        `Ride speed=${basePose.speed.toFixed(1)}->${peakSpeed.toFixed(1)}, FOV=${basePose.cameraFov.toFixed(1)}°->${peakFov.toFixed(1)}°, lean=[${minLean.toFixed(2)}, ${maxLean.toFixed(2)}] (0 NaNs), wheel+RClick cast OK; on-foot move=${moveDist.toFixed(1)}m, jump=+${(peakWy - baseWy).toFixed(2)}m, KeyZ 1-0:建造中<->技能中 OK`
+      );
+    } catch (err) {
+      recordFail('GAME_FEEL_CONTROLS', err.message);
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 17: MULTIPLAYER_SAME_SCENE_SYNC — Two-Tab Same-Room Weather, Traffic, Animals & Co-op Relic
+    // -------------------------------------------------------------------------
+    let cdpB = null;
+    let targetBId = null;
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+
+      // Open SECOND Chrome CDP target/page in its OWN window so both Page A & Page B stay visible (document.hidden === false)
+      const created = await cdp.send('Target.createTarget', { url: PREVIEW_URL, newWindow: true });
+      targetBId = created?.targetId || null;
+      assert(targetBId, 'Target.createTarget did not return a targetId for Page B');
+
+      cdpB = await connectCdp(cdpPort, 15000, targetBId);
+      await cdpB.send('Page.enable');
+      await cdpB.send('Runtime.enable');
+      await cdpB.send('Network.enable');
+      await cdpB.send('Log.enable');
+      await cdpB.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdpB.send('Page.bringToFront').catch(() => {});
+      await cdpB.send('Fetch.enable', {
+        patterns: [
+          { urlPattern: '*fonts.googleapis.com*' },
+          { urlPattern: '*fonts.gstatic.com*' },
+        ],
+      });
+      cdpB.on('Fetch.requestPaused', (params) => {
+        cdpB.send('Fetch.failRequest', {
+          requestId: params.requestId,
+          errorReason: 'Aborted',
+        }).catch(() => {});
+      });
+      cdpB.on('Runtime.exceptionThrown', (params) => {
+        const desc =
+          params.exceptionDetails?.exception?.description ||
+          params.exceptionDetails?.text ||
+          JSON.stringify(params.exceptionDetails);
+        pageErrors.push(`[TabB] ${desc}`);
+      });
+      cdpB.on('Runtime.consoleAPICalled', (params) => {
+        const text = (params.args || [])
+          .map((a) => a.value ?? a.description ?? '')
+          .join(' ')
+          .trim();
+        if (!text) return;
+        checkShaderText(`[TabB] ${text}`);
+        if (params.type === 'error' && !isIgnorableOfflinePreviewError(text)) {
+          unexpectedConsoleErrors.push(`[TabB] ${text}`);
+        }
+      });
+      cdpB.on('Log.entryAdded', (params) => {
+        const entry = params.entry || {};
+        const text = `${entry.source || ''}: ${entry.text || ''} (${entry.url || ''})`;
+        checkShaderText(`[TabB] ${text}`);
+        if (entry.level === 'error' && !isIgnorableOfflinePreviewError(text)) {
+          unexpectedConsoleErrors.push(`[TabB] ${text}`);
+        }
+      });
+
+      // Wait for BOTH Page A and Page B to initialize window.__vibeSync
+      await Promise.all([
+        cdp.waitFor(`Boolean(window.__vibeSync && window.__vibeVfx)`, {
+          timeoutMs: 15000,
+          label: 'Page A window.__vibeSync',
+        }),
+        cdpB.waitFor(`Boolean(window.__vibeSync && window.__vibeVfx && document.querySelector('canvas'))`, {
+          timeoutMs: 20000,
+          label: 'Page B window.__vibeSync & canvas',
+        }),
+      ]);
+      await cdpB.waitFrames(14);
+
+      // Join the exact same ephemeral room on both tabs FIRST (allow MQTT & any initial pack-spawn warp to settle)
+      const syncRoom = `e2e-sync-${Date.now()}`;
+      await Promise.all([
+        cdp.eval(`window.__vibeSync.joinRoom(${JSON.stringify(syncRoom)})`, true),
+        cdpB.eval(`window.__vibeSync.joinRoom(${JSON.stringify(syncRoom)})`, true),
+      ]);
+      await sleep(1100);
+
+      // Align BOTH Page A and Page B at the same highway Z via World Map teleport so both observe the exact same road slice
+      const teleportTabToTrackZ = async (client, tabName, zCoord = 0) => {
+        await client.send('Page.bringToFront').catch(() => {});
+        await client.waitFrames(4);
+        await client.pressKey('n', 'KeyN', 78);
+        await client.waitFor(`document.querySelector('[aria-label="World Map"].is-open') !== null`, {
+          timeoutMs: 4000,
+          label: `${tabName} World Map open for sync alignment`,
+        });
+        await client.waitFrames(4);
+        await client.eval(`(() => {
+          const xIn = document.querySelector('input[aria-label="X 坐标"]');
+          const zIn = document.querySelector('input[aria-label="Z 坐标"]');
+          if (xIn && zIn) {
+            xIn.value = '0';
+            xIn.dispatchEvent(new Event('input', { bubbles: true }));
+            xIn.dispatchEvent(new Event('change', { bubbles: true }));
+            zIn.value = ${JSON.stringify(String(zCoord))};
+            zIn.dispatchEvent(new Event('input', { bubbles: true }));
+            zIn.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        })()`);
+        const tp = await client.eval(`(() => {
+          const btn = Array.from(document.querySelectorAll('.vm-map-coord-btn')).find(b => b.textContent?.trim() === '传送');
+          if (!btn) return null;
+          const r = btn.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`);
+        assert(tp, `${tabName} World Map teleport button not found`);
+        await client.mouseClick(tp.x, tp.y, 'left');
+        await client.waitFor(`document.querySelector('[aria-label="World Map"].is-open') === null`, {
+          timeoutMs: 4000,
+          label: `${tabName} World Map closed after sync alignment`,
+        });
+        await client.waitFrames(4);
+      };
+
+      const wrapDelta = (a, b) => {
+        let d = (a - b) % 2400;
+        if (d > 1200) d -= 2400;
+        if (d < -1200) d += 2400;
+        return d;
+      };
+
+      let snapA = null;
+      let snapB = null;
+      for (const probeZ of [0, 300, 600, 900, 1200]) {
+        await teleportTabToTrackZ(cdp, 'Page A', probeZ);
+        await teleportTabToTrackZ(cdpB, 'Page B', probeZ);
+        const [pCheckA, pCheckB] = await Promise.all([
+          cdp.eval(`window.__vibeSync.localPose`),
+          cdpB.eval(`window.__vibeSync.localPose`),
+        ]);
+        if (Math.abs(wrapDelta(pCheckA.ws, pCheckB.ws)) > 20) {
+          await teleportTabToTrackZ(cdp, 'Page A (re-align)', probeZ);
+        }
+        await sleep(150);
+        [snapA, snapB] = await Promise.all([
+          cdp.eval(`window.__vibeSync.snapshot()`),
+          cdpB.eval(`window.__vibeSync.snapshot()`),
+        ]);
+        if (snapA.animalSample.length >= 1 && snapB.animalSample.length >= 1) {
+          break;
+        }
+      }
+
+      // 1. Weather deterministic parity
+      assert(
+        snapA.weather === snapB.weather,
+        `Weather parity mismatch in room ${syncRoom}: PageA=${snapA.weather}, PageB=${snapB.weather}`
+      );
+
+      // 2. Deterministic Highway Traffic parity
+      assert(
+        snapA.trafficSample.length >= 2 && snapB.trafficSample.length >= 2,
+        `Expected >= 2 trafficSample cars on both tabs (A=${snapA.trafficSample.length}, B=${snapB.trafficSample.length})`
+      );
+      const bTrafficById = new Map(snapB.trafficSample.map((c) => [c.id, c]));
+      let matchedCars = 0;
+      let maxTrafficDelta = 0;
+      for (const carA of snapA.trafficSample) {
+        const carB = bTrafficById.get(carA.id);
+        if (!carB) continue;
+        assert(carA.kind === carB.kind, `Traffic car #${carA.id} kind mismatch: A=${carA.kind}, B=${carB.kind}`);
+        const dist = Math.hypot(wrapDelta(carA.s, carB.s), carA.x - carB.x);
+        maxTrafficDelta = Math.max(maxTrafficDelta, dist);
+        assert(dist < 3.5, `Traffic car #${carA.id} position delta ${dist.toFixed(2)}m >= 3.5m`);
+        matchedCars++;
+      }
+      assert(
+        matchedCars >= 2,
+        `Expected >= 2 matching deterministic traffic cars by slot ID, matched ${matchedCars} (A=${JSON.stringify(snapA.trafficSample)}, B=${JSON.stringify(snapB.trafficSample)})`
+      );
+
+      // 3. Deterministic Crossing Animals parity
+      assert(
+        snapA.animalSample.length >= 1 && snapB.animalSample.length >= 1,
+        `Expected >= 1 animalSample on both tabs (A=${snapA.animalSample.length}, B=${snapB.animalSample.length})`
+      );
+      const bAnimalById = new Map(snapB.animalSample.map((a) => [a.id, a]));
+      let matchedAnimals = 0;
+      let maxAnimalDelta = 0;
+      for (const aniA of snapA.animalSample) {
+        const aniB = bAnimalById.get(aniA.id);
+        if (!aniB) continue;
+        assert(
+          aniA.species === aniB.species,
+          `Animal #${aniA.id} species mismatch: A=${aniA.species}, B=${aniB.species}`
+        );
+        const dist = Math.hypot(wrapDelta(aniA.s, aniB.s), aniA.x - aniB.x);
+        maxAnimalDelta = Math.max(maxAnimalDelta, dist);
+        assert(dist < 3.5, `Animal #${aniA.id} position delta ${dist.toFixed(2)}m >= 3.5m`);
+        matchedAnimals++;
+      }
+      assert(
+        matchedAnimals >= 1,
+        `Expected >= 1 matching deterministic crossing animal by ID, matched ${matchedAnimals} (A=${JSON.stringify(snapA.animalSample)}, B=${JSON.stringify(snapB.animalSample)})`
+      );
+
+      // 4. Live MQTT cross-tab sync vs graceful offline fallback
+      let mqttOnline = false;
+      const mqttDeadline = Date.now() + 3200;
+      while (Date.now() < mqttDeadline) {
+        const [stA, stB] = await Promise.all([
+          cdp.eval(`window.__vibeSync.connectionStatus`),
+          cdpB.eval(`window.__vibeSync.connectionStatus`),
+        ]);
+        if (stA === 'online' && stB === 'online') {
+          mqttOnline = true;
+          break;
+        }
+        await sleep(250);
+      }
+
+      let syncModeNote = '';
+      if (mqttOnline) {
+        // Wait for live peer discovery
+        await cdpB.waitFor(`window.__vibeSync.remoteRidersCount >= 1`, {
+          timeoutMs: 4000,
+          label: 'Page B live remoteRidersCount >= 1',
+        });
+        const remoteCountB = await cdpB.eval(`window.__vibeSync.remoteRidersCount`);
+
+        // Live cross-tab weather sync propagation
+        const nextWeatherA = await cdp.eval(`window.__vibeSync.cycleWeather()`);
+        await cdpB.waitFor(`window.__vibeSync.weather === ${JSON.stringify(nextWeatherA)}`, {
+          timeoutMs: 4000,
+          label: `Page B live weather sync -> ${nextWeatherA}`,
+        });
+
+        // Live Co-op Relic invite banner & World Map activeRelic beacon on Page B
+        await cdp.eval(`window.__vibeVfx.startRelic()`);
+        await cdpB.waitFor(`document.querySelector('[data-vfx-coop-invite].is-visible') !== null`, {
+          timeoutMs: 4500,
+          label: 'Page B live Co-op Relic invite banner',
+        });
+
+        await cdpB.pressKey('n', 'KeyN', 78);
+        await cdpB.waitFor(`document.querySelector('[aria-label="World Map"].is-open') !== null`, {
+          timeoutMs: 4000,
+          label: 'Page B World Map open with Co-op Relic beacon',
+        });
+        await cdpB.waitFrames(12);
+        const mapRelicB = await cdpB.eval(`(() => {
+          const dlg = document.querySelector('[role="dialog"][aria-label="World Map"].is-open');
+          const txt = dlg?.textContent || '';
+          const activeTab = dlg?.querySelector('.vm-home-tab.is-active')?.textContent?.trim() || '';
+          return {
+            hasRelicCard: txt.includes('联机遗迹') && txt.includes('WAVE'),
+            hasJoinBtn: txt.includes('免费传送协防'),
+            activeTab,
+            relicState: window.__vibeSync?.relicState || null,
+            panelText: dlg?.querySelector('.vm-map-list')?.textContent?.slice(0, 140) || '',
+          };
+        })()`);
+        assert(
+          mapRelicB.hasRelicCard && mapRelicB.hasJoinBtn,
+          `Expected Page B World Map Co-op Relic sidebar card & join button, got ${JSON.stringify(mapRelicB)}`
+        );
+        await cdpB.screenshot('03_worldmap_coop_relic');
+
+        await cdpB.pressKey('Escape', 'Escape', 27);
+        await cdp.eval(`window.__vibeVfx.stopRelic()`);
+        syncModeNote = `LIVE MQTT online (remoteRiders=${remoteCountB}, cross-tab weather -> ${nextWeatherA}, Page B Co-op Relic invite banner & World Map beacon verified)`;
+      } else {
+        // Headless/offline fallback: verify injectPeerWeatherSync + World Map activeRelic beacon & sidebar card
+        const targetWeather = snapB.weather === 'rain' ? 'snow' : 'rain';
+        const appliedB = await cdpB.eval(`window.__vibeSync.injectPeerWeatherSync(${JSON.stringify(targetWeather)})`);
+        await cdpB.waitFrames(4);
+        const weatherBAfter = await cdpB.eval(`window.__vibeSync.weather`);
+        assert(
+          appliedB === targetWeather && weatherBAfter === targetWeather,
+          `Expected injectPeerWeatherSync(${targetWeather}) to update Page B weather, got ${weatherBAfter}`
+        );
+
+        await cdp.eval(`window.__vibeVfx.startRelic()`);
+        await cdp.waitFrames(10);
+        await cdp.pressKey('n', 'KeyN', 78);
+        await cdp.waitFor(`document.querySelector('[aria-label="World Map"].is-open') !== null`, {
+          timeoutMs: 4000,
+          label: 'Page A World Map open with Relic beacon',
+        });
+        await cdp.waitFrames(12);
+        const mapRelicA = await cdp.eval(`(() => {
+          const dlg = document.querySelector('[role="dialog"][aria-label="World Map"].is-open');
+          const txt = dlg?.textContent || '';
+          return {
+            hasRelicCard: txt.includes('联机遗迹') && txt.includes('WAVE 1'),
+          };
+        })()`);
+        assert(
+          mapRelicA.hasRelicCard,
+          `Expected World Map Co-op Relic sidebar card, got ${JSON.stringify(mapRelicA)}`
+        );
+        await cdp.screenshot('03_worldmap_coop_relic');
+
+        await cdp.pressKey('Escape', 'Escape', 27);
+        await cdp.waitFor(`document.querySelector('[aria-label="World Map"].is-open') === null`, {
+          timeoutMs: 4000,
+          label: 'Page A World Map closed',
+        });
+        await cdp.eval(`window.__vibeVfx.stopRelic()`);
+        syncModeNote = `MQTT broker offline in headless env — verified injectPeerWeatherSync(${targetWeather}) & World Map Co-op Relic beacon locally`;
+      }
+
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, 'Errors occurred during MULTIPLAYER_SAME_SCENE_SYNC');
+
+      recordPass(
+        'MULTIPLAYER_SAME_SCENE_SYNC',
+        `Room=${syncRoom}, weather parity (${snapA.weather}===${snapB.weather}), traffic parity (${matchedCars} cars, maxΔ=${maxTrafficDelta.toFixed(2)}m < 3.5m), animal parity (${matchedAnimals} animals, maxΔ=${maxAnimalDelta.toFixed(2)}m < 3.5m), ${syncModeNote}`
+      );
+    } catch (err) {
+      try {
+        await cdp.eval(`window.__vibeVfx?.stopRelic?.()`);
+      } catch {}
+      recordFail('MULTIPLAYER_SAME_SCENE_SYNC', err.message);
+    } finally {
+      if (cdpB) {
+        cdpB.close();
+        cdpB = null;
+      }
+      if (targetBId) {
+        try {
+          await cdp.send('Target.closeTarget', { targetId: targetBId });
+        } catch {}
+        targetBId = null;
+      }
+      // Always restore Page A foreground visibility so rAF & WebGL rendering resume at 60 FPS
+      await cdp.send('Page.bringToFront').catch(() => {});
+      await cdp.waitFrames(8).catch(() => {});
+    }
+
+    // -------------------------------------------------------------------------
     // TEST 10: LAYOUT_DESKTOP_MOBILE — 1280x800 Desktop & 390x844 Mobile Layout Audit
     // -------------------------------------------------------------------------
     try {
@@ -1472,8 +2143,9 @@ async function main() {
       });
       await cdp.waitFrames(8);
 
-      // 10B: Mobile 390x844 (riding + on-foot) — let prior PERF_FPS beam expire first for clean shot
-      await sleep(2200);
+      // 10B: Mobile 390x844 (riding + on-foot) — clear weather & let prior beams expire for clean shot
+      await cdp.eval(`window.__VMOTO_WEATHER__?.set?.('clear')`);
+      await sleep(1400);
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: 390,
         height: 844,
@@ -1484,7 +2156,7 @@ async function main() {
       await cdp.waitFrames(15);
 
       const ridingMobile = await inspectLayout('mobile-riding');
-      await cdp.screenshot('06_mobile_390x844');
+      await cdp.screenshot('04_mobile_regression_390x844');
 
       await cdp.pressKey('g', 'KeyG', 71);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {

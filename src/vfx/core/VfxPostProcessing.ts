@@ -18,11 +18,12 @@ export const GradeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     uTime: { value: 0 },
     uAberration: { value: 0 },
-    uVignette: { value: 0.22 },
-    uContrast: { value: 1.03 },
-    uSaturation: { value: 1.07 },
-    uTemperature: { value: 0.03 },
-    uGrain: { value: 0.016 },
+    uVignette: { value: 0.16 },
+    uContrast: { value: 1.04 },
+    uSaturation: { value: 1.09 },
+    uTemperature: { value: 0.036 },
+    uMidtoneLift: { value: 0.022 },
+    uGrain: { value: 0.015 },
     uFlashColor: { value: new THREE.Color(1, 1, 1) },
     uFlashStrength: { value: 0 },
   },
@@ -43,6 +44,7 @@ export const GradeShader = {
     uniform float uContrast;
     uniform float uSaturation;
     uniform float uTemperature;
+    uniform float uMidtoneLift;
     uniform float uGrain;
     uniform vec3  uFlashColor;
     uniform float uFlashStrength;
@@ -76,15 +78,17 @@ export const GradeShader = {
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
       color = mix(vec3(luma), color, uSaturation);
 
-      // Warm daytime / cool twilight tint (applied gently on midtones so sky whites stay clean)
-      float midWeight = 1.0 - abs(luma - 0.5) * 1.25;
-      midWeight = clamp(midWeight, 0.25, 1.0);
-      color.r += uTemperature * 0.09 * midWeight;
-      color.b -= uTemperature * 0.09 * midWeight;
+      // Warm sunlight midtone lift + daytime/twilight temperature tint
+      // Bell-shaped midWeight preserves crisp sky whites and deep night shadows
+      float midWeight = clamp(1.0 - abs(luma - 0.52) * 1.45, 0.18, 1.0);
+      color += vec3(1.0, 0.96, 0.86) * (uMidtoneLift * midWeight);
+      color.r += uTemperature * 0.088 * midWeight;
+      color.g += uTemperature * 0.020 * midWeight;
+      color.b -= uTemperature * 0.084 * midWeight;
 
-      // Vignette
+      // Gentle vignette (lighter in sunny BOTW daytime, richer at night/dusk)
       if (uVignette > 0.001) {
-        color *= 1.0 - uVignette * smoothstep(0.18, 0.76, r2 * 1.85);
+        color *= 1.0 - uVignette * smoothstep(0.18, 0.78, r2 * 1.85);
       }
 
       // Hit / ability screen-flash overlay
@@ -105,11 +109,11 @@ export const GradeShader = {
 
 /**
  * Complete post-processing pipeline tuned for Zelda BOTW daytime clarity
- * and luminous dusk/night VFX bloom.
+ * and luminous dusk/night VFX bloom (strictly non-MSAA HalfFloat + half-res bloom for 60 FPS).
  *
  * Quality tiers:
- * - 'high':   Full EffectComposer + full-res UnrealBloomPass + OutputPass + GradeShader (with grain)
- * - 'medium': EffectComposer + half-res UnrealBloomPass + OutputPass + GradeShader (no grain)
+ * - 'high':   Non-MSAA HalfFloat EffectComposer + half-res UnrealBloomPass + OutputPass + GradeShader (with grain)
+ * - 'medium': Non-MSAA HalfFloat EffectComposer + 0.35x UnrealBloomPass + OutputPass + GradeShader (no grain)
  * - 'low':    Bypass EffectComposer completely, calling renderer.render(scene, camera) directly
  */
 export class VfxPostProcessing {
@@ -174,9 +178,9 @@ export class VfxPostProcessing {
         Math.max(2, Math.floor(this.width * initBloomScale)),
         Math.max(2, Math.floor(this.height * initBloomScale))
       ),
-      0.22,
-      0.28,
-      1.15
+      0.25,
+      0.32,
+      1.12
     );
     this.composer.addPass(this.bloomPass);
 
@@ -203,9 +207,9 @@ export class VfxPostProcessing {
   }
 
   /**
-   * Smoothly adapts bloom and color grade between dusk/night (0) and bright daytime (1).
-   * At day01 = 1: threshold 0.92, strength 0.42, radius 0.45.
-   * At day01 = 0: threshold 0.76, strength 0.72, radius 0.56.
+   * Smoothly adapts silky half-res bloom and color grade between dusk/night (0) and bright daytime (1).
+   * At day01 = 1: threshold 1.12, strength 0.25, radius 0.32, vignette 0.16, sat 1.09, contrast 1.04.
+   * At day01 = 0: threshold 0.88, strength 0.44, radius 0.42, vignette 0.28, sat 1.14, contrast 1.06.
    */
   setDaylightFactor(day01: number): void {
     this.daylightFactor = THREE.MathUtils.clamp(day01, 0, 1);
@@ -278,19 +282,20 @@ export class VfxPostProcessing {
   private applyQualityAndLighting(): void {
     const day = this.daylightFactor;
 
-    // Day: threshold 1.15, strength 0.22, radius 0.28 (crisp Zelda sky + tight HDR VFX glow)
-    // Dusk/Night: threshold 0.92, strength 0.40, radius 0.38 (rich luminous magic/neon/nitro)
+    // Day: threshold 1.12, strength 0.25, radius 0.32 (crisp Zelda skies + gleaming HDR VFX/Relic/nitro)
+    // Dusk/Night: threshold 0.88, strength 0.44, radius 0.42 (luminous magic/neon/nitro glow)
     const dayStrengthMul = this.quality === 'medium' ? 0.85 : 1.0;
-    this.bloomPass.threshold = THREE.MathUtils.lerp(0.92, 1.15, day);
-    this.bloomPass.strength = THREE.MathUtils.lerp(0.40, 0.22, day) * dayStrengthMul;
-    this.bloomPass.radius = THREE.MathUtils.lerp(0.38, 0.28, day);
+    this.bloomPass.threshold = THREE.MathUtils.lerp(0.88, 1.12, day);
+    this.bloomPass.strength = THREE.MathUtils.lerp(0.44, 0.25, day) * dayStrengthMul;
+    this.bloomPass.radius = THREE.MathUtils.lerp(0.42, 0.32, day);
     this.bloomPass.enabled = this.quality !== 'low';
 
     const u = this.gradePass.uniforms;
-    u.uTemperature.value = THREE.MathUtils.lerp(-0.045, 0.032, day);
-    u.uSaturation.value = THREE.MathUtils.lerp(1.12, 1.06, day);
-    u.uContrast.value = THREE.MathUtils.lerp(1.06, 1.025, day);
-    u.uVignette.value = THREE.MathUtils.lerp(0.32, 0.20, day);
+    u.uTemperature.value = THREE.MathUtils.lerp(-0.048, 0.036, day);
+    u.uMidtoneLift.value = THREE.MathUtils.lerp(0.0, 0.022, day);
+    u.uSaturation.value = THREE.MathUtils.lerp(1.14, 1.09, day);
+    u.uContrast.value = THREE.MathUtils.lerp(1.06, 1.04, day);
+    u.uVignette.value = THREE.MathUtils.lerp(0.28, 0.16, day);
     u.uGrain.value = this.quality === 'high' ? 0.015 : 0.0;
   }
 }

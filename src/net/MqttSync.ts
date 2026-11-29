@@ -14,8 +14,22 @@ import { AVATAR_COUNT, isValidCustomAvatarDataUrl } from '../game/PixelAvatars';
 import { sanitizeCustomSkin, type CustomAvatarSkin } from '../game/CustomAvatarSystem';
 import { ABILITY_BY_ID } from '../vfx/abilities/AbilitySpecs';
 import type { AbilityId, RelicEnemySyncTuple, RelicNetEvent, SkillNetEvent } from '../vfx/types';
+import {
+  WEATHER_MANUAL_HOLD_MS,
+  isValidWeatherId,
+  type WeatherId,
+} from '../game/WeatherSystem';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
+
+export interface WeatherNetEvent {
+  t: 'weather_sync';
+  from: string;
+  fromName: string;
+  weather: WeatherId;
+  durationMs: number;
+  ts: number;
+}
 
 export interface PackSpawnTarget {
   targetId: string;
@@ -58,6 +72,7 @@ export interface MqttCallbacks {
   onSkillEvent?(ev: SkillNetEvent): void;
   onRelicEvent?(ev: RelicNetEvent): void;
   onVoxelEvent?(ev: VoxelNetEvent): void;
+  onWeatherEvent?(ev: WeatherNetEvent): void;
   onRemoteCustomAvatar?(peerId: string, dataUrl: string | null): void;
   onRemoteCustomSkin?(peerId: string, skin: CustomAvatarSkin | null): void;
   onRoomPasswordRequired?(
@@ -89,13 +104,16 @@ const CONNECT_WAIT_TIMEOUT_MS = 5_000;
 const STATE_PACKET_MIN_BYTES = 32;
 const STATE_PACKET_BYTES = 34;
 
-const ACTIVE_PUBLISH_MS = 66; // 15Hz while riding / attacking / wheelieing
+const ACTIVE_PUBLISH_MS = 62; // ~16Hz while riding / attacking / wheelieing
 const IDLE_PUBLISH_MS = 400; // 2.5Hz while stationary so newcomers discover parked riders quickly
 const EDGE_PUBLISH_MIN_MS = 28;
-const OW_ACTIVE_PUBLISH_MS = 100; // ~10Hz while moving in open-world or on-foot
+const OW_ACTIVE_PUBLISH_MS = 62; // ~16Hz while moving in open-world or on-foot (matches highway riding!)
 const OW_IDLE_PUBLISH_MS = 1_000; // 1Hz while idle in open-world or on-foot
-const OW_EDGE_PUBLISH_MS = 36; // immediate on freeRoam/onFoot transition, block change or swing
+const OW_EDGE_PUBLISH_MS = 28; // immediate on freeRoam/onFoot transition, block change or swing
 const OW_SNAP_DIST = 28.0;
+const STOP_LEAD_SPEED = 0.35; // Clamp dead-reckoning lead to 0 below this speed
+const MAX_OW_LEAD_SEC = 0.08;
+const PARKED_BIKE_LOCK_EPS = 0.08;
 const PROFILE_REFRESH_MS = 10_000;
 const PEER_TIMEOUT_MS = 6_500;
 
@@ -313,6 +331,13 @@ interface OpenWorldPose {
   arrivalMs: number;
 }
 
+interface ParkedBikeAnchor {
+  wx: number;
+  wy: number;
+  ws: number;
+  hd: number;
+}
+
 interface RemotePeer {
   id: string;
   hasLiveState: boolean;
@@ -320,6 +345,11 @@ interface RemotePeer {
   prevSnap: StateSnapshot;
   currSnap: StateSnapshot;
   owTarget: OpenWorldPose | null;
+  footVx: number;
+  footVs: number;
+  bikeVx: number;
+  bikeVs: number;
+  parkedBike: ParkedBikeAnchor | null;
   lastSeq: number;
   lastStateAt: number;
   render: RiderRenderState;
@@ -337,11 +367,19 @@ function round3(v: number): number {
   return Math.round(v * 1000) / 1000;
 }
 
+function normalizeAngle(a: number): number {
+  const twoPi = Math.PI * 2;
+  let r = (a + Math.PI) % twoPi;
+  if (r < 0) r += twoPi;
+  return r - Math.PI;
+}
+
+function angleDiff(target: number, cur: number): number {
+  return normalizeAngle(target - cur);
+}
+
 function lerpAngle(cur: number, target: number, alpha: number): number {
-  let diff = (target - cur) % (Math.PI * 2);
-  if (diff > Math.PI) diff -= Math.PI * 2;
-  else if (diff < -Math.PI) diff += Math.PI * 2;
-  return cur + diff * alpha;
+  return normalizeAngle(cur + angleDiff(target, cur) * alpha);
 }
 
 function normalizeAvatar(idx: number): number {
@@ -670,6 +708,7 @@ export class MqttSync {
   private topicProfile = '';
   private topicAvatar = '';
   private topicEvents = '';
+  private topicWeather = '';
   private topicRoomInfo = '';
   private topicWildcard = '';
   private topicMeta = '';
@@ -687,6 +726,7 @@ export class MqttSync {
   private topicProfileBytes!: Uint8Array;
   private topicAvatarBytes!: Uint8Array;
   private topicEventsBytes!: Uint8Array;
+  private topicWeatherBytes!: Uint8Array;
   private topicRoomInfoBytes!: Uint8Array;
   private clearOpenWorldPacket!: Uint8Array;
   private clearAvatarPacket!: Uint8Array;
@@ -1191,28 +1231,29 @@ export class MqttSync {
         const blockChanged = owOnFoot && fb !== this.prevLocalFootBlock;
 
         const bikeMoved =
-          Math.abs(local.speed) > 0.35 ||
-          (wx !== undefined &&
-            (!Number.isFinite(this.prevLocalOwWx) || Math.abs(wx - this.prevLocalOwWx) > 0.03)) ||
-          (wy !== undefined &&
-            (!Number.isFinite(this.prevLocalOwWy) || Math.abs(wy - this.prevLocalOwWy) > 0.03)) ||
-          (ws !== undefined &&
-            (!Number.isFinite(this.prevLocalOwWs) ||
-              Math.abs(signedTrackDelta(ws, this.prevLocalOwWs)) > 0.03)) ||
-          !Number.isFinite(this.prevLocalOwHd) ||
-          Math.abs(hd - this.prevLocalOwHd) > 0.025;
+          !owOnFoot &&
+          (Math.abs(local.speed) > 0.35 ||
+            (wx !== undefined &&
+              (!Number.isFinite(this.prevLocalOwWx) || Math.abs(wx - this.prevLocalOwWx) > 0.02)) ||
+            (wy !== undefined &&
+              (!Number.isFinite(this.prevLocalOwWy) || Math.abs(wy - this.prevLocalOwWy) > 0.02)) ||
+            (ws !== undefined &&
+              (!Number.isFinite(this.prevLocalOwWs) ||
+                Math.abs(signedTrackDelta(ws, this.prevLocalOwWs)) > 0.02)) ||
+            !Number.isFinite(this.prevLocalOwHd) ||
+            Math.abs(angleDiff(hd, this.prevLocalOwHd)) > 0.018);
 
         const footMoved =
           owOnFoot &&
           ((fx !== undefined &&
-            (!Number.isFinite(this.prevLocalFootWx) || Math.abs(fx - this.prevLocalFootWx) > 0.025)) ||
+            (!Number.isFinite(this.prevLocalFootWx) || Math.abs(fx - this.prevLocalFootWx) > 0.015)) ||
             (fy !== undefined &&
-              (!Number.isFinite(this.prevLocalFootWy) || Math.abs(fy - this.prevLocalFootWy) > 0.025)) ||
+              (!Number.isFinite(this.prevLocalFootWy) || Math.abs(fy - this.prevLocalFootWy) > 0.015)) ||
             (fs !== undefined &&
               (!Number.isFinite(this.prevLocalFootWs) ||
-                Math.abs(signedTrackDelta(fs, this.prevLocalFootWs)) > 0.025)) ||
+                Math.abs(signedTrackDelta(fs, this.prevLocalFootWs)) > 0.015)) ||
             !Number.isFinite(this.prevLocalFootYaw) ||
-            Math.abs(fyaw - this.prevLocalFootYaw) > 0.025 ||
+            Math.abs(angleDiff(fyaw, this.prevLocalFootYaw)) > 0.018 ||
             sw > 0.01);
 
         const owInterval =
@@ -1352,10 +1393,38 @@ export class MqttSync {
       gy: ev.gy,
       gz: ev.gz,
       b: ev.b,
+      ownerId: ev.ownerId,
+      ownerName: ev.ownerName,
       ts: Date.now(),
     };
     const payload = textEncoder.encode(JSON.stringify(packet));
     this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+  }
+
+  publishWeatherEvent(
+    weather: WeatherId,
+    durationMs = WEATHER_MANUAL_HOLD_MS
+  ): WeatherNetEvent | null {
+    if (!isValidWeatherId(weather)) return null;
+    const safeDur = clamp(
+      Number.isFinite(durationMs) ? Math.round(durationMs) : WEATHER_MANUAL_HOLD_MS,
+      1_000,
+      3_600_000
+    );
+    const packet: WeatherNetEvent = {
+      t: 'weather_sync',
+      from: this.clientId,
+      fromName: this.name,
+      weather,
+      durationMs: safeDur,
+      ts: Date.now(),
+    };
+    if (this.disposed || !this.isRoomActive()) return packet;
+    const payload = textEncoder.encode(JSON.stringify(packet));
+    // Live broadcast to room event stream + retained snapshot for late-joining room peers
+    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+    this.sendRaw(buildPublishPacket(this.topicWeatherBytes, payload, true));
+    return packet;
   }
 
   getRemoteRiders(): RiderRenderState[] {
@@ -1462,6 +1531,7 @@ export class MqttSync {
     this.topicProfile = `${this.topicPrefix}/p/${this.clientId}`;
     this.topicAvatar = `${this.topicPrefix}/a/${this.clientId}`;
     this.topicEvents = `${this.topicPrefix}/e`;
+    this.topicWeather = `${this.topicPrefix}/w`;
     this.topicRoomInfo = `${this.topicPrefix}/r`;
     this.topicWildcard = `${this.topicPrefix}/#`;
     this.statePrefix = `${this.topicPrefix}/s/`;
@@ -1473,6 +1543,7 @@ export class MqttSync {
     this.topicProfileBytes = textEncoder.encode(this.topicProfile);
     this.topicAvatarBytes = textEncoder.encode(this.topicAvatar);
     this.topicEventsBytes = textEncoder.encode(this.topicEvents);
+    this.topicWeatherBytes = textEncoder.encode(this.topicWeather);
     this.topicRoomInfoBytes = textEncoder.encode(this.topicRoomInfo);
     const clearProfilePacket = buildPublishPacket(this.topicProfileBytes, EMPTY_BYTES, true);
     this.clearOpenWorldPacket = buildPublishPacket(this.topicOpenWorldBytes, EMPTY_BYTES, true);
@@ -2403,16 +2474,16 @@ export class MqttSync {
       f: local.freeRoam ? 1 : 0,
       of: local.onFoot ? 1 : 0,
     };
-    if (local.worldX !== undefined && Number.isFinite(local.worldX)) body.wx = round2(local.worldX);
-    if (local.worldY !== undefined && Number.isFinite(local.worldY)) body.wy = round2(local.worldY);
-    if (local.worldS !== undefined && Number.isFinite(local.worldS)) body.ws = round2(local.worldS);
-    if (local.heading !== undefined && Number.isFinite(local.heading)) body.hd = round3(local.heading);
+    if (local.worldX !== undefined && Number.isFinite(local.worldX)) body.wx = round3(local.worldX);
+    if (local.worldY !== undefined && Number.isFinite(local.worldY)) body.wy = round3(local.worldY);
+    if (local.worldS !== undefined && Number.isFinite(local.worldS)) body.ws = round3(wrapTrackS(local.worldS));
+    if (local.heading !== undefined && Number.isFinite(local.heading)) body.hd = round3(normalizeAngle(local.heading));
 
     if (local.onFoot) {
-      if (local.footWx !== undefined && Number.isFinite(local.footWx)) body.fx = round2(local.footWx);
-      if (local.footWy !== undefined && Number.isFinite(local.footWy)) body.fy = round2(local.footWy);
-      if (local.footWs !== undefined && Number.isFinite(local.footWs)) body.fs = round2(local.footWs);
-      if (local.footYaw !== undefined && Number.isFinite(local.footYaw)) body.fyaw = round3(local.footYaw);
+      if (local.footWx !== undefined && Number.isFinite(local.footWx)) body.fx = round3(local.footWx);
+      if (local.footWy !== undefined && Number.isFinite(local.footWy)) body.fy = round3(local.footWy);
+      if (local.footWs !== undefined && Number.isFinite(local.footWs)) body.fs = round3(wrapTrackS(local.footWs));
+      if (local.footYaw !== undefined && Number.isFinite(local.footYaw)) body.fyaw = round3(normalizeAngle(local.footYaw));
       if (local.footWalkPhase !== undefined && Number.isFinite(local.footWalkPhase)) {
         body.wp = round2(local.footWalkPhase);
       }
@@ -2500,6 +2571,13 @@ export class MqttSync {
     if (topic === this.topicEvents) {
       if (isRetained) return;
       this.handleEventPacket(payload);
+      return;
+    }
+
+    if (topic === this.topicWeather) {
+      // Live updates arrive via topicEvents; retained topicWeather syncs late-joining room peers
+      if (!isRetained) return;
+      this.handleRetainedWeatherPacket(payload);
     }
   }
 
@@ -2688,6 +2766,23 @@ export class MqttSync {
       prevSnap,
       currSnap,
       owTarget: pendingOw,
+      footVx: 0,
+      footVs: 0,
+      bikeVx: 0,
+      bikeVs: 0,
+      parkedBike:
+        pendingOw &&
+        pendingOw.onFoot &&
+        pendingOw.wx !== undefined &&
+        pendingOw.wy !== undefined &&
+        pendingOw.ws !== undefined
+          ? {
+              wx: pendingOw.wx,
+              wy: pendingOw.wy,
+              ws: wrapTrackS(pendingOw.ws),
+              hd: normalizeAngle(pendingOw.hd ?? 0),
+            }
+          : null,
       lastSeq: seq,
       lastStateAt: arrivalMs,
       render,
@@ -2724,6 +2819,11 @@ export class MqttSync {
 
   private clearPeerOpenWorld(peer: RemotePeer): void {
     peer.owTarget = null;
+    peer.footVx = 0;
+    peer.footVs = 0;
+    peer.bikeVx = 0;
+    peer.bikeVs = 0;
+    peer.parkedBike = null;
     const r = peer.render;
     r.freeRoam = false;
     r.onFoot = false;
@@ -2769,29 +2869,117 @@ export class MqttSync {
     const num = (v: unknown, lo: number, hi: number): number | undefined =>
       typeof v === 'number' && Number.isFinite(v) ? clamp(v, lo, hi) : undefined;
 
+    const nowMs = monotonicNow();
     const pose: OpenWorldPose = {
       freeRoam: freeRoam || onFoot,
       onFoot,
       wx: num(obj.wx, -100_000, 100_000),
       wy: num(obj.wy, -128, 512),
-      ws: typeof obj.ws === 'number' && Number.isFinite(obj.ws) ? obj.ws : undefined,
-      hd: typeof obj.hd === 'number' && Number.isFinite(obj.hd) ? obj.hd : undefined,
+      ws: typeof obj.ws === 'number' && Number.isFinite(obj.ws) ? wrapTrackS(obj.ws) : undefined,
+      hd:
+        typeof obj.hd === 'number' && Number.isFinite(obj.hd)
+          ? normalizeAngle(obj.hd)
+          : undefined,
       fx: num(obj.fx, -100_000, 100_000),
       fy: num(obj.fy, -128, 512),
-      fs: typeof obj.fs === 'number' && Number.isFinite(obj.fs) ? obj.fs : undefined,
-      fyaw: typeof obj.fyaw === 'number' && Number.isFinite(obj.fyaw) ? obj.fyaw : undefined,
+      fs: typeof obj.fs === 'number' && Number.isFinite(obj.fs) ? wrapTrackS(obj.fs) : undefined,
+      fyaw:
+        typeof obj.fyaw === 'number' && Number.isFinite(obj.fyaw)
+          ? normalizeAngle(obj.fyaw)
+          : undefined,
       wp: typeof obj.wp === 'number' && Number.isFinite(obj.wp) ? obj.wp : undefined,
       fb:
         typeof obj.fb === 'number' && Number.isFinite(obj.fb)
           ? clamp(Math.trunc(obj.fb), 1, 10)
           : undefined,
       sw: num(obj.sw, 0, 1),
-      arrivalMs: monotonicNow(),
+      arrivalMs: nowMs,
     };
 
+    const prevPose = this.openWorldPoses.get(peerId) ?? null;
     this.openWorldPoses.set(peerId, pose);
     const peer = this.peers.get(peerId);
     if (peer) {
+      const dtSec = prevPose ? (nowMs - prevPose.arrivalMs) / 1000 : 0;
+
+      // Estimate smooth open-world / on-foot velocities for short-horizon lead
+      if (
+        prevPose &&
+        dtSec >= 0.025 &&
+        dtSec <= 0.45 &&
+        pose.onFoot &&
+        prevPose.onFoot &&
+        pose.fx !== undefined &&
+        prevPose.fx !== undefined &&
+        pose.fs !== undefined &&
+        prevPose.fs !== undefined
+      ) {
+        const fdx = pose.fx - prevPose.fx;
+        const fds = signedTrackDelta(pose.fs, prevPose.fs);
+        const dist = Math.hypot(fdx, fds);
+        if (dist <= OW_SNAP_DIST && dist / dtSec >= STOP_LEAD_SPEED) {
+          peer.footVx = clamp(fdx / dtSec, -18, 18);
+          peer.footVs = clamp(fds / dtSec, -18, 18);
+        } else {
+          peer.footVx = 0;
+          peer.footVs = 0;
+        }
+      } else {
+        peer.footVx = 0;
+        peer.footVs = 0;
+      }
+
+      if (pose.onFoot) {
+        // Keep parked bike position rock-steady while peer walks around
+        peer.bikeVx = 0;
+        peer.bikeVs = 0;
+        if (pose.wx !== undefined && pose.wy !== undefined && pose.ws !== undefined) {
+          const hd = pose.hd ?? peer.parkedBike?.hd ?? 0;
+          if (!peer.parkedBike) {
+            peer.parkedBike = { wx: pose.wx, wy: pose.wy, ws: pose.ws, hd };
+          } else {
+            const moved = Math.hypot(
+              pose.wx - peer.parkedBike.wx,
+              signedTrackDelta(pose.ws, peer.parkedBike.ws)
+            );
+            const dy = Math.abs(pose.wy - peer.parkedBike.wy);
+            if (moved > PARKED_BIKE_LOCK_EPS || dy > PARKED_BIKE_LOCK_EPS) {
+              // Bike was legitimately moved/summoned
+              peer.parkedBike.wx = pose.wx;
+              peer.parkedBike.wy = pose.wy;
+              peer.parkedBike.ws = pose.ws;
+              peer.parkedBike.hd = hd;
+            }
+          }
+        }
+      } else {
+        peer.parkedBike = null;
+        if (
+          prevPose &&
+          !prevPose.onFoot &&
+          dtSec >= 0.025 &&
+          dtSec <= 0.45 &&
+          pose.wx !== undefined &&
+          prevPose.wx !== undefined &&
+          pose.ws !== undefined &&
+          prevPose.ws !== undefined
+        ) {
+          const bdx = pose.wx - prevPose.wx;
+          const bds = signedTrackDelta(pose.ws, prevPose.ws);
+          const dist = Math.hypot(bdx, bds);
+          if (dist <= OW_SNAP_DIST && dist / dtSec >= STOP_LEAD_SPEED) {
+            peer.bikeVx = clamp(bdx / dtSec, -90, 90);
+            peer.bikeVs = clamp(bds / dtSec, -90, 90);
+          } else {
+            peer.bikeVx = 0;
+            peer.bikeVs = 0;
+          }
+        } else {
+          peer.bikeVx = 0;
+          peer.bikeVs = 0;
+        }
+      }
+
       peer.owTarget = pose;
       if (pose.fb !== undefined) {
         peer.render.footBlock = pose.fb;
@@ -2972,6 +3160,14 @@ export class MqttSync {
         return;
       }
       const b = typeof obj.b === 'number' && Number.isFinite(obj.b) ? Math.trunc(obj.b) : undefined;
+      const ownerId =
+        typeof obj.ownerId === 'string' && obj.ownerId.length > 0
+          ? obj.ownerId.slice(0, 48)
+          : undefined;
+      const ownerName =
+        typeof obj.ownerName === 'string' && obj.ownerName.trim().length > 0
+          ? sanitizeName(obj.ownerName, fallbackPeerName(obj.from))
+          : undefined;
       this.callbacks.onVoxelEvent?.({
         t: 'vox',
         from: obj.from,
@@ -2980,8 +3176,15 @@ export class MqttSync {
         gy: Math.trunc(obj.gy),
         gz: Math.trunc(obj.gz),
         b,
+        ownerId,
+        ownerName,
         ts: typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : Date.now(),
       });
+      return;
+    }
+
+    if (obj.t === 'weather_sync') {
+      this.dispatchWeatherSyncObject(obj, false);
       return;
     }
 
@@ -3033,10 +3236,10 @@ export class MqttSync {
           : this.profiles.get(obj.from)?.name ?? fallbackPeerName(obj.from);
       const ox = typeof obj.ox === 'number' && Number.isFinite(obj.ox) ? obj.ox : 0;
       const oy = typeof obj.oy === 'number' && Number.isFinite(obj.oy) ? obj.oy : 0;
-      const oz = typeof obj.oz === 'number' && Number.isFinite(obj.oz) ? obj.oz : 0;
+      const oz = typeof obj.oz === 'number' && Number.isFinite(obj.oz) ? wrapTrackS(obj.oz) : 0;
       const tx = typeof obj.tx === 'number' && Number.isFinite(obj.tx) ? obj.tx : ox;
       const ty = typeof obj.ty === 'number' && Number.isFinite(obj.ty) ? obj.ty : oy;
-      const tz = typeof obj.tz === 'number' && Number.isFinite(obj.tz) ? obj.tz : oz;
+      const tz = typeof obj.tz === 'number' && Number.isFinite(obj.tz) ? wrapTrackS(obj.tz) : oz;
       const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : Date.now();
 
       const ev: SkillNetEvent = {
@@ -3094,7 +3297,7 @@ export class MqttSync {
       if (typeof obj.hostName === 'string') ev.hostName = sanitizeName(obj.hostName, fromName);
       if (typeof obj.wx === 'number' && Number.isFinite(obj.wx)) ev.wx = obj.wx;
       if (typeof obj.wy === 'number' && Number.isFinite(obj.wy)) ev.wy = obj.wy;
-      if (typeof obj.ws === 'number' && Number.isFinite(obj.ws)) ev.ws = obj.ws;
+      if (typeof obj.ws === 'number' && Number.isFinite(obj.ws)) ev.ws = wrapTrackS(obj.ws);
       if (
         obj.phase === 'idle' ||
         obj.phase === 'countdown' ||
@@ -3136,6 +3339,41 @@ export class MqttSync {
 
       this.callbacks.onRelicEvent?.(ev);
     }
+  }
+
+  private handleRetainedWeatherPacket(payload: Uint8Array): void {
+    if (payload.byteLength === 0) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(textDecoder.decode(payload));
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    this.dispatchWeatherSyncObject(parsed as Record<string, unknown>, true);
+  }
+
+  private dispatchWeatherSyncObject(obj: Record<string, unknown>, isRetained: boolean): void {
+    if (typeof obj.from !== 'string' || obj.from === this.clientId) return;
+    if (!isValidWeatherId(obj.weather)) return;
+    const durationMs =
+      typeof obj.durationMs === 'number' && Number.isFinite(obj.durationMs)
+        ? clamp(Math.round(obj.durationMs), 1_000, 3_600_000)
+        : WEATHER_MANUAL_HOLD_MS;
+    const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : Date.now();
+    if (isRetained && ts + durationMs <= Date.now()) return;
+    const fromName =
+      typeof obj.fromName === 'string' && obj.fromName.trim().length > 0
+        ? sanitizeName(obj.fromName, fallbackPeerName(obj.from))
+        : this.profiles.get(obj.from)?.name ?? fallbackPeerName(obj.from);
+    this.callbacks.onWeatherEvent?.({
+      t: 'weather_sync',
+      from: obj.from,
+      fromName,
+      weather: obj.weather,
+      durationMs,
+      ts,
+    });
   }
 
   private handleRoomInfoPacket(payload: Uint8Array): void {
@@ -3256,13 +3494,18 @@ export class MqttSync {
   private integrateRemotePeer(peer: RemotePeer, clockMs: number, dt: number): void {
     const snap = peer.currSnap;
     const r = peer.render;
+    const ow = peer.owTarget;
+    const isOnFoot = Boolean(ow && ow.onFoot);
 
     const ageSec = Math.max(0, (clockMs - snap.arrivalMs) / 1000);
-    const leadS = Math.min(ageSec, MAX_LEAD_S_SEC);
-    const leadX = Math.min(ageSec, MAX_LEAD_X_SEC);
+    // Clamp lead extrapolation cleanly to 0 when remote player is stopped or dismounted
+    const speedMoving = !isOnFoot && Math.abs(snap.speed) >= STOP_LEAD_SPEED;
+    const lateralMoving = speedMoving && Math.abs(snap.vx) >= 0.15;
+    const leadS = speedMoving ? Math.min(ageSec, MAX_LEAD_S_SEC) : 0;
+    const leadX = lateralMoving ? Math.min(ageSec, MAX_LEAD_X_SEC) : 0;
 
-    const targetS = snap.s + snap.speed * leadS;
-    const targetX = clamp(snap.x + snap.vx * leadX, -11.2, 11.2);
+    const targetS = snap.s + (speedMoving ? snap.speed * leadS : 0);
+    const targetX = clamp(snap.x + (lateralMoving ? snap.vx * leadX : 0), -11.2, 11.2);
     const targetY = snap.y;
 
     const errS = targetS - r.s;
@@ -3271,25 +3514,44 @@ export class MqttSync {
       r.s = targetS;
       r.x = targetX;
       r.y = targetY;
-      r.speed = snap.speed;
-      r.vx = snap.vx;
+      r.speed = speedMoving ? snap.speed : 0;
+      r.vx = lateralMoving ? snap.vx : 0;
       r.lean = snap.lean;
     } else {
-      // Smooth velocity dead-reckoning + exponential spring pull (zero rubberbanding)
-      const extrapWeightS = ageSec <= MAX_LEAD_S_SEC ? 1 : Math.max(0, 1 - (ageSec - MAX_LEAD_S_SEC) / 0.35);
-      r.s += r.speed * dt * extrapWeightS;
-      r.s += (targetS - r.s) * Math.min(1, dt * 10);
+      // Smooth velocity dead-reckoning + frame-rate-independent exponential spring pull
+      const alphaS = 1 - Math.exp(-12 * dt);
+      const alphaX = 1 - Math.exp(-15 * dt);
+      const alphaY = 1 - Math.exp(-18 * dt);
+      const alphaRate = 1 - Math.exp(-14 * dt);
 
-      if (ageSec <= MAX_LEAD_X_SEC) {
+      if (speedMoving) {
+        const extrapWeightS =
+          ageSec <= MAX_LEAD_S_SEC ? 1 : Math.max(0, 1 - (ageSec - MAX_LEAD_S_SEC) / 0.35);
+        r.s += r.speed * dt * extrapWeightS;
+      }
+      r.s += (targetS - r.s) * alphaS;
+      if (!speedMoving && Math.abs(targetS - r.s) < 0.005) {
+        r.s = targetS;
+      }
+
+      if (lateralMoving && ageSec <= MAX_LEAD_X_SEC) {
         r.x += r.vx * dt;
       }
-      r.x += (targetX - r.x) * Math.min(1, dt * 14);
-      r.y += (targetY - r.y) * Math.min(1, dt * 18);
+      r.x += (targetX - r.x) * alphaX;
+      if (!lateralMoving && Math.abs(targetX - r.x) < 0.004) {
+        r.x = targetX;
+      }
+
+      r.y += (targetY - r.y) * alphaY;
       if (r.y < 0.01 && targetY <= 0.01) r.y = 0;
 
-      r.speed += (snap.speed - r.speed) * Math.min(1, dt * 12);
-      r.vx += (snap.vx - r.vx) * Math.min(1, dt * 14);
-      r.lean += (snap.lean - r.lean) * Math.min(1, dt * 14);
+      const targetSpeed = speedMoving ? snap.speed : 0;
+      const targetVx = lateralMoving ? snap.vx : 0;
+      r.speed += (targetSpeed - r.speed) * alphaRate;
+      if (!speedMoving && Math.abs(r.speed) < 0.08) r.speed = 0;
+      r.vx += (targetVx - r.vx) * alphaRate;
+      if (!lateralMoving && Math.abs(r.vx) < 0.05) r.vx = 0;
+      r.lean += (snap.lean - r.lean) * alphaRate;
     }
 
     if (!r.onFoot) {
@@ -3350,64 +3612,103 @@ export class MqttSync {
     }
 
     // Smooth open-world bike & on-foot walking character interpolation
-    const ow = peer.owTarget;
     if (ow && (ow.freeRoam || ow.onFoot)) {
       r.freeRoam = ow.freeRoam;
       r.onFoot = ow.onFoot;
 
-      const alphaBike = Math.min(1, dt * 12);
-      if (ow.wx !== undefined && ow.wy !== undefined && ow.ws !== undefined) {
+      const owAgeSec = Math.max(0, (clockMs - ow.arrivalMs) / 1000);
+      const alphaBike = 1 - Math.exp(-15 * dt);
+      const alphaBikeY = 1 - Math.exp(-18 * dt);
+
+      // Parked bike stays rock-steady when peer is on foot; open-world riding uses short clamped lead
+      const parked = ow.onFoot ? peer.parkedBike : null;
+      const goalBikeWx = parked ? parked.wx : ow.wx;
+      const goalBikeWy = parked ? parked.wy : ow.wy;
+      const goalBikeWs = parked ? parked.ws : ow.ws;
+      const goalBikeHd = parked ? parked.hd : ow.hd;
+
+      if (goalBikeWx !== undefined && goalBikeWy !== undefined && goalBikeWs !== undefined) {
         if (r.worldX === undefined || r.worldY === undefined || r.worldS === undefined) {
-          r.worldX = ow.wx;
-          r.worldY = ow.wy;
-          r.worldS = ow.ws;
-          r.heading = ow.hd ?? 0;
-        } else {
-          const dx = ow.wx - r.worldX;
-          const ds = signedTrackDelta(ow.ws, r.worldS);
-          if (Math.hypot(dx, ds) > OW_SNAP_DIST) {
-            r.worldX = ow.wx;
-            r.worldY = ow.wy;
-            r.worldS = ow.ws;
-            if (ow.hd !== undefined) r.heading = ow.hd;
+          r.worldX = goalBikeWx;
+          r.worldY = goalBikeWy;
+          r.worldS = wrapTrackS(goalBikeWs);
+          r.heading = normalizeAngle(goalBikeHd ?? 0);
+        } else if (ow.onFoot) {
+          const dx = goalBikeWx - r.worldX;
+          const dy = goalBikeWy - r.worldY;
+          const ds = signedTrackDelta(goalBikeWs, r.worldS);
+          const dist = Math.hypot(dx, ds);
+          if (dist > OW_SNAP_DIST || (dist < PARKED_BIKE_LOCK_EPS && Math.abs(dy) < PARKED_BIKE_LOCK_EPS)) {
+            r.worldX = goalBikeWx;
+            r.worldY = goalBikeWy;
+            r.worldS = wrapTrackS(goalBikeWs);
+            if (goalBikeHd !== undefined) {
+              r.heading = normalizeAngle(goalBikeHd);
+            }
           } else {
             r.worldX += dx * alphaBike;
-            r.worldY += (ow.wy - r.worldY) * Math.min(1, dt * 14);
+            r.worldY += dy * alphaBikeY;
             r.worldS = wrapTrackS(r.worldS + ds * alphaBike);
-            if (ow.hd !== undefined) {
-              r.heading = lerpAngle(r.heading ?? ow.hd, ow.hd, alphaBike);
+            if (goalBikeHd !== undefined) {
+              r.heading = lerpAngle(r.heading ?? goalBikeHd, goalBikeHd, alphaBike);
+            }
+          }
+        } else {
+          const bikeSpeed = Math.hypot(peer.bikeVx, peer.bikeVs);
+          const bikeLead = bikeSpeed >= STOP_LEAD_SPEED ? Math.min(owAgeSec, MAX_OW_LEAD_SEC) : 0;
+          const targetWx = goalBikeWx + peer.bikeVx * bikeLead;
+          const targetWs = wrapTrackS(goalBikeWs + peer.bikeVs * bikeLead);
+          const dx = targetWx - r.worldX;
+          const ds = signedTrackDelta(targetWs, r.worldS);
+          if (Math.hypot(dx, ds) > OW_SNAP_DIST) {
+            r.worldX = goalBikeWx;
+            r.worldY = goalBikeWy;
+            r.worldS = wrapTrackS(goalBikeWs);
+            if (goalBikeHd !== undefined) r.heading = normalizeAngle(goalBikeHd);
+          } else {
+            r.worldX += dx * alphaBike;
+            r.worldY += (goalBikeWy - r.worldY) * alphaBikeY;
+            r.worldS = wrapTrackS(r.worldS + ds * alphaBike);
+            if (goalBikeHd !== undefined) {
+              r.heading = lerpAngle(r.heading ?? goalBikeHd, goalBikeHd, alphaBike);
             }
           }
         }
       }
 
       if (ow.onFoot && ow.fx !== undefined && ow.fy !== undefined && ow.fs !== undefined) {
-        const alphaFoot = Math.min(1, dt * 14);
+        const alphaFoot = 1 - Math.exp(-16 * dt);
+        const alphaFootY = 1 - Math.exp(-20 * dt);
+        const alphaYaw = 1 - Math.exp(-18 * dt);
         if (r.footWx === undefined || r.footWy === undefined || r.footWs === undefined) {
           r.footWx = ow.fx;
           r.footWy = ow.fy;
-          r.footWs = ow.fs;
-          r.footYaw = ow.fyaw ?? 0;
+          r.footWs = wrapTrackS(ow.fs);
+          r.footYaw = normalizeAngle(ow.fyaw ?? 0);
           r.footWalkPhase = ow.wp ?? 0;
           r.footBlock = ow.fb ?? 3;
           r.footSwing = ow.sw ?? 0;
         } else {
-          const fdx = ow.fx - r.footWx;
-          const fds = signedTrackDelta(ow.fs, r.footWs);
+          const footSpeed = Math.hypot(peer.footVx, peer.footVs);
+          const footLead = footSpeed >= STOP_LEAD_SPEED ? Math.min(owAgeSec, MAX_OW_LEAD_SEC) : 0;
+          const targetFx = ow.fx + peer.footVx * footLead;
+          const targetFs = wrapTrackS(ow.fs + peer.footVs * footLead);
+          const fdx = targetFx - r.footWx;
+          const fds = signedTrackDelta(targetFs, r.footWs);
           if (Math.hypot(fdx, fds) > OW_SNAP_DIST) {
             r.footWx = ow.fx;
             r.footWy = ow.fy;
-            r.footWs = ow.fs;
-            if (ow.fyaw !== undefined) r.footYaw = ow.fyaw;
+            r.footWs = wrapTrackS(ow.fs);
+            if (ow.fyaw !== undefined) r.footYaw = normalizeAngle(ow.fyaw);
             if (ow.wp !== undefined) r.footWalkPhase = ow.wp;
           } else {
             const stepX = fdx * alphaFoot;
             const stepS = fds * alphaFoot;
             r.footWx += stepX;
-            r.footWy += (ow.fy - r.footWy) * Math.min(1, dt * 16);
+            r.footWy += (ow.fy - r.footWy) * alphaFootY;
             r.footWs = wrapTrackS(r.footWs + stepS);
             if (ow.fyaw !== undefined) {
-              r.footYaw = lerpAngle(r.footYaw ?? ow.fyaw, ow.fyaw, alphaFoot);
+              r.footYaw = lerpAngle(r.footYaw ?? ow.fyaw, ow.fyaw, alphaYaw);
             }
             const movedMeters = Math.hypot(stepX, stepS);
             if (movedMeters > 0.002) {

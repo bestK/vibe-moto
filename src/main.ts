@@ -41,7 +41,15 @@ import {
 import { CameraMode, WorldRenderer } from './game/WorldRenderer';
 import { WeatherCallbacks, WeatherId, WeatherSystem } from './game/WeatherSystem';
 import { getLang, itemName, t, weatherName } from './i18n';
-import { ConnectionStatus, LobbyRoomSummary, MqttSync, PackSpawnTarget, RoomInfoSnapshot } from './net/MqttSync';
+import {
+  ConnectionStatus,
+  LobbyRoomSummary,
+  MqttSync,
+  PackSpawnTarget,
+  RoomInfoSnapshot,
+  RoomJoinResult,
+  WeatherNetEvent,
+} from './net/MqttSync';
 import {
   EconomyState,
   GameAccount,
@@ -169,11 +177,11 @@ const initialCustomAvatar = loadSavedCustomAvatar();
 
 const world = new WorldRenderer(canvas);
 const audio = new RetroAudio();
-const traffic = new TrafficSystem();
+const traffic = new TrafficSystem('global');
 const ai = new AiRivals();
 const items = new ItemSystem();
-const animals = new AnimalSystem();
-const weather = new WeatherSystem('clear');
+const animals = new AnimalSystem('global');
+const weather = new WeatherSystem('global');
 const voxels = new VoxelWorld('global');
 const onFoot = new OnFootController();
 const resourceNodes = new ResourceNodeManager();
@@ -299,6 +307,7 @@ let relicManager!: RelicLastStandManager;
 let vfxHud!: VfxCombatHud;
 let handleIncomingSkillEventRef: ((ev: SkillNetEvent) => void) | null = null;
 let handleIncomingRelicEventRef: ((ev: RelicNetEvent) => void) | null = null;
+let handleIncomingWeatherEventRef: ((ev: WeatherNetEvent) => void) | null = null;
 
 function spawnPackWarpFx(target: PackSpawnTarget): void {
   if (onFoot.state.active) {
@@ -391,6 +400,9 @@ const mqtt = new MqttSync(
         voxels.removeBlock(ev.gx, ev.gy, ev.gz);
       }
     },
+    onWeatherEvent(ev: WeatherNetEvent) {
+      handleIncomingWeatherEventRef?.(ev);
+    },
     onRemoteCustomAvatar(peerId: string, dataUrl: string | null) {
       setCustomAvatar(peerId, dataUrl);
     },
@@ -411,6 +423,9 @@ const mqtt = new MqttSync(
     },
     onRoomInfoChange(info: RoomInfoSnapshot) {
       hud.setRoomInfo(info.room, info.locked, info.title, info.isHost);
+      if (weather.getRoom() !== info.room) {
+        syncDeterministicRoomSystems(info.room);
+      }
       if (hud.isHomeAuthLocked()) {
         hud.closeHomeModal(true);
       }
@@ -1154,10 +1169,15 @@ function breakAimedBlock(): boolean {
   if (!onFoot.state.active) return false;
   const hit = onFoot.state.aimHit;
   onFoot.triggerSwing();
-  if (!hit || hit.hitType !== 'block') return false;
+  if (!hit || hit.hitType !== 'block') {
+    audio.playMeleeStrike(false);
+    audio.playAttackVoice(false, getLocalVoiceAvatarIdx());
+    return false;
+  }
   const removed = voxels.removeBlock(hit.gx, hit.gy, hit.gz);
   if (!removed) return false;
 
+  audio.playMeleeStrike(false);
   audio.playBlockBreak();
   const nextEco = serverClient.adjustLocalInventory(removed, 1);
   syncEconomyUi(nextEco);
@@ -1272,6 +1292,62 @@ const weatherCallbacks: WeatherCallbacks = {
   },
 };
 
+function triggerLocalWeatherChange(explicit?: WeatherId): WeatherId {
+  const nowMs = Date.now();
+  const holdMs = weather.getManualHoldMs();
+  let next: WeatherId;
+  if (explicit) {
+    weather.setWeather(explicit, true, weatherCallbacks, holdMs, nowMs);
+    next = weather.getWeather();
+  } else {
+    next = weather.cycleWeather(weatherCallbacks, nowMs);
+  }
+  mqtt.publishWeatherEvent(next, holdMs);
+  return next;
+}
+
+handleIncomingWeatherEventRef = (ev: WeatherNetEvent) => {
+  weather.applyRemoteWeatherSync(ev.weather, ev.durationMs, ev.ts, weatherCallbacks, Date.now());
+};
+
+function syncDeterministicRoomSystems(roomSlug: string): void {
+  const w = weather.setRoom(roomSlug, Date.now());
+  hud?.setWeather(w);
+  traffic.setRoom(roomSlug);
+  animals.setRoom(roomSlug);
+}
+
+async function joinGameRoom(
+  room: string,
+  password = '',
+  title = '',
+  showToast = true
+): Promise<RoomJoinResult> {
+  const res = await mqtt.joinRoom(room, password, title);
+  if (!res.ok) return res;
+  updateRoomUrlParam(res.room);
+  const roomInfo = mqtt.getRoomInfo();
+  hud.setRoomInfo(roomInfo.room, roomInfo.locked, roomInfo.title, roomInfo.isHost);
+  hud.closeHomeModal(true);
+  items.resetActiveEffects();
+  player.state.incomingLockName = null;
+  pendingCoopInvite = null;
+  vfxHud?.hideCoopInvite();
+  syncDeterministicRoomSystems(res.room);
+  voxels.loadRoom(res.room);
+  serverClient?.connectRoom(res.room);
+  audio.playSpawnChime();
+  if (showToast) {
+    const displayLabel = res.room === 'global' ? t('publicHall') : roomInfo.title || res.room;
+    hud.showToast(
+      t(res.created ? 'roomCreated' : 'roomJoined', { room: displayLabel }),
+      'cyan',
+      res.locked ? 'lock' : 'door'
+    );
+  }
+  return res;
+}
+
 hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   onNameChange(name: string) {
     writeStorage(STORAGE_NAME_KEY, name);
@@ -1352,7 +1428,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   },
   onCycleWeather() {
     audio.unlock();
-    return weather.cycleWeather(weatherCallbacks);
+    return triggerLocalWeatherChange();
   },
   onSelectWeapon(w: WeaponType) {
     audio.unlock();
@@ -1389,7 +1465,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     hud.setHomeBusy(true);
     hud.setHomeError(null);
     try {
-      const res = await mqtt.joinRoom(room, password, title);
+      const res = await joinGameRoom(room, password, title, true);
       hud.setHomeBusy(false);
       if (!res.ok) {
         const errKey =
@@ -1401,22 +1477,6 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
         hud.setHomeError(t(errKey));
         return;
       }
-      updateRoomUrlParam(res.room);
-      const roomInfo = mqtt.getRoomInfo();
-      hud.setRoomInfo(roomInfo.room, roomInfo.locked, roomInfo.title, roomInfo.isHost);
-      hud.closeHomeModal(true);
-      items.resetActiveEffects();
-      player.state.incomingLockName = null;
-      animals.reset();
-      voxels.loadRoom(res.room);
-      serverClient?.connectRoom(res.room);
-      audio.playSpawnChime();
-      const displayLabel = res.room === 'global' ? t('publicHall') : roomInfo.title || res.room;
-      hud.showToast(
-        t(res.created ? 'roomCreated' : 'roomJoined', { room: displayLabel }),
-        'cyan',
-        res.locked ? 'lock' : 'door'
-      );
     } catch {
       hud.setHomeBusy(false);
       hud.setHomeError(t('invalidRoom'));
@@ -1618,6 +1678,7 @@ function applyLoggedInAccount(acc: GameAccount): void {
 }
 
 const initialRoomInfo = mqtt.getRoomInfo();
+syncDeterministicRoomSystems(initialRoomInfo.room);
 voxels.loadRoom(initialRoomInfo.room);
 
 serverClient = new ServerClient(mqtt.clientId, initialName, {
@@ -2676,6 +2737,7 @@ function castLocalAbility(
   world.hideAimPreview();
   vfxHud.setSelectedAbility(id);
   vfxHud.setArmed(false);
+  audio.playAttackVoice(true, getLocalVoiceAvatarIdx());
   // Each ability triggers its own bespoke procedural cast & impact SFX via world.setVfxSfxHandler!
 
   const absOrigin = world.vfxLocalToWorldAbs(castParams.origin);
@@ -2741,7 +2803,7 @@ function joinPendingCoopRelic(): boolean {
 
   // Warp player smoothly right beside the shared Relic crystal (10m away facing it!)
   const spawnWx = inv.wx - 10;
-  const spawnWs = inv.ws;
+  const spawnWs = wrapTrackS(inv.ws);
   const spawnWy = openWorldGroundY(spawnWx, spawnWs);
   if (onFoot.state.active) {
     onFoot.state.wx = spawnWx;
@@ -2754,7 +2816,7 @@ function joinPendingCoopRelic(): boolean {
   }
 
   // Anchor VFX floating-origin right on the shared Relic absolute world position!
-  world.recenterVfxAnchor(inv.wx, inv.wy, inv.ws);
+  world.recenterVfxAnchor(inv.wx, inv.wy, spawnWs);
   damageNumbers.clear();
   relicManager.joinCoop(
     inv.runId,
@@ -3080,13 +3142,14 @@ handleIncomingRelicEventRef = (ev: RelicNetEvent) => {
     ev.phase !== 'gameover' &&
     ev.phase !== 'idle'
   ) {
+    const wrappedWs = wrapTrackS(ev.ws);
     pendingCoopInvite = {
       runId: ev.runId,
       hostId: ev.hostId ?? ev.from,
       hostName: ev.hostName ?? ev.fromName,
       wx: ev.wx,
-      wy: ev.wy ?? openWorldGroundY(ev.wx, ev.ws),
-      ws: ev.ws,
+      wy: ev.wy ?? openWorldGroundY(ev.wx, wrappedWs),
+      ws: wrappedWs,
       wave: ev.wave ?? 1,
       relicHp: ev.relicHp ?? 1000,
       relicMaxHp: ev.relicMaxHp ?? 1000,
@@ -3111,13 +3174,22 @@ handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
   if (!spec) return;
 
   if (ev.t === 'skill_cast') {
-    const originVfx = world.worldAbsToVfxLocal(ev.ox, ev.oy, ev.oz, new THREE.Vector3());
-    const targetVfx = world.worldAbsToVfxLocal(ev.tx, ev.ty, ev.tz, new THREE.Vector3());
+    const oz = wrapTrackS(ev.oz);
+    const tz = wrapTrackS(ev.tz);
     const pose = getLocalPoseForVfx();
-    const localVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
-    if (originVfx.distanceTo(localVfx) > 165 && targetVfx.distanceTo(localVfx) > 165) {
+    const originDist = Math.hypot(ev.ox - pose.wx, signedTrackDelta(oz, pose.ws));
+    const targetDist = Math.hypot(ev.tx - pose.wx, signedTrackDelta(tz, pose.ws));
+    if (originDist > 165 && targetDist > 165) {
       return;
     }
+    const originVfx = world.worldAbsToVfxLocal(ev.ox, ev.oy, oz, new THREE.Vector3());
+    // Compute target relative to origin using signedTrackDelta so casts across the 2400m seam never stretch!
+    const dsCast = signedTrackDelta(tz, oz);
+    const targetVfx = new THREE.Vector3(
+      originVfx.x + (ev.tx - ev.ox),
+      originVfx.y + (ev.ty - ev.oy),
+      originVfx.z - dsCast
+    );
     abilitySystem.castRemote({
       id: ev.ability,
       casterId: ev.from,
@@ -3280,7 +3352,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     }
     case 'KeyV': {
       audio.unlock();
-      weather.cycleWeather(weatherCallbacks);
+      triggerLocalWeatherChange();
       return;
     }
     case 'KeyB': {
@@ -3290,8 +3362,8 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     }
     case 'KeyN': {
       audio.unlock();
-      worldMapModal.open(intruderRecords.length > 0 ? 'intruders' : 'markers');
       worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+      worldMapModal.open(intruderRecords.length > 0 ? 'intruders' : 'markers');
       void refreshMapAndIntruders();
       return;
     }
@@ -3652,8 +3724,10 @@ const perfSnapshot: PerfSnapshot = {
   }
 ).__VMOTO_WEATHER__ = {
   get: () => weather.getWeather(),
-  set: (w: WeatherId) => weather.setWeather(w, true, weatherCallbacks),
-  cycle: () => weather.cycleWeather(weatherCallbacks),
+  set: (w: WeatherId) => {
+    triggerLocalWeatherChange(w);
+  },
+  cycle: () => triggerLocalWeatherChange(),
 };
 (
   window as unknown as {
@@ -3821,6 +3895,201 @@ const perfSnapshot: PerfSnapshot = {
   },
 };
 
+const TRAFFIC_KIND_NAMES = ['sedan', 'muscle', 'pickup', 'police', 'truck'] as const;
+
+function buildSyncDiagnosticsSnapshot() {
+  const originS = wrapTrackS(onFoot.state.active ? onFoot.state.ws : player.state.s);
+  const nowUtcSec = Date.now() * 0.001;
+  if (isPageHidden || currentTraffic.length === 0) {
+    currentTraffic = traffic.update(originS, nowUtcSec, 0);
+  }
+  if (isPageHidden || currentAnimals.length === 0) {
+    currentAnimals = animals.update(
+      0,
+      originS,
+      player.state.x,
+      player.state.y,
+      0,
+      true,
+      true,
+      false,
+      animalCallbacks,
+      nowUtcSec
+    );
+  }
+  const remoteList = mqtt.getRemoteRiders();
+  const remoteRiders = remoteList.map((r) => ({
+    id: r.id,
+    name: r.name,
+    s: Math.round(r.s * 100) / 100,
+    x: Math.round(r.x * 100) / 100,
+    y: Math.round(r.y * 100) / 100,
+    speed: Math.round(r.speed * 100) / 100,
+    hp: r.hp,
+    freeRoam: Boolean(r.freeRoam),
+    onFoot: Boolean(r.onFoot),
+    worldX: r.worldX !== undefined ? Math.round(r.worldX * 100) / 100 : undefined,
+    worldY: r.worldY !== undefined ? Math.round(r.worldY * 100) / 100 : undefined,
+    worldS: r.worldS !== undefined ? Math.round(r.worldS * 100) / 100 : undefined,
+    heading: r.heading !== undefined ? Math.round(r.heading * 1000) / 1000 : undefined,
+    footWx: r.footWx !== undefined ? Math.round(r.footWx * 100) / 100 : undefined,
+    footWy: r.footWy !== undefined ? Math.round(r.footWy * 100) / 100 : undefined,
+    footWs: r.footWs !== undefined ? Math.round(r.footWs * 100) / 100 : undefined,
+    footYaw: r.footYaw !== undefined ? Math.round(r.footYaw * 1000) / 1000 : undefined,
+  }));
+
+  const sortedTraffic = currentTraffic
+    .slice()
+    .sort((a, b) => {
+      const da = signedTrackDelta(a.s, originS);
+      const db = signedTrackDelta(b.s, originS);
+      const aAhead = da >= 0 ? 0 : 1;
+      const bAhead = db >= 0 ? 0 : 1;
+      if (aAhead !== bAhead) return aAhead - bAhead;
+      return Math.abs(da) - Math.abs(db) || a.id - b.id;
+    });
+  const trafficSample = sortedTraffic.slice(0, 3).map((c) => ({
+    id: c.id,
+    s: Math.round(c.s * 100) / 100,
+    x: Math.round(c.x * 100) / 100,
+    kind: TRAFFIC_KIND_NAMES[c.type] ?? 'sedan',
+  }));
+
+  const activeAnimals = currentAnimals
+    .filter((a) => a.active)
+    .sort((a, b) => {
+      const da = signedTrackDelta(a.s, originS);
+      const db = signedTrackDelta(b.s, originS);
+      const aAhead = da >= 0 ? 0 : 1;
+      const bAhead = db >= 0 ? 0 : 1;
+      if (aAhead !== bAhead) return aAhead - bAhead;
+      return Math.abs(da) - Math.abs(db) || a.id - b.id;
+    });
+  const animalSample = activeAnimals.slice(0, 3).map((a) => ({
+    id: a.id,
+    s: Math.round(a.s * 100) / 100,
+    x: Math.round(a.x * 100) / 100,
+    species: a.species,
+  }));
+
+  const relicSnap = relicManager.getSnapshot();
+  const relicState = {
+    active: relicSnap.active,
+    phase: relicSnap.phase,
+    wave: relicSnap.wave,
+    relicHp: relicSnap.relicHp,
+    relicMaxHp: relicSnap.relicMaxHp,
+    enemiesAlive: relicSnap.enemiesAlive,
+    coopRole: relicSnap.coopRole,
+    coopRunId: relicSnap.coopRunId,
+    coopHostName: relicSnap.coopHostName,
+    coopPlayerCount: relicSnap.coopPlayerCount,
+    pendingInviteRunId: pendingCoopInvite?.runId ?? null,
+  };
+
+  const bikePose = player.getWorldPose();
+  const localPose = {
+    s: Math.round(player.state.s * 100) / 100,
+    x: Math.round(player.state.x * 100) / 100,
+    y: Math.round(player.state.y * 100) / 100,
+    speed: Math.round(player.state.speed * 100) / 100,
+    lean: Math.round(player.state.lean * 1000) / 1000,
+    nitroActive: Boolean(player.state.nitroActive),
+    cameraFov: Math.round(world.getCameraFov() * 100) / 100,
+    freeRoam: Boolean(player.state.freeRoam),
+    onFoot: onFoot.state.active,
+    grounded: onFoot.state.active ? Boolean(onFoot.state.grounded) : player.state.y <= 0.16,
+    vy: Math.round((onFoot.state.active ? onFoot.state.vy : 0) * 100) / 100,
+    wx: Math.round((onFoot.state.active ? onFoot.state.wx : bikePose.wx) * 100) / 100,
+    wy: Math.round((onFoot.state.active ? onFoot.state.wy : bikePose.wy) * 100) / 100,
+    ws: Math.round(wrapTrackS(onFoot.state.active ? onFoot.state.ws : bikePose.ws) * 100) / 100,
+    yaw: Math.round((onFoot.state.active ? onFoot.state.yaw : bikePose.yaw) * 1000) / 1000,
+    parkedBike: onFoot.state.active
+      ? {
+          wx: Math.round((player.state.worldX ?? onFoot.state.parkedBike.wx) * 100) / 100,
+          wy: Math.round((player.state.worldY ?? onFoot.state.parkedBike.wy) * 100) / 100,
+          ws: Math.round(wrapTrackS(player.state.worldS ?? onFoot.state.parkedBike.ws) * 100) / 100,
+          heading: Math.round((player.state.heading ?? onFoot.state.parkedBike.yaw) * 1000) / 1000,
+        }
+      : null,
+  };
+
+  return {
+    room: mqtt.displayRoom,
+    clientId: mqtt.clientId,
+    connectionStatus: mqtt.getStatus(),
+    weather: weather.getWeather(),
+    remoteRidersCount: remoteRiders.length,
+    remoteRiders,
+    trafficSample,
+    animalSample,
+    relicState,
+    localPose,
+  };
+}
+
+// E2E Multi-Client Sync Inspection & Verification Handle
+(window as unknown as { __vibeSync?: Record<string, unknown> }).__vibeSync = {
+  get room() {
+    return mqtt.displayRoom;
+  },
+  get clientId() {
+    return mqtt.clientId;
+  },
+  get connectionStatus() {
+    return mqtt.getStatus();
+  },
+  get weather() {
+    return weather.getWeather();
+  },
+  get remoteRidersCount() {
+    return mqtt.getRemoteRiders().length;
+  },
+  get remoteRiders() {
+    return buildSyncDiagnosticsSnapshot().remoteRiders;
+  },
+  get trafficSample() {
+    return buildSyncDiagnosticsSnapshot().trafficSample;
+  },
+  get animalSample() {
+    return buildSyncDiagnosticsSnapshot().animalSample;
+  },
+  get relicState() {
+    return buildSyncDiagnosticsSnapshot().relicState;
+  },
+  get localPose() {
+    return buildSyncDiagnosticsSnapshot().localPose;
+  },
+  getState() {
+    return buildSyncDiagnosticsSnapshot();
+  },
+  snapshot() {
+    return buildSyncDiagnosticsSnapshot();
+  },
+  cycleWeather(): WeatherId {
+    return triggerLocalWeatherChange();
+  },
+  injectPeerWeatherSync(
+    nextWeather: WeatherId,
+    durationMs = weather.getManualHoldMs(),
+    ts = Date.now(),
+    fromName = 'PEER'
+  ): WeatherId {
+    handleIncomingWeatherEventRef?.({
+      t: 'weather_sync',
+      from: 'peer_injected',
+      fromName,
+      weather: nextWeather,
+      durationMs,
+      ts,
+    });
+    return weather.getWeather();
+  },
+  async joinRoom(slug: string, password = '', title = ''): Promise<RoomJoinResult> {
+    return joinGameRoom(slug, password, title, false);
+  },
+};
+
 function syncPerfViewportMetrics(): void {
   const m = world.getViewportMetrics();
   const p = world.getPerfState();
@@ -3917,13 +4186,15 @@ function frame(nowPerfMs: number): void {
     }
   }
 
-  weather.update(dt, weatherCallbacks);
+  const nowUtcMs = Date.now();
+  const nowUtcSec = nowUtcMs * 0.001;
+  weather.update(dt, weatherCallbacks, nowUtcMs);
 
   // 2. Step gameplay simulation (pauses briefly during 42ms melee hitstop)
   if (hitstopTimer > 0) {
     hitstopTimer = Math.max(0, hitstopTimer - dt);
   } else {
-    currentTraffic = traffic.update(player.state.s, Date.now() / 1000, dt);
+    currentTraffic = traffic.update(player.state.s, nowUtcSec, dt);
     currentBots = ai.update(
       dt,
       player.state,
@@ -3986,7 +4257,12 @@ function frame(nowPerfMs: number): void {
       pendingLookYaw = 0;
       pendingLookPitch = 0;
 
-      onFoot.update(dt, footInputBuf, voxels, () => audio.playFootstep());
+      onFoot.update(dt, footInputBuf, voxels, {
+        onFootstep: (sprinting, surface) => audio.playFootstep(sprinting, surface),
+        onJump: (sprinting) => audio.playJump(sprinting),
+        onLand: (impactSpeed, surface) =>
+          audio.playLand(impactSpeed, surface, getLocalVoiceAvatarIdx()),
+      });
     } else {
       pendingLookYaw = 0;
       pendingLookPitch = 0;
@@ -4002,7 +4278,8 @@ function frame(nowPerfMs: number): void {
       player.state.crashed || Boolean(player.state.freeRoam) || onFoot.state.active,
       player.state.invulnTimer > 0,
       player.state.turboShieldTimer > 0,
-      animalCallbacks
+      animalCallbacks,
+      nowUtcSec
     );
 
     // Chinese Gas Station ("中国加油") drive-by right-shoulder nitro bonus (+25% N2O, 12s cooldown)
