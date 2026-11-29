@@ -186,6 +186,10 @@ let namedBuildings: NamedBuilding[] = [];
 let mapOnlinePlayers: MapOnlinePlayer[] = [];
 let savedCustomAvatars: SavedCustomAvatar[] = [];
 let activeCustomAvatarId = '';
+
+function getLocalVoiceAvatarIdx(): number | undefined {
+  return activeCustomAvatarId ? undefined : player.state.avatarIdx;
+}
 let offTrackElapsedSec = 0;
 let trackInfoHidden = false;
 let mapUiRefreshAccum = 0;
@@ -340,7 +344,7 @@ const mqtt = new MqttSync(
 
       hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
       audio.playHit(ev.weapon, isKo);
-      audio.playHurtVoice(isKo, false);
+      audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
       if (isKo) {
         audio.playCrash();
       }
@@ -1253,6 +1257,8 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     mqtt.setAvatar(safeIdx);
     void serverClient?.syncProfile({ avatarIdx: safeIdx });
     hud.refreshLocalAvatar();
+    audio.unlock();
+    audio.playAttackVoice(false, safeIdx);
     const meta = PIXEL_AVATARS[safeIdx];
     if (meta) {
       hud.showToast(meta.name, 'gold');
@@ -1983,7 +1989,7 @@ itemCallbacks = {
       onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.5 : 4.4);
     }
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
-    audio.playHurtVoice(isKo, false);
+    audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
     if (isKo) {
       audio.playCrash();
     }
@@ -2090,7 +2096,7 @@ itemCallbacks = {
 const playerCallbacks: PlayerCallbacks = {
   onAttackSwing(_side: 1 | 2, weapon: WeaponType) {
     audio.playSwing();
-    audio.playAttackVoice(weapon !== 0);
+    audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
     if (relicManager?.isActive()) {
       const pose = onFoot.state.active
         ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
@@ -2134,7 +2140,7 @@ const playerCallbacks: PlayerCallbacks = {
     }
 
     audio.playHit(weapon, confirmedKo);
-    audio.playHurtVoice(confirmedKo, true);
+    audio.playHurtVoice(confirmedKo, true, target.avatarIdx);
     world.triggerShake(confirmedKo ? 0.56 : 0.28, confirmedKo ? 0.32 : 0.18);
     if (damageNumbers) {
       const wp = getRiderWorldPos(target);
@@ -2202,7 +2208,7 @@ const playerCallbacks: PlayerCallbacks = {
       });
     }
     audio.playHit(1, confirmedKo);
-    audio.playHurtVoice(confirmedKo, true);
+    audio.playHurtVoice(confirmedKo, true, target.avatarIdx);
     world.spawnHitPopup(confirmedKo ? 'KO' : 'SLAM', target.s, target.x, target.y + 1.75);
     hud.pushBroadcast(
       t('wheelieSlamFeed', { name: player.state.name, target: target.name }),
@@ -2321,7 +2327,7 @@ const animalCallbacks: AnimalCallbacks = {
     audio.playAnimalSound(species);
     const knockDir = player.state.x >= x ? 1 : -1;
     const causedKo = player.applyExternalHit(24, knockDir * 11, false);
-    audio.playHurtVoice(causedKo, false);
+    audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
     if (causedKo) {
       audio.playCrash();
     }
@@ -2341,7 +2347,7 @@ function handleBotHitPlayer(dmg: number, knockX: number, botName: string): void 
   const causedKo = player.applyExternalHit(dmg, knockX, false);
   hitstopTimer = Math.max(hitstopTimer, 0.036);
   audio.playHit(0, causedKo);
-  audio.playHurtVoice(causedKo, false);
+  audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
   if (causedKo) {
     audio.playCrash();
   }
@@ -2459,7 +2465,7 @@ relicManager = new RelicLastStandManager(
         onFoot.applyKnockback(knockDir * 4.5, 0, causedKo ? 5.6 : 3.2);
       }
       audio.playHit(0, causedKo);
-      audio.playHurtVoice(causedKo, false);
+      audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
       world.triggerShake(causedKo ? 0.55 : 0.26, causedKo ? 0.3 : 0.18);
       world.triggerFlash(0xff244f, causedKo ? 0.48 : 0.24);
       world.triggerChromaticPulse(causedKo ? 0.65 : 0.3);
@@ -2562,9 +2568,10 @@ function getAimTargetVfx(id: AbilityId, forceAheadDist?: number): {
     );
     target.y = world.getVfxGroundY(target.x, target.z);
   } else {
+    const pointerLocked = document.pointerLockElement === canvas;
     target = world.raycastVfxGround(
-      mouseNdcX,
-      mouseNdcY,
+      pointerLocked ? 0 : mouseNdcX,
+      pointerLocked ? 0 : mouseNdcY,
       origin,
       _vfxFwdTmp,
       spec.range,
@@ -2572,6 +2579,28 @@ function getAimTargetVfx(id: AbilityId, forceAheadDist?: number): {
     );
   }
   return { origin, target };
+}
+
+let lastSkillWheelMs = 0;
+function cycleSelectedAbility(delta: number): void {
+  const curId = abilitySystem.getSelectedAbility();
+  const curIdx = ABILITY_SPECS.findIndex((s) => s.id === curId);
+  const nextIdx = ((curIdx >= 0 ? curIdx : 0) + delta + ABILITY_SPECS.length) % ABILITY_SPECS.length;
+  const nextSpec = ABILITY_SPECS[nextIdx];
+  const wasArmed = abilitySystem.getArmedAbility() !== null;
+  abilitySystem.selectAbility(nextSpec.id);
+  vfxHud.setSelectedAbility(nextSpec.id);
+  if (wasArmed) {
+    abilitySystem.armAbility(nextSpec.id);
+    const stillArmed = abilitySystem.getArmedAbility() === nextSpec.id;
+    vfxHud.setArmed(stillArmed);
+    if (!stillArmed) {
+      world.hideAimPreview();
+    } else {
+      aimRevealTimer = 0.25;
+    }
+  }
+  audio.playUiClick();
 }
 
 function castLocalAbility(
@@ -2933,7 +2962,7 @@ handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
     }
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
     audio.playHit(2, isKo);
-    audio.playHurtVoice(isKo, false);
+    audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
     if (isKo) audio.playCrash();
     world.triggerShake(isKo ? 0.68 : 0.36, isKo ? 0.38 : 0.22);
     world.triggerFlash(spec.accentHex, isKo ? 0.55 : 0.32);
@@ -3202,7 +3231,11 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.button === 0) {
         breakAimedBlock();
       } else if (e.button === 2) {
-        placeAimedBlock();
+        if (skillModeEnabled) {
+          castLocalAbility(abilitySystem.getSelectedAbility());
+        } else {
+          placeAimedBlock();
+        }
       } else if (e.button === 1) {
         e.preventDefault();
         pickAimedBlock();
@@ -3210,9 +3243,13 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
       return;
     }
 
-    // Unlocked desktop: right-click places immediately; middle-click picks; left-click requests Pointer Lock + drag-look fallback
+    // Unlocked desktop: right-click quick-casts in Skill Mode or places block in Build Mode; middle-click picks
     if (e.button === 2) {
-      placeAimedBlock();
+      if (skillModeEnabled) {
+        castLocalAbility(abilitySystem.getSelectedAbility());
+      } else {
+        placeAimedBlock();
+      }
       return;
     }
     if (e.button === 1) {
@@ -3256,8 +3293,8 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     player.triggerAttack(1, combatTargets);
     hud.flashTapAttack('left');
   } else if (e.button === 2) {
-    player.triggerAttack(2, combatTargets);
-    hud.flashTapAttack('right');
+    // Right-click while riding: instant quick-cast currently selected GLSL skill!
+    castLocalAbility(abilitySystem.getSelectedAbility());
   }
 });
 
@@ -3309,9 +3346,19 @@ window.addEventListener('pointercancel', endDragLook);
 window.addEventListener(
   'wheel',
   (e: WheelEvent) => {
-    if (!onFoot.state.active || isUiBlockingGameplay()) return;
-    if (Math.abs(e.deltaY) < 2) return;
-    onFoot.cycleBlock(e.deltaY > 0 ? 1 : -1);
+    if (isUiBlockingGameplay()) return;
+    if (Math.abs(e.deltaY) < 4) return;
+    const dir = e.deltaY > 0 ? 1 : -1;
+    // Riding OR On-Foot Skill Mode: scroll wheel cycles the 10 GLSL skills (debounced for trackpads!)
+    if (!onFoot.state.active || skillModeEnabled) {
+      const nowMs = performance.now();
+      if (nowMs - lastSkillWheelMs < 75) return;
+      lastSkillWheelMs = nowMs;
+      cycleSelectedAbility(dir);
+      return;
+    }
+    // On-Foot Build Mode: scroll wheel cycles the 10 voxel blocks
+    onFoot.cycleBlock(dir);
   },
   { passive: true }
 );

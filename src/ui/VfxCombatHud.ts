@@ -254,8 +254,8 @@ export class VfxCombatHud {
           <button type="button" class="vfx-pill-btn vfx-pill-btn--mode" data-vfx-skill-mode title="徒步时按 Z 切换 1-9/0 为技能栏或建造栏（骑车时 1-9/0 始终直接释放技能）">
             <kbd>Z</kbd> <span data-vfx-skill-mode-label>1-0 技能就绪</span>
           </button>
-          <button type="button" class="vfx-pill-btn vfx-pill-btn--quick" data-vfx-quick-cast title="按 F 朝准星/前方瞬间释放当前选中技能">
-            <kbd>F</kbd> 快捷施放
+          <button type="button" class="vfx-pill-btn vfx-pill-btn--quick" data-vfx-quick-cast title="按 F 或鼠标右键朝准星/光标瞬间施放当前技能 · 滚轮可快速切换技能">
+            <kbd>F / 右键</kbd> 快捷施放
           </button>
           <button type="button" class="vfx-pill-btn vfx-pill-btn--perf" data-vfx-perf-btn title="点击切换特效画质档位 (HIGH / MED / LOW)">
             <span data-vfx-perf-text>60 FPS · 0P · 0DC</span>
