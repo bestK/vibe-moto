@@ -109,6 +109,8 @@ const VIEW_BEHIND = 40.0;
 const VIEW_AHEAD = 285.0;
 const EXIT_BOUND = SHOULDER_HALF_WIDTH + 4.0;
 const ENTRY_VISIBLE_BOUND = SHOULDER_HALF_WIDTH + 16.0;
+const START_SAFE_DURATION_SEC = 5.5;
+const START_SAFE_DIST_M = 145.0;
 
 interface LocalAnimalReaction {
   cycleIdx: number;
@@ -132,6 +134,8 @@ export class AnimalSystem {
   private readonly reactions = new Map<number, LocalAnimalReaction>();
   private readonly warnedZones = new Map<number, number>(); // zoneIdx -> last warned cycleIdx
   private roomSeed = hashRoomSeed('global');
+  private elapsedSec = 0;
+  private spawnSafeS = 20;
 
   constructor(initialRoom = 'global') {
     this.roomSeed = hashRoomSeed(initialRoom);
@@ -167,6 +171,11 @@ export class AnimalSystem {
     return this.pool;
   }
 
+  public setSpawnSafeOrigin(s: number): void {
+    this.spawnSafeS = wrapTrackS(s);
+    this.elapsedSec = 0;
+  }
+
   public reset(): void {
     for (let i = 0; i < MAX_ANIMALS; i++) {
       this.pool[i].active = false;
@@ -175,6 +184,7 @@ export class AnimalSystem {
     }
     this.reactions.clear();
     this.warnedZones.clear();
+    this.elapsedSec = 0;
   }
 
   private pickSpeciesIdx(zoneIdx: number, cycleIdx: number): number {
@@ -250,7 +260,12 @@ export class AnimalSystem {
     nowSec = Date.now() * 0.001
   ): readonly CrossingAnimal[] {
     const step = Math.min(Math.max(dt, 0), 0.1);
+    if (step > 0) {
+      this.elapsedSec += step;
+    }
     const wrappedLocalS = wrapTrackS(localS);
+    const inStartSafeTime = this.elapsedSec < START_SAFE_DURATION_SEC;
+    const inOpeningStretch = localS >= 0 && localS < this.spawnSafeS + 260.0;
 
     // Preserve any external hits applied to active animals (e.g. GLSL skill bursts in main.ts)
     this.captureExternalMutations();
@@ -329,6 +344,14 @@ export class AnimalSystem {
           continue;
         }
 
+        // Opening safe launch corridor: no crossing animals within 140m+ ahead of spawn on opening stretch
+        if (inOpeningStretch) {
+          const fromSpawnS = signedTrackDelta(animalS, this.spawnSafeS);
+          if (fromSpawnS >= -12.0 && fromSpawnS <= START_SAFE_DIST_M) {
+            continue;
+          }
+        }
+
         const entityId = zoneIdx * 8 + k;
         const existingReaction = this.reactions.get(entityId);
         const reaction =
@@ -338,6 +361,16 @@ export class AnimalSystem {
 
         const finalX = detX + (reaction ? reaction.offsetX : 0);
         if (finalX * dir > EXIT_BOUND + 6.0) {
+          continue;
+        }
+
+        // First 5+ seconds safety buffer: prevent animals from spawning in or stepping into active road lanes ahead
+        if (
+          inStartSafeTime &&
+          relS >= -15.0 &&
+          relS <= START_SAFE_DIST_M &&
+          Math.abs(finalX) <= ROAD_HALF_WIDTH + 3.0
+        ) {
           continue;
         }
 
@@ -375,7 +408,7 @@ export class AnimalSystem {
                 r.dodged = true;
                 cb.onAnimalDodged?.(spec.species);
               }
-            } else if (turboShield || localInvuln) {
+            } else if (turboShield || localInvuln || inStartSafeTime) {
               const r = this.getOrCreateReaction(entityId, cycleIdx, dir);
               r.hitTimer = 1.0;
               r.lastObservedHitTimer = 1.0;

@@ -266,8 +266,10 @@ const KEY_W = ['KeyW', 'w', 'W', 'ArrowUp'] as const;
 const KEY_A = ['KeyA', 'a', 'A', 'ArrowLeft'] as const;
 const KEY_S = ['KeyS', 's', 'S', 'ArrowDown'] as const;
 const KEY_D = ['KeyD', 'd', 'D', 'ArrowRight'] as const;
-const KEY_J = ['KeyJ', 'j', 'J', 'KeyZ', 'z', 'Z'] as const;
-const KEY_K = ['KeyK', 'k', 'K', 'KeyX', 'x', 'X'] as const;
+const KEY_J = ['KeyJ', 'j', 'J'] as const;
+const KEY_K = ['KeyK', 'k', 'K'] as const;
+const KEY_F = ['KeyF', 'f', 'F'] as const;
+const KEY_R = ['KeyR', 'r', 'R'] as const;
 const KEY_SPC = ['Space', ' '] as const;
 const KEY_SHF = ['ShiftLeft', 'ShiftRight', 'Shift'] as const;
 
@@ -516,19 +518,23 @@ export class Hud {
   private readonly speedValEl: HTMLSpanElement;
   private readonly nitroTrackEl: HTMLDivElement;
   private readonly nitroSegs: HTMLSpanElement[] = [];
+  private readonly hpRowEl: HTMLDivElement;
   private readonly hpTagEl: HTMLSpanElement;
   private readonly hpTrackEl: HTMLDivElement;
+  private readonly hpValEl: HTMLSpanElement;
   private readonly hpSegs: HTMLSpanElement[] = [];
   private readonly itemTrayEl: HTMLDivElement;
   private readonly itemSlots: ItemSlotRefs[] = [];
   private readonly weaponChips: HTMLButtonElement[] = [];
   private readonly weaponLabelEls: HTMLSpanElement[] = [];
+  private readonly weaponTabLabelEl: HTMLSpanElement;
   private readonly weaponCycleBtnEl: HTMLButtonElement;
   private readonly weaponCycleIconEl: HTMLSpanElement;
   private readonly weaponCycleLabelEl: HTMLSpanElement;
 
   // Bottom-left keycaps
   private readonly keycapsEl: HTMLDivElement;
+  private keycapsHintEl!: HTMLDivElement;
   private readonly keyEls: HTMLSpanElement[] = [];
 
   // Internal state & dirty-check caches
@@ -582,6 +588,8 @@ export class Hud {
   private lastNitroActive = false;
   private lastHpLit = -1;
   private lastHpTier = '';
+  private lastHpText = '';
+  private lastHpBoosted = false;
   private lastWeapon: WeaponType = 0;
   private lastSwinging = false;
   private lastKos = -1;
@@ -743,6 +751,10 @@ export class Hud {
     this.root = document.createElement('div');
     this.root.className = 'vm-hud-root';
     this.root.dataset.drawer = 'closed';
+    this.root.dataset.hasItems = 'false';
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.hasItems = 'false';
+    }
 
     // -----------------------------------------------------------------------
     // 1. TOP-LEFT SINGLE-ROW CORE BAR + COLLAPSIBLE UTILITY DRAWER + FEED
@@ -1720,22 +1732,28 @@ export class Hud {
     }
     nitroRow.append(nitroTag, this.nitroTrackEl);
 
-    const hpRow = document.createElement('div');
-    hpRow.className = 'vm-gauge-row vm-gauge-row-hp';
+    this.hpRowEl = document.createElement('div');
+    this.hpRowEl.className = 'vm-gauge-row vm-gauge-row-hp';
     this.hpTagEl = document.createElement('span');
     this.hpTagEl.className = 'vm-gauge-tag vm-gauge-tag-hp';
     this.hpTagEl.textContent = 'HP';
     this.hpTrackEl = document.createElement('div');
     this.hpTrackEl.className = 'vm-seg-track';
+    this.hpTrackEl.setAttribute('role', 'progressbar');
+    this.hpTrackEl.setAttribute('aria-valuemin', '0');
+    this.hpTrackEl.setAttribute('aria-valuemax', '100');
+    this.hpTrackEl.setAttribute('aria-valuenow', '100');
     for (let i = 0; i < BAR_SEGMENTS; i++) {
       const seg = document.createElement('span');
       seg.className = 'vm-seg vm-seg-hp is-lit';
       this.hpSegs.push(seg);
       this.hpTrackEl.appendChild(seg);
     }
-    hpRow.append(this.hpTagEl, this.hpTrackEl);
+    this.hpValEl = document.createElement('span');
+    this.hpValEl.className = 'vm-hp-val is-hidden';
+    this.hpRowEl.append(this.hpTagEl, this.hpTrackEl, this.hpValEl);
 
-    gaugesEl.append(nitroRow, hpRow);
+    gaugesEl.append(nitroRow, this.hpRowEl);
     telemetryBar.append(speedHeader, gaugesEl);
     telemetryCluster.append(this.wheelieWrapEl, telemetryBar);
 
@@ -1833,16 +1851,33 @@ export class Hud {
     const weaponsEl = document.createElement('div');
     weaponsEl.className = 'vm-weapons';
     weaponsEl.dataset.hudPanel = 'weapons';
+
+    const weaponTabBtn = document.createElement('button');
+    weaponTabBtn.type = 'button';
+    weaponTabBtn.className = 'vm-weapons-tab-btn';
+    weaponTabBtn.title = '按 Tab 循环切换近战武器';
+    weaponTabBtn.setAttribute('aria-label', 'Switch melee weapon (Tab)');
+    const tabKey = document.createElement('kbd');
+    tabKey.className = 'vm-weapons-tab-key';
+    tabKey.textContent = 'TAB';
+    this.weaponTabLabelEl = document.createElement('span');
+    this.weaponTabLabelEl.className = 'vm-weapons-tab-text';
+    this.weaponTabLabelEl.textContent = t('weaponSwapTag');
+    weaponTabBtn.append(tabKey, this.weaponTabLabelEl);
+    weaponTabBtn.addEventListener('click', () => {
+      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      this.callbacks.onSelectWeapon(next);
+      this.applyWeaponHighlight(next, false);
+      weaponTabBtn.blur();
+    });
+    weaponsEl.appendChild(weaponTabBtn);
+
     for (let i = 0; i < WEAPONS.length; i++) {
       const spec = WEAPONS[i];
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = i === 0 ? 'vm-weapon-chip is-active' : 'vm-weapon-chip';
-
-      const k = document.createElement('span');
-      k.className = 'vm-weapon-key';
-      k.textContent = i === 0 ? 'TAB' : '·';
-      chip.title = '按 Tab 切换或点击选择近战武器';
+      chip.title = `${weaponName(spec.id)} · 按 Tab 切武器或点击选择`;
 
       const icon = document.createElement('span');
       icon.className = 'vm-weapon-icon';
@@ -1853,7 +1888,7 @@ export class Hud {
       label.textContent = weaponName(spec.id);
       this.weaponLabelEls.push(label);
 
-      chip.append(k, icon, label);
+      chip.append(icon, label);
       chip.addEventListener('click', () => {
         this.callbacks.onSelectWeapon(spec.id);
         this.applyWeaponHighlight(spec.id, false);
@@ -3724,6 +3759,7 @@ export class Hud {
     for (let i = 0; i < WEAPONS.length; i++) {
       this.weaponLabelEls[i].textContent = weaponName(WEAPONS[i].id);
     }
+    this.weaponTabLabelEl.textContent = t('weaponSwapTag');
     this.weaponCycleLabelEl.textContent = weaponName(this.lastWeapon);
     this.footWeaponLabelEl.textContent = weaponName(this.lastWeapon);
     this.hotbarWeaponLabelEl.textContent = weaponName(this.lastWeapon);
@@ -3803,6 +3839,9 @@ export class Hud {
     this.bagStashBtnEl.title = t('stashItemTitle');
     this.bagStashLabelEl.textContent = t('stashItemBtn');
     this.buildHintEl.textContent = t('buildHint');
+    if (this.keycapsHintEl) {
+      this.keycapsHintEl.textContent = t('rideHint');
+    }
     this.hotbarClearBtnEl.textContent = t('clearBuildBtn');
     this.hotbarClearBtnEl.title = t('clearBuildTitle');
     this.footBreakLabelEl.textContent = t('breakBtn');
@@ -4409,6 +4448,14 @@ export class Hud {
     wrap.className = 'vm-keycaps';
     wrap.dataset.hudPanel = 'keycaps';
 
+    const hint = document.createElement('div');
+    hint.className = 'vm-keycaps-hint';
+    hint.textContent = t('rideHint');
+    this.keycapsHintEl = hint;
+
+    const row = document.createElement('div');
+    row.className = 'vm-keycaps-row';
+
     const makeKey = (label: string, extraClass = '', accent = ''): HTMLSpanElement => {
       const el = document.createElement('span');
       el.className = extraClass ? `vm-key ${extraClass}` : 'vm-key';
@@ -4431,11 +4478,16 @@ export class Hud {
     combat.className = 'vm-key-group';
     combat.append(makeKey('J', '', 'red'), makeKey('K', '', 'red'));
 
+    const skills = document.createElement('div');
+    skills.className = 'vm-key-group';
+    skills.append(makeKey('F', '', 'cyan'), makeKey('R', '', 'gold'));
+
     const mods = document.createElement('div');
     mods.className = 'vm-key-group';
     mods.append(makeKey('SPC', 'vm-key-wide'), makeKey('SHF', 'vm-key-wide', 'cyan'));
 
-    wrap.append(wasd, combat, mods);
+    row.append(wasd, combat, skills, mods);
+    wrap.append(hint, row);
     return wrap;
   }
 
@@ -4780,8 +4832,10 @@ export class Hud {
     if (hasAnyKey(pressed, KEY_D)) mask |= 8;
     if (hasAnyKey(pressed, KEY_J)) mask |= 16;
     if (hasAnyKey(pressed, KEY_K)) mask |= 32;
-    if (hasAnyKey(pressed, KEY_SPC)) mask |= 64;
-    if (hasAnyKey(pressed, KEY_SHF)) mask |= 128;
+    if (hasAnyKey(pressed, KEY_F)) mask |= 64;
+    if (hasAnyKey(pressed, KEY_R)) mask |= 128;
+    if (hasAnyKey(pressed, KEY_SPC)) mask |= 256;
+    if (hasAnyKey(pressed, KEY_SHF)) mask |= 512;
 
     if (mask !== this.lastKeyMask) {
       for (let i = 0; i < this.keyEls.length; i++) {
@@ -4811,7 +4865,13 @@ export class Hud {
     const count = heldItems ? Math.min(MAX_HELD_ITEMS, heldItems.length) : fallbackItem ? 1 : 0;
     if (count !== this.lastHeldItemCount) {
       this.lastHeldItemCount = count;
-      this.itemTrayEl.classList.toggle('is-empty-tray', count === 0);
+      const hasItems = count > 0;
+      this.itemTrayEl.classList.toggle('is-empty-tray', !hasItems);
+      const hasItemsAttr = hasItems ? 'true' : 'false';
+      this.root.dataset.hasItems = hasItemsAttr;
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.hasItems = hasItemsAttr;
+      }
       this.syncBagStashBtn();
     }
     const firstItemType: ItemType | null =
@@ -5037,20 +5097,51 @@ export class Hud {
       this.nitroTrackEl.classList.toggle('is-nitro-active', local.nitroActive);
     }
 
-    const hpClamped = Math.max(0, Math.min(100, local.hp));
+    const rawMaxHp = (local as { maxHp?: number }).maxHp;
+    const maxHp = Math.max(
+      1,
+      typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0
+        ? rawMaxHp
+        : Math.max(100, local.hp)
+    );
+    const hpClamped = Math.max(0, Math.min(maxHp, local.hp));
+    const hpRatio = hpClamped / maxHp;
     const hpLit =
-      hpClamped <= 0 ? 0 : Math.min(BAR_SEGMENTS, Math.ceil((hpClamped / 100) * BAR_SEGMENTS));
+      hpClamped <= 0 ? 0 : Math.min(BAR_SEGMENTS, Math.ceil(hpRatio * BAR_SEGMENTS));
     if (hpLit !== this.lastHpLit) {
       this.lastHpLit = hpLit;
       for (let i = 0; i < BAR_SEGMENTS; i++) {
         this.hpSegs[i].classList.toggle('is-lit', i < hpLit);
       }
     }
-    const hpTier = hpClamped <= 25 ? 'low' : hpClamped <= 55 ? 'mid' : 'ok';
+    const hpTier = hpRatio <= 0.25 ? 'low' : hpRatio <= 0.55 ? 'mid' : 'ok';
     if (hpTier !== this.lastHpTier) {
       this.lastHpTier = hpTier;
       this.hpTrackEl.dataset.tier = hpTier;
       this.hpTagEl.dataset.tier = hpTier;
+    }
+    const hpBoosted = maxHp > 100.5;
+    if (hpBoosted !== this.lastHpBoosted) {
+      this.lastHpBoosted = hpBoosted;
+      this.hpRowEl.classList.toggle('has-max-hp-bonus', hpBoosted);
+      this.hpTrackEl.dataset.boosted = hpBoosted ? 'true' : 'false';
+      this.hpTagEl.dataset.boosted = hpBoosted ? 'true' : 'false';
+      this.hpTagEl.textContent = hpBoosted ? 'HP+' : 'HP';
+      this.hpValEl.classList.toggle('is-hidden', !hpBoosted);
+    }
+    const hpRound = Math.round(hpClamped);
+    const maxHpRound = Math.round(maxHp);
+    const hpText = `${hpRound}/${maxHpRound}`;
+    if (hpText !== this.lastHpText) {
+      this.lastHpText = hpText;
+      this.hpTrackEl.setAttribute('aria-valuenow', String(hpRound));
+      this.hpTrackEl.setAttribute('aria-valuemax', String(maxHpRound));
+      this.hpTrackEl.title = `HP ${hpRound} / ${maxHpRound}`;
+      if (hpBoosted) {
+        this.hpValEl.textContent = hpText;
+      }
+    } else if (hpBoosted && this.hpValEl.textContent !== hpText) {
+      this.hpValEl.textContent = hpText;
     }
 
     const swinging = local.attackSide !== 0;

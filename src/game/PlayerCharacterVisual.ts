@@ -18,7 +18,7 @@ import {
   type HqJumpAnimState,
 } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
-import { getAvatarVersion } from './PixelAvatars';
+import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas } from './PixelTextures';
 import type { WeaponType } from './types';
 import { BLOCK_SPEC_BY_ID, BlockType } from './VoxelWorld';
@@ -328,7 +328,7 @@ export class PlayerCharacterVisual {
     if (!this.hqEnabled || !this.hqBank) return;
 
     const rawIdx = this.lastAvatarIdx >= 0 ? this.lastAvatarIdx : 0;
-    const normIdx = ((Math.floor(rawIdx) % 9) + 9) % 9;
+    const normIdx = ((Math.floor(rawIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
     const isCustom = this.lastCustomSkinKey !== '';
     const desiredKey = `${normIdx}|${isCustom}`;
 

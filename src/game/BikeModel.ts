@@ -15,7 +15,7 @@ import {
   getCustomSkinVersion,
   getPeerCustomSkin,
 } from './CustomAvatarSystem';
-import { getAvatarVersion } from './PixelAvatars';
+import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas, getPixelAtlas } from './PixelTextures';
 import {
   cloneHqDeliveryBox,
@@ -645,7 +645,7 @@ export class BikeVisual {
     const isDelivery = this.deliveryRole === 'meituan' || this.deliveryRole === 'eleme';
     const isCustomSkin = !this.isBot && !isDelivery && this.lastCustomSkinKey !== '';
     const rawAvatar = this.lastAvatarIdx >= 0 ? this.lastAvatarIdx : 0;
-    const normAvatar = ((Math.floor(rawAvatar) % 9) + 9) % 9;
+    const normAvatar = ((Math.floor(rawAvatar) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
     const desiredKey = `${normAvatar}|${isCustomSkin ? 1 : 0}|${this.deliveryRole ?? ''}`;
 
     if (this.hqHumanRig && this.hqAvatarKey === desiredKey) {

@@ -175,6 +175,7 @@ export class PlayerPhysics {
   private slowBlockTimer = 0;
   private asphaltBoostTimer = 0;
   private voxelSupportY = 0;
+  private speedMultiplier = 1.0;
 
   // Open-world free-roam Euclidean pose
   private freeWx = 0;
@@ -201,6 +202,7 @@ export class PlayerPhysics {
       vx: 0,
       lean: 0,
       hp: 100,
+      maxHp: 100,
       nitro: 45,
       weapon: 0,
       attackSide: 0,
@@ -232,6 +234,27 @@ export class PlayerPhysics {
    */
   get landingImpulse(): number {
     return this._landingImpulse;
+  }
+
+  getMaxHp(): number {
+    const raw = this.state.maxHp;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 100;
+  }
+
+  setMaxHp(maxHp: number): void {
+    const safeMax = Math.max(100, Math.round(Number.isFinite(maxHp) ? maxHp : 100));
+    this.state.maxHp = safeMax;
+    if (this.state.hp > safeMax) {
+      this.state.hp = safeMax;
+    }
+  }
+
+  setSpeedMultiplier(mul: number): void {
+    this.speedMultiplier = Number.isFinite(mul) ? clamp(mul, 0.5, 2.5) : 1.0;
+  }
+
+  getSpeedMultiplier(): number {
+    return this.speedMultiplier;
   }
 
   private resetFeelTimers(): void {
@@ -286,7 +309,7 @@ export class PlayerPhysics {
     st.speed = Math.max(0, speed);
     st.vx = 0;
     st.lean = 0;
-    st.hp = 100;
+    st.hp = this.getMaxHp();
     st.crashed = false;
     st.crashTimer = 0;
     st.invulnTimer = SPAWN_INVULN;
@@ -357,7 +380,7 @@ export class PlayerPhysics {
     st.attackPhase = 0;
     st.crashed = false;
     st.crashTimer = 0;
-    if (st.hp <= 0) st.hp = 100;
+    if (st.hp <= 0) st.hp = this.getMaxHp();
     st.heading = this.freeYaw;
     st.worldX = this.freeWx;
     st.worldY = this.freeWy;
@@ -392,8 +415,10 @@ export class PlayerPhysics {
     st.spinOutTimer = 0;
     st.wheelie = 0;
     st.wheelieCharge = 0;
+    st.attackSide = 0;
+    st.attackPhase = 0;
     if (st.hp <= 0) {
-      st.hp = 100;
+      st.hp = this.getMaxHp();
       st.invulnTimer = Math.max(st.invulnTimer, 1.0);
     }
     st.heading = yaw;
@@ -406,6 +431,9 @@ export class PlayerPhysics {
     this.vy = 0;
     this.prevWheelieKey = false;
     this.wheelieHoldTime = 0;
+    this.attackTimer = 0;
+    this.pendingSwingSide = 0;
+    this.hitIdsThisSwing.clear();
     this.resetFeelTimers();
   }
 
@@ -442,7 +470,7 @@ export class PlayerPhysics {
     // Clear crash, combat, wheelie, spin-out & transient input state cleanly
     st.crashed = false;
     st.crashTimer = 0;
-    st.hp = Math.max(st.hp, 100);
+    st.hp = this.getMaxHp();
     st.invulnTimer = Math.max(st.invulnTimer, 1.0);
     st.vx = 0;
     st.lean = 0;
@@ -598,12 +626,28 @@ export class PlayerPhysics {
       let bestSide: 0 | 1 | 2 = 0;
       const maxLat = spec.reach + 1.4;
 
+      const fwdX = st.freeRoam ? -Math.sin(this.freeYaw) : 0;
+      const fwdS = st.freeRoam ? Math.cos(this.freeYaw) : 1;
+      const rightX = st.freeRoam ? Math.cos(this.freeYaw) : 1;
+      const rightS = st.freeRoam ? Math.sin(this.freeYaw) : 0;
+
       for (let i = 0; i < targets.length; i++) {
         const t = targets[i];
         if (t.id === st.id || t.crashed) continue;
-        const ds = signedTrackDelta(t.s, st.s);
+        let ds: number;
+        let dx: number;
+        if (st.freeRoam) {
+          const tWs = t.freeRoam && t.worldS !== undefined ? t.worldS : t.s;
+          const tWx = t.freeRoam && t.worldX !== undefined ? t.worldX : roadX(tWs) + t.x;
+          const dwx = tWx - this.freeWx;
+          const dws = signedTrackDelta(tWs, this.freeWs);
+          ds = dwx * fwdX + dws * fwdS;
+          dx = dwx * rightX + dws * rightS;
+        } else {
+          ds = signedTrackDelta(t.s, st.s);
+          dx = t.x - st.x;
+        }
         if (ds < -4.2 || ds > 4.2) continue;
-        const dx = t.x - st.x;
         const absDx = Math.abs(dx);
         if (absDx > maxLat) continue;
         const d2 = ds * ds + dx * dx;
@@ -712,13 +756,13 @@ export class PlayerPhysics {
         st.crashTimer = 0;
       }
       if (st.hp <= 0 && st.invulnTimer <= 0) {
-        st.hp = 100;
+        st.hp = this.getMaxHp();
       }
       return;
     }
 
     if (st.freeRoam) {
-      this.updateFreeRoam(step, cb, weatherMod, voxels);
+      this.updateFreeRoam(step, targets, cb, weatherMod, voxels);
       return;
     }
 
@@ -807,7 +851,7 @@ export class PlayerPhysics {
       if (st.crashTimer >= WIPEOUT_DURATION) {
         st.crashed = false;
         st.crashTimer = 0;
-        st.hp = 100;
+        st.hp = this.getMaxHp();
         st.invulnTimer = REMOUNT_INVULN;
         st.y = 0;
         st.vx = 0;
@@ -919,7 +963,7 @@ export class PlayerPhysics {
         // Short tap Space (< 0.2s) -> crisp hop to dodge bananas/traps/snipers!
         this.vy = HOP_VELOCITY;
         st.y = Math.max(st.y, this.voxelSupportY) + 0.01;
-        st.speed = Math.min(TOP_SPEED_TURBO_SHIELD, st.speed + 2.2);
+        st.speed = Math.min(TOP_SPEED_TURBO_SHIELD * this.speedMultiplier, st.speed + 2.2);
         st.wheelieCharge = 0;
       } else if (st.wheelieCharge >= 0.32 && grounded) {
         // Charge-Slam Attack! Slam front wheel down with tactile squash recovery
@@ -928,6 +972,8 @@ export class PlayerPhysics {
         st.wheelie *= 0.22; // smooth fork-compression follow-through instead of jarring snap
         this._landingImpulse = Math.max(this._landingImpulse, clamp(0.48 + charge * 0.52, 0.48, 1.0));
         this.hopCooldown = 0.2;
+        // Stylish charged wheelie slam recharges nitro to fuel highway skills & boost!
+        st.nitro = Math.min(100, st.nitro + Math.round(6 + charge * 10));
 
         cb.onParticles('spark', st.s + 1.0, st.x - 1.2, 0.2, st.speed * 0.45);
         cb.onParticles('spark', st.s + 1.0, st.x + 1.2, 0.2, st.speed * 0.45);
@@ -946,9 +992,9 @@ export class PlayerPhysics {
           const ko = charge > 0.78 || t.hp - dmg <= 0;
           if (ko) {
             st.kos += 1;
-            st.nitro = Math.min(100, st.nitro + 32);
+            st.nitro = Math.min(100, st.nitro + 36);
           } else {
-            st.nitro = Math.min(100, st.nitro + 12);
+            st.nitro = Math.min(100, st.nitro + 18);
           }
           slamHits++;
           cb.onWheelieSlamHit?.(t, dmg, knockX, ko, charge);
@@ -986,7 +1032,7 @@ export class PlayerPhysics {
             st.spinOutTimer <= 0
           ) {
             // Subtle traction boost kick on clean hop touchdown
-            st.speed = Math.min(TOP_SPEED_TURBO_SHIELD, st.speed + 1.5);
+            st.speed = Math.min(TOP_SPEED_TURBO_SHIELD * this.speedMultiplier, st.speed + 1.5);
           }
         }
         if (st.speed > 16 || impactSpeed > 4.5) {
@@ -1005,6 +1051,7 @@ export class PlayerPhysics {
     }
 
     // Longitudinal acceleration / braking / off-road drag / wheelie boost / turbo shield
+    const spdMul = this.speedMultiplier;
     const onShoulder = Math.abs(st.x) > ROAD_HALF_WIDTH && st.y < 0.2;
     const wheelieBoosting = st.wheelieCharge > 0.12 && !onShoulder;
     const wheelieBonus = wheelieBoosting ? WHEELIE_SPEED_BONUS : 0;
@@ -1021,8 +1068,9 @@ export class PlayerPhysics {
     if (this.asphaltBoostTimer > 0) {
       topSpeed *= 1.12;
     }
+    topSpeed *= spdMul;
     if (this.slowBlockTimer > 0 && st.turboShieldTimer <= 0) {
-      topSpeed = Math.min(topSpeed, 26.0);
+      topSpeed = Math.min(topSpeed, 26.0 * spdMul);
     }
     if (st.spinOutTimer > 0) {
       topSpeed = Math.min(topSpeed, 22.0);
@@ -1047,13 +1095,14 @@ export class PlayerPhysics {
       }
       if (wheelieBoosting) accel *= 1.18;
       if (st.nitroActive) {
-        const nitroCurve = 22.0 + 8.0 * (1.0 - clamp(st.speed / TOP_SPEED_NITRO, 0, 1));
+        const nitroCurve = 22.0 + 8.0 * (1.0 - clamp(st.speed / (TOP_SPEED_NITRO * spdMul), 0, 1));
         const nitroKick = this.nitroKickTimer > 0 ? 18.0 * (this.nitroKickTimer / 0.24) : 0;
         accel += nitroCurve + nitroKick;
       }
       if (this.boostPadTimer > 0) accel += 26.0;
       if (st.turboShieldTimer > 0) accel += 36.0;
       if (onShoulder && !st.nitroActive && st.turboShieldTimer <= 0) accel *= 0.55;
+      accel *= spdMul;
 
       if (st.speed < topSpeed) {
         st.speed = Math.min(topSpeed, st.speed + accel * step);
@@ -1173,7 +1222,10 @@ export class PlayerPhysics {
     ) {
       this.lastBoostSlot = padSlot;
       this.boostPadTimer = 0.85;
-      st.speed = Math.min(TOP_SPEED_BOOST, Math.max(st.speed + 16.0, 62.0));
+      st.speed = Math.min(
+        TOP_SPEED_BOOST * this.speedMultiplier,
+        Math.max(st.speed + 16.0, 62.0 * this.speedMultiplier)
+      );
       st.nitro = Math.min(100, st.nitro + 28);
       cb.onBoostPad();
       cb.onParticles('nitro', st.s, st.x, 0.3, st.speed * 0.5);
@@ -1201,7 +1253,7 @@ export class PlayerPhysics {
           // Hopped cleanly over the car!
           if (!car.nearMissed) {
             car.nearMissed = true;
-            st.nitro = Math.min(100, st.nitro + 14);
+            st.nitro = Math.min(100, st.nitro + 16);
             cb.onNearMiss();
             cb.onParticles('spark', st.s, st.x, st.y, st.speed * 0.4);
           }
@@ -1263,7 +1315,7 @@ export class PlayerPhysics {
         absDx <= nearMaxX
       ) {
         car.nearMissed = true;
-        st.nitro = Math.min(100, st.nitro + 14);
+        st.nitro = Math.min(100, st.nitro + 16);
         cb.onNearMiss();
         cb.onParticles('nitro', st.s, st.x, 0.4, st.speed * 0.4);
       }
@@ -1342,9 +1394,9 @@ export class PlayerPhysics {
 
           if (ko) {
             st.kos += 1;
-            st.nitro = Math.min(100, st.nitro + 32);
+            st.nitro = Math.min(100, st.nitro + 36);
           } else {
-            st.nitro = Math.min(100, st.nitro + 6);
+            st.nitro = Math.min(100, st.nitro + 16);
           }
 
           // Tactile attacker recoil
@@ -1911,6 +1963,7 @@ export class PlayerPhysics {
    */
   private updateFreeRoam(
     step: number,
+    targets: RiderRenderState[],
     cb: PlayerCallbacks,
     weatherMod?: WeatherPhysicsMod,
     voxels?: VoxelWorld
@@ -1925,6 +1978,15 @@ export class PlayerPhysics {
       st.nitro = 100;
     }
     if (st.spinOutTimer > 0) st.spinOutTimer = Math.max(0, st.spinOutTimer - step);
+    if (this.attackCooldown > 0) {
+      this.attackCooldown = Math.max(0, this.attackCooldown - step);
+    }
+    if (this.bufferedAttackTimer > 0) {
+      this.bufferedAttackTimer = Math.max(0, this.bufferedAttackTimer - step);
+      if (this.bufferedAttackTimer <= 0) {
+        this.bufferedAttackSide = null;
+      }
+    }
     if (this.hopCooldown > 0) this.hopCooldown = Math.max(0, this.hopCooldown - step);
     if (this.throttleKickTimer > 0) this.throttleKickTimer = Math.max(0, this.throttleKickTimer - step);
     if (this.brakeKickTimer > 0) this.brakeKickTimer = Math.max(0, this.brakeKickTimer - step);
@@ -1973,7 +2035,7 @@ export class PlayerPhysics {
       if (st.crashTimer >= WIPEOUT_DURATION) {
         st.crashed = false;
         st.crashTimer = 0;
-        st.hp = 100;
+        st.hp = this.getMaxHp();
         st.invulnTimer = REMOUNT_INVULN;
         st.speed = 0;
         st.vx = 0;
@@ -1982,6 +2044,48 @@ export class PlayerPhysics {
         this.resetFeelTimers();
       }
       return;
+    }
+
+    // Melee input buffering & triggering in free-roam (matches highway combat responsiveness)
+    const atkLeftPressed = inp.attackLeft && !this.prevAttackLeft;
+    const atkRightPressed = inp.attackRight && !this.prevAttackRight;
+    const atkAutoPressed = inp.attackAuto && !this.prevAttackAuto;
+    this.prevAttackLeft = inp.attackLeft;
+    this.prevAttackRight = inp.attackRight;
+    this.prevAttackAuto = inp.attackAuto;
+
+    if (st.attackSide !== 0 || this.attackCooldown > 0) {
+      if (atkLeftPressed) {
+        this.bufferedAttackSide = 1;
+        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      } else if (atkRightPressed) {
+        this.bufferedAttackSide = 2;
+        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      } else if (atkAutoPressed) {
+        this.bufferedAttackSide = 0;
+        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      }
+    }
+
+    if (st.attackSide === 0 && this.attackCooldown <= 0) {
+      if (this.bufferedAttackTimer > 0 && this.bufferedAttackSide !== null) {
+        const bufferedSide = this.bufferedAttackSide;
+        this.bufferedAttackSide = null;
+        this.bufferedAttackTimer = 0;
+        this.triggerAttack(bufferedSide, targets);
+      } else if (inp.attackLeft) {
+        this.triggerAttack(1, targets);
+      } else if (inp.attackRight) {
+        this.triggerAttack(2, targets);
+      } else if (inp.attackAuto) {
+        this.triggerAttack(0, targets);
+      }
+    }
+
+    if (this.pendingSwingSide !== 0) {
+      const swingSide = this.pendingSwingSide;
+      this.pendingSwingSide = 0;
+      cb.onAttackSwing(swingSide, st.weapon);
     }
 
     // Nitro
@@ -2012,12 +2116,13 @@ export class PlayerPhysics {
     }
 
     // Acceleration, braking & slow reverse gear
-    let topOffroad = st.turboShieldTimer > 0 ? 74.0 : st.nitroActive ? 58.0 : 42.0;
+    const spdMul = this.speedMultiplier;
+    let topOffroad = (st.turboShieldTimer > 0 ? 74.0 : st.nitroActive ? 58.0 : 42.0) * spdMul;
     if (this.asphaltBoostTimer > 0) {
       topOffroad *= 1.12;
     }
     if (this.slowBlockTimer > 0 && st.turboShieldTimer <= 0) {
-      topOffroad = Math.min(topOffroad, 26.0);
+      topOffroad = Math.min(topOffroad, 26.0 * spdMul);
     }
     const weatherBrake = weatherMod ? weatherMod.brakeMul : 1.0;
     st.braking = inp.brake && st.speed > 0.6;
@@ -2034,6 +2139,7 @@ export class PlayerPhysics {
         if (st.nitroActive && this.nitroKickTimer > 0) {
           accel += 16.0 * (this.nitroKickTimer / 0.24);
         }
+        accel *= spdMul;
         st.speed = Math.min(topOffroad, st.speed + accel * step);
       }
     } else if (inp.brake) {
@@ -2413,6 +2519,67 @@ export class PlayerPhysics {
     st.worldX = this.freeWx;
     st.worldY = this.freeWy;
     st.worldS = this.freeWs;
+
+    // Active melee swing timer, hit detection & clean recovery in free-roam
+    if (st.attackSide !== 0) {
+      const spec = WEAPONS[st.weapon];
+      this.attackTimer += step;
+      st.attackPhase = Math.min(1, this.attackTimer / spec.duration);
+
+      if (st.attackPhase >= 0.3 && st.attackPhase <= 0.68) {
+        const side = st.attackSide;
+        const knockDir = side === 1 ? -1 : 1;
+        const rightX = Math.cos(this.freeYaw);
+        const rightS = Math.sin(this.freeYaw);
+
+        for (let i = 0; i < targets.length; i++) {
+          const t = targets[i];
+          if (t.id === st.id || t.crashed || t.invulnTimer > 0) continue;
+          if (this.hitIdsThisSwing.has(t.id)) continue;
+
+          const tWs = t.freeRoam && t.worldS !== undefined ? t.worldS : t.s;
+          const tWx = t.freeRoam && t.worldX !== undefined ? t.worldX : roadX(tWs) + t.x;
+          const tWy = t.freeRoam && t.worldY !== undefined ? t.worldY : openWorldGroundY(tWx, tWs) + t.y;
+          if (Math.abs(tWy - this.freeWy) > 2.2) continue;
+
+          const dwx = tWx - this.freeWx;
+          const dws = signedTrackDelta(tWs, this.freeWs);
+          const fwdDist = dwx * fwdX + dws * fwdS;
+          if (Math.abs(fwdDist) >= 3.8) continue;
+
+          const signedRight = dwx * rightX + dws * rightS;
+          const sideDist = side === 1 ? -signedRight : signedRight;
+          if (sideDist < 0.25 || sideDist > spec.reach + 0.35) continue;
+
+          this.hitIdsThisSwing.add(t.id);
+          const dmg = spec.damage;
+          const knockX = knockDir * spec.knockback;
+          const ko = t.hp - dmg <= 0;
+
+          if (ko) {
+            st.kos += 1;
+            st.nitro = Math.min(100, st.nitro + 36);
+          } else {
+            st.nitro = Math.min(100, st.nitro + 16);
+          }
+
+          cb.onHitLanded(t, dmg, side, st.weapon, knockX, ko);
+          cb.onParticles(
+            'spark',
+            t.s,
+            t.x,
+            1.0 + t.y * 0.5,
+            Math.abs(st.speed) * 0.45
+          );
+        }
+      }
+
+      if (this.attackTimer >= spec.duration) {
+        st.attackSide = 0;
+        st.attackPhase = 0;
+        this.attackTimer = 0;
+      }
+    }
 
     // Off-road dust / nitro particles
     this.particleTimer += step;

@@ -22,6 +22,7 @@ Run:
 import math
 import os
 import shutil
+import sys
 import bpy
 import bmesh
 from mathutils import Euler, Matrix, Vector
@@ -3097,22 +3098,348 @@ def build_avatar_8_cowboy():
     return export_glb("avatar_8.glb", export_skins=True)
 
 
+# -----------------------------------------------------------------------------
+# AVATAR 9: DOUBAO (豆包 — Studio-Quality Cute 3D AI Girl: Silky Continuous SUBSURF Chestnut Bob
+#           & Feathered Airy Bangs, Twin Blue/Mint Hairclips, Sparkling Sky-Blue Eyes, Clean 3D White
+#           Peter-Pan Collar & Ribbon, Doubao Blue Knit Sweater, Pleated Navy Skirt & Glowing AI Pack!)
+# -----------------------------------------------------------------------------
+def build_avatar_9_doubao():
+    arm, anc = load_clean_armature()
+    b = OrganicAvatarBuilder(arm, anc)
+
+    # Smooth agile chibi-anime proportions: neat waist, clean shoulders, slender neck, cute oval head!
+    b.body_loft([
+        (0.75, 0.210, 0.185, -0.030),
+        (0.92, 0.205, 0.180, -0.030),
+        (1.10, 0.195, 0.172, -0.030),
+        (1.28, 0.210, 0.174, -0.030),
+        (1.38, 0.178, 0.150, -0.025),
+        (1.44, 0.084, 0.080, -0.018),
+        (1.50, 0.080, 0.076, -0.015),
+    ], segs=28)
+    h = anc["Head"] + Vector((0.0, 0.0, 0.118))
+    # Soft warm rounded porcelain face + delicate ears
+    b.body_sphere(h, (0.204, 0.194, 0.198))
+    for sx in (-1, 1):
+        b.body_sphere(h + Vector((sx * 0.195, 0.010, -0.018)), (0.028, 0.022, 0.042))
+
+    # Slender blue sweater sleeves + fair articulated 4-finger hands (full Grip.L & Grip.R 240° wrap!)
+    b.add_seamless_arms(r_sh=0.074, r_el=0.060, r_wr=0.043, hand_hex=0xFCE1CF, num_fingers=4, hand_scale=0.95)
+    # Navy tights + crisp white/blue Doubao sneakers (foot_scale[0] <= 0.090 prevents foot bridging!)
+    b.add_seamless_legs(r_hip=0.090, r_kn=0.072, r_ank=0.060, foot_scale=(0.088, 0.148, 0.052))
+
+    c_skin = hex_rgb_lin(0xFCE1CF)
+    c_blush = hex_rgb_lin(0xFF90A8)
+    c_sweater = hex_rgb_lin(0x3B96FF)       # Iconic Doubao fresh sky-tech blue sweater!
+    c_sweater_hi = hex_rgb_lin(0x69BEFF)    # Soft upper sweater sheen
+    c_tights = hex_rgb_lin(0x263452)        # Clean deep navy leggings
+    c_shoe_w = hex_rgb_lin(0xF6FAFF)
+    c_shoe_b = hex_rgb_lin(0x246BFF)
+    c_sole_m = hex_rgb_lin(0x37E1BE)        # Signature Doubao mint-cyan sneaker outsole!
+
+    def paint_doubao(p: Vector, _n: Vector):
+        # 1) Sneakers (mint sole + white upper + Doubao blue trim)
+        if p.z < 0.032:
+            return c_sole_m
+        if p.z < 0.120:
+            t_stripe = smoothstep(0.056, 0.072, p.z) * (1.0 - smoothstep(0.088, 0.102, p.z))
+            return mix_rgb(c_shoe_w, c_shoe_b, t_stripe * 0.88)
+        # 2) Legs & Navy Tights (below 3D pleated skirt hem at z=0.84)
+        if p.z < 0.84:
+            return c_tights
+        # 3) Neck & Head ONLY (strictly narrow cylinder at neck z=1.425..1.49 so shoulders stay 100% blue sweater!)
+        if p.z > 1.485 or (p.z > 1.425 and abs(p.x) < 0.105):
+            col = c_skin
+            # Soft rosy cheek blush ovals right under eyes
+            for sx in (-1.0, 1.0):
+                cd = (((p.x - sx * 0.112) / 0.048) ** 2 + ((p.z - (h.z - 0.048)) / 0.030) ** 2) ** 0.5
+                t_c = (1.0 - smoothstep(0.50, 1.05, cd)) * smoothstep(-0.08, -0.155, p.y)
+                col = mix_rgb(col, c_blush, t_c * 0.54)
+            return col
+        # 4) Long Blue Sweater Sleeves -> Fair Hands (clean transition covered by 3D white ribbed cuff!)
+        if abs(p.x) > 0.470 and p.z > 1.18:
+            return mix_rgb(c_sweater, c_skin, smoothstep(0.470, 0.495, abs(p.x)))
+        # 5) Clean Sky-Blue Knit Sweater Torso & Sleeves
+        t_grad = smoothstep(0.92, 1.38, p.z)
+        return mix_rgb(c_sweater, c_sweater_hi, t_grad * 0.38)
+
+    # --- VELVETY MATTE-SATIN CHESTNUT HAIR & CRISP DOUBAO STUDIO MATERIALS ---
+    m_hair = make_mat("doubao_hair", 0x35262C, roughness=0.48, coat=0.16)
+    m_hair_hi = make_mat("doubao_hair_hi", 0x4A363E, roughness=0.42, coat=0.22)
+    m_clip_b = make_mat("doubao_clip_blue", 0x1E5BFF, roughness=0.22, coat=0.75)
+    m_clip_m = make_mat("doubao_clip_mint", 0x37E1BE, roughness=0.20, coat=0.75, emission_hex=0x37E1BE, emission_strength=0.42)
+    m_eye_w = make_mat("doubao_sclera", 0xFFFDFC, roughness=0.14)
+    m_eye_d = make_mat("doubao_eye_dark", 0x221728, roughness=0.08, coat=0.95)
+    m_eye_b = make_mat("doubao_eye_blue", 0x4AC0FF, roughness=0.10, coat=0.95, emission_hex=0x3DA8FF, emission_strength=0.40)
+    m_glint = make_mat("doubao_glint", 0xFFFFFF, roughness=0.05, emission_hex=0xFFFFFF, emission_strength=0.90)
+    m_lash = make_mat("doubao_lash", 0x1D141C, roughness=0.24)
+    m_nose = make_mat("doubao_nose", 0xF4BDA6, roughness=0.46)
+    m_smile = make_mat("doubao_smile", 0xE26C7C, roughness=0.36)
+    m_collar = make_mat("doubao_collar", 0xFFFFFF, roughness=0.42, coat=0.12)
+    m_ribbon = make_mat("doubao_ribbon", 0x1E5BFF, roughness=0.36, coat=0.24)
+    m_skirt = make_mat("doubao_skirt", 0x22345A, roughness=0.52)
+    m_skirt_trim = make_mat("doubao_skirt_trim", 0x66C6FF, roughness=0.42)
+    m_pack_w = make_mat("doubao_pack_white", 0xF5F9FF, roughness=0.32, coat=0.35)
+    m_pack_b = make_mat("doubao_pack_blue", 0x2B7FFF, roughness=0.28, coat=0.45)
+    m_pack_g = make_mat("doubao_pack_glow", 0x37E1BE, roughness=0.18, emission_hex=0x37E1BE, emission_strength=1.20)
+
+    # =========================================================================
+    # 1) ONE SILKY CONTINUOUS CATMULL-CLARK BOB HAIR SHELL (ZERO sausage seams, ZERO forehead poke-through!)
+    #    Open cleanly across the face window (-148°..-32° around -Y) while wrapping seamlessly over
+    #    the crown, temples, back of head, and curling gently INWARD at chin/jawline!
+    # =========================================================================
+    bm_bob = bmesh.new()
+    n_u = 28  # angular segments around head (starts at right cheek -32°, goes CCW over back +90° to left cheek +212°!)
+    ang_start = math.radians(-30.0)
+    ang_end = math.radians(210.0)
+    # Profile from top crown -> upper dome -> temple -> cheek swell -> inward-curled chin bob hem!
+    # (rx_out, ry_out, z_rel, thick)
+    bob_prof = [
+        (0.050, 0.048,  0.228, 0.022),  # crown apex
+        (0.145, 0.140,  0.208, 0.024),  # upper dome
+        (0.214, 0.206,  0.142, 0.026),  # upper temple
+        (0.242, 0.232,  0.045, 0.028),  # full mid-bob curve
+        (0.244, 0.230, -0.058, 0.028),  # cheek-level bob volume
+        (0.226, 0.212, -0.132, 0.024),  # gentle inward taper
+        (0.190, 0.178, -0.170, 0.016),  # iconic inward-curled bob hem right at jawline!
+    ]
+    out_grid, in_grid = [], []
+    for ri, (rx, ry, zr, th) in enumerate(bob_prof):
+        orow, irow = [], []
+        for k in range(n_u):
+            u = k / (n_u - 1)
+            a = ang_start + (ang_end - ang_start) * u
+            ca, sa = math.cos(a), math.sin(a)
+            # Subtle organic hair-silhouette fullness along sides & gentle soft bob curve toward front edge!
+            edge_dist = min(u, 1.0 - u)
+            front_taper = 1.0 - 0.12 * (1.0 - smoothstep(0.0, 0.14, edge_dist))
+            # Soft inward tuck on lower cheek edges so bob frames the jawline gracefully!
+            z_edge = zr + (0.016 if ri >= 5 else 0.0) * (1.0 - smoothstep(0.0, 0.20, edge_dist))
+            # Gentle subtle organic wave so back hair feels silky, not geometric
+            wave = 1.0 + 0.015 * math.sin(u * math.pi * 6.0) * smoothstep(0.1, 0.8, ri / 6.0)
+            r_x = rx * wave
+            r_y = ry * wave
+            y_off = 0.016
+            po = h + Vector((ca * r_x, sa * r_y + y_off, z_edge))
+            pi = h + Vector((ca * max(0.02, r_x - th * front_taper), sa * max(0.02, r_y - th * front_taper) + y_off, z_edge + (0.008 if ri == 6 else -0.004)))
+            orow.append(bm_bob.verts.new(po))
+            irow.append(bm_bob.verts.new(pi))
+        out_grid.append(orow)
+        in_grid.append(irow)
+
+    nr = len(bob_prof)
+    for r in range(nr - 1):
+        for k in range(n_u - 1):
+            bm_bob.faces.new((out_grid[r][k], out_grid[r + 1][k], out_grid[r + 1][k + 1], out_grid[r][k + 1]))
+            bm_bob.faces.new((in_grid[r][k], in_grid[r][k + 1], in_grid[r + 1][k + 1], in_grid[r + 1][k]))
+    # Close bottom hem smoothly
+    for k in range(n_u - 1):
+        bm_bob.faces.new((out_grid[-1][k], in_grid[-1][k], in_grid[-1][k + 1], out_grid[-1][k + 1]))
+    # Close left & right front vertical edges smoothly so cheek framing has clean rounded volume
+    for r in range(nr - 1):
+        bm_bob.faces.new((out_grid[r][0], in_grid[r][0], in_grid[r + 1][0], out_grid[r + 1][0]))
+        bm_bob.faces.new((out_grid[r][-1], out_grid[r + 1][-1], in_grid[r + 1][-1], in_grid[r][-1]))
+    # Cap top crown cleanly
+    c_top = bm_bob.verts.new(h + Vector((0.0, 0.016, 0.232)))
+    c_bot = bm_bob.verts.new(h + Vector((0.0, 0.016, 0.206)))
+    for k in range(n_u - 1):
+        bm_bob.faces.new((c_top, out_grid[0][k], out_grid[0][k + 1]))
+        bm_bob.faces.new((c_bot, in_grid[0][k + 1], in_grid[0][k]))
+    b._add_prop_bm(bm_bob, m_hair, "Head", subsurf=1, smooth=True)
+
+    # Smooth crown cap dome bridging crown cleanly forward into bangs (STRICTLY above z = +0.06 so ZERO eye overlap!)
+    b.prop_sphere(h + Vector((0.0, 0.014, 0.112)), (0.214, 0.200, 0.122), m_hair, "Head", segs=28, rings=16)
+
+    # =========================================================================
+    # 2) SILKY CONTINUOUS CURVED FOREHEAD BANGS CURTAIN (flattened smooth ribbon shell with soft airy notches!)
+    # =========================================================================
+    bm_bg = bmesh.new()
+    n_bu = 21
+    b_start = math.radians(-152.0)
+    b_end = math.radians(-28.0)
+    # 5 vertical rows tucking cleanly under crown dome & sweeping down to soft curved tips above her eyes!
+    bang_rows = [
+        (0.145, 0.138, 0.200, 0.014),
+        (0.200, 0.192, 0.168, 0.020),
+        (0.228, 0.220, 0.116, 0.022),
+        (0.226, 0.220, 0.072, 0.018),
+        (0.218, 0.212, 0.044, 0.008),  # soft tapered bang tips cleanly ABOVE eyes (eyes top at +0.036)!
+    ]
+    bo_g, bi_g = [], []
+    for ri, (rx, ry, zr, th) in enumerate(bang_rows):
+        orow, irow = [], []
+        for k in range(n_bu):
+            u = k / (n_bu - 1)
+            a = b_start + (b_end - b_start) * u
+            ca, sa = math.cos(a), math.sin(a)
+            # Soft iconic Doubao curved bangs contour: slightly higher airy curve in center, sweeping slightly lower at temples!
+            center_d = abs(u - 0.5) * 2.0  # 0 at center, 1 at temples
+            arch = (1.0 - center_d * center_d) * 0.018 if ri >= 3 else 0.0
+            # Two delicate airy feather notches on bottom edge!
+            notch = 0.0
+            if ri == 4:
+                for nc in (0.34, 0.62):
+                    nd = abs(u - nc)
+                    if nd < 0.065:
+                        notch += (1.0 - nd / 0.065) * 0.024
+            z_cur = zr + arch + notch
+            # Sides sweep seamlessly down along temples (-0.018) to merge smoothly into side bob!
+            if ri >= 3 and center_d > 0.72:
+                z_cur -= (center_d - 0.72) * 0.11
+            y_off = 0.008
+            po = h + Vector((ca * rx, sa * ry + y_off, z_cur))
+            pi = h + Vector((ca * (rx - th), sa * (ry - th) + y_off, z_cur + 0.004))
+            orow.append(bm_bg.verts.new(po))
+            irow.append(bm_bg.verts.new(pi))
+        bo_g.append(orow)
+        bi_g.append(irow)
+
+    nbr = len(bang_rows)
+    for r in range(nbr - 1):
+        for k in range(n_bu - 1):
+            bm_bg.faces.new((bo_g[r][k], bo_g[r + 1][k], bo_g[r + 1][k + 1], bo_g[r][k + 1]))
+            bm_bg.faces.new((bi_g[r][k], bi_g[r][k + 1], bi_g[r + 1][k + 1], bi_g[r + 1][k]))
+    for k in range(n_bu - 1):
+        bm_bg.faces.new((bo_g[-1][k], bi_g[-1][k], bi_g[-1][k + 1], bo_g[-1][k + 1]))
+        bm_bg.faces.new((bo_g[0][k], bo_g[0][k + 1], bi_g[0][k + 1], bi_g[0][k]))
+    for r in range(nbr - 1):
+        bm_bg.faces.new((bo_g[r][0], bi_g[r][0], bi_g[r + 1][0], bo_g[r + 1][0]))
+        bm_bg.faces.new((bo_g[r][-1], bo_g[r + 1][-1], bi_g[r + 1][-1], bi_g[r][-1]))
+    b._add_prop_bm(bm_bg, m_hair, "Head", subsurf=1, smooth=True)
+
+    # Cute delicate crown ahoge strand + twin iconic Doubao Blue & Mint-Cyan rounded hairclips on left temple!
+    b.prop_tube(
+        [h + Vector((0.00, 0.00, 0.220)), h + Vector((0.020, -0.025, 0.272)), h + Vector((0.066, -0.015, 0.288)), h + Vector((0.102, 0.005, 0.260))],
+        [0.014, 0.013, 0.010, 0.004], m_hair_hi, "Head", segs=10, subsurf=1
+    )
+    b.prop_box(h + Vector((0.132, -0.188, 0.088)), (0.066, 0.016, 0.018), m_clip_b, "Head", rot=(0.06, -0.22, -0.56), bevel=0.007, subsurf=1)
+    b.prop_box(h + Vector((0.152, -0.172, 0.064)), (0.056, 0.015, 0.016), m_clip_m, "Head", rot=(0.06, -0.16, -0.66), bevel=0.006, subsurf=1)
+
+    # =========================================================================
+    # 3) BIG CLEAR SPARKLING DOUBAO ANIME EYES + DELICATE LASHES + BUTTON NOSE + WARM SMILE!
+    # =========================================================================
+    for sx in (-1.0, 1.0):
+        ex = sx * 0.072
+        ez = -0.014
+        # Clean bright sclera oval
+        b.prop_sphere(h + Vector((ex, -0.182, ez)), (0.044, 0.018, 0.047), m_eye_w, "Head")
+        # Deep warm espresso-indigo iris
+        b.prop_sphere(h + Vector((ex * 0.98, -0.192, ez - 0.002)), (0.034, 0.018, 0.039), m_eye_d, "Head")
+        # Luminous Doubao sky-blue lower iris reflection crescent
+        b.prop_sphere(h + Vector((ex * 0.98, -0.203, ez - 0.018)), (0.023, 0.012, 0.014), m_eye_b, "Head")
+        # Dual crisp bright white catchlights!
+        b.prop_sphere(h + Vector((ex - 0.013, -0.209, ez + 0.014)), (0.012, 0.008, 0.012), m_glint, "Head")
+        b.prop_sphere(h + Vector((ex + 0.014, -0.208, ez - 0.012)), (0.006, 0.005, 0.006), m_glint, "Head")
+        # Graceful curved dark upper eyelash arc + soft delicate eyebrow peeking cleanly below bangs!
+        b.prop_tube(
+            [
+                h + Vector((ex - sx * 0.036, -0.194, ez + 0.024)),
+                h + Vector((ex,              -0.203, ez + 0.043)),
+                h + Vector((ex + sx * 0.043, -0.184, ez + 0.028)),
+            ],
+            [0.006, 0.010, 0.008], m_lash, "Head", segs=8, subsurf=1
+        )
+        b.prop_tube(
+            [
+                h + Vector((ex - sx * 0.026, -0.192, ez + 0.058)),
+                h + Vector((ex,              -0.196, ez + 0.064)),
+                h + Vector((ex + sx * 0.028, -0.182, ez + 0.056)),
+            ],
+            [0.0045, 0.0055, 0.0045], m_hair, "Head", segs=8, subsurf=0
+        )
+
+    b.prop_sphere(h + Vector((0.0, -0.198, -0.046)), (0.014, 0.013, 0.012), m_nose, "Head")
+    b.prop_tube(
+        [
+            h + Vector((-0.034, -0.188, -0.082)),
+            h + Vector((-0.014, -0.194, -0.092)),
+            h + Vector(( 0.014, -0.194, -0.092)),
+            h + Vector(( 0.034, -0.188, -0.082)),
+        ],
+        [0.006, 0.008, 0.008, 0.006], m_smile, "Head", segs=8, subsurf=1
+    )
+
+    # =========================================================================
+    # 4) CRISP 3D SCULPTED WHITE PETER-PAN COLLAR + BLUE RIBBON + RIBBED CUFFS + PLEATED NAVY SKIRT!
+    #    (Eliminates ALL jagged vertex-color seams with crisp 3D cel-shaded garments!)
+    # =========================================================================
+    # White Peter-Pan collar wrapping proudly OUTSIDE the blue sweater neckline!
+    collar_z = 1.418
+    b.prop_torus(Vector((0.0, -0.020, collar_z + 0.010)), 0.118, 0.026, m_collar, "Chest", maj_s=28, min_s=12, scale=(1.12, 1.05, 0.85))
+    for sx in (-1.0, 1.0):
+        b.prop_sphere(
+            Vector((sx * 0.072, -0.155, collar_z - 0.030)),
+            (0.078, 0.026, 0.048), m_collar, "Chest", rot=(0.45, sx * 0.18, -sx * 0.34), segs=18, rings=12
+        )
+    # Cute royal-blue & mint-cyan bow tie sitting proudly in front of collar!
+    b.prop_sphere(Vector((0.0, -0.188, collar_z - 0.052)), (0.024, 0.020, 0.022), m_ribbon, "Chest")
+    for sx in (-1.0, 1.0):
+        b.prop_cone(Vector((sx * 0.046, -0.185, collar_z - 0.054)), 0.032, 0.010, 0.058, m_ribbon, "Chest", segs=14, rot=(0.0, sx * math.pi * 0.5, 0.0), scale=(0.55, 0.85, 1.0), subsurf=1)
+        b.prop_tube([Vector((sx * 0.012, -0.194, collar_z - 0.062)), Vector((sx * 0.032, -0.204, collar_z - 0.128))], [0.011, 0.015], m_clip_m, "Chest", segs=8, subsurf=0)
+
+    # Crisp white ribbed sweater cuffs right at wrists (bound cleanly to LowerArm.L/R!)
+    for sx, side in ((1.0, "L"), (-1.0, "R")):
+        p_wr = anc[f"Hand.{side}"]
+        b.prop_torus(p_wr + Vector((-sx * 0.035, 0.0, 0.0)), 0.048, 0.015, m_collar, f"LowerArm.{side}", maj_s=20, min_s=10, rot=(0.0, math.pi * 0.5, 0.0))
+
+    # Crisp 3D A-line navy pleated skirt + flush sky-blue college hem stripe + white sweater waist rib (bound to Hips!)
+    b.prop_torus(Vector((0.0, -0.030, 0.902)), 0.204, 0.025, m_collar, "Hips", maj_s=32, min_s=12, scale=(1.04, 0.92, 0.95))
+    b.prop_cone(Vector((0.0, -0.030, 0.775)), 0.268, 0.208, 0.245, m_skirt, "Hips", segs=32, scale=(1.04, 0.94, 1.0), subsurf=0, edge_split_deg=55.0)
+    b.prop_torus(Vector((0.0, -0.030, 0.678)), 0.258, 0.012, m_skirt_trim, "Hips", maj_s=32, min_s=10, scale=(1.04, 0.94, 1.0))
+
+    # Crisp white ankle sock cuffs right above both sneakers (bound to LowerLeg.L/R!)
+    for side in ("L", "R"):
+        p_ank = anc[f"Foot.{side}"]
+        b.prop_torus(p_ank + Vector((0.0, 0.0, 0.068)), 0.062, 0.014, m_collar, f"LowerLeg.{side}", maj_s=20, min_s=10)
+
+    # =========================================================================
+    # 5) SIGNATURE CHASE-CAM DETAIL: SLEEK DOUBAO WHITE-AND-BLUE AI MINI-BACKPACK WITH GLOWING MINT EMBLEM!
+    # =========================================================================
+    bp = anc["Chest"] + Vector((0.0, 0.215, -0.08))
+    b.prop_box(bp, (0.235, 0.125, 0.265), m_pack_w, "Chest", bevel=0.042, subsurf=1)
+    b.prop_box(bp + Vector((0.0, 0.012, 0.078)), (0.242, 0.132, 0.112), m_pack_b, "Chest", bevel=0.036, subsurf=1)
+    b.prop_torus(bp + Vector((0.0, 0.068, -0.032)), 0.052, 0.011, m_pack_g, "Chest", maj_s=24, min_s=10, rot=(math.pi * 0.5, 0.0, 0.0))
+    b.prop_sphere(bp + Vector((-0.018, 0.072, -0.022)), (0.009, 0.008, 0.009), m_pack_b, "Chest")
+    b.prop_sphere(bp + Vector(( 0.018, 0.072, -0.022)), (0.009, 0.008, 0.009), m_pack_b, "Chest")
+    b.prop_tube(
+        [bp + Vector((-0.024, 0.072, -0.040)), bp + Vector((0.0, 0.075, -0.050)), bp + Vector((0.024, 0.072, -0.040))],
+        [0.006, 0.007, 0.006], m_pack_b, "Chest", segs=8, subsurf=0
+    )
+    b.prop_torus(bp + Vector((0.0, -0.005, 0.140)), 0.044, 0.011, m_pack_b, "Chest", maj_s=18, min_s=8, rot=(math.pi * 0.5, 0.0, 0.0))
+
+    b.finish("Avatar9_Doubao", paint_doubao, decimate_ratio=0.45, whole_head_blend=False)
+    return export_glb("avatar_9.glb", export_skins=True)
+
+
 def main():
     ensure_armature_template()
-    print("=== Building HIGH-POLY Superbike, Meituan & Ele.me Delivery Scooters & 9 Articulated-Hand Avatars ===")
-    build_superbike()
-    build_delivery_scooter("meituan")
-    build_delivery_scooter("eleme")
-    build_avatar_0_penguin()
-    build_avatar_1_laugh()
-    build_avatar_2_shock_cat()
-    build_avatar_3_noodle()
-    build_avatar_4_log()
-    build_avatar_5_what()
-    build_avatar_6_phone()
-    build_avatar_7_alien_cat()
-    build_avatar_8_cowboy()
-    print("=== ALL 12 HIGH-POLY MODELS EXPORTED SUCCESSFULLY ===")
+    only = set()
+    if "--only" in sys.argv:
+        idx = sys.argv.index("--only")
+        if idx + 1 < len(sys.argv):
+            only = {s.strip() for s in sys.argv[idx + 1].split(",") if s.strip()}
+
+    builders = [
+        ("superbike", build_superbike),
+        ("meituan", lambda: build_delivery_scooter("meituan")),
+        ("eleme", lambda: build_delivery_scooter("eleme")),
+        ("avatar_0", build_avatar_0_penguin),
+        ("avatar_1", build_avatar_1_laugh),
+        ("avatar_2", build_avatar_2_shock_cat),
+        ("avatar_3", build_avatar_3_noodle),
+        ("avatar_4", build_avatar_4_log),
+        ("avatar_5", build_avatar_5_what),
+        ("avatar_6", build_avatar_6_phone),
+        ("avatar_7", build_avatar_7_alien_cat),
+        ("avatar_8", build_avatar_8_cowboy),
+        ("avatar_9", build_avatar_9_doubao),
+    ]
+    print("=== Building HIGH-POLY Models (" + (", ".join(sorted(only)) if only else "ALL 13") + ") ===")
+    for name, fn in builders:
+        if only and name not in only:
+            continue
+        fn()
+    print("=== EXPORT COMPLETE ===")
 
 
 if __name__ == "__main__":

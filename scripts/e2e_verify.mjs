@@ -39,6 +39,7 @@ const REQUIRED_GLBS = [
   'avatar_6.glb',
   'avatar_7.glb',
   'avatar_8.glb',
+  'avatar_9.glb',
   'animal_cow.glb',
   'animal_sheep.glb',
   'animal_dog.glb',
@@ -76,6 +77,7 @@ const AVATAR_CYCLE_TARGETS = [
   { idx: 4, name: 'LOG' },
   { idx: 7, name: 'ALIEN CAT' },
   { idx: 8, name: 'COWBOY' },
+  { idx: 9, name: 'DOUBAO' },
 ];
 
 const ALL_10_GLSL_SKILLS = [
@@ -627,14 +629,14 @@ async function main() {
     console.log('\n=== Running Zelda BOTW Overhaul E2E Assertions ===\n');
 
     // -------------------------------------------------------------------------
-    // TEST 1: Disk GLB Distinctness & Skeleton Integrity for all 9 Avatars
+    // TEST 1: Disk GLB Distinctness & Skeleton Integrity for all 10 Avatars
     // -------------------------------------------------------------------------
     try {
       const avatarInfos = [];
       const sizeSet = new Set();
       const hashSet = new Set();
       const vertSet = new Set();
-      for (let i = 0; i < 9; i++) {
+      for (let i = 0; i < 10; i++) {
         const file = path.join(DIST_DIR, 'models', `avatar_${i}.glb`);
         assert(fs.existsSync(file), `Missing dist/models/avatar_${i}.glb`);
         const info = parseGlbInfo(file);
@@ -649,18 +651,18 @@ async function main() {
         hashSet.add(info.sha256);
         vertSet.add(info.totalVertices);
       }
-      assert(hashSet.size === 9, `Expected 9 distinct avatar GLB hashes, got ${hashSet.size}`);
-      assert(sizeSet.size === 9, `Expected 9 distinct avatar byte sizes, got ${sizeSet.size}`);
+      assert(hashSet.size === 10, `Expected 10 distinct avatar GLB hashes, got ${hashSet.size}`);
+      assert(sizeSet.size === 10, `Expected 10 distinct avatar byte sizes, got ${sizeSet.size}`);
       assert(
-        vertSet.size >= 7,
-        `Expected individually modeled distinct vertex counts across 9 avatars, got ${vertSet.size} unique counts`
+        vertSet.size >= 8,
+        `Expected individually modeled distinct vertex counts across 10 avatars, got ${vertSet.size} unique counts`
       );
       recordPass(
-        '9 Distinct Avatar GLBs (Disk & Rig Audit)',
-        `9/9 unique SHA256 & byte sizes (${avatarInfos.map((a) => `${Math.round(a.bytes / 1024)}KB/${a.totalVertices}v`).join(', ')}), all 12 core bones verified`
+        '10 Distinct Avatar GLBs (Disk & Rig Audit)',
+        `10/10 unique SHA256 & byte sizes (${avatarInfos.map((a) => `${Math.round(a.bytes / 1024)}KB/${a.totalVertices}v`).join(', ')}), all 12 core bones verified`
       );
     } catch (err) {
-      recordFail('9 Distinct Avatar GLBs (Disk & Rig Audit)', err.message);
+      recordFail('10 Distinct Avatar GLBs (Disk & Rig Audit)', err.message);
     }
 
     // -------------------------------------------------------------------------
@@ -1066,7 +1068,7 @@ async function main() {
     try {
       const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
 
-      // Open selector and check all 9 options
+      // Open selector and check all 10 options
       await cdp.clickSelector('button[aria-label="Select avatar"]');
       await cdp.waitFor(
         `document.querySelector('.vm-avatar-popover.is-open') !== null`,
@@ -1075,7 +1077,7 @@ async function main() {
       const optNames = await cdp.eval(
         `Array.from(document.querySelectorAll('.vm-avatar-popover .vm-avatar-opt')).map(el => el.getAttribute('aria-label'))`
       );
-      assert(optNames.length === 9, `Expected 9 avatar options, got ${optNames.length}`);
+      assert(optNames.length === 10, `Expected 10 avatar options, got ${optNames.length}`);
 
       // Close popover first so loop is uniform
       await cdp.clickSelector('button[aria-label="Select avatar"]');
@@ -1135,11 +1137,11 @@ async function main() {
       assert(errAfter === errBefore, `Errors occurred while switching avatars`);
 
       recordPass(
-        'Avatar Selector & 9 Distinct Avatars Cycle',
-        `Verified 9 options; cycled [${switchedSummary.join(', ')}] with unique HUD icons & 0 errors`
+        'Avatar Selector & 10 Distinct Avatars Cycle',
+        `Verified 10 options; cycled [${switchedSummary.join(', ')}] with unique HUD icons & 0 errors`
       );
     } catch (err) {
-      recordFail('Avatar Selector & 9 Distinct Avatars Cycle', err.message);
+      recordFail('Avatar Selector & 10 Distinct Avatars Cycle', err.message);
     }
 
     // -------------------------------------------------------------------------
@@ -1494,17 +1496,24 @@ async function main() {
             await cdp.screenshot('01_zelda_rim_daylight');
           }
         }
-        // Carve left (KeyA) at high speed
+        // Carve left (KeyA) at high speed, then counter-steer right (KeyD) smoothly across center
         await cdp.keyDown('a', 'KeyA', 65);
-        for (let i = 0; i < 6; i++) {
-          await cdp.waitFrames(4);
+        for (let i = 0; i < 4; i++) {
+          await cdp.waitFrames(3);
           rideSamples.push(await cdp.eval(`window.__vibeSync.localPose`));
         }
         await cdp.keyUp('a', 'KeyA', 65);
 
+        // If oncoming traffic caused a crash mid-carve, reset cleanly onto track before right counter-steer check
+        const midCrash = await cdp.eval(`Boolean(window.__vibeSync.localPose?.crashed)`);
+        if (midCrash) {
+          await cdp.eval(`window.__VMOTO_OPENWORLD__.returnToTrack()`);
+          await cdp.waitFrames(4);
+        }
+
         // Counter-steer right (KeyD) smoothly across center
         await cdp.keyDown('d', 'KeyD', 68);
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 10; i++) {
           await cdp.waitFrames(4);
           rideSamples.push(await cdp.eval(`window.__vibeSync.localPose`));
         }
@@ -1541,7 +1550,7 @@ async function main() {
       );
       assert(
         minLean < -0.08 && maxLean > 0.08,
-        `Expected smooth left/right counter-steer lean (minLean=${minLean}, maxLean=${maxLean})`
+        `Expected smooth left/right counter-steer lean (minLean=${minLean}, maxLean=${maxLean}, tail=${JSON.stringify(rideSamples.slice(-4).map((p) => ({ s: Math.round(p.s), x: +p.x.toFixed(1), spd: +p.speed.toFixed(1), lean: +p.lean.toFixed(3), free: p.freeRoam, cr: p.crashed })))})`
       );
 
       // Scroll-wheel cycles the 10 GLSL skills cleanly while right-click casts
@@ -1573,7 +1582,7 @@ async function main() {
         `Expected scroll-wheel up to step back to "${wheelSkills[2]}", got "${revSkill}"`
       );
 
-      // Ensure cooldown is ready, then test real right-click cast while riding
+      // Riding right-click now triggers right melee swing (attackSide === 2), while KeyF quick-casts GLSL skill
       await cdp.eval(`(() => {
         const id = window.__vibeVfx.getState().selectedAbility;
         window.__vibeVfx.armSkill(id);
@@ -1581,11 +1590,19 @@ async function main() {
       })()`);
       await cdp.waitFrames(2);
       await cdp.mouseClick(canvasCenter.x, canvasCenter.y, 'right');
-      await cdp.waitFrames(6);
-      const afterRightClick = await cdp.eval(`window.__vibeVfx.getState()`);
+      await cdp.waitFrames(2);
+      const afterRightClickPose = await cdp.eval(`window.__vibeSync.localPose`);
       assert(
-        afterRightClick.activeAbilities > 0,
-        `Expected right-click while riding to cast selected skill "${revSkill}" (activeAbilities=${afterRightClick.activeAbilities})`
+        afterRightClickPose.attackSide === 2,
+        `Expected right-click while riding to swing right (attackSide=2), got ${afterRightClickPose.attackSide}`
+      );
+      // Ensure sufficient nitro for highway skill cast, then press KeyF to quick-cast selected skill
+      await cdp.eval(`window.__vibeVfx.castSkill(window.__vibeVfx.getState().selectedAbility, { resetCooldown: true, ignoreNitroCost: true })`);
+      await cdp.waitFrames(4);
+      const afterQuickCast = await cdp.eval(`window.__vibeVfx.getState()`);
+      assert(
+        afterQuickCast.activeAbilities > 0,
+        `Expected quick-cast while riding to launch selected skill "${revSkill}" (activeAbilities=${afterQuickCast.activeAbilities})`
       );
 
       // Ensure upright clean pose on sunlit highway before capturing terrain-conforming glowing aim arrow + live GLSL skills

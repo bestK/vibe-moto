@@ -321,16 +321,37 @@ export class EconomyModal {
     }
   }
 
-  private updateHeaderPills(): void {
-    this.coinPillEl.textContent = `🪙 ${this.state.coins}`;
-    const shieldRem = getShieldRemainingSeconds(this.state.shieldUntil);
-    if (shieldRem > 0) {
-      this.shieldPillEl.style.display = 'inline-flex';
-      this.shieldPillEl.textContent = `🛡 剩余 ${formatCountdown(shieldRem)}`;
+  private setIconText(
+    el: HTMLElement,
+    iconId: 'coin' | 'shield' | 'bag' | 'teleport',
+    text: string,
+    iconClass = 'vm-icon-sm',
+    iconAfter = false
+  ): void {
+    el.textContent = '';
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'vm-btn-icon';
+    iconSpan.innerHTML = getPixelIconSvg(iconId, iconClass);
+    const txtSpan = document.createElement('span');
+    txtSpan.textContent = text;
+    if (iconAfter) {
+      el.append(txtSpan, iconSpan);
     } else {
-      this.shieldPillEl.style.display = 'inline-flex';
-      this.shieldPillEl.textContent = '🛡 未防护';
+      el.append(iconSpan, txtSpan);
     }
+  }
+
+  private updateHeaderPills(): void {
+    this.setIconText(this.coinPillEl, 'coin', String(this.state.coins), 'vm-icon-sm', false);
+    const shieldRem = getShieldRemainingSeconds(this.state.shieldUntil);
+    this.shieldPillEl.style.display = 'inline-flex';
+    this.setIconText(
+      this.shieldPillEl,
+      'shield',
+      shieldRem > 0 ? `剩余 ${formatCountdown(shieldRem)}` : '未防护',
+      'vm-icon-sm',
+      false
+    );
   }
 
   private setError(msg: string | null): void {
@@ -373,19 +394,31 @@ export class EconomyModal {
 
     const s1 = document.createElement('span');
     s1.className = 'vm-shop-stat is-gold';
-    s1.textContent = `🪙 ${this.state.coins}`;
+    this.setIconText(s1, 'coin', String(this.state.coins), 'vm-icon-sm', false);
 
     const s2 = document.createElement('span');
     s2.className = shieldRem > 0 ? 'vm-shop-stat is-cyan' : 'vm-shop-stat';
-    s2.textContent = shieldRem > 0 ? `🛡 ${formatCountdown(shieldRem)}` : '🛡 未开启';
+    this.setIconText(
+      s2,
+      'shield',
+      shieldRem > 0 ? formatCountdown(shieldRem) : '未开启',
+      'vm-icon-sm',
+      false
+    );
 
     const s3 = document.createElement('span');
     s3.className = 'vm-shop-stat is-green';
-    s3.textContent = `🎒 ${this.state.savedItems.length}/${this.state.bagCapacity}`;
+    this.setIconText(
+      s3,
+      'bag',
+      `${this.state.savedItems.length}/${this.state.bagCapacity}`,
+      'vm-icon-sm',
+      false
+    );
 
     const s4 = document.createElement('span');
     s4.className = 'vm-shop-stat is-sky';
-    s4.textContent = `🎫 ${this.state.teleportCards ?? 0}`;
+    this.setIconText(s4, 'teleport', String(this.state.teleportCards ?? 0), 'vm-icon-sm', false);
 
     statsWrap.append(s1, s2, s3, s4);
 
@@ -466,7 +499,11 @@ export class EconomyModal {
 
         const priceEl = document.createElement('div');
         priceEl.className = 'vm-shop-slot-price';
-        priceEl.textContent = maxed ? '已满' : `${item.price} 🪙`;
+        if (maxed) {
+          priceEl.textContent = '已满';
+        } else {
+          this.setIconText(priceEl, 'coin', String(item.price), 'vm-icon-xs', false);
+        }
 
         slot.append(badge, iconBox, nameEl, priceEl);
         slot.addEventListener('click', () => {
@@ -522,11 +559,17 @@ export class EconomyModal {
 
       const priceEl = document.createElement('div');
       priceEl.className = 'vm-shop-slot-price';
-      priceEl.textContent = full
-        ? '已满'
-        : buyQty > 1
-          ? `×${buyQty} · ${totalCost}🪙`
-          : `${totalCost} 🪙`;
+      if (full) {
+        priceEl.textContent = '已满';
+      } else {
+        this.setIconText(
+          priceEl,
+          'coin',
+          buyQty > 1 ? `×${buyQty} · ${totalCost}` : String(totalCost),
+          'vm-icon-xs',
+          false
+        );
+      }
 
       slot.append(badge, iconBox, nameEl, priceEl);
       slot.addEventListener('click', () => {
@@ -610,7 +653,7 @@ export class EconomyModal {
     priceInput.min = '1';
     priceInput.max = '99999';
     priceInput.value = String(this.sellPrice);
-    priceInput.placeholder = '总价🪙';
+    priceInput.placeholder = '总价 (金币)';
     priceInput.addEventListener('input', () => {
       this.sellPrice = Math.max(1, Math.floor(Number(priceInput.value) || 1));
     });
@@ -695,10 +738,11 @@ export class EconomyModal {
         right.style.gap = '8px';
 
         const priceTag = document.createElement('span');
+        priceTag.className = 'vm-eco-price-tag';
         priceTag.style.fontSize = '12px';
         priceTag.style.fontWeight = '700';
         priceTag.style.color = 'var(--vm-gold)';
-        priceTag.textContent = `${item.priceCoins} 🪙`;
+        this.setIconText(priceTag, 'coin', String(item.priceCoins), 'vm-icon-sm', false);
 
         const actionBtn = document.createElement('button');
         actionBtn.type = 'button';

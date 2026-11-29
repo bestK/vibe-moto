@@ -38,11 +38,26 @@ export const QUALITY_PROFILES: Readonly<Record<QualityLevel, QualityProfileConfi
 
 export interface PerformanceQualityOptions {
   initialQuality?: QualityLevel;
+  maxAutoQuality?: QualityLevel;
   autoQuality?: boolean;
   lowFpsThreshold?: number;
   lowFpsDuration?: number;
   changeCooldown?: number;
   onChange?: (quality: QualityLevel, fps: number) => void;
+}
+
+const QUALITY_RANK: Readonly<Record<QualityLevel, 0 | 1 | 2>> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+};
+
+export function qualityLevelToTier(quality: QualityLevel): 0 | 1 | 2 {
+  return QUALITY_RANK[quality];
+}
+
+export function tierToQualityLevel(tier: 0 | 1 | 2): QualityLevel {
+  return tier === 2 ? 'high' : tier === 1 ? 'medium' : 'low';
 }
 
 const NEXT_QUALITY: Readonly<Record<QualityLevel, QualityLevel>> = {
@@ -64,6 +79,7 @@ const PREV_QUALITY: Readonly<Record<QualityLevel, QualityLevel>> = {
  */
 export class PerformanceQualityController {
   private quality: QualityLevel;
+  private readonly maxAutoQuality: QualityLevel;
   private autoQuality: boolean;
   private readonly lowFpsThreshold: number;
   private readonly lowFpsDuration: number;
@@ -80,10 +96,11 @@ export class PerformanceQualityController {
 
   constructor(options: PerformanceQualityOptions = {}) {
     this.quality = options.initialQuality ?? 'high';
+    this.maxAutoQuality = options.maxAutoQuality ?? 'high';
     this.autoQuality = options.autoQuality ?? true;
-    this.lowFpsThreshold = options.lowFpsThreshold ?? 36;
-    this.lowFpsDuration = options.lowFpsDuration ?? 4.0;
-    this.changeCooldown = options.changeCooldown ?? 8.0;
+    this.lowFpsThreshold = options.lowFpsThreshold ?? 38;
+    this.lowFpsDuration = options.lowFpsDuration ?? 3.5;
+    this.changeCooldown = options.changeCooldown ?? 7.5;
     this.onChange = options.onChange;
   }
 
@@ -148,7 +165,7 @@ export class PerformanceQualityController {
         this.highTime = 0;
       } else {
         this.lowTime = Math.max(0, this.lowTime - this.windowTime * 1.5);
-        if (this.fps >= 55 && this.quality !== 'high') {
+        if (this.fps >= 55 && QUALITY_RANK[this.quality] < QUALITY_RANK[this.maxAutoQuality]) {
           this.highTime += this.windowTime;
         } else {
           this.highTime = Math.max(0, this.highTime - this.windowTime);

@@ -506,8 +506,8 @@ export class RelicLastStandManager {
       main: 'DEFEND THE RELIC',
       zh:
         this.coopRole === 'host'
-          ? '联机遗迹守卫已开启 · 房间队友可一键传送协防！'
-          : '遗迹守卫已开启 · 守住古代圣物水晶！',
+          ? '遗迹水晶已降临路外草地 · 房间队友可一键传送协防！'
+          : '遗迹水晶已降临路外草地 · 守住古代圣物水晶！',
       tone: 'wave',
       duration: 1700,
       priority: 5,
@@ -844,6 +844,8 @@ export class RelicLastStandManager {
 
     this.upgradeChoices = [];
 
+    this.callbacks.onModifiersChanged?.(result.modifiers);
+
     if (result.relicMaxHpBonus > 0) {
       this.relicMaxHp += result.relicMaxHpBonus;
       this.relicHp = Math.min(this.relicMaxHp, this.relicHp + result.relicMaxHpBonus);
@@ -861,7 +863,6 @@ export class RelicLastStandManager {
       this.awardCoins(result.instantBonusCoins, `强化奖励: ${result.card.titleZh}`);
     }
 
-    this.callbacks.onModifiersChanged?.(result.modifiers);
     this.callbacks.onAnnouncement?.({
       key: `upgrade-${result.card.id}`,
       eyebrow: 'POWER AWAKENED',

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { AVATAR_COUNT } from './PixelAvatars';
 import {
   convertMaterialToZeldaToon,
   convertSceneMaterialsToZeldaToon,
@@ -122,6 +123,7 @@ interface InstancedToonProfile {
   emissiveBakeBoost?: number;
   transparent?: boolean;
   opacity?: number;
+  vehicleKind?: 'sedan' | 'raceCar' | 'police' | 'truck';
 }
 
 let _cachedBank: HqAssetBank | null = null;
@@ -267,6 +269,71 @@ function extractInstancedSpec(
         colors[ci + 2] = tmpColor.b;
       }
     }
+
+    if (profile.vehicleKind) {
+      const kind = profile.vehicleKind;
+      const masks = new Float32Array(vCount * 3); // [paintMask, glassMask, emissiveMask]
+      const allowInstancePaint = kind === 'sedan' || kind === 'raceCar';
+
+      for (let i = 0; i < vCount; i++) {
+        const ci = i * 3;
+        const r = colors[ci];
+        const g = colors[ci + 1];
+        const b = colors[ci + 2];
+        const py = posAttr.getY(i);
+        const pz = posAttr.getZ(i);
+        const maxC = Math.max(r, g, b);
+
+        // 1. Identify dark blue-tinted windshield & side window glass vertices
+        let isGlass = false;
+        if (kind === 'sedan') {
+          isGlass = b > r * 1.42 && b > 0.10 && r < 0.36 && py > 0.86;
+        } else if (kind === 'raceCar') {
+          isGlass = b > r * 1.42 && b > 0.06 && r < 0.30 && py > 0.54;
+        } else if (kind === 'police') {
+          isGlass = b > r * 1.42 && b > 0.10 && b < 0.68 && r < 0.30 && py > 0.92 && py < 1.56;
+        } else if (kind === 'truck') {
+          isGlass = b > r * 1.52 && b > 0.14 && r < 0.28 && py > 0.90;
+        }
+
+        // 2. Identify taillights, headlights & police siren lightbar
+        const isRedTail = r > 0.52 && r > g * 2.2 && r > b * 2.0;
+        const isPoliceBlueLight =
+          kind === 'police' && b > 0.65 && g > 0.30 && r < 0.25 && py > 1.54;
+        const isHeadlight =
+          allowInstancePaint && r > 0.86 && g > 0.82 && b < 0.74 && pz < -1.65;
+        const isEmissive = isRedTail || isPoliceBlueLight || isHeadlight;
+
+        // 3. Identify painted body panels (neutral white/light-grey with baked AO) vs silver rims/tires
+        const isPaint =
+          allowInstancePaint &&
+          !isGlass &&
+          !isEmissive &&
+          maxC > 0.22 &&
+          Math.abs(r - g) < 0.045 &&
+          b - r < 0.032;
+
+        masks[ci] = isPaint ? 1.0 : 0.0;
+        masks[ci + 1] = isGlass ? 1.0 : 0.0;
+        masks[ci + 2] = isEmissive ? 1.0 : 0.0;
+
+        // Crisp up painted-body AO slightly and keep dark tires/trim clean charcoal
+        if (isPaint) {
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          const sculpted = Math.min(1.0, 0.22 + 0.78 * Math.pow(Math.max(0, luma), 0.96));
+          colors[ci] = sculpted;
+          colors[ci + 1] = sculpted;
+          colors[ci + 2] = sculpted;
+        } else if (isGlass) {
+          // Neutral deep smoked tint base (enhanced by reflective glass shader)
+          colors[ci] = 0.08;
+          colors[ci + 1] = 0.14;
+          colors[ci + 2] = 0.22;
+        }
+      }
+      clean.setAttribute('aVehicleMask', new THREE.BufferAttribute(masks, 3));
+    }
+
     clean.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
     parts.push(clean);
@@ -303,6 +370,7 @@ function extractInstancedSpec(
     rimPower: profile.rimPower ?? 2.6,
     shadowTint: profile.shadowTint ?? 0x7a9ee6,
     shadowTintStrength: profile.shadowTintStrength ?? 0.46,
+    vehicleShading: Boolean(profile.vehicleKind),
   });
 
   return { geometry: merged, material };
@@ -673,7 +741,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
   ]);
 
   const avatarPromises = Promise.all(
-    Array.from({ length: 9 }, (_, i) => loadOptionalGlbScene(loader, `avatar_${i}.glb`))
+    Array.from({ length: AVATAR_COUNT }, (_, i) => loadOptionalGlbScene(loader, `avatar_${i}.glb`))
   );
 
   const extraPromise = Promise.all([
@@ -736,6 +804,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           rimPower: 2.5,
           shadowTint: 0x7694d8,
           emissiveBakeBoost: 0.2,
+          vehicleKind: 'sedan',
         });
 
         const raceCarSpec = raceCarRaw
@@ -745,6 +814,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
               rimPower: 2.35,
               shadowTint: 0x7092de,
               emissiveBakeBoost: 0.24,
+              vehicleKind: 'raceCar',
             })
           : sedanSpec;
 
@@ -831,6 +901,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
             rimPower: 2.7,
             shadowTint: 0x7896d6,
             emissiveBakeBoost: 0.16,
+            vehicleKind: 'truck',
           }),
           police: extractInstancedSpec(policeRaw, {
             rimColor: 0xe8f4ff,
@@ -838,6 +909,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
             rimPower: 2.4,
             shadowTint: 0x6e8fd8,
             emissiveBakeBoost: 0.32,
+            vehicleKind: 'police',
           }),
           crate: extractInstancedSpec(crateRaw, {
             rimColor: 0x8ef9ff,
@@ -1100,7 +1172,7 @@ export function cloneHqHumanCharacter(
   preserveModelColors?: boolean
 ): HqHumanRig {
   const clampedAvatar =
-    avatarIdx !== undefined ? Math.max(0, Math.min(8, Math.floor(avatarIdx))) : 2;
+    avatarIdx !== undefined ? Math.max(0, Math.min(AVATAR_COUNT - 1, Math.floor(avatarIdx))) : 2;
   const shouldPreserve =
     preserveModelColors !== undefined
       ? preserveModelColors

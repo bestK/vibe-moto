@@ -138,6 +138,7 @@ export interface RiderRenderState {
   vx: number;
   lean: number;
   hp: number;
+  maxHp?: number;
   nitro: number;
   weapon: WeaponType;
   attackSide: 0 | 1 | 2; // 0 none, 1 left, 2 right

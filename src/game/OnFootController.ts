@@ -106,7 +106,16 @@ export class OnFootController {
   private stepAccum = 0;
   private knockbackTimer = 0;
   private peakFallSpeed = 0;
+  private speedMultiplier = 1.0;
   private readonly _nearbyObs: StaticObstacle[] = [];
+
+  setSpeedMultiplier(mul: number): void {
+    this.speedMultiplier = Number.isFinite(mul) ? clamp(mul, 0.5, 2.5) : 1.0;
+  }
+
+  getSpeedMultiplier(): number {
+    return this.speedMultiplier;
+  }
 
   private detectFootSurface(voxels: VoxelWorld): FootSurface {
     const st = this.state;
@@ -566,7 +575,10 @@ export class OnFootController {
       moveS /= moveLen;
     }
 
-    const maxSpd = input.sprint ? SPRINT_SPEED : WALK_SPEED;
+    const spdMul = this.speedMultiplier;
+    const effWalkSpeed = WALK_SPEED * spdMul;
+    const effSprintSpeed = SPRINT_SPEED * spdMul;
+    const maxSpd = input.sprint ? effSprintSpeed : effWalkSpeed;
     const inKnockback = this.knockbackTimer > 0;
     const hasMoveInput = moveLen >= 0.02;
     const targetVx = hasMoveInput ? moveX * maxSpd : 0;
@@ -579,12 +591,12 @@ export class OnFootController {
     } else if (st.grounded) {
       if (hasMoveInput) {
         const velDot = st.vx * moveX + st.vs * moveS;
-        accelRate = velDot < -0.5 ? GROUND_ACCEL * 1.25 : GROUND_ACCEL;
+        accelRate = (velDot < -0.5 ? GROUND_ACCEL * 1.25 : GROUND_ACCEL) * spdMul;
       } else {
         accelRate = GROUND_DECEL;
       }
     } else {
-      accelRate = hasMoveInput ? AIR_ACCEL : AIR_DRAG;
+      accelRate = hasMoveInput ? AIR_ACCEL * spdMul : AIR_DRAG;
     }
 
     const dvx = targetVx - st.vx;
@@ -621,7 +633,7 @@ export class OnFootController {
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
       this.peakFallSpeed = 0;
-      cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > WALK_SPEED * 0.9);
+      cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
     }
 
     // 4. Gravity
@@ -723,7 +735,7 @@ export class OnFootController {
         st.grounded = false;
         this.coyoteTimer = 0;
         this.jumpBufferTimer = 0;
-        cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > WALK_SPEED * 0.9);
+        cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
       }
     } else if (st.grounded) {
       this.peakFallSpeed = 0;
@@ -732,7 +744,7 @@ export class OnFootController {
 
     st.moveSpeed = Math.hypot(st.vx, st.vs);
     if (st.grounded && st.moveSpeed > 0.45) {
-      const isSprinting = input.sprint && st.moveSpeed > WALK_SPEED * 1.06;
+      const isSprinting = input.sprint && st.moveSpeed > effWalkSpeed * 1.06;
       const dPhase = st.moveSpeed * step * (isSprinting ? 1.52 : 1.65);
       st.walkPhase += dPhase;
       this.stepAccum += dPhase;

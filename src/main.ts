@@ -21,7 +21,17 @@ import { InputState, ParticleKind, PlayerCallbacks, PlayerPhysics } from './game
 import { OnFootController, OnFootInput } from './game/OnFootController';
 import { BlueprintManager, SavedBlueprint } from './game/BlueprintSystem';
 import { ResourceNodeManager } from './game/ResourceNodes';
-import { getLapNumber, openWorldGroundY, roadToWorldAbs, roadX, roadY, signedTrackDelta, wrapTrackS } from './game/RoadMath';
+import {
+  SHOULDER_HALF_WIDTH,
+  getLapNumber,
+  openWorldGroundY,
+  roadToWorldAbs,
+  roadX,
+  roadY,
+  signedTrackDelta,
+  wrapTrackS,
+} from './game/RoadMath';
+import { StaticObstacle, collectNearbyStaticObstacles } from './game/WorldObstacles';
 import { CarItemEffectKind, TrafficSystem } from './game/TrafficSystem';
 import {
   BLOCK_SPEC_BY_ID,
@@ -98,6 +108,7 @@ import { ABILITY_BY_ID, ABILITY_SPECS } from './vfx/abilities/AbilitySpecs';
 import type {
   AbilityHitZone,
   AbilityId,
+  AbilityUpgradeModifiers,
   QualityLevel,
   RelicNetEvent,
   SkillNetEvent,
@@ -111,6 +122,8 @@ const STORAGE_NAME_KEY = 'vibemoto_name';
 const STORAGE_COLOR_KEY = 'vibemoto_color';
 const STORAGE_AVATAR_KEY = 'vibemoto_avatar';
 const STORAGE_CUSTOM_AVATAR_KEY = 'vibemoto_custom_avatar';
+const STORAGE_ONBOARDING_KEY = 'vibemoto_onboarding_v1';
+const HIGHWAY_SKILL_NITRO_COST = 28;
 const HITSTOP_DURATION = 0.042;
 const NEARBY_REAL_RANGE_M = 180;
 
@@ -331,6 +344,7 @@ function spawnPackWarpFx(target: PackSpawnTarget): void {
     onFoot.mountBike();
   }
   player.spawnAt(target.s, target.x, target.speed);
+  animals.setSpawnSafeOrigin(target.s);
   lastLap = getLapNumber(player.state.s);
   audio.playSpawnChime();
   world.spawnParticles(
@@ -2507,7 +2521,7 @@ itemCallbacks = {
 };
 
 const playerCallbacks: PlayerCallbacks = {
-  onAttackSwing(_side: 1 | 2, weapon: WeaponType) {
+  onAttackSwing(side: 1 | 2, weapon: WeaponType) {
     audio.playSwing();
     audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
     if (relicManager?.isActive()) {
@@ -2516,13 +2530,24 @@ const playerCallbacks: PlayerCallbacks = {
         : player.getWorldPose();
       const fwdX = -Math.sin(pose.yaw);
       const fwdS = Math.cos(pose.yaw);
+      const rightX = Math.cos(pose.yaw);
+      const rightS = Math.sin(pose.yaw);
+      const sideSign = side === 1 ? -1 : 1;
       const hitVfx = world.worldAbsToVfxLocal(
-        pose.wx + fwdX * 2.2,
+        pose.wx + fwdX * 1.6 + rightX * sideSign * 1.5,
         pose.wy + 0.8,
-        pose.ws + fwdS * 2.2
+        pose.ws + fwdS * 1.6 + rightS * sideSign * 1.5
       );
       const spec = WEAPONS[weapon] ?? WEAPONS[0];
-      relicManager.applyWeaponOrItemHit(hitVfx, spec.reach + 1.4, spec.damage * 1.15, '#fde047');
+      const report = relicManager.applyWeaponOrItemHit(
+        hitVfx,
+        spec.reach + 1.5,
+        spec.damage * 1.15,
+        '#fde047'
+      );
+      if (report.hitCount > 0) {
+        player.state.nitro = Math.min(100, player.state.nitro + 8 * report.hitCount);
+      }
     }
   },
   onHitLanded(
@@ -2866,6 +2891,13 @@ function awardRelicCoins(amount: number): void {
   awardRaceCoins('race', amount);
 }
 
+function syncUpgradeModifiersToControllers(mods: AbilityUpgradeModifiers): void {
+  abilitySystem.setUpgradeModifiers(mods);
+  player.setSpeedMultiplier(mods.speedMul);
+  onFoot.setSpeedMultiplier(mods.speedMul);
+  player.setMaxHp(100 + mods.maxHpBonus);
+}
+
 relicManager = new RelicLastStandManager(
   world.vfxWorldRoot as unknown as THREE.Scene,
   {
@@ -2889,7 +2921,8 @@ relicManager = new RelicLastStandManager(
     },
     onPlayerHealed(amount: number, fullHeal?: boolean) {
       const mods = relicManager.getModifiers();
-      const maxHp = 100 + mods.maxHpBonus;
+      player.setMaxHp(100 + mods.maxHpBonus);
+      const maxHp = player.getMaxHp();
       const before = player.state.hp;
       player.state.hp = fullHeal ? maxHp : Math.min(maxHp, player.state.hp + amount);
       const gained = Math.max(0, Math.round(player.state.hp - before));
@@ -2900,7 +2933,7 @@ relicManager = new RelicLastStandManager(
       }
     },
     onModifiersChanged(mods) {
-      abilitySystem.setUpgradeModifiers(mods);
+      syncUpgradeModifiersToControllers(mods);
     },
     onAnnouncement(payload) {
       vfxHud.announce(payload);
@@ -3024,7 +3057,7 @@ function cycleSelectedAbility(delta: number): void {
 
 function castLocalAbility(
   id: AbilityId,
-  opts?: { forceAheadDist?: number; resetCooldown?: boolean }
+  opts?: { forceAheadDist?: number; resetCooldown?: boolean; ignoreNitroCost?: boolean }
 ): boolean {
   audio.unlock();
   if (opts?.resetCooldown) {
@@ -3033,6 +3066,23 @@ function castLocalAbility(
   if (!abilitySystem.canCast(id)) {
     const rem = abilitySystem.getCooldownRemaining(id);
     hud.showToast(`${ABILITY_BY_ID[id].zhName} 冷却中 (${rem.toFixed(1)}s)`, 'gold');
+    return false;
+  }
+
+  // Regular highway riding requires nitro energy so melee/near-miss/wheelie fuels ultimates;
+  // Relic Last Stand & On-Foot Build modes remain free-cast!
+  const needsHighwayNitro =
+    !relicManager.isActive() &&
+    !onFoot.state.active &&
+    !opts?.ignoreNitroCost &&
+    player.state.turboShieldTimer <= 0;
+  if (needsHighwayNitro && player.state.nitro < HIGHWAY_SKILL_NITRO_COST) {
+    if (abilitySystem.getArmedAbility()) {
+      abilitySystem.disarm();
+      world.hideAimPreview();
+      vfxHud.setArmed(false);
+    }
+    hud.showToast('氮气不足，近战/擦车/翘头蓄力可充能！', 'gold', 'bolt');
     return false;
   }
 
@@ -3045,6 +3095,10 @@ function castLocalAbility(
     player.state.name
   );
   if (!castParams) return false;
+
+  if (needsHighwayNitro) {
+    player.state.nitro = Math.max(0, player.state.nitro - HIGHWAY_SKILL_NITRO_COST);
+  }
 
   world.hideAimPreview();
   vfxHud.setSelectedAbility(id);
@@ -3155,6 +3209,94 @@ function joinPendingCoopRelic(): boolean {
   return true;
 }
 
+const _relicSiteObsBuf: StaticObstacle[] = [];
+
+function isRelicSpotClearOfObstacles(wx: number, ws: number, clearance = 4.2): boolean {
+  collectNearbyStaticObstacles(wx, ws, clearance + 6.0, _relicSiteObsBuf);
+  for (let i = 0; i < _relicSiteObsBuf.length; i++) {
+    const o = _relicSiteObsBuf[i];
+    const dx = Math.abs(wx - o.wx);
+    const ds = Math.abs(signedTrackDelta(ws, o.ws));
+    if (dx < o.halfX + clearance && ds < o.halfZ + clearance) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Finds the nearest flat off-road grass meadow clearing (outside highway lanes & shoulders,
+ * ~16.5..24.5m from road centerline, free of trees/rocks/buildings) for Relic crystal + player staging.
+ */
+function findOffRoadMeadowRelicSite(
+  curWx: number,
+  curWs: number
+): {
+  relicWx: number;
+  relicWy: number;
+  relicWs: number;
+  playerWx: number;
+  playerWy: number;
+  playerWs: number;
+  playerYaw: number;
+  side: -1 | 1;
+} {
+  const curLat = curWx - roadX(curWs);
+  const preferredSide: -1 | 1 = curLat < 0 ? -1 : 1;
+  const sideOrder: readonly (-1 | 1)[] = [preferredSide, (preferredSide * -1) as -1 | 1];
+  const latOffsets = [17.5, 21.5, 15.8, 25.5] as const;
+  const wsShifts = [0, 8, -8, 16] as const;
+  const minSafeLat = Math.max(15.2, SHOULDER_HALF_WIDTH + 4.0);
+
+  let chosenSide: -1 | 1 = preferredSide;
+  let relicWx = roadX(curWs + 14) + preferredSide * 17.5;
+  let relicWs = curWs + 14;
+  let playerWx = roadX(curWs) + preferredSide * 17.5;
+  let playerWs = curWs;
+  let found = false;
+
+  for (let si = 0; si < sideOrder.length && !found; si++) {
+    const side = sideOrder[si];
+    for (let wi = 0; wi < wsShifts.length && !found; wi++) {
+      const baseWs = curWs + wsShifts[wi];
+      for (let li = 0; li < latOffsets.length && !found; li++) {
+        const lat = side * latOffsets[li];
+        const candRelicWs = baseWs + 14.0;
+        const candRelicWx = roadX(candRelicWs) + lat;
+        if (Math.abs(candRelicWx - roadX(candRelicWs)) < minSafeLat) continue;
+        if (!isRelicSpotClearOfObstacles(candRelicWx, candRelicWs, 4.2)) continue;
+
+        const candPlayerWs = baseWs;
+        const candPlayerWx = roadX(candPlayerWs) + lat;
+        if (Math.abs(candPlayerWx - roadX(candPlayerWs)) < minSafeLat) continue;
+        if (!isRelicSpotClearOfObstacles(candPlayerWx, candPlayerWs, 2.4)) continue;
+
+        chosenSide = side;
+        relicWx = candRelicWx;
+        relicWs = candRelicWs;
+        playerWx = candPlayerWx;
+        playerWs = candPlayerWs;
+        found = true;
+      }
+    }
+  }
+
+  const dx = relicWx - playerWx;
+  const ds = signedTrackDelta(relicWs, playerWs);
+  const playerYaw = Math.atan2(-dx, ds);
+
+  return {
+    relicWx,
+    relicWy: openWorldGroundY(relicWx, relicWs),
+    relicWs,
+    playerWx,
+    playerWy: openWorldGroundY(playerWx, playerWs),
+    playerWs,
+    playerYaw,
+    side: chosenSide,
+  };
+}
+
 function startRelicMode(): void {
   audio.unlock();
   // If a room teammate already has an active Co-op Relic run, pressing Relic/L joins them directly!
@@ -3164,24 +3306,35 @@ function startRelicMode(): void {
   }
 
   const pose = getLocalPoseForVfx();
-  // Step cleanly into open-world free-roam beside the highway if currently locked on track
-  if (!player.state.freeRoam && !onFoot.state.active) {
-    const sideX = pose.wx + 14;
-    const safeY = openWorldGroundY(sideX, pose.ws);
-    player.remountAt(sideX, safeY, pose.ws, pose.yaw);
+  const site = findOffRoadMeadowRelicSite(pose.wx, pose.ws);
+
+  // Move/pull off onto the flat off-road grass meadow beside the highway facing the crystal!
+  if (onFoot.state.active) {
+    const curLat = Math.abs(onFoot.state.wx - roadX(onFoot.state.ws));
+    if (curLat < SHOULDER_HALF_WIDTH + 2.5) {
+      onFoot.teleportTo(site.playerWx, site.playerWs, voxels);
+    }
+    const dxToRelic = site.relicWx - onFoot.state.wx;
+    const dsToRelic = signedTrackDelta(site.relicWs, onFoot.state.ws);
+    onFoot.state.yaw = Math.atan2(-dxToRelic, dsToRelic);
+  } else {
+    player.remountAt(site.playerWx, site.playerWy, site.playerWs, site.playerYaw);
   }
+
   const activePose = getLocalPoseForVfx();
   world.recenterVfxAnchor(activePose.wx, activePose.wy, activePose.ws);
   damageNumbers.clear();
 
-  const relicX = activePose.fwdX * 14;
-  const relicZ = activePose.fwdZ * 14;
-  const relicAbs = world.vfxLocalToWorldAbs(new THREE.Vector3(relicX, 0, relicZ));
-  relicAbs.wy = openWorldGroundY(relicAbs.wx, relicAbs.ws);
+  const relicAbs = {
+    wx: site.relicWx,
+    wy: site.relicWy,
+    ws: site.relicWs,
+  };
+  const relicVfx = world.worldAbsToVfxLocal(relicAbs.wx, relicAbs.wy, relicAbs.ws, new THREE.Vector3());
 
   relicManager.start(
-    relicX,
-    relicZ,
+    relicVfx.x,
+    relicVfx.z,
     (vx, vz) => world.getVfxGroundY(vx, vz),
     {
       hostId: mqtt.clientId,
@@ -3197,7 +3350,8 @@ function startRelicMode(): void {
   if (!audio.playSkillSfx('relic_start')) {
     audio.playSpawnChime();
   }
-  hud.showToast('🏛️ 联机遗迹守卫已开启 · 队友可一键协防 · L 退出', 'cyan', 'bolt');
+  const sideText = site.side > 0 ? '右侧草地空地' : '左侧草地空地';
+  hud.showToast(`🏛️ 遗迹水晶已召唤至路外${sideText} · 队友可协防 · L 退出`, 'cyan', 'bolt');
   syncHudState();
 }
 
@@ -3224,7 +3378,7 @@ vfxHud = new VfxCombatHud({
   },
   onToggleSkillMode() {
     if (!onFoot.state.active) {
-      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F 快捷施法', 'cyan');
+      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F / 中键快捷施法', 'cyan');
       return;
     }
     skillModeEnabled = !skillModeEnabled;
@@ -3259,7 +3413,10 @@ vfxHud = new VfxCombatHud({
     if (!res) {
       const direct = relicManager.getUpgradeSystem().applyUpgrade(id);
       if (direct) {
-        abilitySystem.setUpgradeModifiers(direct.modifiers);
+        syncUpgradeModifiersToControllers(direct.modifiers);
+        if (direct.instantPlayerHealFull) {
+          player.state.hp = player.getMaxHp();
+        }
       }
     }
     if (!audio.playSkillSfx('relic_upgrade')) {
@@ -3308,7 +3465,7 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
     const dz = playerVfx.z - zone.center.z;
     const healRange = zone.radius + 4.5;
     if (dx * dx + dz * dz <= healRange * healRange) {
-      const maxHp = 100 + relicManager.getModifiers().maxHpBonus;
+      const maxHp = player.getMaxHp();
       const before = player.state.hp;
       player.state.hp = Math.min(maxHp, player.state.hp + zone.healAmount);
       const healed = Math.max(1, Math.round(player.state.hp - before) || Math.round(zone.healAmount));
@@ -3340,7 +3497,7 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
         : ai.applyHit(target.id, dmg, knockX);
       if (confirmedKo && zone.isLocal) {
         player.state.kos += 1;
-        player.state.nitro = Math.min(100, player.state.nitro + 30);
+        player.state.nitro = Math.min(100, player.state.nitro + 15);
         awardRaceCoins('ko', 60);
         hud.showToast(`⚡ ${spec?.zhName ?? '技能'} 击倒 ${target.name}!`, 'gold', 'skull');
         vfxHud.announce({
@@ -3371,7 +3528,7 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
       });
       if (confirmedKo) {
         player.state.kos += 1;
-        player.state.nitro = Math.min(100, player.state.nitro + 30);
+        player.state.nitro = Math.min(100, player.state.nitro + 15);
         awardRaceCoins('ko', 60);
         vfxHud.announce({
           key: `pvp-ko-${target.id}`,
@@ -3595,7 +3752,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   // Toggle On-Foot Skill vs Build Hotbar (KeyZ) — Riding always has 1-9/0 dedicated to the 10 skills!
   if (e.code === 'KeyZ') {
     if (!onFoot.state.active) {
-      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F 快捷施法', 'cyan');
+      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F / 中键快捷施法', 'cyan');
       return;
     }
     skillModeEnabled = !skillModeEnabled;
@@ -3763,9 +3920,21 @@ window.addEventListener('blur', () => {
   clearHeldInputs();
 });
 
-// Canvas melee combat: desktop mouse (L/R click) + mobile tap-screen-to-attack (42% L / 16% Auto / 42% R)
+// Canvas melee combat: desktop mouse (L/R click melee, Middle-click GLSL quick-cast) + mobile tap-screen-to-attack
 canvas.addEventListener('contextmenu', (e: MouseEvent) => {
   e.preventDefault();
+});
+
+canvas.addEventListener('mousedown', (e: MouseEvent) => {
+  if (e.button === 1) {
+    e.preventDefault();
+  }
+});
+
+canvas.addEventListener('auxclick', (e: MouseEvent) => {
+  if (e.button === 1) {
+    e.preventDefault();
+  }
 });
 
 canvas.addEventListener('pointerdown', (e: PointerEvent) => {
@@ -3779,7 +3948,7 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     mouseNdcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   }
 
-  // When a GLSL ability is armed: left-click/tap casts it, right-click cancels aiming
+  // When a GLSL ability is armed: left/middle-click or tap casts it, right-click cancels aiming
   const armedId = abilitySystem.getArmedAbility();
   if (armedId) {
     if (e.button === 2) {
@@ -3788,7 +3957,8 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
       vfxHud.setArmed(false);
       return;
     }
-    if (e.button === 0 || e.pointerType === 'touch') {
+    if (e.button === 0 || e.button === 1 || e.pointerType === 'touch') {
+      if (e.button === 1) e.preventDefault();
       castLocalAbility(armedId);
       return;
     }
@@ -3880,7 +4050,11 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     player.triggerAttack(1, combatTargets);
     hud.flashTapAttack('left');
   } else if (e.button === 2) {
-    // Right-click while riding: instant quick-cast currently selected GLSL skill!
+    player.triggerAttack(2, combatTargets);
+    hud.flashTapAttack('right');
+  } else if (e.button === 1) {
+    // Middle-click while riding: instant quick-cast currently selected GLSL skill!
+    e.preventDefault();
     castLocalAbility(abilitySystem.getSelectedAbility());
   }
 });
@@ -4190,13 +4364,15 @@ const perfSnapshot: PerfSnapshot = {
     __vibeVfx?: {
       castSkill: (
         id: AbilityId,
-        opts?: { resetCooldown?: boolean; distance?: number }
+        opts?: { resetCooldown?: boolean; distance?: number; ignoreNitroCost?: boolean }
       ) => boolean;
       armSkill: (id: AbilityId) => boolean;
       disarm: () => void;
       startRelic: () => RelicStateSnapshot;
       stopRelic: () => void;
       triggerUpgradeModal: () => void;
+      applyUpgrade: (id: string) => boolean;
+      getRelicWorldPos: () => { wx: number; wy: number; ws: number; lateralFromRoad: number } | null;
       setQuality: (q: QualityLevel) => void;
       setSkillMode: (enabled: boolean) => void;
       getState: () => {
@@ -4213,10 +4389,14 @@ const perfSnapshot: PerfSnapshot = {
     };
   }
 ).__vibeVfx = {
-  castSkill(id: AbilityId, opts?: { resetCooldown?: boolean; distance?: number }) {
+  castSkill(
+    id: AbilityId,
+    opts?: { resetCooldown?: boolean; distance?: number; ignoreNitroCost?: boolean }
+  ) {
     return castLocalAbility(id, {
       resetCooldown: opts?.resetCooldown ?? true,
       forceAheadDist: opts?.distance ?? 14,
+      ignoreNitroCost: opts?.ignoreNitroCost ?? true,
     });
   },
   armSkill(id: AbilityId) {
@@ -4251,6 +4431,27 @@ const perfSnapshot: PerfSnapshot = {
       const offers = relicManager.getUpgradeSystem().rollChoices(3, Math.max(1, snap.wave));
       vfxHud.showUpgradeModal(offers, snap.appliedUpgrades);
     }
+  },
+  applyUpgrade(id: string) {
+    const res = relicManager.selectUpgrade(id);
+    if (res) return true;
+    const direct = relicManager.getUpgradeSystem().applyUpgrade(id);
+    if (!direct) return false;
+    syncUpgradeModifiersToControllers(direct.modifiers);
+    if (direct.instantPlayerHealFull) {
+      player.state.hp = player.getMaxHp();
+    }
+    return true;
+  },
+  getRelicWorldPos() {
+    if (!relicManager.isActive()) return null;
+    const abs = world.vfxLocalToWorldAbs(relicManager.getRelicPosition());
+    return {
+      wx: Math.round(abs.wx * 100) / 100,
+      wy: Math.round(abs.wy * 100) / 100,
+      ws: Math.round(wrapTrackS(abs.ws) * 100) / 100,
+      lateralFromRoad: Math.round((abs.wx - roadX(abs.ws)) * 100) / 100,
+    };
   },
   setQuality(q: QualityLevel) {
     world.setVfxQuality(q);
@@ -4410,6 +4611,14 @@ function buildSyncDiagnosticsSnapshot() {
     y: Math.round(player.state.y * 100) / 100,
     speed: Math.round(player.state.speed * 100) / 100,
     lean: Math.round(player.state.lean * 1000) / 1000,
+    hp: Math.round(player.state.hp * 100) / 100,
+    maxHp: player.getMaxHp(),
+    nitro: Math.round(player.state.nitro * 100) / 100,
+    attackSide: player.state.attackSide,
+    attackPhase: Math.round(player.state.attackPhase * 1000) / 1000,
+    speedMul: player.getSpeedMultiplier(),
+    onFootSpeedMul: onFoot.getSpeedMultiplier(),
+    crashed: Boolean(player.state.crashed),
     nitroActive: Boolean(player.state.nitroActive),
     cameraFov: Math.round(world.getCameraFov() * 100) / 100,
     freeRoam: Boolean(player.state.freeRoam),
@@ -4523,6 +4732,63 @@ syncPerfViewportMetrics();
 let prevPerfMs = performance.now();
 let perfWindowStartMs = prevPerfMs;
 let perfFrameCount = 0;
+let onboardingMask = (() => {
+  const raw = readStorage(STORAGE_ONBOARDING_KEY);
+  const parsed = raw ? Number.parseInt(raw, 10) : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+})();
+let lastOnboardingToastMs = 0;
+const INITIAL_SPAWN_S = player.state.s;
+
+function stepOnboardingMicroGuides(nowMs: number): void {
+  if ((onboardingMask & 7) === 7) return;
+  if (isUiBlockingGameplay() || player.state.crashed || relicManager.isActive()) return;
+  if (nowMs - lastOnboardingToastMs < 4000) return;
+
+  const traveledM = Math.max(0, player.state.s - INITIAL_SPAWN_S);
+  const isZh = getLang() === 'zh';
+
+  if (!(onboardingMask & 1) && traveledM >= 40) {
+    onboardingMask |= 1;
+    lastOnboardingToastMs = nowMs;
+    writeStorage(STORAGE_ONBOARDING_KEY, String(onboardingMask));
+    hud.showToast(
+      isZh
+        ? '左/右键左右挥击 · Space 短按跳跃 / 长按翘头猛压'
+        : 'L/R-Click Melee · Space Tap Hop / Hold Wheelie Slam',
+      'cyan',
+      WEAPON_ICON_MAP[0]
+    );
+    return;
+  }
+
+  if (!(onboardingMask & 2) && traveledM >= 160) {
+    onboardingMask |= 2;
+    lastOnboardingToastMs = nowMs;
+    writeStorage(STORAGE_ONBOARDING_KEY, String(onboardingMask));
+    hud.showToast(
+      isZh
+        ? '撞 ? 道具箱按 R 释放 · 近战/擦车攒氮气按 F 放技能'
+        : 'Hit ? Crates & Press R · Build Nitro & Press F for Skills',
+      'gold',
+      'bolt'
+    );
+    return;
+  }
+
+  if (!(onboardingMask & 4) && traveledM >= 450) {
+    onboardingMask |= 4;
+    lastOnboardingToastMs = nowMs;
+    writeStorage(STORAGE_ONBOARDING_KEY, String(onboardingMask));
+    hud.showToast(
+      isZh
+        ? '按 G 下车自由建造 · 按 L 在路外草地开启遗迹守卫'
+        : 'Press G to Dismount & Build · Press L for Relic Last Stand',
+      'cyan',
+      'cube'
+    );
+  }
+}
 let currentTraffic = traffic.update(player.state.s, Date.now() / 1000, 0);
 let currentBots: RiderRenderState[] = [];
 let currentAnimals: readonly CrossingAnimal[] = [];
@@ -4737,6 +5003,9 @@ function frame(nowPerfMs: number): void {
       hud.pushBroadcast(`${player.state.name} ${lapLabel}`, 'gold', 'flag');
       awardRaceCoins('lap', 200);
     }
+
+    // Lightweight non-blocking first-play milestone micro-guides (40m / 160m / 450m)
+    stepOnboardingMicroGuides(nowPerfMs);
 
     // Step queued AI / blueprint block placement & natural resource nodes
     stepPendingBuildQueue();

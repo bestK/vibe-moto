@@ -487,6 +487,50 @@ const AVATAR_CHARACTER_SPECS: readonly {
       visor: '#d63848',
     },
   },
+
+  // 9: DOUBAO (豆包 — Chestnut bob hair + airy bangs + blue/mint hairclips + white collar + sky-blue knit sweater!)
+  {
+    head: [
+      // Soft porcelain face
+      { w: 0.36, h: 0.34, d: 0.34, x: 0, y: -0.01, z: 0, color: 0xfce1cf },
+      // Chestnut bob hair canopy (crown + back + inward side curtains)
+      { w: 0.42, h: 0.14, d: 0.40, x: 0, y: 0.14, z: 0.01, color: 0x35262c },
+      { w: 0.42, h: 0.36, d: 0.14, x: 0, y: 0.0, z: 0.15, color: 0x35262c },
+      { w: 0.09, h: 0.36, d: 0.32, x: -0.19, y: -0.01, z: 0.03, color: 0x35262c },
+      { w: 0.09, h: 0.36, d: 0.32, x: 0.19, y: -0.01, z: 0.03, color: 0x35262c },
+      // Airy bangs & crown ahoge
+      { w: 0.34, h: 0.10, d: 0.06, x: 0, y: 0.12, z: -0.17, color: 0x35262c },
+      { w: 0.06, h: 0.08, d: 0.05, x: 0.02, y: 0.23, z: 0.0, color: 0x4a363e },
+      // Twin iconic Doubao blue & mint-cyan hairclips
+      { w: 0.10, h: 0.03, d: 0.04, x: 0.13, y: 0.11, z: -0.19, color: 0x1e5bff },
+      { w: 0.09, h: 0.03, d: 0.04, x: 0.15, y: 0.07, z: -0.19, color: 0x37e1be },
+      // Sparkling sky-blue-glint eyes, rosy blush & warm smile
+      { w: 0.07, h: 0.08, d: 0.04, x: -0.08, y: 0.01, z: -0.17, color: 0x221728 },
+      { w: 0.07, h: 0.08, d: 0.04, x: 0.08, y: 0.01, z: -0.17, color: 0x221728 },
+      { w: 0.05, h: 0.03, d: 0.04, x: -0.08, y: -0.01, z: -0.18, color: 0x4ac0ff },
+      { w: 0.05, h: 0.03, d: 0.04, x: 0.08, y: -0.01, z: -0.18, color: 0x4ac0ff },
+      { w: 0.05, h: 0.03, d: 0.03, x: -0.13, y: -0.05, z: -0.17, color: 0xff90a8 },
+      { w: 0.05, h: 0.03, d: 0.03, x: 0.13, y: -0.05, z: -0.17, color: 0xff90a8 },
+      { w: 0.08, h: 0.03, d: 0.03, x: 0, y: -0.09, z: -0.18, color: 0xe26c7c },
+      // White Peter-Pan collar + blue/mint ribbon
+      { w: 0.36, h: 0.07, d: 0.36, x: 0, y: -0.18, z: 0.0, color: 0xffffff },
+      { w: 0.11, h: 0.06, d: 0.05, x: 0, y: -0.20, z: -0.18, color: 0x1e5bff },
+    ],
+    torsoExtra: [
+      // White & Doubao blue AI mini-backpack with glowing mint emblem
+      { w: 0.28, h: 0.32, d: 0.16, x: 0, y: 0.28, z: 0.18, rx: -0.42, color: 0xf5f9ff },
+      { w: 0.29, h: 0.13, d: 0.17, x: 0, y: 0.38, z: 0.15, rx: -0.42, color: 0x2b7fff },
+      { w: 0.11, h: 0.11, d: 0.04, x: 0, y: 0.23, z: 0.26, rx: -0.42, color: 0x37e1be },
+    ],
+    outfit: {
+      jacket: '#3b96ff',
+      pants: '#22345a',
+      stripe: '#ffffff',
+      bikePrimary: '#2b7fff',
+      bikeAccent: '#37e1be',
+      visor: '#4ac0ff',
+    },
+  },
 ];
 
 function parseCssHex(cssHex: string): number {

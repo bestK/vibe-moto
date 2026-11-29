@@ -26,6 +26,12 @@ export interface ZeldaToonMaterialParams {
   worldCloudShadows?: boolean;
   /** Enables procedural Hyrule limestone cliff striations on steep slopes + macro painterly meadow variation. */
   terrainCliffBlend?: boolean;
+  /**
+   * Enables per-vertex vehicle part shading (`aVehicleMask`: x=paint, y=glass, z=emissive).
+   * Prevents `instanceColor` from tinting windshields, alloy rims, tires, and taillights,
+   * while giving glass a deep smoked reflective finish and bodywork a refined metallic sheen.
+   */
+  vehicleShading?: boolean;
 }
 
 export interface ZeldaToonUniforms {
@@ -67,8 +73,8 @@ export const ZELDA_WORLD_UNIFORMS = {
   uZeldaTime: { value: 0 },
   uZeldaCloudShadowStrength: { value: 0.28 },
   uZeldaCloudWind: { value: new THREE.Vector2(4.2, 2.6) },
-  uZeldaCliffLight: { value: new THREE.Color('#c8ba9b') }, // Warm sunlit Hyrule limestone
-  uZeldaCliffDark: { value: new THREE.Color('#7c766c') },  // Stratified cliff crevice slate-ochre
+  uZeldaCliffLight: { value: new THREE.Color('#c4b79c') }, // Soft warm sunlit Hyrule limestone
+  uZeldaCliffDark: { value: new THREE.Color('#8c8475') },  // Gentle weathered slate-ochre rock
   uZeldaMacroSun: { value: new THREE.Color('#d8f06a') },   // Luminous sunlit chartreuse meadow sweep
   uZeldaMacroCool: { value: new THREE.Color('#3f9654') },  // Deep shaded Hyrule emerald meadow sweep
 };
@@ -211,11 +217,43 @@ export function getZeldaGradientMap(): THREE.DataTexture {
 }
 
 const VERT_COMMON_ANCHOR = '#include <common>';
+const VERT_COLOR_ANCHOR = '#include <color_vertex>';
 const VERT_WORLDPOS_ANCHOR = '#include <worldpos_vertex>';
 const FRAG_COMMON_ANCHOR = '#include <common>';
 const FRAG_COLOR_ANCHOR = '#include <color_fragment>';
 const FRAG_OUTGOING_ANCHOR =
   'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;';
+
+const ZELDA_VERT_VEHICLE_PARS = /* glsl */ `
+#include <common>
+attribute vec3 aVehicleMask;
+varying vec3 vVehicleMask;
+`;
+
+const ZELDA_VERT_VEHICLE_COLOR = /* glsl */ `
+vVehicleMask = aVehicleMask;
+#if defined( USE_COLOR_ALPHA )
+	vColor = vec4( 1.0 );
+#elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR ) || defined( USE_BATCHING_COLOR )
+	vColor = vec3( 1.0 );
+#endif
+#ifdef USE_COLOR
+	vColor *= color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+	// Apply per-car lacquer color ONLY to painted body panels (aVehicleMask.x),
+	// leaving windshields, alloy rims, rubber tires, and taillights completely un-tinted!
+	vColor.xyz *= mix( vec3( 1.0 ), instanceColor.xyz, clamp( aVehicleMask.x, 0.0, 1.0 ) );
+#endif
+#ifdef USE_BATCHING_COLOR
+	vec3 batchingColor = getBatchingColor( getIndirectIndex( gl_DrawID ) );
+	vColor.xyz *= mix( vec3( 1.0 ), batchingColor.xyz, clamp( aVehicleMask.x, 0.0, 1.0 ) );
+#endif
+`;
+
+const ZELDA_FRAG_VEHICLE_PARS = /* glsl */ `
+varying vec3 vVehicleMask;
+`;
 
 const ZELDA_VERT_WORLD_PARS = /* glsl */ `
 #include <common>
@@ -269,34 +307,50 @@ ${ZELDA_CLOUD_SHADOW_GLSL}
 const ZELDA_TERRAIN_COLOR_INJECT = /* glsl */ `
 #include <color_fragment>
 {
-	// Ultra-lean analytic macro painterly Hyrule meadow variation + slope-based limestone cliff striations
+	// Smooth organic painterly Hyrule meadow variation + soft noise-perturbed hillside rock blend (zero horizontal layer-cake bands)
 	vec2 zWorldXS = vec2( vZeldaWorldPos.x + uZeldaWorldOrigin.x, uZeldaWorldOrigin.z - vZeldaWorldPos.z );
 	float zWorldY = vZeldaWorldPos.y + uZeldaWorldOrigin.y;
 	vec3 zWN = normalize( vZeldaWorldNormal );
 
-	// 1. Broad painterly sunlit chartreuse / emerald-jade wind sweeps (analytic = 0 hash cost, breaks tiling!)
-	float zMacroA = sin( zWorldXS.x * 0.036 + zWorldXS.y * 0.024 ) * cos( zWorldXS.x * 0.019 - zWorldXS.y * 0.041 + 0.9 );
-	float zMacroB = sin( zWorldXS.x * 0.078 - zWorldXS.y * 0.062 + 1.7 );
-	float zMacroMix = clamp( ( zMacroA * 0.5 + 0.5 ) * 0.68 + ( zMacroB * 0.5 + 0.5 ) * 0.32, 0.0, 1.0 );
-	vec3 zMeadowTint = mix( uZeldaMacroCool, uZeldaMacroSun, smoothstep( 0.22, 0.78, zMacroMix ) );
-	diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 0.64 + zMeadowTint * 0.64 ), 0.58 );
+	// 1. Broad painterly sunlit chartreuse / emerald-jade wind sweeps (irrational ratios prevent tiling)
+	float zMacroA = sin( zWorldXS.x * 0.031 + zWorldXS.y * 0.023 ) * cos( zWorldXS.x * 0.017 - zWorldXS.y * 0.037 + 0.9 );
+	float zMacroB = sin( zWorldXS.x * 0.067 - zWorldXS.y * 0.053 + 1.7 ) * cos( zWorldXS.x * 0.043 + zWorldXS.y * 0.029 - 0.6 );
+	float zMacroMix = clamp( ( zMacroA * 0.5 + 0.5 ) * 0.65 + ( zMacroB * 0.5 + 0.5 ) * 0.35, 0.0, 1.0 );
+	vec3 zMeadowTint = mix( uZeldaMacroCool, uZeldaMacroSun, smoothstep( 0.18, 0.82, zMacroMix ) );
+	diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 0.68 + zMeadowTint * 0.58 ), 0.52 );
 
-	// 2. Slope-based stylized Hyrule limestone cliff striations on steep hills & mountains
-	float zCliffMask = smoothstep( 0.952, 0.825, zWN.y );
-	if ( zCliffMask > 0.005 ) {
-		float zWarp = sin( zWorldXS.x * 0.14 + zWorldXS.y * 0.12 ) * 1.35 + cos( zWorldXS.x * 0.07 - zWorldXS.y * 0.16 ) * 0.95;
-		float zBands = sin( zWorldY * 1.65 + zWarp ) * 0.5 + 0.5;
-		float zStepBand = smoothstep( 0.30, 0.70, zBands );
-		float zGrain = sin( zWorldXS.x * 0.38 + zWorldY * 0.65 ) * cos( zWorldXS.y * 0.34 - zWorldY * 0.42 ) * 0.5 + 0.5;
-		vec3 zRockCol = mix( uZeldaCliffDark, uZeldaCliffLight, clamp( zStepBand * 0.74 + zGrain * 0.26, 0.0, 1.0 ) );
-		float zFringe = smoothstep( 0.02, 0.36, zCliffMask ) * ( 1.0 - smoothstep( 0.44, 0.84, zCliffMask ) );
-		zRockCol = mix( zRockCol, zRockCol * vec3( 0.84, 0.94, 0.80 ), zFringe * 0.48 );
-		diffuseColor.rgb = mix( diffuseColor.rgb, zRockCol, zCliffMask );
+	// 2. Low-frequency world-space organic noise perturbs slope onset & rock patches for silky grass-to-rock transitions
+	float zSlopeNoise =
+		sin( zWorldXS.x * 0.047 + zWorldXS.y * 0.039 + zWorldY * 0.05 ) * 0.024 +
+		cos( zWorldXS.x * 0.091 - zWorldXS.y * 0.083 - zWorldY * 0.07 ) * 0.014;
+	float zCliffMask = smoothstep( 0.934 + zSlopeNoise, 0.725 + zSlopeNoise * 0.6, zWN.y );
+	if ( zCliffMask > 0.004 ) {
+		// Organic 3D multi-octave rock tone (no high-frequency horizontal sine stripes!)
+		float zPatchA = sin( zWorldXS.x * 0.058 + zWorldXS.y * 0.041 + zWorldY * 0.11 ) *
+			cos( zWorldXS.x * 0.037 - zWorldXS.y * 0.063 + zWorldY * 0.08 + 1.3 );
+		float zPatchB = sin( zWorldXS.x * 0.13 - zWorldXS.y * 0.11 + zWorldY * 0.19 + 2.1 ) *
+			cos( zWorldXS.x * 0.09 + zWorldXS.y * 0.14 - zWorldY * 0.14 );
+		float zDiagFlow = sin( zWorldY * 0.24 + zWorldXS.x * 0.075 - zWorldXS.y * 0.068 + zPatchA * 1.4 ) * 0.5 + 0.5;
+		float zRockBlend = clamp(
+			( zPatchA * 0.5 + 0.5 ) * 0.44 +
+			( zPatchB * 0.5 + 0.5 ) * 0.32 +
+			zDiagFlow * 0.24,
+			0.0,
+			1.0
+		);
+		// Gentle elevation warmth + smooth moss-earth transition skirt so grass melts naturally into rock
+		float zElevGrad = smoothstep( -6.0, 32.0, zWorldY ) * 0.14;
+		vec3 zRockCol = mix( uZeldaCliffDark, uZeldaCliffLight, smoothstep( 0.12, 0.88, zRockBlend + zElevGrad ) );
+		vec3 zEarthSkirt = mix( diffuseColor.rgb * vec3( 0.92, 0.90, 0.78 ), zRockCol, 0.52 );
+		float zFringe = smoothstep( 0.0, 0.42, zCliffMask ) * ( 1.0 - smoothstep( 0.45, 0.92, zCliffMask ) );
+		zRockCol = mix( zRockCol, zEarthSkirt, zFringe * 0.62 );
+		float zSmoothCliff = zCliffMask * zCliffMask * ( 3.0 - 2.0 * zCliffMask );
+		diffuseColor.rgb = mix( diffuseColor.rgb, zRockCol, zSmoothCliff * 0.88 );
 	}
 }
 `;
 
-function buildZeldaFragLighting(withCloudShadows: boolean): string {
+function buildZeldaFragLighting(withCloudShadows: boolean, withVehicleShading = false): string {
   const cloudShadowBlock = withCloudShadows
     ? /* glsl */ `
 	// World-space drifting Hyrule cloud shadow dapples (darkens direct sunlight while preserving cool sky shadow!)
@@ -306,6 +360,57 @@ function buildZeldaFragLighting(withCloudShadows: boolean): string {
 `
     : /* glsl */ `
 	vec3 zDirectIn = reflectedLight.directDiffuse;
+`;
+
+  const vehicleBlock = withVehicleShading
+    ? /* glsl */ `
+	// Dedicated automotive part shading: separates smoked reflective glass, metallic clearcoat paint & emissive lights
+	float zVehPaint = clamp( vVehicleMask.x, 0.0, 1.0 );
+	float zVehGlass = clamp( vVehicleMask.y, 0.0, 1.0 );
+	float zVehEmit  = clamp( vVehicleMask.z, 0.0, 1.0 );
+
+	// Boost crisp automotive lacquer specular & clearcoat sky-sheen on painted body panels; keep dark tires matte
+	float zVehBodyLuma = dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
+	float zVehNotTire = smoothstep( 0.05, 0.16, zVehBodyLuma );
+	float zVehSpecScale = mix( 0.32 * zVehNotTire, 1.38, zVehPaint );
+	zeldaSpecContrib *= zVehSpecScale;
+	if ( zVehPaint > 0.01 ) {
+		float zCoatFres = pow( 1.0 - zeldaNdotV, 3.0 );
+		vec3 zSkyCoat = mix( vec3( 0.72, 0.84, 0.98 ), vec3( 1.0, 0.98, 0.92 ), zeldaSunAlign );
+		zeldaRimContrib += zSkyCoat * ( zCoatFres * 0.24 * zVehPaint * zeldaSkyBias );
+	}
+
+	vec3 outgoingLight = zeldaWarmDirect + zeldaCoolShadow + zeldaRimContrib + zeldaSpecContrib + totalEmissiveRadiance;
+
+	if ( zVehGlass > 0.01 ) {
+		// Deep smoked obsidian-sapphire automotive glass with stylized sky reflection sweep & sharp glossy glint
+		vec3 zRefl = reflect( -zeldaV, zeldaN );
+		float zSkyBand = smoothstep( -0.15, 0.65, zRefl.y );
+		float zDiagSheen = smoothstep( 0.34, 0.78, sin( zRefl.x * 2.6 + zRefl.y * 3.4 ) * 0.5 + 0.5 );
+		vec3 zGlassBase = mix( vec3( 0.038, 0.062, 0.115 ), vec3( 0.14, 0.24, 0.39 ), zSkyBand * 0.78 );
+		zGlassBase += vec3( 0.36, 0.52, 0.68 ) * ( zDiagSheen * 0.22 * ( 0.35 + 0.65 * zeldaSkyBias ) );
+		float zGlassFres = pow( 1.0 - zeldaNdotV, 2.2 );
+		zGlassBase += vec3( 0.68, 0.84, 0.98 ) * ( zGlassFres * 0.52 );
+		#if NUM_DIR_LIGHTS > 0
+		{
+			vec3 zGSunDir = normalize( directionalLights[ 0 ].direction );
+			vec3 zGH = normalize( zGSunDir + zeldaV );
+			float zGNdotH = max( dot( zeldaN, zGH ), 0.0 );
+			float zGSpec = smoothstep( 0.55, 0.82, pow( zGNdotH, 68.0 ) ) * 0.92 +
+				smoothstep( 0.22, 0.58, pow( zGNdotH, 24.0 ) ) * 0.24;
+			vec3 zGSunCol = min( directionalLights[ 0 ].color, vec3( 1.45 ) );
+			zGlassBase += vec3( 0.96, 0.98, 1.0 ) * zGSunCol * zGSpec * smoothstep( -0.05, 0.30, dot( zeldaN, zGSunDir ) );
+		}
+		#endif
+		outgoingLight = mix( outgoingLight, zGlassBase, zVehGlass );
+	}
+
+	if ( zVehEmit > 0.01 ) {
+		outgoingLight += diffuseColor.rgb * ( zVehEmit * 0.78 );
+	}
+`
+    : /* glsl */ `
+	vec3 outgoingLight = zeldaWarmDirect + zeldaCoolShadow + zeldaRimContrib + zeldaSpecContrib + totalEmissiveRadiance;
 `;
 
   return /* glsl */ `
@@ -359,12 +464,13 @@ ${cloudShadowBlock}
 	}
 	#endif
 
-	vec3 outgoingLight = zeldaWarmDirect + zeldaCoolShadow + zeldaRimContrib + zeldaSpecContrib + totalEmissiveRadiance;
+${vehicleBlock}
 `;
 }
 
-const ZELDA_FRAG_LIGHTING_STD = buildZeldaFragLighting(false);
-const ZELDA_FRAG_LIGHTING_CLOUD = buildZeldaFragLighting(true);
+const ZELDA_FRAG_LIGHTING_STD = buildZeldaFragLighting(false, false);
+const ZELDA_FRAG_LIGHTING_CLOUD = buildZeldaFragLighting(true, false);
+const ZELDA_FRAG_LIGHTING_VEHICLE = buildZeldaFragLighting(false, true);
 
 /**
  * Creates a true Zelda: Breath of the Wild cel-shaded MeshToonMaterial with:
@@ -387,13 +493,15 @@ export function createZeldaToonMaterial(
   const specPower = params.specularPower ?? autoSpec.power;
   const withCloudShadows = Boolean(params.worldCloudShadows);
   const withTerrainCliff = Boolean(params.terrainCliffBlend);
+  const withVehicleShading = Boolean(params.vehicleShading);
   const needsWorldHook = withCloudShadows || withTerrainCliff;
   const enableShaderEnhancement =
     rimStrength > 0.001 ||
     coolRimStrength > 0.001 ||
     shadowTintStrength > 0.001 ||
     specStrength > 0.001 ||
-    needsWorldHook;
+    needsWorldHook ||
+    withVehicleShading;
 
   const matParams: THREE.MeshToonMaterialParameters = {
     color: params.color !== undefined ? params.color : 0xffffff,
@@ -436,10 +544,12 @@ export function createZeldaToonMaterial(
     };
 
     const cacheKey = withTerrainCliff
-      ? 'zelda-toon-terrain-v3'
+      ? 'zelda-toon-terrain-v4'
       : withCloudShadows
         ? 'zelda-toon-cloud-v3'
-        : 'zelda-toon-v3';
+        : withVehicleShading
+          ? 'zelda-toon-vehicle-v1'
+          : 'zelda-toon-v3';
 
     mat.userData.zeldaUniforms = uniforms;
     mat.customProgramCacheKey = () => cacheKey;
@@ -471,6 +581,13 @@ export function createZeldaToonMaterial(
         if (shader.vertexShader.includes(VERT_WORLDPOS_ANCHOR)) {
           shader.vertexShader = shader.vertexShader.replace(VERT_WORLDPOS_ANCHOR, ZELDA_VERT_WORLD_POS);
         }
+      } else if (withVehicleShading) {
+        if (shader.vertexShader.includes(VERT_COMMON_ANCHOR)) {
+          shader.vertexShader = shader.vertexShader.replace(VERT_COMMON_ANCHOR, ZELDA_VERT_VEHICLE_PARS);
+        }
+        if (shader.vertexShader.includes(VERT_COLOR_ANCHOR)) {
+          shader.vertexShader = shader.vertexShader.replace(VERT_COLOR_ANCHOR, ZELDA_VERT_VEHICLE_COLOR);
+        }
       }
 
       if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
@@ -478,7 +595,9 @@ export function createZeldaToonMaterial(
           FRAG_COMMON_ANCHOR,
           needsWorldHook
             ? ZELDA_FRAG_UNIFORMS_BASE + ZELDA_FRAG_WORLD_UNIFORMS
-            : ZELDA_FRAG_UNIFORMS_BASE
+            : withVehicleShading
+              ? ZELDA_FRAG_UNIFORMS_BASE + ZELDA_FRAG_VEHICLE_PARS
+              : ZELDA_FRAG_UNIFORMS_BASE
         );
       }
 
@@ -492,7 +611,11 @@ export function createZeldaToonMaterial(
       if (shader.fragmentShader.includes(FRAG_OUTGOING_ANCHOR)) {
         shader.fragmentShader = shader.fragmentShader.replace(
           FRAG_OUTGOING_ANCHOR,
-          withCloudShadows ? ZELDA_FRAG_LIGHTING_CLOUD : ZELDA_FRAG_LIGHTING_STD
+          withCloudShadows
+            ? ZELDA_FRAG_LIGHTING_CLOUD
+            : withVehicleShading
+              ? ZELDA_FRAG_LIGHTING_VEHICLE
+              : ZELDA_FRAG_LIGHTING_STD
         );
       }
     };

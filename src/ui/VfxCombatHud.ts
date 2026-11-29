@@ -349,7 +349,7 @@ export class VfxCombatHud {
             class="vfx-pill-btn vfx-pill-btn--quick"
             data-vfx-quick-cast
             data-hud-action="quick-cast"
-            title="按 F 或鼠标右键朝准星/光标瞬间施放当前技能 · 滚轮可快速切换技能"
+            title="按 F 或鼠标中键朝准星/光标瞬间施放当前技能 · 滚轮可快速切换技能"
           >
             <kbd>F</kbd> <span class="vfx-label-full">快捷施放</span><span class="vfx-label-short">施放</span>
           </button>

@@ -27,6 +27,7 @@ export const GradeShader = {
     uGrain: { value: 0.012 },
     uFlashColor: { value: new THREE.Color(1, 1, 1) },
     uFlashStrength: { value: 0 },
+    uSpeedFactor: { value: 0 },
   },
 
   vertexShader: /* glsl */ `
@@ -50,6 +51,7 @@ export const GradeShader = {
     uniform float uGrain;
     uniform vec3  uFlashColor;
     uniform float uFlashStrength;
+    uniform float uSpeedFactor;
 
     varying vec2 vUv;
 
@@ -64,15 +66,26 @@ export const GradeShader = {
       vec2 centered = uv - 0.5;
       float r2 = dot(centered, centered);
 
-      // Subtle radial chromatic aberration (spikes on impact/skill pulse)
+      // Subtle radial chromatic aberration + high-speed peripheral radial motion blur
+      float effAberration = uAberration + uSpeedFactor * 0.34;
       vec3 color;
-      if (uAberration > 0.001) {
-        vec2 offset = centered * r2 * uAberration * 0.022;
+      if (effAberration > 0.001) {
+        vec2 offset = centered * r2 * effAberration * 0.022;
         color.r = texture2D(tDiffuse, clamp(uv + offset, 0.0, 1.0)).r;
         color.g = texture2D(tDiffuse, uv).g;
         color.b = texture2D(tDiffuse, clamp(uv - offset, 0.0, 1.0)).b;
       } else {
         color = texture2D(tDiffuse, uv).rgb;
+      }
+
+      if (uSpeedFactor > 0.01) {
+        float edgeBlurMask = smoothstep(0.08, 0.42, r2) * uSpeedFactor;
+        if (edgeBlurMask > 0.004) {
+          vec2 radStep = centered * (edgeBlurMask * 0.024);
+          vec3 s1 = texture2D(tDiffuse, clamp(uv - radStep, 0.0, 1.0)).rgb;
+          vec3 s2 = texture2D(tDiffuse, clamp(uv - radStep * 2.0, 0.0, 1.0)).rgb;
+          color = mix(color, (color * 0.50 + s1 * 0.32 + s2 * 0.18), clamp(edgeBlurMask * 0.72, 0.0, 0.62));
+        }
       }
 
       // Crisp BOTW contrast (clean deep shadows, luminous skies, zero milky wash)
@@ -98,6 +111,23 @@ export const GradeShader = {
       // Gentle vignette (open airy framing in sunlit BOTW daytime, richer at dusk/night)
       if (uVignette > 0.001) {
         color *= 1.0 - uVignette * smoothstep(0.20, 0.82, r2 * 1.85);
+      }
+
+      // Crisp anime edge speedlines at 180+ km/h & nitro overdrive (strictly peripheral, center stays clear)
+      if (uSpeedFactor > 0.01) {
+        float edgeR = length(centered * vec2(1.0, 0.88));
+        float periph = smoothstep(0.29, 0.58, edgeR);
+        if (periph > 0.002) {
+          float angle = atan(centered.y, centered.x);
+          float rayId = floor(angle * 46.0);
+          float rayRand = hash12(vec2(rayId, 17.3));
+          float rayPhase = fract(angle * 46.0) - 0.5;
+          float raySharp = smoothstep(0.24, 0.02, abs(rayPhase));
+          float pulse = smoothstep(0.32, 0.88, sin(uTime * (22.0 + rayRand * 16.0) - edgeR * 18.0 + rayRand * 6.283) * 0.5 + 0.5);
+          float lineMask = periph * raySharp * pulse * step(0.42, rayRand) * uSpeedFactor;
+          vec3 speedTint = mix(vec3(0.84, 0.95, 1.0), vec3(1.0, 0.96, 0.82), step(0.82, rayRand));
+          color += speedTint * (lineMask * 0.32);
+        }
       }
 
       // Hit / ability screen-flash overlay
@@ -145,6 +175,7 @@ export class VfxPostProcessing {
   private flashStrength = 0;
   private readonly flashColor = new THREE.Color(1, 1, 1);
   private chromaticPulse = 0;
+  private speedIntensity = 0;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -234,6 +265,13 @@ export class VfxPostProcessing {
     this.chromaticPulse = Math.max(this.chromaticPulse, THREE.MathUtils.clamp(strength, 0, 2.0));
   }
 
+  /**
+   * Drives high-speed peripheral speedlines & subtle radial motion blur (0 = off, 1 = full overdrive).
+   */
+  setSpeedIntensity(intensity01: number): void {
+    this.speedIntensity = THREE.MathUtils.clamp(intensity01, 0, 1);
+  }
+
   resize(w: number, h: number, dpr?: number): void {
     this.width = Math.max(1, Math.floor(w));
     this.height = Math.max(1, Math.floor(h));
@@ -277,6 +315,7 @@ export class VfxPostProcessing {
     (u.uFlashColor.value as THREE.Color).copy(this.flashColor);
     const baseAberration = this.quality === 'high' ? 0.08 : 0.0;
     u.uAberration.value = baseAberration + this.chromaticPulse;
+    u.uSpeedFactor.value = this.speedIntensity;
 
     this.composer.render(safeDt);
   }

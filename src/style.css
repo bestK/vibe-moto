@@ -491,7 +491,7 @@ html[data-drawer='open'] .vm-top-left-col,
 
 .vm-avatar-grid {
   display: grid;
-  grid-template-columns: repeat(3, 44px);
+  grid-template-columns: repeat(5, 44px);
   gap: 6px;
 }
 
@@ -2679,12 +2679,38 @@ html[data-combat='relic'] .vm-standings {
   color: var(--vm-green);
 }
 
+.vm-gauge-row-hp.has-max-hp-bonus {
+  grid-template-columns: 48px 1fr auto;
+}
+
+.vm-gauge-tag-hp[data-boosted='true'] {
+  color: var(--vm-gold);
+}
+
 .vm-gauge-tag-hp[data-tier='mid'] {
   color: var(--vm-gold);
 }
 
 .vm-gauge-tag-hp[data-tier='low'] {
   color: var(--vm-crimson);
+}
+
+.vm-hp-val {
+  font-family: var(--vm-font-ui);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--vm-gold);
+  white-space: nowrap;
+}
+
+.vm-hp-val.is-hidden {
+  display: none;
+}
+
+.vm-seg-track[data-boosted='true']:not([data-tier='low']) {
+  border-color: rgba(255, 190, 59, 0.72);
 }
 
 .vm-seg-track {
@@ -2877,8 +2903,59 @@ html[data-combat='relic'] .vm-standings {
 /* Weapon selector chips */
 .vm-weapons {
   display: flex;
+  align-items: center;
   gap: 5px;
   pointer-events: none;
+}
+
+.vm-weapons-tab-btn {
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px 0 5px;
+  background: rgba(11, 15, 26, 0.94);
+  border: 2px solid var(--vm-steel-hi);
+  box-shadow: var(--vm-shadow), var(--vm-bevel);
+  color: var(--vm-text);
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.vm-weapons-tab-btn:hover {
+  border-color: var(--vm-gold);
+  color: var(--vm-gold);
+}
+
+.vm-weapons-tab-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--vm-ink);
+}
+
+.vm-weapons-tab-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 4px;
+  background: var(--vm-gold);
+  border: 1px solid var(--vm-ink);
+  color: var(--vm-ink);
+  font-family: var(--vm-font-ui);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.vm-weapons-tab-text {
+  letter-spacing: 0.03em;
 }
 
 .vm-weapon-chip {
@@ -2888,12 +2965,12 @@ html[data-combat='relic'] .vm-standings {
   align-items: center;
   gap: 5px;
   height: 28px;
-  padding: 0 8px 0 5px;
+  padding: 0 8px;
   background: var(--vm-bg-slab);
   border: 2px solid var(--vm-steel);
   box-shadow: var(--vm-shadow), var(--vm-bevel);
   color: var(--vm-dim);
-  font-family: var(--vm-font-ui);
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
@@ -2981,11 +3058,32 @@ html[data-combat='relic'] .vm-standings {
   left: max(var(--vm-edge-gap), var(--vm-safe-left));
   bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  opacity: 0.92;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  opacity: 0.94;
   pointer-events: none;
   z-index: var(--vm-z-hud-base);
+}
+
+.vm-keycaps-hint {
+  padding: 3px 7px;
+  background: rgba(11, 15, 26, 0.9);
+  border: 2px solid var(--vm-steel);
+  box-shadow: 2px 2px 0 var(--vm-ink);
+  color: var(--vm-text);
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.vm-keycaps-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
 }
 
 .vm-keycaps.is-faded {
@@ -2994,7 +3092,7 @@ html[data-combat='relic'] .vm-standings {
 
 .vm-keycaps.is-pinned {
   display: flex;
-  opacity: 0.92;
+  opacity: 0.94;
 }
 
 .vm-key-wasd {
@@ -3048,6 +3146,21 @@ html[data-combat='relic'] .vm-standings {
 
 .vm-key-wide {
   min-width: 40px;
+}
+
+.vm-key[data-accent='red'] {
+  border-color: rgba(255, 59, 92, 0.65);
+  color: #ffb3c0;
+}
+
+.vm-key[data-accent='cyan'] {
+  border-color: rgba(56, 226, 212, 0.65);
+  color: #a8fff7;
+}
+
+.vm-key[data-accent='gold'] {
+  border-color: rgba(255, 190, 59, 0.65);
+  color: #ffe299;
 }
 
 .vm-key.is-down {
@@ -4455,6 +4568,12 @@ html[data-pointer='coarse'] .vm-hud-root.is-on-foot .vm-foot-touch-actions {
   color: var(--vm-dim);
 }
 
+.vm-shop-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .vm-shop-stat.is-gold {
   color: var(--vm-gold);
 }
@@ -4615,6 +4734,10 @@ html[data-pointer='coarse'] .vm-hud-root.is-on-foot .vm-foot-touch-actions {
 
 .vm-shop-slot-price {
   width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   padding: 2px 3px;
   background: rgba(255, 190, 59, 0.14);
   border: 1px solid rgba(255, 190, 59, 0.4);
@@ -4622,6 +4745,12 @@ html[data-pointer='coarse'] .vm-hud-root.is-on-foot .vm-foot-touch-actions {
   font-size: 10px;
   font-weight: 700;
   text-align: center;
+}
+
+.vm-eco-price-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 
@@ -5311,6 +5440,10 @@ html[data-layout-tier='compact'] .vm-wheelie-wrap {
   padding: 5px 6px;
 }
 
+html[data-layout-tier='compact'] .vm-weapons-tab-text {
+  display: none;
+}
+
 html[data-layout-tier='compact'] .vm-hotbar-slot {
   width: 36px;
   height: 36px;
@@ -5484,6 +5617,8 @@ html[data-pointer='coarse'] .vm-btn-track {
   max-width: calc(100vw - 130px);
   justify-content: flex-start;
   flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 4px;
   z-index: var(--vm-z-dock);
 }
@@ -5494,9 +5629,11 @@ html[data-pointer='coarse'] .vm-btn-track {
   padding: 0 5px 2px 4px;
   gap: 3px;
   font-size: 9px;
+  flex-shrink: 0;
 }
 
-/* Collapse 3 melee chips into 1 compact active-weapon cycle button (>=40px) */
+/* Collapse 3 melee chips + desktop TAB badge into 1 compact active-weapon cycle button (>=40px) */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-weapons-tab-btn,
 :is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-weapon-chip {
   display: none;
 }
@@ -5505,8 +5642,16 @@ html[data-pointer='coarse'] .vm-btn-track {
   display: inline-flex;
 }
 
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-hp-val {
+  font-size: 8px;
+}
+
 :is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed {
-  margin-top: 32px;
+  margin-top: 30px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']):not([data-mode='on-foot'])[data-has-items='true'] .vm-feed {
+  margin-top: 64px;
 }
 
 :is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape'])[data-mode='on-foot'] .vm-feed {
@@ -5514,9 +5659,9 @@ html[data-pointer='coarse'] .vm-btn-track {
 }
 
 :is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed-line {
-  background: rgba(11, 14, 24, 0.56);
-  max-width: 210px;
-  font-size: 9px;
+  background: rgba(11, 14, 24, 0.8);
+  max-width: 224px;
+  font-size: 9.5px;
   padding: 2px 6px;
 }
 
@@ -5693,13 +5838,43 @@ html[data-layout-tier='mobile-landscape'] .vm-track-label {
 /* Ultra-compact Sky Telemetry (<=164px wide -> clears centered Relic HUD on 667x375!) */
 html[data-layout-tier='mobile-landscape'] .vm-telemetry-cluster {
   top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 4px);
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
 }
 
 html[data-layout-tier='mobile-landscape'] .vm-telemetry-bar {
   height: 22px;
   padding: 0 5px;
   gap: 4px;
-  max-width: 164px;
+  max-width: 196px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-wheelie-wrap {
+  width: 96px;
+  grid-template-columns: 34px 1fr;
+}
+
+/* Mobile Landscape Held Item Tray & Broadcast Feed: strictly stacked with zero overlap */
+html[data-layout-tier='mobile-landscape'] .vm-item-tray {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 31px);
+  max-width: min(260px, calc(100vw - 130px));
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-feed {
+  margin-top: 29px;
+}
+
+html[data-layout-tier='mobile-landscape']:not([data-mode='on-foot'])[data-has-items='true'] .vm-feed {
+  margin-top: 63px;
+}
+
+html[data-layout-tier='mobile-landscape'][data-mode='on-foot'] .vm-feed {
+  margin-top: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-feed-line {
+  max-width: min(244px, calc(50vw - 96px));
 }
 
 html[data-layout-tier='mobile-landscape'] .vm-seg-track {
@@ -6062,9 +6237,18 @@ html[data-layout-tier='mobile-portrait'] .vm-minimap-coords {
   padding: 1px 2px;
 }
 
-/* Limit mobile portrait broadcast feed to 1 crisp line above top-center stack (zero feed x toast overlap) */
+/* Limit mobile portrait broadcast feed to 1 crisp line above top-center stack (zero feed x item-tray x toast overlap) */
+html[data-layout-tier='mobile-portrait'] .vm-item-tray {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 32px);
+  max-width: calc(100vw - 114px);
+}
+
 html[data-layout-tier='mobile-portrait'] .vm-feed {
   margin-top: 28px;
+}
+
+html[data-layout-tier='mobile-portrait']:not([data-mode='on-foot'])[data-has-items='true'] .vm-feed {
+  margin-top: 60px;
 }
 
 html[data-layout-tier='mobile-portrait'][data-mode='on-foot'] .vm-feed {
@@ -6088,6 +6272,10 @@ html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-feed {
 html[data-layout-tier='mobile-portrait'] .vm-top-center-stack {
   top: calc(var(--vm-top-center-y) + 68px);
   max-width: calc(100vw - 16px);
+}
+
+html[data-layout-tier='mobile-portrait']:not([data-mode='on-foot']):not([data-combat='relic'])[data-has-items='true'] .vm-top-center-stack {
+  top: calc(var(--vm-top-center-y) + 90px);
 }
 
 html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-top-center-stack {

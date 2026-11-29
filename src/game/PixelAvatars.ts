@@ -3,7 +3,7 @@
  * nearest-neighbor offscreen HTMLCanvasElements — zero external assets).
  */
 
-export const AVATAR_COUNT = 9;
+export const AVATAR_COUNT = 10;
 const GRID_SIZE = 32;
 
 export interface PixelAvatarMeta {
@@ -361,6 +361,61 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
       '....aeebbbb.ebbbbbbbbbbbbbbbb...',
       '....eebbbbbbbbbbbbbbbbbbbbbbba..',
       '...aebbbbbbbbbbbbbbbbbbbbbbbba..',
+    ],
+  },
+  {
+    meta: { id: 9, key: 'doubao', name: 'DOUBAO', bg: '#3b82f6', accent: '#37e1be' },
+    palette: {
+      '.': '#3b82f6',
+      'a': '#69b8ff',
+      'm': '#37e1be',
+      'd': '#20161c',
+      'h': '#37282e',
+      'l': '#57414b',
+      'b': '#1e5bff',
+      's': '#fce1cf',
+      'n': '#ecc0a8',
+      'p': '#ff9ab0',
+      'w': '#ffffff',
+      'e': '#1d1424',
+      'c': '#4ac0ff',
+      'r': '#e26c7c',
+      'k': '#4ea4ff',
+      'u': '#2772e8',
+    },
+    rows: [
+      '.....a...................m......',
+      '................dh..............',
+      '...............dhld.............',
+      '............dddhhhd.............',
+      '.........dddhhhhhhddd...........',
+      '.......ddhhllhhhhhhllhd.........',
+      '......dhhllhhhhhhhhhhhlhd.......',
+      '.....dhhhlhhhhhhhhhhhhhhhd......',
+      '....dhhhhhhhhhhhhhhhhhhhhhd.....',
+      '....dhhhhhhhhhhhhhhhhhhbbbd.....',
+      '...dhhhhhhhhhhhhhhhhhbbbbbhd....',
+      '...dhhhhhhhhhhhhhhhhhhmmmhhd....',
+      '...dhhhddhhhhhhddhhhdhhhhhhd....',
+      '...dhhd..dssssd..dssd.dhhhhd....',
+      '...dhd.dssssssssssssssd.dhhd....',
+      '...dhd.ssddsssssssddsss.dhhd....',
+      '...dhd.sdeewsssssdeewss.dhhd....',
+      '...dhd.sdeeesnssdeeesns.dhhd....',
+      '...dhd.sdceesnsssceesns.dhhd....',
+      '...dhd.ppddsssssssddppp.dhhd....',
+      '...dhd.ppsssssrsssssspp.dhhd....',
+      '....dd..sssssrrrssssss..ddd.....',
+      '....ddd..nssssssssssn..ddd......',
+      '.....dd...nnssssssnn...dd.......',
+      '........wwwnnnnnnnnwww..........',
+      '.......wwwwwwbbbbwwwwww.........',
+      '......ukwwwwbbmmbbwwwwku........',
+      '.....ukkkww.m.bb.m.wwkkku.......',
+      '....ukkkkkk.m....m.kkkkkku......',
+      '....ukkkkkkkkkkkkkkkkkkkku......',
+      '...ukkkkkkkkkkkkkkkkkkkkkku.....',
+      '...ukkkkkkkkkkkkkkkkkkkkkku.....',
     ],
   },
 ];

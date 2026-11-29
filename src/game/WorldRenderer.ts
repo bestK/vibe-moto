@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   CURB_WIDTH,
   ROAD_HALF_WIDTH,
@@ -61,6 +60,8 @@ import { ParticleEngine } from '../vfx/core/ParticleEngine';
 import {
   PerformanceQualityController,
   QUALITY_PROFILES as VFX_QUALITY_PROFILES,
+  qualityLevelToTier,
+  tierToQualityLevel,
 } from '../vfx/core/PerformanceQuality';
 import type { ParticleChannel, VfxCoreContext } from '../vfx/core/VfxContext';
 import { VfxPostProcessing } from '../vfx/core/VfxPostProcessing';
@@ -246,9 +247,16 @@ const CAR_COLORS = [
   0xe63946, 0x2a9d8f, 0xf4c44e, 0x3f84c7, 0xf78c4f, 0x8b5cf6, 0x46c97a, 0xe8edf2,
 ];
 
-// Vibrant Breath-of-the-Wild cel-shaded automotive lacquer palette for HQ mode
+// Refined daylight automotive metallic lacquer palette for HQ mode (no oversaturated neon/play-doh greens)
 const CAR_COLORS_HQ = [
-  0xf5f0e4, 0xe85a44, 0x4ca87a, 0x4b89cf, 0xf2b949, 0xc7475e, 0x738299, 0x7ab855,
+  0xeae6dc, // Pearl Champagne White
+  0xc94238, // Rosso Metallic Crimson
+  0x345c85, // Deep Cobalt Slate
+  0x7d8794, // Titanium Alloy Silver
+  0x2f6354, // British Racing Forest Emerald
+  0xd99b38, // Sunburst Amber Ochre
+  0x7e3448, // Midnight Burgundy Wine
+  0x587fa3, // Nordic Steel Blue
 ];
 
 const BIOME_FOG = [
@@ -446,12 +454,19 @@ export class WorldRenderer {
   private lastSkyPrev: WeatherId = 'clear';
   private lastWeatherLampBoost = false;
 
-  // Visual style mode ('hq' = Blender Stylized PBR + IBL, 'pixel' = Classic Retro Pixel)
+  // Visual style mode ('hq' = Zelda Cel-Shaded Toon, 'pixel' = Classic Retro Pixel)
   private visualStyle: VisualStyle = 'hq';
-  private readonly hqEnvRT: THREE.WebGLRenderTarget;
-  private readonly hqEnvMap: THREE.Texture;
   private hqBank: HqAssetBank | null = null;
   private hqModelsApplied = false;
+
+  // High-speed supersonic twin-exhaust GLSL afterburner jet & off-road grass feedback state
+  private readonly nitroJetGroup = new THREE.Group();
+  private readonly nitroJetOuterMat: THREE.ShaderMaterial;
+  private readonly nitroJetCoreMat: THREE.ShaderMaterial;
+  private nitroJetIntensity = 0;
+  private nitroSparkAccum = 0;
+  private offroadDustAccum = 0;
+  private smoothSpeedIntensity = 0;
 
   // Dynamic sliding road geometries (updated in-place, 0 allocs/frame)
   private readonly roadGeo: THREE.BufferGeometry;
@@ -641,18 +656,17 @@ export class WorldRenderer {
   >();
   private readonly activeRemoteFootIds = new Set<string>();
 
-  // Camera, adaptive performance governor & presentation controls
+  // Camera, unified adaptive performance governor & presentation controls
   cameraMode: CameraMode = 0;
   pixelScale = 1; // 1 = HD crisp, 2 = chunky retro pixel grid
   private readonly isCoarsePointer: boolean;
   private readonly maxBootTier: 0 | 1 | 2;
   private qualityTier: 0 | 1 | 2;
   private effectiveDpr = 1;
-  private govLastMs = 0;
-  private govAccumMs = 0;
-  private govFrames = 0;
-  private govLowStreak = 0;
-  private govHighStreak = 0;
+  private camOccludePull = 0;
+  private camOccludeLift = 0;
+  private readonly _camAbsOut: WorldAbsPos = { wx: 0, wy: 0, ws: 0 };
+  private readonly _camBikeAbs: WorldAbsPos = { wx: 0, wy: 0, ws: 0 };
   private lastRoadBuiltS = Number.NaN;
   private lastRoadBuiltX = Number.NaN;
   private lastRoadBuiltY = Number.NaN;
@@ -743,15 +757,8 @@ export class WorldRenderer {
     this.scene = new THREE.Scene();
     this.fog = new THREE.Fog('#9ad5f5', 124, QUALITY_PROFILES[this.qualityTier].maxFogFar);
     this.scene.fog = this.fog;
-
-    // Lightweight procedural studio IBL via PMREMGenerator + RoomEnvironment (generated once on boot!)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.hqEnvRT = pmrem.fromScene(roomEnv, 0.04);
-    this.hqEnvMap = this.hqEnvRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
-    this.scene.environment = this.hqEnvMap;
+    // HQ mode uses cel-shaded MeshToonMaterial + directional sun/hemi/rim lights (no boot-time PMREM IBL needed)
+    this.scene.environment = null;
 
     this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.15, 760);
     this.scene.add(this.camera);
@@ -1708,6 +1715,87 @@ export class WorldRenderer {
       this.popups.push({ sprite, active: false, s: 0, x: 0, y: 0, life: 0, maxLife: 0.65 });
     }
 
+    // Supersonic twin-exhaust GLSL afterburner jet cones (electric cyan-blue sheath + white/orange-gold Mach-diamond core)
+    const jetVert = /* glsl */ `
+      varying vec2 vUv;
+      varying float vAlong;
+      void main() {
+        vUv = uv;
+        // ConeGeometry has tip at +y (uv.y = 1) and base at -y (uv.y = 0); after rotateX(+PI/2), base is at nozzle, tip extends +Z
+        vAlong = clamp(1.0 - uv.y, 0.0, 1.0);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `;
+    const makeJetMat = (isCore: boolean) =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+          uTurbo: { value: 0 },
+          uIsCore: { value: isCore ? 1.0 : 0.0 },
+        },
+        vertexShader: jetVert,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uIntensity;
+          uniform float uTurbo;
+          uniform float uIsCore;
+          varying vec2 vUv;
+          varying float vAlong;
+
+          void main() {
+            // Sharp Mach shock diamonds streaming rearward at high velocity
+            float wave = sin(vAlong * 26.0 - uTime * 54.0) * 0.5 + 0.5;
+            float diamonds = pow(wave, 2.2);
+            float streak = 0.72 + 0.28 * sin(vUv.x * 25.1327 + uTime * 28.0);
+            float nozzleFade = smoothstep(0.0, 0.07, vAlong);
+            float tipFade = pow(1.0 - vAlong, uIsCore > 0.5 ? 1.45 : 1.15);
+
+            vec3 coreHot = mix(vec3(1.0, 0.94, 0.78), vec3(1.0, 0.62, 0.14), smoothstep(0.18, 0.78, vAlong));
+            vec3 outerBlue = mix(vec3(0.28, 0.90, 1.0), vec3(0.06, 0.44, 1.0), smoothstep(0.15, 0.85, vAlong));
+            vec3 outerTurbo = mix(vec3(1.0, 0.78, 0.24), vec3(1.0, 0.32, 0.10), smoothstep(0.18, 0.85, vAlong));
+            vec3 outerCol = mix(outerBlue, outerTurbo, uTurbo * 0.55);
+
+            vec3 col = uIsCore > 0.5
+              ? mix(coreHot, vec3(1.0, 0.98, 0.92), diamonds * 0.65) * 2.45
+              : mix(outerCol, vec3(0.75, 0.96, 1.0), diamonds * 0.42) * 1.95;
+
+            float alpha = nozzleFade * tipFade * streak * (0.68 + 0.32 * diamonds) * uIntensity;
+            if (alpha < 0.008) discard;
+            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
+          }
+        `,
+      });
+
+    this.nitroJetOuterMat = makeJetMat(false);
+    this.nitroJetCoreMat = makeJetMat(true);
+    const outerJetGeo = new THREE.ConeGeometry(0.165, 1.85, 10, 1, true);
+    outerJetGeo.rotateX(Math.PI / 2);
+    outerJetGeo.translate(0, 0, 0.92);
+    const coreJetGeo = new THREE.ConeGeometry(0.088, 1.28, 8, 1, true);
+    coreJetGeo.rotateX(Math.PI / 2);
+    coreJetGeo.translate(0, 0, 0.62);
+
+    for (const side of [-0.25, 0.25]) {
+      const outerMesh = new THREE.Mesh(outerJetGeo, this.nitroJetOuterMat);
+      outerMesh.position.set(side, 0.44, 1.06);
+      outerMesh.renderOrder = 16;
+      outerMesh.frustumCulled = false;
+      const coreMesh = new THREE.Mesh(coreJetGeo, this.nitroJetCoreMat);
+      coreMesh.position.set(side, 0.44, 1.04);
+      coreMesh.renderOrder = 17;
+      coreMesh.frustumCulled = false;
+      this.nitroJetGroup.add(outerMesh, coreMesh);
+    }
+    this.nitroJetGroup.visible = false;
+    this.nitroJetGroup.frustumCulled = false;
+    this.scene.add(this.nitroJetGroup);
+
     this.applyRibbonDrawRange();
     this.applyVisualStyle();
 
@@ -1720,8 +1808,7 @@ export class WorldRenderer {
       this.lastSceneTriangles = this.renderer.info.render.triangles;
     };
 
-    const initialVfxQuality: QualityLevel =
-      initialTier === 2 ? 'high' : initialTier === 1 ? 'medium' : 'low';
+    const initialVfxQuality: QualityLevel = tierToQualityLevel(initialTier);
     const vfxScene = this.vfxWorldRoot as unknown as THREE.Scene;
 
     this.vfxPost = new VfxPostProcessing(this.renderer, this.scene, this.camera, initialVfxQuality);
@@ -1733,9 +1820,13 @@ export class WorldRenderer {
     this.zoneIndicator = new ZoneIndicator(vfxScene);
     this.perfQuality = new PerformanceQualityController({
       initialQuality: initialVfxQuality,
+      maxAutoQuality: tierToQualityLevel(this.maxBootTier),
       autoQuality: true,
+      lowFpsThreshold: 38,
+      lowFpsDuration: 3.5,
+      changeCooldown: 7.5,
       onChange: (q) => {
-        this.applyVfxQualityProfile(q);
+        this.applyUnifiedQuality(q);
       },
     });
     this.vfxContext = {
@@ -1764,7 +1855,7 @@ export class WorldRenderer {
       getGroundY: (vx: number, vz: number) => this.getVfxGroundY(vx, vz),
     };
     this.itemGlslVfx = new ItemGlslVfx(this.vfxContext);
-    this.applyVfxQualityProfile(initialVfxQuality);
+    this.applyUnifiedQuality(initialVfxQuality, false);
 
     this.resize();
 
@@ -1791,51 +1882,21 @@ export class WorldRenderer {
     this.curbRGeo.setDrawRange(0, indexCount);
   }
 
-  private setQualityTier(next: 0 | 1 | 2): void {
+  private setQualityTier(next: 0 | 1 | 2, triggerResize = true): void {
     if (next === this.qualityTier) return;
     this.qualityTier = next;
     this.applyRibbonDrawRange();
     this.lastRoadSlicesBuilt = -1;
     this.lastPropsRange = -1;
-    this.resize();
+    if (triggerResize) {
+      this.resize();
+    }
   }
 
-  private updatePerfGovernor(): void {
-    const now = performance.now();
-    if (this.govLastMs === 0) {
-      this.govLastMs = now;
-      return;
-    }
-    const delta = now - this.govLastMs;
-    this.govLastMs = now;
-    if (delta <= 0 || delta > 250) return;
-
-    this.govAccumMs += delta;
-    this.govFrames++;
-    if (this.govAccumMs < 1600) return;
-
-    const avgFps = (this.govFrames * 1000) / this.govAccumMs;
-    this.govAccumMs = 0;
-    this.govFrames = 0;
-
-    if (avgFps < 44) {
-      this.govLowStreak++;
-      this.govHighStreak = 0;
-      if (this.govLowStreak >= 2 && this.qualityTier > 0) {
-        this.govLowStreak = 0;
-        this.setQualityTier((this.qualityTier - 1) as 0 | 1 | 2);
-      }
-    } else if (avgFps >= 55) {
-      this.govHighStreak++;
-      this.govLowStreak = 0;
-      if (this.govHighStreak >= 3 && this.qualityTier < this.maxBootTier) {
-        this.govHighStreak = 0;
-        this.setQualityTier((this.qualityTier + 1) as 0 | 1 | 2);
-      }
-    } else {
-      this.govLowStreak = 0;
-      this.govHighStreak = 0;
-    }
+  private applyUnifiedQuality(q: QualityLevel, triggerResize = true): void {
+    const nextTier = qualityLevelToTier(q);
+    this.setQualityTier(nextTier, triggerResize);
+    this.applyVfxQualityProfile(q);
   }
 
   getPerfState(): { qualityTier: 0 | 1 | 2; effectiveDpr: number } {
@@ -2129,25 +2190,14 @@ export class WorldRenderer {
       posArr[vi + 1] = wy;
 
       const relH = wy - rY;
-      let cr = 1.0;
-      let cg = 1.0;
-      let cb = 1.0;
-      if (relH > 26) {
-        const t = Math.min(1, (relH - 26) / 10);
-        cr = 0.86 + 0.34 * t;
-        cg = 0.86 + 0.36 * t;
-        cb = 0.84 + 0.42 * t;
-      } else if (relH > 14) {
-        const t = (relH - 14) / 12;
-        cr = 0.94 - 0.08 * t;
-        cg = 0.96 - 0.10 * t;
-        cb = 0.90 - 0.06 * t;
-      } else if (relH < -4) {
-        const t = Math.min(1, (-4 - relH) / 12);
-        cr = 1.0 - 0.16 * t;
-        cg = 1.0 - 0.10 * t;
-        cb = 1.0 - 0.08 * t;
-      }
+      // Smooth continuous elevation & low-frequency spatial variation (eliminates hard horizontal contour bands)
+      const smoothHi = THREE.MathUtils.smoothstep(relH, 12, 36);
+      const smoothLow = THREE.MathUtils.smoothstep(-relH, 2, 18);
+      const spatialWave =
+        Math.sin(wx * 0.023 + ws * 0.019) * Math.cos(wx * 0.013 - ws * 0.029) * 0.045;
+      let cr = 0.98 + smoothHi * 0.14 - smoothLow * 0.12 + spatialWave;
+      let cg = 1.0 + smoothHi * 0.12 - smoothLow * 0.07 + spatialWave * 0.6;
+      let cb = 0.96 + smoothHi * 0.18 - smoothLow * 0.05 - spatialWave * 0.5;
       baseCol[vi] = cr;
       baseCol[vi + 1] = cg;
       baseCol[vi + 2] = cb;
@@ -2183,11 +2233,11 @@ export class WorldRenderer {
       let cr = baseCol[idx];
       let cg = baseCol[idx + 1];
       let cb = baseCol[idx + 2];
-      if (nNormY < 0.945) {
-        const rockT = Math.min(1, (0.945 - nNormY) / 0.16);
-        cr = cr * (1 - rockT) + 1.18 * rockT;
-        cg = cg * (1 - rockT) + 1.0 * rockT;
-        cb = cb * (1 - rockT) + 0.78 * rockT;
+      if (nNormY < 0.92) {
+        const rockT = THREE.MathUtils.smoothstep(0.92 - nNormY, 0.0, 0.24) * 0.65;
+        cr = cr * (1 - rockT) + 1.12 * rockT;
+        cg = cg * (1 - rockT) + 1.01 * rockT;
+        cb = cb * (1 - rockT) + 0.86 * rockT;
       }
       colArr[idx] = cr;
       colArr[idx + 1] = cg;
@@ -2457,7 +2507,7 @@ export class WorldRenderer {
     const useHqModels = bank !== null;
     this.hqModelsApplied = useHqModels;
 
-    // 1. Tone mapping, real soft PCF shadows & balanced studio IBL
+    // 1. Tone mapping & real soft PCF shadows (Toon shaders need no PMREM environment map)
     if (isHq) {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.02;
@@ -2467,7 +2517,7 @@ export class WorldRenderer {
       this.rimLight.visible = true;
       this.rimLight.castShadow = false;
       this.rimLight.position.set(52, 22, -34);
-      this.scene.environment = this.hqEnvMap;
+      this.scene.environment = null;
     } else {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.toneMappingExposure = 1.0;
@@ -2555,10 +2605,11 @@ export class WorldRenderer {
 
     // 4. Traffic sedans, futuristic race cars & cargo trucks
     if (useHqModels) {
-      // Subtle sun-aligned stylized lacquer sheen on glossy vehicles while keeping trees/rocks strictly matte
-      setZeldaToonSpecular(bank.sedan.material, 0.24, 30, 0xfff7e2);
-      setZeldaToonSpecular(bank.raceCar.material, 0.32, 34, 0xfff8e8);
-      setZeldaToonSpecular(bank.police.material, 0.28, 34, 0xf0f8ff);
+      // Crisp automotive metallic clearcoat sheen on glossy vehicles while keeping trees/rocks strictly matte
+      setZeldaToonSpecular(bank.sedan.material, 0.34, 38, 0xfff8ea);
+      setZeldaToonSpecular(bank.raceCar.material, 0.40, 42, 0xfff9ee);
+      setZeldaToonSpecular(bank.police.material, 0.36, 40, 0xf0f8ff);
+      setZeldaToonSpecular(bank.truck.material, 0.20, 28, 0xfff5e0);
       setZeldaToonSpecular(bank.crystal.material, 0.4, 44, 0xe6fbff);
       setZeldaToonSpecular(bank.pine.material, 0, 32);
       setZeldaToonSpecular(bank.palm.material, 0, 32);
@@ -2880,7 +2931,7 @@ export class WorldRenderer {
 
   setVfxQuality(q: QualityLevel): void {
     this.perfQuality.setQuality(q, true);
-    this.applyVfxQualityProfile(q);
+    this.applyUnifiedQuality(q, true);
   }
 
   private applyVfxQualityProfile(q: QualityLevel): void {
@@ -3273,9 +3324,6 @@ export class WorldRenderer {
     namedBuildings?: readonly NamedBuildingVisual[],
     navTarget?: NavTargetVisual | null
   ): void {
-    // Adaptive performance governor (auto-tunes DPR, horizon & particle caps for smooth FPS on ordinary machines)
-    this.updatePerfGovernor();
-
     // Self-healing zero-stretch guard: ensures camera.aspect & WebGL buffer ALWAYS match actual CSS canvas box
     const dom = this.renderer.domElement;
     const cw = dom.clientWidth;
@@ -3452,12 +3500,13 @@ export class WorldRenderer {
       this.bikeBeaconMesh.visible = false;
     }
 
-    // 6. Update particles & 3D hit popups
+    // 6. Update particles, 3D hit popups, supersonic nitro afterburner & off-road grass feedback
     this.updateParticles(dt, originS, originX, originY);
     this.updatePopups(dt, originS, originX, originY);
+    this.updateHighSpeedAndOffroadVfx(local, onFoot, originS, originX, originY, dt, timeSec);
 
-    // 7. Update arcade / open-world / on-foot camera
-    this.updateCamera(local, originS, originX, originY, dt, onFoot);
+    // 7. Update arcade / open-world / on-foot camera (with anti-clipping occlusion & dynamic speed FOV)
+    this.updateCamera(local, originS, originX, originY, dt, onFoot, traffic, voxels, timeSec);
 
     // 7b. Sync shared BOTW world-space uniforms (drifting cloud shadows, wind-swept grass & painterly sky/mountains!)
     const isHq = this.visualStyle === 'hq';
@@ -5396,13 +5445,316 @@ export class WorldRenderer {
     }
   }
 
+  private updateHighSpeedAndOffroadVfx(
+    local: RiderRenderState,
+    onFoot: OnFootState | undefined,
+    originS: number,
+    originX: number,
+    originY: number,
+    dt: number,
+    timeSec: number
+  ): void {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    const riding = !onFoot?.active && !local.crashed;
+    const absSpeed = riding ? Math.abs(local.speed) : 0;
+    const speedKmh = absSpeed * 3.6;
+    const nitroOn = riding && (local.nitroActive || local.turboShieldTimer > 0);
+    const turboOn = riding && local.turboShieldTimer > 0;
+
+    // 1. Drive high-speed screen-edge speedlines & radial motion intensity (>170 km/h or nitro overdrive)
+    let targetSpeedFx = 0;
+    if (riding) {
+      const highSpeedNorm = THREE.MathUtils.smoothstep(speedKmh, 172, 278);
+      targetSpeedFx = highSpeedNorm * 0.72 + (local.nitroActive ? 0.32 : 0) + (turboOn ? 0.28 : 0);
+      targetSpeedFx = Math.min(1.0, targetSpeedFx);
+    }
+    this.smoothSpeedIntensity +=
+      (targetSpeedFx - this.smoothSpeedIntensity) * (1 - Math.exp(-8.5 * safeDt));
+    if (this.smoothSpeedIntensity < 0.004 && targetSpeedFx === 0) {
+      this.smoothSpeedIntensity = 0;
+    }
+    this.vfxPost.setSpeedIntensity(this.smoothSpeedIntensity);
+
+    // 2. Supersonic twin-exhaust GLSL afterburner jet cones aligned to the local motorcycle
+    const targetJet = nitroOn && this.cameraMode !== 2 ? 1.0 : 0.0;
+    const jetRate = targetJet > this.nitroJetIntensity ? 22.0 : 12.0;
+    this.nitroJetIntensity += (targetJet - this.nitroJetIntensity) * (1 - Math.exp(-jetRate * safeDt));
+
+    const localVis = this.bikeMap.get(local.id);
+    if (this.nitroJetIntensity > 0.02 && localVis && localVis.root.visible) {
+      this.nitroJetGroup.visible = true;
+      this.nitroJetGroup.position.copy(localVis.root.position);
+      this.nitroJetGroup.position.y += local.freeRoam ? 0 : local.y;
+
+      const spinY = local.spinOutTimer > 0 ? local.spinOutTimer * Math.PI * 3.8 : 0;
+      const wheeliePitch = Math.max(local.wheelie * 0.42, local.wheelieCharge * 0.92);
+      this._euler.set(wheeliePitch, spinY, -local.lean, 'YXZ');
+      this._q2.setFromEuler(this._euler);
+      this.nitroJetGroup.quaternion.copy(localVis.root.quaternion).multiply(this._q2);
+
+      const speedStretch = 0.85 + Math.min(0.65, Math.max(0, (speedKmh - 140) / 170));
+      const flicker = 0.92 + 0.14 * Math.sin(timeSec * 62.0) + 0.06 * Math.cos(timeSec * 97.0);
+      const turboScale = turboOn ? 1.22 : 1.0;
+      this.nitroJetGroup.scale.set(
+        0.95 + 0.12 * this.nitroJetIntensity,
+        0.95 + 0.12 * this.nitroJetIntensity,
+        this.nitroJetIntensity * speedStretch * flicker * turboScale
+      );
+
+      this.nitroJetOuterMat.uniforms.uTime.value = timeSec;
+      this.nitroJetOuterMat.uniforms.uIntensity.value = this.nitroJetIntensity;
+      this.nitroJetOuterMat.uniforms.uTurbo.value = turboOn ? 1.0 : 0.0;
+      this.nitroJetCoreMat.uniforms.uTime.value = timeSec;
+      this.nitroJetCoreMat.uniforms.uIntensity.value = this.nitroJetIntensity;
+      this.nitroJetCoreMat.uniforms.uTurbo.value = turboOn ? 1.0 : 0.0;
+
+      // Crisp incandescent orange-gold & electric-cyan spark streaks shooting out of the jet core
+      if (this.vfxAnchorInitialized) {
+        this.nitroSparkAccum += safeDt;
+        if (this.nitroSparkAccum >= 0.022) {
+          this.nitroSparkAccum = 0;
+          if (local.freeRoam && local.worldX !== undefined && local.worldS !== undefined) {
+            this.worldAbsToVfxLocal(
+              local.worldX,
+              local.worldY ?? openWorldGroundY(local.worldX, local.worldS),
+              local.worldS,
+              this._vfxTmp
+            );
+            const h = local.heading ?? 0;
+            this._vfxDir.set(-Math.sin(h), 0, -Math.cos(h));
+          } else {
+            roadToWorldAbs(local.s, local.x, local.y, this._absTmp);
+            this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, this._vfxTmp);
+            sampleRoadFrame(local.s, this._f);
+            this._vfxDir.set(this._f.tx, 0, this._f.tz).normalize();
+          }
+          const rightX = -this._vfxDir.z;
+          const rightZ = this._vfxDir.x;
+          for (let side = -1; side <= 1; side += 2) {
+            this._vfxTmp2
+              .copy(this._vfxTmp)
+              .addScaledVector(this._vfxDir, -1.25);
+            this._vfxTmp2.x += rightX * side * 0.25;
+            this._vfxTmp2.z += rightZ * side * 0.25;
+            this._vfxTmp2.y += 0.44;
+            this._v1
+              .copy(this._vfxDir)
+              .multiplyScalar(-(16.0 + absSpeed * 0.36));
+            this._v1.x += rightX * (Math.random() - 0.5) * 2.1;
+            this._v1.z += rightZ * (Math.random() - 0.5) * 2.1;
+            this._v1.y = (Math.random() - 0.35) * 1.6;
+            this.particleEngine.emit({
+              channel: 'spark',
+              position: this._vfxTmp2,
+              velocity: this._v1,
+              color: Math.random() > 0.45 ? 0x00d4ff : 0xffb703,
+              life: 0.14 + Math.random() * 0.08,
+              size: 0.14 + Math.random() * 0.08,
+            });
+          }
+        }
+      }
+    } else if (this.nitroJetGroup.visible) {
+      this.nitroJetGroup.visible = false;
+    }
+
+    // 3. Off-road grass high-speed tire rooster-tail (grass blades + warm earthy dust)
+    const grounded = riding && (local.freeRoam ? true : local.y <= 0.18);
+    if (grounded && absSpeed > 14 && this.vfxAnchorInitialized) {
+      let bikeWx: number;
+      let bikeWy: number;
+      let bikeWs: number;
+      if (local.freeRoam && local.worldX !== undefined && local.worldS !== undefined) {
+        bikeWx = local.worldX;
+        bikeWs = local.worldS;
+        bikeWy = local.worldY ?? openWorldGroundY(bikeWx, bikeWs);
+      } else {
+        roadToWorldAbs(local.s, local.x, local.y, this._absTmp);
+        bikeWx = this._absTmp.wx;
+        bikeWy = this._absTmp.wy;
+        bikeWs = this._absTmp.ws;
+      }
+      const distFromRoadCenter = Math.abs(bikeWx - roadX(bikeWs));
+      const isOffRoad = distFromRoadCenter > ROAD_HALF_WIDTH + CURB_WIDTH + 0.35;
+      if (isOffRoad) {
+        const rate = THREE.MathUtils.clamp((absSpeed - 14) / 42, 0.25, 1.0);
+        const interval = THREE.MathUtils.lerp(0.055, 0.022, rate);
+        this.offroadDustAccum += safeDt;
+        if (this.offroadDustAccum >= interval) {
+          this.offroadDustAccum = 0;
+          this.worldAbsToVfxLocal(bikeWx, bikeWy + 0.12, bikeWs, this._vfxTmp);
+          if (local.freeRoam) {
+            const h = local.heading ?? 0;
+            this._vfxDir.set(-Math.sin(h), 0, -Math.cos(h));
+          } else {
+            sampleRoadFrame(local.s, this._f);
+            this._vfxDir.set(this._f.tx, 0, this._f.tz).normalize();
+          }
+          this._vfxTmp.addScaledVector(this._vfxDir, -0.95);
+          const rightX = -this._vfxDir.z;
+          const rightZ = this._vfxDir.x;
+
+          // Warm meadow dust puff
+          this._v1.copy(this._vfxDir).multiplyScalar(-(4.5 + absSpeed * 0.14));
+          this._v1.x += rightX * (Math.random() - 0.5) * 3.0;
+          this._v1.z += rightZ * (Math.random() - 0.5) * 3.0;
+          this._v1.y = 1.4 + Math.random() * 1.8 * rate;
+          this.particleEngine.emit({
+            channel: 'smoke',
+            position: this._vfxTmp,
+            velocity: this._v1,
+            color: Math.random() > 0.4 ? 0xa38b5d : 0x7a9e52,
+            life: 0.34 + Math.random() * 0.2,
+            size: 0.34 + Math.random() * 0.24 * rate,
+          });
+
+          // Crisp kicked-up grass blades / dirt clods
+          this._v1.copy(this._vfxDir).multiplyScalar(-(6.5 + absSpeed * 0.2));
+          this._v1.x += rightX * (Math.random() - 0.5) * 4.2;
+          this._v1.z += rightZ * (Math.random() - 0.5) * 4.2;
+          this._v1.y = 2.4 + Math.random() * 2.4 * rate;
+          this.particleEngine.emit({
+            channel: 'debris',
+            position: this._vfxTmp,
+            velocity: this._v1,
+            color: Math.random() > 0.32 ? 0x5ea844 : 0x8b6b43,
+            life: 0.28 + Math.random() * 0.16,
+            size: 0.15 + Math.random() * 0.1,
+          });
+        }
+      } else {
+        this.offroadDustAccum = 0;
+      }
+    }
+  }
+
+  /**
+   * Prevents 3rd-person cameras (chase motorcycle & on-foot) from clipping into nearby
+   * traffic vehicles (especially tall cargo truck roofs) or player-built voxel blocks.
+   * Smoothly pulls forward and/or lifts the camera with fast attack and gentle release.
+   */
+  private resolveCameraOcclusion(
+    anchorWx: number,
+    anchorWy: number,
+    anchorWs: number,
+    desiredWx: number,
+    desiredWy: number,
+    desiredWs: number,
+    traffic: TrafficCar[] | undefined,
+    voxels: VoxelWorld | undefined,
+    safeDt: number,
+    outAbs: WorldAbsPos
+  ): void {
+    const dx = desiredWx - anchorWx;
+    const dy = desiredWy - anchorWy;
+    const ds = signedTrackDelta(desiredWs, anchorWs);
+
+    let needPull = 0;
+    let needLift = 0;
+
+    // 1. Check player-built solid voxel blocks along the anchor -> desired camera ray
+    if (voxels && voxels.getBlockCount() > 0) {
+      const steps = 7;
+      for (let i = 1; i <= steps; i++) {
+        const t = 0.22 + (0.78 * i) / steps;
+        const px = anchorWx + dx * t;
+        const py = anchorWy + dy * t;
+        const ps = wrapTrackS(anchorWs + ds * t);
+        const gx = Math.floor(px);
+        const gy = Math.floor(py);
+        const gz = Math.floor(ps);
+        const b = voxels.getBlock(gx, gy, gz);
+        if (b !== null && b !== 7) {
+          needPull = Math.max(needPull, 1 - Math.max(0.26, t - 0.14));
+          break;
+        }
+        // Small side-clearance check at camera endpoint so near-plane doesn't clip wall faces
+        if (i === steps) {
+          const nearHit =
+            (voxels.getBlock(Math.floor(px + 0.32), gy, gz) ?? 7) !== 7 ||
+            (voxels.getBlock(Math.floor(px - 0.32), gy, gz) ?? 7) !== 7 ||
+            (voxels.getBlock(gx, gy, Math.floor(wrapTrackS(ps + 0.32))) ?? 7) !== 7 ||
+            (voxels.getBlock(gx, gy, Math.floor(wrapTrackS(ps - 0.32))) ?? 7) !== 7;
+          if (nearHit) {
+            needPull = Math.max(needPull, 0.24);
+          }
+        }
+      }
+    }
+
+    // 2. Check nearby traffic vehicle bounding boxes strictly near the camera eye (outer segment t = 0.76..1.0)
+    //    Uses accurate vehicle roof heights and prefers smooth lift over truck roofs with tight pull caps
+    //    so passing/overtaking traffic never shoves the motorcycle out of the lower screen edge.
+    if (traffic && traffic.length > 0) {
+      for (let i = 0; i < traffic.length; i++) {
+        const car = traffic[i];
+        const carDsAnchor = signedTrackDelta(car.s, anchorWs);
+        if (carDsAnchor < -16 || carDsAnchor > 10) continue;
+
+        const isTruck = car.type === 4;
+        const isPolice = car.type === 3;
+        const carWx = roadX(car.s) + car.x + car.bumpOffset;
+        const carWy = roadY(car.s);
+        const halfW = isTruck ? 1.68 : 1.28;
+        const halfLen = isTruck ? 4.55 : 2.42;
+        const topH = isTruck ? 3.55 : isPolice ? 1.88 : 1.72;
+
+        // Sample only the outer 24% of the chase boom around the camera eye (avoids false hits when overtaking)
+        for (let k = 0; k < 3; k++) {
+          const t = 0.76 + k * 0.12;
+          const px = anchorWx + dx * t;
+          const py = anchorWy + dy * t;
+          const ps = wrapTrackS(anchorWs + ds * t);
+
+          if (
+            Math.abs(px - carWx) < halfW &&
+            Math.abs(signedTrackDelta(ps, car.s)) < halfLen &&
+            py >= carWy - 0.2 &&
+            py <= carWy + topH
+          ) {
+            const clearLift = Math.max(0, carWy + topH + 0.34 - desiredWy);
+            if (isTruck) {
+              needPull = Math.max(needPull, Math.min(0.20, (1.0 - t) * 0.75 + 0.08));
+              needLift = Math.max(needLift, Math.min(1.55, clearLift));
+            } else {
+              needPull = Math.max(needPull, Math.min(0.11, (1.0 - t) * 0.45 + 0.04));
+              needLift = Math.max(needLift, Math.min(0.55, clearLift));
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    // Fast attack when entering occlusion (zero visible clipping frames), smooth release when clear
+    const pullRate = needPull > this.camOccludePull ? 18.0 : 5.5;
+    const liftRate = needLift > this.camOccludeLift ? 15.0 : 4.8;
+    this.camOccludePull += (needPull - this.camOccludePull) * (1 - Math.exp(-pullRate * safeDt));
+    this.camOccludeLift += (needLift - this.camOccludeLift) * (1 - Math.exp(-liftRate * safeDt));
+    if (this.camOccludePull < 0.003 && needPull === 0) this.camOccludePull = 0;
+    if (this.camOccludeLift < 0.005 && needLift === 0) this.camOccludeLift = 0;
+
+    const effT = 1.0 - THREE.MathUtils.clamp(this.camOccludePull, 0, 0.72);
+    const outWx = anchorWx + dx * effT;
+    const outWs = wrapTrackS(anchorWs + ds * effT);
+    const groundY = openWorldGroundY(outWx, outWs);
+    const outWy = Math.max(groundY + 0.55, anchorWy + dy * effT + this.camOccludeLift);
+
+    outAbs.wx = outWx;
+    outAbs.wy = outWy;
+    outAbs.ws = outWs;
+  }
+
   private updateCamera(
     local: RiderRenderState,
     originS: number,
     originX: number,
     originY: number,
     dt: number,
-    onFoot?: OnFootState
+    onFoot?: OnFootState,
+    traffic?: TrafficCar[],
+    voxels?: VoxelWorld,
+    timeSec = 0
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     const portraitBoost = this.camera.aspect < 0.85 ? Math.min(18, (0.85 - this.camera.aspect) * 42) : 0;
@@ -5453,16 +5805,38 @@ export class WorldRenderer {
 
       if (footCamMode === 0) {
         // First-Person camera
+        this.camOccludePull = 0;
+        this.camOccludeLift = 0;
         worldAbsToLocal(onFoot.wx, eyeWy, onFoot.ws, originS, originX, originY, this._v1);
         this._v2.set(this._v1.x + lookX * 10, this._v1.y + lookY * 10, this._v1.z - lookS * 10);
       } else if (footCamMode === 1) {
-        // Third-Person Rear camera
+        // Third-Person Rear camera with anti-clipping occlusion check
         const backDist = 4.3;
-        const camWx = onFoot.wx - lookX * backDist;
-        const camWs = onFoot.ws - lookS * backDist;
-        const groundAtCam = openWorldGroundY(camWx, camWs);
-        const camWy = Math.max(groundAtCam + 0.55, eyeWy - lookY * backDist + 0.65);
-        worldAbsToLocal(camWx, camWy, camWs, originS, originX, originY, this._v1);
+        const desiredWx = onFoot.wx - lookX * backDist;
+        const desiredWs = wrapTrackS(onFoot.ws - lookS * backDist);
+        const groundAtCam = openWorldGroundY(desiredWx, desiredWs);
+        const desiredWy = Math.max(groundAtCam + 0.55, eyeWy - lookY * backDist + 0.65);
+        this.resolveCameraOcclusion(
+          onFoot.wx,
+          eyeWy,
+          onFoot.ws,
+          desiredWx,
+          desiredWy,
+          desiredWs,
+          traffic,
+          voxels,
+          safeDt,
+          this._camAbsOut
+        );
+        worldAbsToLocal(
+          this._camAbsOut.wx,
+          this._camAbsOut.wy,
+          this._camAbsOut.ws,
+          originS,
+          originX,
+          originY,
+          this._v1
+        );
         worldAbsToLocal(
           onFoot.wx + lookX * 10,
           eyeWy + lookY * 10,
@@ -5479,14 +5853,34 @@ export class WorldRenderer {
         const horizDist = frontDist * Math.cos(selfiePitch);
         const fwdX = -Math.sin(onFoot.yaw);
         const fwdS = Math.cos(onFoot.yaw);
-        const camWx = onFoot.wx + fwdX * horizDist;
-        const camWs = onFoot.ws + fwdS * horizDist;
-        const groundAtCam = openWorldGroundY(camWx, camWs);
-        const camWy = Math.max(
+        const desiredWx = onFoot.wx + fwdX * horizDist;
+        const desiredWs = wrapTrackS(onFoot.ws + fwdS * horizDist);
+        const groundAtCam = openWorldGroundY(desiredWx, desiredWs);
+        const desiredWy = Math.max(
           groundAtCam + 0.55,
           eyeWy + 0.14 + frontDist * Math.sin(selfiePitch)
         );
-        worldAbsToLocal(camWx, camWy, camWs, originS, originX, originY, this._v1);
+        this.resolveCameraOcclusion(
+          onFoot.wx,
+          eyeWy,
+          onFoot.ws,
+          desiredWx,
+          desiredWy,
+          desiredWs,
+          traffic,
+          voxels,
+          safeDt,
+          this._camAbsOut
+        );
+        worldAbsToLocal(
+          this._camAbsOut.wx,
+          this._camAbsOut.wy,
+          this._camAbsOut.ws,
+          originS,
+          originX,
+          originY,
+          this._v1
+        );
         worldAbsToLocal(onFoot.wx, onFoot.wy + 1.26 + footSpringY * 0.5, onFoot.ws, originS, originX, originY, this._v2);
       }
 
@@ -5509,16 +5903,24 @@ export class WorldRenderer {
     this.footLandDipVel = 0;
     this.footWalkBob = 0;
 
-    // Shared speed-responsive FOV (68° idle -> 75° cruising -> 83° nitro/turbo overdrive) & ±2.2° corner banking
+    // Dynamic speed-responsive FOV: 68° idle -> 72° @ 180 km/h -> +10°~13° overdrive widening above 180 km/h & nitro/turbo
     const absSpeed = Math.abs(local.speed);
-    const speedNorm = Math.min(1, absSpeed / 58);
-    const speedEase = speedNorm * (1.35 - 0.35 * speedNorm);
-    const hasOverdrive = local.nitroActive || local.turboShieldTimer > 0;
+    const speedKmh = absSpeed * 3.6;
+    const cruiseNorm = Math.min(1, speedKmh / 180);
+    const cruiseFov = cruiseNorm * (1.2 - 0.2 * cruiseNorm) * 4.0;
+    const highSpeedSurge = THREE.MathUtils.smoothstep(speedKmh, 175, 290) * 6.8;
     const overdriveBonus =
-      local.nitroActive && local.turboShieldTimer > 0 ? 9.0 : hasOverdrive ? 8.0 : 0;
+      local.nitroActive && local.turboShieldTimer > 0
+        ? 6.2
+        : local.turboShieldTimer > 0
+          ? 5.2
+          : local.nitroActive
+            ? 4.6
+            : 0;
+    const dynamicFovAdd = Math.min(13.0, highSpeedSurge + overdriveBonus);
     const hoodOffset = this.cameraMode === 2 ? 3.0 : 0;
-    const bikeTargetFov = 68 + hoodOffset + speedEase * 7.0 + overdriveBonus + portraitBoost;
-    this.currentFov += (bikeTargetFov - this.currentFov) * (1 - Math.exp(-7.5 * safeDt));
+    const bikeTargetFov = 68 + hoodOffset + cruiseFov + dynamicFovAdd + portraitBoost;
+    this.currentFov += (bikeTargetFov - this.currentFov) * (1 - Math.exp(-6.8 * safeDt));
     if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
@@ -5534,6 +5936,17 @@ export class WorldRenderer {
       MAX_CAM_ROLL_RAD
     );
     this.currentCamRoll += (targetRoll - this.currentCamRoll) * (1 - Math.exp(-9.0 * safeDt));
+
+    // Helper for subtle tactile off-road grass rumble at speed
+    const applyOffroadRumble = (bikeWx: number, bikeWs: number, grounded: boolean) => {
+      if (!grounded || local.crashed || absSpeed < 14) return;
+      const distRoad = Math.abs(bikeWx - roadX(bikeWs));
+      if (distRoad > ROAD_HALF_WIDTH + CURB_WIDTH + 0.35) {
+        const rumble = THREE.MathUtils.clamp((absSpeed - 14) / 45, 0.15, 1.0) * 0.045;
+        this._v1.y += (Math.sin(timeSec * 39.0) * 0.65 + Math.cos(timeSec * 67.0) * 0.35) * rumble;
+        this._v1.x += Math.sin(timeSec * 29.0) * rumble * 0.55;
+      }
+    };
 
     // MODE B: Open-World 360° Free-Roam Motorcycle Camera
     if (local.freeRoam && local.worldX !== undefined && local.worldY !== undefined && local.worldS !== undefined) {
@@ -5554,22 +5967,57 @@ export class WorldRenderer {
 
       const backDist = this.cameraMode === 2 ? -0.3 : this.cameraMode === 1 ? 4.2 : 5.6;
       const camH = this.cameraMode === 2 ? 1.48 : this.cameraMode === 1 ? 1.75 : 2.6;
-      const camWx = local.worldX - fwdX * backDist;
-      const camWs = local.worldS - fwdS * backDist;
-      const camWy = Math.max(openWorldGroundY(camWx, camWs) + 0.9, local.worldY + camH);
+      const desiredWx = local.worldX - fwdX * backDist;
+      const desiredWs = wrapTrackS(local.worldS - fwdS * backDist);
+      const desiredWy = Math.max(openWorldGroundY(desiredWx, desiredWs) + 0.9, local.worldY + camH);
 
-      const lookWx = local.worldX + fwdX * 14;
-      const lookWs = local.worldS + fwdS * 14;
-      const lookWy = Math.max(local.worldY + 1.15, openWorldGroundY(lookWx, lookWs) + 0.9);
+      if (this.cameraMode === 2) {
+        this.camOccludePull = 0;
+        this.camOccludeLift = 0;
+        worldAbsToLocal(desiredWx, desiredWy, desiredWs, originS, originX, originY, this._v1);
+      } else {
+        this.resolveCameraOcclusion(
+          local.worldX,
+          local.worldY + 1.25,
+          local.worldS,
+          desiredWx,
+          desiredWy,
+          desiredWs,
+          traffic,
+          voxels,
+          safeDt,
+          this._camAbsOut
+        );
+        worldAbsToLocal(
+          this._camAbsOut.wx,
+          this._camAbsOut.wy,
+          this._camAbsOut.ws,
+          originS,
+          originX,
+          originY,
+          this._v1
+        );
+      }
 
-      worldAbsToLocal(camWx, camWy, camWs, originS, originX, originY, this._v1);
+      const freeLiftRatio = Math.min(1, this.camOccludeLift / 1.45);
+      const freeLookDist = THREE.MathUtils.lerp(14.0, 8.2, freeLiftRatio * 0.75);
+      const freeLookLift = THREE.MathUtils.lerp(1.15, 0.72, freeLiftRatio * 0.65);
+      const lookWx = local.worldX + fwdX * freeLookDist;
+      const lookWs = local.worldS + fwdS * freeLookDist;
+      const lookWy = Math.max(local.worldY + freeLookLift, openWorldGroundY(lookWx, lookWs) + 0.75);
       worldAbsToLocal(lookWx, lookWy, lookWs, originS, originX, originY, this._v2);
+
+      applyOffroadRumble(local.worldX, local.worldS, true);
 
       if (this.shakeTime > 0) {
         this.shakeTime -= dt;
         const mag = this.shakeIntensity * Math.max(0, this.shakeTime / 0.24);
         this._v1.x += (Math.random() - 0.5) * mag;
         this._v1.y += (Math.random() - 0.5) * mag * 0.8;
+      } else if (local.nitroActive || speedKmh > 210) {
+        const highVib = local.nitroActive ? 0.048 : 0.022;
+        this._v1.x += (Math.random() - 0.5) * highVib;
+        this._v1.y += (Math.random() - 0.5) * highVib * 0.8;
       }
 
       this.camera.position.copy(this._v1);
@@ -5601,30 +6049,71 @@ export class WorldRenderer {
     const camS = local.s - backDist;
     sampleRoadFrame(camS, this._fCam);
     const camLat = local.x * (this.cameraMode === 2 ? 1.0 : 0.84);
-    roadFrameToLocalWorld(
-      this._fCam,
-      camS,
-      camLat,
-      camHeight + (this.cameraMode === 2 ? 0 : local.y * 0.35),
-      originS,
-      originX,
-      originY,
-      this._v1
-    );
+    const desiredCamY = camHeight + (this.cameraMode === 2 ? 0 : local.y * 0.35);
 
-    // Camera shake on impact / nitro roar
+    if (this.cameraMode === 2) {
+      this.camOccludePull = 0;
+      this.camOccludeLift = 0;
+      roadFrameToLocalWorld(
+        this._fCam,
+        camS,
+        camLat,
+        desiredCamY,
+        originS,
+        originX,
+        originY,
+        this._v1
+      );
+    } else {
+      roadToWorldAbs(local.s, local.x, local.y + 1.25, this._camBikeAbs);
+      const desiredWx = this._fCam.x + this._fCam.rx * camLat + this._fCam.ux * desiredCamY;
+      const desiredWy = this._fCam.y + this._fCam.ry * camLat + this._fCam.uy * desiredCamY;
+      const desiredWs = wrapTrackS(camS - this._fCam.rz * camLat - this._fCam.uz * desiredCamY);
+      this.resolveCameraOcclusion(
+        this._camBikeAbs.wx,
+        this._camBikeAbs.wy,
+        this._camBikeAbs.ws,
+        desiredWx,
+        desiredWy,
+        desiredWs,
+        traffic,
+        voxels,
+        safeDt,
+        this._camAbsOut
+      );
+      worldAbsToLocal(
+        this._camAbsOut.wx,
+        this._camAbsOut.wy,
+        this._camAbsOut.ws,
+        originS,
+        originX,
+        originY,
+        this._v1
+      );
+    }
+
+    applyOffroadRumble(roadX(local.s) + local.x, local.s, local.y <= 0.18);
+
+    // Camera shake on impact / nitro roar / 210+ km/h rush
     if (this.shakeTime > 0) {
       this.shakeTime -= dt;
       const mag = this.shakeIntensity * Math.max(0, this.shakeTime / 0.24);
       this._v1.x += (Math.random() - 0.5) * mag;
       this._v1.y += (Math.random() - 0.5) * mag * 0.8;
-    } else if (local.nitroActive) {
-      this._v1.x += (Math.random() - 0.5) * 0.05;
-      this._v1.y += (Math.random() - 0.5) * 0.04;
+    } else if (local.nitroActive || local.turboShieldTimer > 0) {
+      this._v1.x += (Math.random() - 0.5) * 0.052;
+      this._v1.y += (Math.random() - 0.5) * 0.042;
+    } else if (speedKmh > 205) {
+      this._v1.x += (Math.random() - 0.5) * 0.02;
+      this._v1.y += (Math.random() - 0.5) * 0.016;
     }
 
-    const targetS = local.s + lookAhead;
-    roadToLocalWorld(targetS, local.x * 0.68, lookHeight, originS, originX, originY, this._v2);
+    // Gently pitch down / pull look target closer when lifted over a truck roof so bike & rider stay centered in view
+    const liftRatio = this.cameraMode === 2 ? 0 : Math.min(1, this.camOccludeLift / 1.45);
+    const effLookAhead = THREE.MathUtils.lerp(lookAhead, 8.2, liftRatio * 0.75);
+    const effLookHeight = THREE.MathUtils.lerp(lookHeight, 0.65, liftRatio * 0.65);
+    const targetS = local.s + effLookAhead;
+    roadToLocalWorld(targetS, local.x * 0.68, effLookHeight, originS, originX, originY, this._v2);
 
     this.camera.position.copy(this._v1);
     this.camera.lookAt(this._v2);

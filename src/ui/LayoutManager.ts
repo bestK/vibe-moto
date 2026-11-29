@@ -190,7 +190,7 @@ export class LayoutManager {
    * Dirty-checked attribute mirror onto document.documentElement and .vm-hud-root.
    */
   syncStateAttr(
-    key: 'mode' | 'combat' | 'drawer' | 'skillTray' | 'modal',
+    key: 'mode' | 'combat' | 'drawer' | 'skillTray' | 'modal' | 'hasItems',
     value: string
   ): void {
     if (this.cachedAttrs[key] === value) return;

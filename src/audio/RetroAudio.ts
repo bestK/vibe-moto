@@ -1025,10 +1025,10 @@ export class RetroAudio {
     if (nowMs - this.lastAttackVoiceMs < 320) return;
     this.lastAttackVoiceMs = nowMs;
 
-    const validAvatar =
-      avatarIdx !== undefined && Number.isFinite(avatarIdx) && avatarIdx >= 0 && avatarIdx <= 8
-        ? Math.floor(avatarIdx)
-        : -1;
+    const rawAv =
+      avatarIdx !== undefined && Number.isFinite(avatarIdx) ? Math.floor(avatarIdx) : -1;
+    const isDoubao = rawAv === 9;
+    const validAvatar = rawAv >= 0 && rawAv <= 8 ? rawAv : isDoubao ? 6 : -1;
 
     const key: SfxKey =
       validAvatar >= 0
@@ -1044,7 +1044,7 @@ export class RetroAudio {
     if (
       this.playSample(key, {
         volume: heavy ? 0.8 : 0.72,
-        rate: heavy ? 0.96 : 1.02,
+        rate: (heavy ? 0.96 : 1.02) * (isDoubao ? 1.12 : 1.0),
         rateJitter: 0.055,
         pan: (Math.random() * 2 - 1) * 0.14,
         delay: 0.012,
@@ -1098,10 +1098,10 @@ export class RetroAudio {
     if (nowMs - this.lastHurtVoiceMs < minGap) return;
     this.lastHurtVoiceMs = nowMs;
 
-    const validAvatar =
-      avatarIdx !== undefined && Number.isFinite(avatarIdx) && avatarIdx >= 0 && avatarIdx <= 8
-        ? Math.floor(avatarIdx)
-        : -1;
+    const rawAv =
+      avatarIdx !== undefined && Number.isFinite(avatarIdx) ? Math.floor(avatarIdx) : -1;
+    const isDoubao = rawAv === 9;
+    const validAvatar = rawAv >= 0 && rawAv <= 8 ? rawAv : isDoubao ? 6 : -1;
 
     const key: SfxKey =
       validAvatar >= 0
@@ -1115,7 +1115,7 @@ export class RetroAudio {
     const volume = ko ? (isEnemy ? 0.62 : 0.88) : isEnemy ? 0.54 : 0.8;
     // Slightly lower pitch on KO so the same character's voice sounds knocked-out/dramatic
     const baseRate =
-      validAvatar >= 0
+      (validAvatar >= 0
         ? ko
           ? isEnemy
             ? 0.92
@@ -1125,7 +1125,7 @@ export class RetroAudio {
             : 1.0
         : isEnemy
           ? 1.07
-          : 1.0;
+          : 1.0) * (isDoubao ? 1.12 : 1.0);
 
     if (
       this.playSample(key, {
