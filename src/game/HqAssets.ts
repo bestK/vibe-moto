@@ -1225,14 +1225,15 @@ export function cloneHqHumanCharacter(
     const invS = 1 / Math.max(0.01, wScale.x);
     const holder = new THREE.Group();
     const wMesh = src.clone(true);
-    holder.scale.setScalar(invS);
     if (kind === 'fist') {
-      holder.position.set(sideSign * 0.095 * invS, 0.028 * invS, 0.0);
+      holder.scale.setScalar(invS);
+      holder.position.set(sideSign * 0.008 * invS, 0.095 * invS, -0.01 * invS);
       holder.rotation.set(0, Math.PI * 0.5, -sideSign * Math.PI * 0.5);
     } else {
-      // Exact hollow center G of the 240°-curled fist: shaft (+Y in glTF) exits straight out the thumb side (-Z)!
-      holder.position.set(sideSign * 0.090 * invS, 0.044 * invS, 0.0);
-      holder.rotation.set(-Math.PI * 0.5, 0, 0);
+      // Exact fist-palm centroid in Hand.L/R bone space: shaft (+Y in glTF) sits dead-center inside the clenched fist and exits outward (+Z)!
+      holder.scale.setScalar(0.86 * invS);
+      holder.position.set(sideSign * 0.008 * invS, 0.088 * invS, -0.01 * invS);
+      holder.rotation.set(Math.PI * 0.5, 0, 0);
     }
     holder.add(wMesh);
     holder.visible = false;
@@ -1647,7 +1648,14 @@ export function poseHqHumanWalking(
     punch * (hasMeleeWeapon ? 0.32 : 0.14),
     finalArmFwdR * (1 - punch * 0.65) + readyFwd + punch * 1.15 * swingBoost
   );
-  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, finalElbowR + (hasMeleeWeapon ? 0.26 : 0) + punch * 0.42);
+  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, finalElbowR + (hasMeleeWeapon ? 0.32 : 0) + punch * 0.42);
+  applyBoneEulerDelta(
+    rig,
+    'Hand.R',
+    hasMeleeWeapon ? -0.38 - punch * 0.25 : 0,
+    hasMeleeWeapon ? -0.62 : 0,
+    0
+  );
 
   // Expressive finger grip: clench right fist 100% around bat/chain shaft, or lightly hold voxel block
   setHqHumanGrip(

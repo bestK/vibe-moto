@@ -1085,6 +1085,7 @@ function enqueueBlockBuildPlan(
   }
 
   if (queued === 0) {
+    audio.playNoStock();
     hud.showToast(t('blockNoStock', { name }), 'red', 'warning');
     return;
   }
@@ -1384,6 +1385,7 @@ function placeAimedBlock(): boolean {
   if ((economyState.inventory[blockType] ?? 0) <= 0) {
     const bSpec = BLOCK_SPEC_BY_ID[blockType];
     const bName = getLang() === 'zh' ? bSpec.zhName : bSpec.enName;
+    audio.playNoStock();
     hud.showToast(t('blockNoStock', { name: bName }), 'red', 'shop');
     return false;
   }

@@ -2053,6 +2053,55 @@ export class RetroAudio {
     osc.stop(now + 0.08);
   }
 
+  private lastNoStockMs = 0;
+
+  /** Crisp Nintendo/Zelda-style descending double-bonk cue when placing a block with 0 stock. */
+  playNoStock(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastNoStockMs < 180) return;
+    this.lastNoStockMs = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const notes: readonly [number, number, number][] = [
+      [310, 255, 0.0],
+      [220, 165, 0.078],
+    ];
+
+    for (const [startHz, endHz, offset] of notes) {
+      const t0 = now + offset;
+      const osc = ctx.createOscillator();
+      const over = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+
+      osc.type = 'triangle';
+      over.type = 'sine';
+      osc.frequency.setValueAtTime(startHz, t0);
+      osc.frequency.exponentialRampToValueAtTime(endHz, t0 + 0.072);
+      over.frequency.setValueAtTime(startHz * 1.5, t0);
+      over.frequency.exponentialRampToValueAtTime(endHz * 1.5, t0 + 0.072);
+
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(980, t0);
+
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.24, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.085);
+
+      osc.connect(lp);
+      over.connect(lp);
+      lp.connect(g);
+      g.connect(this.sfxBus);
+
+      osc.start(t0);
+      over.start(t0);
+      osc.stop(t0 + 0.09);
+      over.stop(t0 + 0.09);
+    }
+  }
+
   playBlockBreak(): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     if (
