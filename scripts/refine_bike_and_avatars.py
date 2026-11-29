@@ -138,6 +138,8 @@ def export_glb(filename: str, export_skins: bool = False):
         export_texcoords=False,
         export_materials="EXPORT",
         export_skins=export_skins,
+        export_morph=True,
+        export_morph_normal=True,
         export_all_influences=False,
         export_def_bones=False,
         export_animations=False,
@@ -1304,6 +1306,8 @@ class OrganicAvatarBuilder:
         self.anc = anc
         self.body_bm = bmesh.new()
         self.prop_parts: list[tuple[bpy.types.Object, object]] = []  # (obj, weight_spec)
+        # Morphable high-poly parts with exact 1-to-1 vertex lists: (cos_basis, cos_grip_l, cos_grip_r, faces, mat, weight_spec)
+        self.morph_parts: list[tuple[list[Vector], list[Vector], list[Vector], list[tuple[int, ...]], bpy.types.Material, object]] = []
         self.shoulder_rx: float = 0.24
         self.arm_r: float = 0.092
 
@@ -1465,6 +1469,84 @@ class OrganicAvatarBuilder:
                 flat_z=flat_z,
             )
 
+    @staticmethod
+    def _build_capsule_verts_faces(
+        pts: list[Vector],
+        rads: list[float],
+        segs: int = 14,
+    ) -> tuple[list[Vector], list[tuple[int, ...]]]:
+        """
+        Builds a silky-smooth rounded multi-ring finger/thumb capsule (including 3-ring rounded dome caps
+        at both ends!) with deterministic topology so Basis and Grip share 100% identical vertex indices!
+        """
+        n = len(pts)
+        # Extend with smooth hemispherical dome rings at start & end
+        d0 = (pts[1] - pts[0]).normalized()
+        d1 = (pts[-1] - pts[-2]).normalized()
+        full_pts = [
+            pts[0] - d0 * (rads[0] * 0.72),
+            pts[0] - d0 * (rads[0] * 0.32),
+            *pts,
+            pts[-1] + d1 * (rads[-1] * 0.38),
+            pts[-1] + d1 * (rads[-1] * 0.78),
+        ]
+        full_rads = [
+            rads[0] * 0.52,
+            rads[0] * 0.88,
+            *rads,
+            rads[-1] * 0.86,
+            rads[-1] * 0.50,
+        ]
+
+        verts: list[Vector] = []
+        rings: list[list[int]] = []
+        m = len(full_pts)
+
+        tang0 = (full_pts[1] - full_pts[0]).normalized()
+        # Use stable Y reference so fingers curving cleanly in XZ plane NEVER twist between open & closed!
+        ref = Vector((0.0, 1.0, 0.0)) if abs(tang0.y) < 0.85 else Vector((0.0, 0.0, 1.0))
+        u = tang0.cross(ref).normalized()
+        v = tang0.cross(u).normalized()
+
+        for i in range(m):
+            if i == 0:
+                tang = (full_pts[1] - full_pts[0]).normalized()
+            elif i == m - 1:
+                tang = (full_pts[-1] - full_pts[-2]).normalized()
+            else:
+                tang = (full_pts[i + 1] - full_pts[i - 1]).normalized()
+            u = u - tang * u.dot(tang)
+            if u.length < 1e-5:
+                ref = Vector((0.0, 1.0, 0.0)) if abs(tang.y) < 0.85 else Vector((0.0, 0.0, 1.0))
+                u = tang.cross(ref)
+            u.normalize()
+            v = tang.cross(u).normalized()
+            r = full_rads[i]
+            ring = []
+            for k in range(segs):
+                a = (2.0 * math.pi * k) / segs
+                verts.append(full_pts[i] + (u * math.cos(a) + v * math.sin(a)) * r)
+                ring.append(len(verts) - 1)
+            rings.append(ring)
+
+        # End pole vertices
+        p_start = len(verts)
+        verts.append(pts[0] - d0 * (rads[0] * 0.96))
+        p_end = len(verts)
+        verts.append(pts[-1] + d1 * (rads[-1] * 0.98))
+
+        faces: list[tuple[int, ...]] = []
+        for i in range(m - 1):
+            r0, r1 = rings[i], rings[i + 1]
+            for k in range(segs):
+                k2 = (k + 1) % segs
+                faces.append((r0[k], r0[k2], r1[k2], r1[k]))
+        for k in range(segs):
+            k2 = (k + 1) % segs
+            faces.append((rings[0][k2], rings[0][k], p_start))
+            faces.append((rings[-1][k], rings[-1][k2], p_end))
+        return verts, faces
+
     def add_sculpted_hands(
         self,
         hand_hex: int,
@@ -1473,14 +1555,15 @@ class OrganicAvatarBuilder:
         flat_z: float = 1.0,
     ):
         """
-        Sculpts crisp high-poly SUBSURF cartoon hands (wrist blend + sculpted palm + opposable thumb
-        + 3 or 4 distinct gently-curled individual fingers) oriented anatomically in T-pose:
-          - Palm faces -Z (so when hanging down palm faces thigh; when riding palm rests on handlebar!)
-          - Thumb on -Y front edge (points forward when walking; wraps inside handlebar grip when riding!)
-          - Fingers extend along ±X and curl slightly toward -Z (ready to grip handlebars or form a fist!)
+        Sculpts crisp high-poly cartoon hands with TRUE MORPH TARGETS (`Grip.L` & `Grip.R`):
+          - `Basis` (0.0): Natural relaxed slightly-curved open hand (walking, waving, idle!)
+          - `Grip.L / Grip.R` (1.0): TRUE 240° CLENCHED FIST wrapping tightly AROUND a R=0.031m
+            handlebar / weapon grip cylinder centered at `G = p_ha + (sgn*0.090*s, 0, -0.044*s)`
+            with the opposable thumb locking across the front/index finger!
         """
         m_hand = make_mat(f"hand_mat_{hand_hex:06x}", hand_hex, roughness=0.46, coat=0.14)
         fz = max(0.75, flat_z)
+        GRIP_R = 0.031 * scale
 
         for side in ("L", "R"):
             sgn = 1.0 if side == "L" else -1.0
@@ -1495,60 +1578,99 @@ class OrganicAvatarBuilder:
                     return {bl: 1.0 - t, bh: t}
                 return {bh: 1.0}
 
-            # Smooth wrist cuff seamlessly bridging voxel-remeshed forearm into sculpted palm
+            # Smooth wrist cuff bridging forearm into palm
             self.prop_sphere(
                 p_ha + Vector((sgn * 0.012 * scale, 0.0, 0.0)),
                 (0.044 * scale, 0.048 * scale, 0.036 * scale * fz),
                 m_hand, hand_weight, segs=18, rings=12,
             )
-            # Sculpted slightly-cupped palm pad
-            palm_c = p_ha + Vector((sgn * 0.056 * scale, -0.002 * scale, -0.003 * scale))
+            # Sculpted arched palm hugging back-top of the grip cylinder G!
+            palm_c = p_ha + Vector((sgn * 0.054 * scale, 0.0, -0.004 * scale))
             self.prop_box(
                 palm_c,
-                (0.095 * scale, 0.096 * scale, 0.044 * scale * fz),
+                (0.094 * scale, 0.096 * scale, 0.042 * scale * fz),
                 m_hand, hand_weight,
-                rot=(0.0, sgn * 0.06, 0.0),
+                rot=(0.0, sgn * 0.14, 0.0),
                 bevel=0.018 * scale, bevel_segs=3, subsurf=1,
             )
 
-            # Iconic OPPOSABLE SCULPTED THUMB on front (-Y) edge of palm, angled forward & gently curled!
-            th_pts = [
-                p_ha + Vector((sgn * 0.028 * scale, -0.042 * scale, -0.008 * scale)),
-                p_ha + Vector((sgn * 0.068 * scale, -0.078 * scale, -0.022 * scale)),
-                p_ha + Vector((sgn * 0.104 * scale, -0.094 * scale, -0.036 * scale)),
-            ]
-            th_rads = [0.020 * scale, 0.0175 * scale, 0.0145 * scale]
-            self.prop_tube(th_pts, th_rads, m_hand, bone_hand, segs=12, subsurf=1)
-            self.prop_sphere(th_pts[-1], (0.0155 * scale, 0.0155 * scale, 0.0145 * scale), m_hand, bone_hand, segs=12, rings=8)
+            # Exact center G of the enclosed handlebar / weapon grip cylinder (axis along Y!)
+            G = p_ha + Vector((sgn * 0.090 * scale, 0.0, -0.044 * scale))
 
-            # Distinct individual curved fingers (fanned cleanly across Y with clear gaps between fingers!)
+            # ---- 1. OPPOSABLE THUMB (Open -> Locked tightly over underside/front of grip!) ----
+            th_rads = [0.020 * scale, 0.0185 * scale, 0.0170 * scale, 0.0155 * scale, 0.0140 * scale]
+            th_open = [
+                p_ha + Vector((sgn * 0.024 * scale, -0.042 * scale, -0.008 * scale)),
+                p_ha + Vector((sgn * 0.048 * scale, -0.062 * scale, -0.014 * scale)),
+                p_ha + Vector((sgn * 0.072 * scale, -0.078 * scale, -0.022 * scale)),
+                p_ha + Vector((sgn * 0.094 * scale, -0.090 * scale, -0.030 * scale)),
+                p_ha + Vector((sgn * 0.112 * scale, -0.098 * scale, -0.038 * scale)),
+            ]
+            # Clenched thumb wraps around front-inner bottom of grip & locks onto index/middle fingers!
+            th_grip = [
+                p_ha + Vector((sgn * 0.024 * scale, -0.044 * scale, -0.012 * scale)),
+                G + Vector((-sgn * 0.036 * scale, -0.048 * scale, -0.018 * scale)),
+                G + Vector((-sgn * 0.006 * scale, -0.048 * scale, -0.044 * scale)),
+                G + Vector(( sgn * 0.028 * scale, -0.036 * scale, -0.046 * scale)),
+                G + Vector(( sgn * 0.046 * scale, -0.016 * scale, -0.024 * scale)),
+            ]
+            v_th_open, f_th = self._build_capsule_verts_faces(th_open, th_rads, segs=14)
+            v_th_grip, _ = self._build_capsule_verts_faces(th_grip, th_rads, segs=14)
+            if side == "L":
+                self.morph_parts.append((v_th_open, v_th_grip, v_th_open, f_th, m_hand, bone_hand))
+            else:
+                self.morph_parts.append((v_th_open, v_th_open, v_th_grip, f_th, m_hand, bone_hand))
+
+            # ---- 2. INDIVIDUAL CURVED FINGERS (Open -> TRUE 240° WRAP AROUND GRIP CYLINDER G!) ----
             if num_fingers >= 4:
-                # Full 5-finger hand (4 fingers + thumb): Index, Middle, Ring, Pinky
                 f_specs = [
-                    (-0.036, 0.088, 0.0148),  # Index
-                    (-0.012, 0.098, 0.0152),  # Middle
-                    (0.012, 0.090, 0.0146),   # Ring
-                    (0.035, 0.072, 0.0132),   # Pinky
+                    (-0.035, 0.105, 0.0142),  # Index
+                    (-0.012, 0.114, 0.0146),  # Middle
+                    ( 0.012, 0.106, 0.0142),  # Ring
+                    ( 0.035, 0.088, 0.0128),  # Pinky
                 ]
             else:
-                # Cute chunky Pixar 4-finger mascot/animal hand (3 plump fingers + thumb!)
                 f_specs = [
-                    (-0.032, 0.088, 0.0172),  # Index
-                    (0.000, 0.096, 0.0178),   # Middle
-                    (0.032, 0.082, 0.0164),   # Ring/Pinky
+                    (-0.031, 0.106, 0.0165),  # Index
+                    ( 0.000, 0.114, 0.0170),  # Middle
+                    ( 0.031, 0.098, 0.0156),  # Ring/Pinky
                 ]
 
+            n_pts = 7
             for y_off, f_len, f_rad in f_specs:
-                fan_y = y_off * 0.24
-                p0 = p_ha + Vector((sgn * 0.088 * scale, y_off * scale, -0.004 * scale))
-                p1 = p0 + Vector((sgn * f_len * 0.48 * scale, fan_y * 0.5 * scale, -0.010 * scale))
-                p2 = p0 + Vector((sgn * f_len * 0.96 * scale, fan_y * scale, -0.030 * scale))
-                self.prop_tube(
-                    [p0, p1, p2],
-                    [f_rad * scale, f_rad * 0.90 * scale, f_rad * 0.78 * scale],
-                    m_hand, bone_hand, segs=10, subsurf=1,
-                )
-                self.prop_sphere(p2, (f_rad * 0.82 * scale, f_rad * 0.82 * scale, f_rad * 0.78 * scale), m_hand, bone_hand, segs=10, rings=8)
+                rads = [f_rad * scale * (1.0 - 0.24 * (i / (n_pts - 1))) for i in range(n_pts)]
+                fan_y = y_off * 0.22
+                # Basis: natural relaxed slightly-curved open finger
+                pts_open = []
+                p_kn = p_ha + Vector((sgn * 0.084 * scale, y_off * scale, -0.003 * scale))
+                for i in range(n_pts):
+                    t = i / (n_pts - 1)
+                    pts_open.append(p_kn + Vector((
+                        sgn * f_len * t * scale,
+                        fan_y * t * scale,
+                        -0.026 * (t * t) * scale,
+                    )))
+
+                # Grip: wraps tightly 240° OVER, DOWN FRONT, and ALL THE WAY UNDERNEATH cylinder G!
+                # Inner skin radius = (GRIP_R + f_rad*0.85) - f_rad ≈ GRIP_R -> hugs rubber grip with 0.0mm gap!
+                R_wrap = GRIP_R + f_rad * 0.88 * scale
+                pts_grip = []
+                for i in range(n_pts):
+                    t = i / (n_pts - 1)
+                    # Angle sweeps from +102° (top knuckle) -> 0° (front of bar) -> -138° (curled underneath bar!)
+                    ang = math.radians(102.0 - t * 240.0)
+                    pts_grip.append(Vector((
+                        G.x + sgn * R_wrap * math.cos(ang),
+                        G.y + y_off * scale,
+                        G.z + R_wrap * math.sin(ang),
+                    )))
+
+                v_open, f_fin = self._build_capsule_verts_faces(pts_open, rads, segs=12)
+                v_grip, _ = self._build_capsule_verts_faces(pts_grip, rads, segs=12)
+                if side == "L":
+                    self.morph_parts.append((v_open, v_grip, v_open, f_fin, m_hand, bone_hand))
+                else:
+                    self.morph_parts.append((v_open, v_open, v_grip, f_fin, m_hand, bone_hand))
 
     def add_seamless_legs(
         self,
@@ -1980,12 +2102,14 @@ class OrganicAvatarBuilder:
         arm_mod = body_obj.modifiers.new("Armature", "ARMATURE")
         arm_mod.object = self.arm
 
-        # ---- 2. Merge & Bind High-Poly SUBSURF Props/Faces (NO vertex colors -> pure PBR/emissive!) ----
-        if self.prop_parts:
+        # ---- 2. Merge & Bind High-Poly SUBSURF Props/Faces + Grip.L/Grip.R Finger Morph Targets! ----
+        if self.prop_parts or self.morph_parts:
             bm_p = bmesh.new()
             p_mats: list[bpy.types.Material] = []
             p_mat_idx: dict[str, int] = {}
             p_weights: list[dict[str, float]] = []
+            p_grip_l: list[Vector] = []
+            p_grip_r: list[Vector] = []
 
             for pobj, wspec in self.prop_parts:
                 m = pobj.data.materials[0]
@@ -2002,6 +2126,8 @@ class OrganicAvatarBuilder:
                     vmap[v.index] = nv
                     w = wspec(v.co) if callable(wspec) else {wspec: 1.0}
                     p_weights.append(w)
+                    p_grip_l.append(v.co.copy())
+                    p_grip_r.append(v.co.copy())
                 bm_p.verts.ensure_lookup_table()
                 for f in tmp.faces:
                     try:
@@ -2017,6 +2143,30 @@ class OrganicAvatarBuilder:
                 if old_m.users == 0:
                     bpy.data.meshes.remove(old_m)
 
+            # Append morphable sculpted fingers & thumbs with 1-to-1 Basis / Grip.L / Grip.R coordinates!
+            for v_open, v_gl, v_gr, faces_m, mat_m, wspec in self.morph_parts:
+                if mat_m.name not in p_mat_idx:
+                    p_mat_idx[mat_m.name] = len(p_mats)
+                    p_mats.append(mat_m)
+                mi = p_mat_idx[mat_m.name]
+                bm_verts = []
+                for co_b, co_l, co_r in zip(v_open, v_gl, v_gr):
+                    nv = bm_p.verts.new(co_b)
+                    bm_verts.append(nv)
+                    w = wspec(co_b) if callable(wspec) else {wspec: 1.0}
+                    p_weights.append(w)
+                    p_grip_l.append(co_l.copy())
+                    p_grip_r.append(co_r.copy())
+                bm_p.verts.ensure_lookup_table()
+                for f_idx in faces_m:
+                    try:
+                        nf = bm_p.faces.new([bm_verts[i] for i in f_idx])
+                        nf.material_index = mi
+                        nf.smooth = True
+                    except ValueError:
+                        pass
+
+            bmesh.ops.recalc_face_normals(bm_p, faces=bm_p.faces)
             bmesh.ops.transform(bm_p, matrix=inv_arm, verts=bm_p.verts)
             bmesh.ops.triangulate(bm_p, faces=bm_p.faces)
             prop_mesh = bpy.data.meshes.new(f"{base_name}_Props")
@@ -2028,6 +2178,15 @@ class OrganicAvatarBuilder:
             prop_obj = bpy.data.objects.new(f"{base_name}_Props", prop_mesh)
             bpy.context.scene.collection.objects.link(prop_obj)
             prop_obj.parent = self.arm
+
+            # Create Basis, Grip.L & Grip.R Shape Keys (exported natively to glTF 2.0 morphTargets!)
+            if self.morph_parts:
+                prop_obj.shape_key_add(name="Basis", from_mix=False)
+                sk_l = prop_obj.shape_key_add(name="Grip.L", from_mix=False)
+                sk_r = prop_obj.shape_key_add(name="Grip.R", from_mix=False)
+                for vi in range(len(prop_mesh.vertices)):
+                    sk_l.data[vi].co = inv_arm @ p_grip_l[vi]
+                    sk_r.data[vi].co = inv_arm @ p_grip_r[vi]
 
             pvg: dict[str, bpy.types.VertexGroup] = {}
             for vi, wdict in enumerate(p_weights):
@@ -2042,7 +2201,7 @@ class OrganicAvatarBuilder:
             pmod = prop_obj.modifiers.new("Armature", "ARMATURE")
             pmod.object = self.arm
 
-        print(f"    [{base_name}] body_tris={len(mesh.polygons)} prop_tris={len(prop_mesh.polygons) if self.prop_parts else 0}")
+        print(f"    [{base_name}] body_tris={len(mesh.polygons)} prop_tris={len(prop_mesh.polygons) if (self.prop_parts or self.morph_parts) else 0}")
 
 
 # -----------------------------------------------------------------------------

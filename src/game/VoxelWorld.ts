@@ -687,7 +687,8 @@ export class VoxelWorld {
 
   /**
    * 3D DDA raycast in Euclidean (wx, wy, ws) coordinates where dirS = -dirZ_threejs.
-   * Intersects placed blocks AND the open-world ground surface so players can build anywhere!
+   * Intersects placed blocks (including sloped-ground plinths) AND the open-world ground surface
+   * so players can stack and build cleanly in both 1st- and 3rd-person views.
    */
   raycast(
     ox: number,
@@ -696,7 +697,8 @@ export class VoxelWorld {
     dx: number,
     dy: number,
     ds: number,
-    maxDist = 8.0
+    maxDist = 10.5,
+    minDist = 0
   ): VoxelRaycastHit | null {
     const len = Math.hypot(dx, dy, ds);
     if (len < 1e-6) return null;
@@ -704,9 +706,15 @@ export class VoxelWorld {
     const rdy = dy / len;
     const rds = ds / len;
 
-    let gx = Math.floor(ox);
-    let gy = Math.floor(oy);
-    let gs = Math.floor(os);
+    // Advance start past minDist (e.g. behind player in 3rd-person camera) cleanly
+    const startT = Math.max(0, minDist);
+    const sx = ox + rdx * startT;
+    const sy = oy + rdy * startT;
+    const ss = os + rds * startT;
+
+    let gx = Math.floor(sx);
+    let gy = Math.floor(sy);
+    let gs = Math.floor(ss);
 
     const stepX = rdx > 0 ? 1 : rdx < 0 ? -1 : 0;
     const stepY = rdy > 0 ? 1 : rdy < 0 ? -1 : 0;
@@ -717,48 +725,105 @@ export class VoxelWorld {
     const tDeltaS = stepS !== 0 ? Math.abs(1 / rds) : Infinity;
 
     let tMaxX =
-      stepX > 0 ? (gx + 1 - ox) / rdx : stepX < 0 ? (gx - ox) / rdx : Infinity;
+      stepX > 0 ? (gx + 1 - sx) / rdx : stepX < 0 ? (gx - sx) / rdx : Infinity;
     let tMaxY =
-      stepY > 0 ? (gy + 1 - oy) / rdy : stepY < 0 ? (gy - oy) / rdy : Infinity;
+      stepY > 0 ? (gy + 1 - sy) / rdy : stepY < 0 ? (gy - sy) / rdy : Infinity;
     let tMaxS =
-      stepS > 0 ? (gs + 1 - os) / rds : stepS < 0 ? (gs - os) / rds : Infinity;
+      stepS > 0 ? (gs + 1 - ss) / rds : stepS < 0 ? (gs - ss) / rds : Infinity;
 
     let nx = 0;
     let ny = 0;
     let ns = 0;
-    let t = 0;
+    let tLocal = 0;
+    const maxLocalDist = Math.max(0.5, maxDist - startT);
 
-    for (let iter = 0; iter < 48 && t <= maxDist; iter++) {
+    const buildBlockHit = (
+      hitGx: number,
+      hitGy: number,
+      hitGz: number,
+      hitBlock: BlockType,
+      hitDist: number,
+      hitYWorld: number,
+      faceNx: number,
+      faceNy: number,
+      faceNs: number
+    ): VoxelRaycastHit => {
+      let px = hitGx + faceNx;
+      let py = hitGy + faceNy;
+      let pz = wrapGridZ(hitGz + faceNs);
+
+      // Top-edge stack assist: when aiming horizontally or upward at the upper 22% rim of a side face
+      // (typical when stacking 2nd/3rd layers from ground level where top face isn't visible),
+      // snap placement smoothly onto the top of the block if the top slot is free.
+      const localY = hitYWorld - hitGy;
+      if (
+        faceNy === 0 &&
+        rdy > -0.45 &&
+        localY >= 0.8 &&
+        !this.hasBlock(hitGx, hitGy + 1, hitGz)
+      ) {
+        px = hitGx;
+        py = hitGy + 1;
+        pz = hitGz;
+        faceNx = 0;
+        faceNy = 1;
+        faceNs = 0;
+      }
+
+      // Guarantee the target placement cell is empty (e.g. grazed interior corner or existing neighbor)
+      if (this.hasBlock(px, py, pz)) {
+        if (!this.hasBlock(hitGx, hitGy + 1, hitGz)) {
+          px = hitGx;
+          py = hitGy + 1;
+          pz = hitGz;
+          faceNx = 0;
+          faceNy = 1;
+          faceNs = 0;
+        }
+      }
+
+      return {
+        hitType: 'block',
+        gx: hitGx,
+        gy: hitGy,
+        gz: hitGz,
+        placeX: px,
+        placeY: py,
+        placeZ: pz,
+        nx: faceNx,
+        ny: faceNy,
+        ns: faceNs,
+        blockType: hitBlock,
+        distance: hitDist,
+      };
+    };
+
+    for (let iter = 0; iter < 72 && tLocal <= maxLocalDist; iter++) {
       if (iter > 0) {
         const wgz = wrapGridZ(gs);
         const bt = this.getBlock(gx, gy, wgz);
+        const py = sy + rdy * tLocal;
         if (bt !== null) {
-          return {
-            hitType: 'block',
-            gx,
-            gy,
-            gz: wgz,
-            placeX: gx + nx,
-            placeY: gy + ny,
-            placeZ: wrapGridZ(gs + ns),
-            nx,
-            ny,
-            ns,
-            blockType: bt,
-            distance: t,
-          };
+          return buildBlockHit(gx, gy, wgz, bt, startT + tLocal, py, nx, ny, ns);
+        }
+
+        // Treat visible sloped-ground plinth right beneath a ground-layer block as part of that block
+        // so rays aimed at the lower half of a sloped block don't pass through into the ground.
+        const aboveBt = this.getBlock(gx, gy + 1, wgz);
+        if (aboveBt !== null && gy + 1 === groundPlaceGy(gx + 0.5, wgz + 0.5)) {
+          return buildBlockHit(gx, gy + 1, wgz, aboveBt, startT + tLocal, gy + 1.05, nx, ny, ns);
         }
 
         // Check if ray just pierced below the natural ground surface
-        const px = ox + rdx * t;
-        const py = oy + rdy * t;
-        const ps = os + rds * t;
+        const px = sx + rdx * tLocal;
+        const ps = ss + rds * tLocal;
         const gY = openWorldGroundY(px, ps);
         if (py <= gY + 0.04) {
           const wPlaceZ = wrapGridZ(Math.floor(ps));
           const placeGx = Math.floor(px);
           const placeGy = groundPlaceGy(placeGx + 0.5, wPlaceZ + 0.5);
-          if (!this.hasBlock(placeGx, placeGy, wPlaceZ)) {
+          const existing = this.getBlock(placeGx, placeGy, wPlaceZ);
+          if (existing === null) {
             return {
               hitType: 'ground',
               gx: placeGx,
@@ -771,28 +836,50 @@ export class VoxelWorld {
               ny: 1,
               ns: 0,
               blockType: null,
-              distance: t,
+              distance: startT + tLocal,
+            };
+          }
+          // If the ground cell is already occupied, stack cleanly on top of that column instead of returning null
+          let topGy = placeGy;
+          while (topGy < MAX_GY && this.hasBlock(placeGx, topGy + 1, wPlaceZ)) {
+            topGy++;
+          }
+          if (topGy < MAX_GY) {
+            const topType = this.getBlock(placeGx, topGy, wPlaceZ) ?? existing;
+            return {
+              hitType: 'block',
+              gx: placeGx,
+              gy: topGy,
+              gz: wPlaceZ,
+              placeX: placeGx,
+              placeY: topGy + 1,
+              placeZ: wPlaceZ,
+              nx: 0,
+              ny: 1,
+              ns: 0,
+              blockType: topType,
+              distance: startT + tLocal,
             };
           }
         }
       }
 
       if (tMaxX < tMaxY && tMaxX < tMaxS) {
-        t = tMaxX;
+        tLocal = tMaxX;
         tMaxX += tDeltaX;
         gx += stepX;
         nx = -stepX;
         ny = 0;
         ns = 0;
       } else if (tMaxY < tMaxS) {
-        t = tMaxY;
+        tLocal = tMaxY;
         tMaxY += tDeltaY;
         gy += stepY;
         nx = 0;
         ny = -stepY;
         ns = 0;
       } else {
-        t = tMaxS;
+        tLocal = tMaxS;
         tMaxS += tDeltaS;
         gs += stepS;
         nx = 0;
@@ -803,11 +890,11 @@ export class VoxelWorld {
 
     // Final analytical fallback for looking gently down at ground plane
     if (rdy < -0.04) {
-      const approxG = openWorldGroundY(ox, os);
-      const tHit = (approxG - oy) / rdy;
-      if (tHit > 0.3 && tHit <= maxDist) {
-        const px = ox + rdx * tHit;
-        const ps = os + rds * tHit;
+      const approxG = openWorldGroundY(sx, ss);
+      const tHit = (approxG - sy) / rdy;
+      if (tHit > 0.2 && tHit <= maxLocalDist) {
+        const px = sx + rdx * tHit;
+        const ps = ss + rds * tHit;
         const placeGx = Math.floor(px);
         const wPlaceZ = wrapGridZ(Math.floor(ps));
         const placeGy = groundPlaceGy(placeGx + 0.5, wPlaceZ + 0.5);
@@ -824,7 +911,7 @@ export class VoxelWorld {
             ny: 1,
             ns: 0,
             blockType: null,
-            distance: tHit,
+            distance: startT + tHit,
           };
         }
       }
@@ -1111,7 +1198,8 @@ export class VoxelWorldVisual {
     originY: number,
     aimHit: VoxelRaycastHit | null,
     selectedBlock: BlockType,
-    showAim: boolean
+    showAim: boolean,
+    canPlace = true
   ): void {
     const ver = world.getVersion();
     const moved =
@@ -1210,9 +1298,15 @@ export class VoxelWorldVisual {
       const px = aimHit.placeX + 0.5 - originX;
       const py = aimHit.placeY + 0.5 - originY;
       this.placeGhost.position.set(px, py, -dsPlace);
-      this.placeGhostMat.color.setHex(BLOCK_SPEC_BY_ID[selectedBlock].particleHex);
+      this.placeGhostMat.color.setHex(
+        canPlace ? BLOCK_SPEC_BY_ID[selectedBlock].particleHex : 0xff3b5c
+      );
+      this.placeGhostMat.opacity = canPlace ? 0.34 : 0.24;
       this.placeGhost.visible = true;
       this.placeWire.position.set(px, py, -dsPlace);
+      (this.placeWire.material as THREE.LineBasicMaterial).color.setHex(
+        canPlace ? 0xffe066 : 0xff3b5c
+      );
       this.placeWire.visible = true;
     } else {
       this.targetWire.visible = false;

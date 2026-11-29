@@ -91,6 +91,7 @@ export interface HqHumanRig {
   avatarIdx: number;
   preserveModelColors: boolean;
   weapons: HqWeaponSlots;
+  gripMorphMeshes: THREE.Mesh[];
 }
 
 interface InstancedToonProfile {
@@ -986,12 +987,12 @@ export function cloneHqHumanCharacter(
     const wMesh = src.clone(true);
     holder.scale.setScalar(invS);
     if (kind === 'fist') {
-      holder.position.set(sideSign * 0.082 * invS, 0.012 * invS, 0.0);
+      holder.position.set(sideSign * 0.095 * invS, 0.028 * invS, 0.0);
       holder.rotation.set(0, Math.PI * 0.5, -sideSign * Math.PI * 0.5);
     } else {
-      holder.position.set(sideSign * 0.072 * invS, 0.022 * invS, -0.01 * invS);
-      // Shaft (+Y in glTF) points forward along thumb side (-Z of Hand bone) for natural Road-Rash swing!
-      holder.rotation.set(-Math.PI * 0.5, 0, sideSign * 0.14);
+      // Exact hollow center G of the 240°-curled fist: shaft (+Y in glTF) exits straight out the thumb side (-Z)!
+      holder.position.set(sideSign * 0.090 * invS, 0.044 * invS, 0.0);
+      holder.rotation.set(-Math.PI * 0.5, 0, 0);
     }
     holder.add(wMesh);
     holder.visible = false;
@@ -1008,6 +1009,19 @@ export function cloneHqHumanCharacter(
     rightChain: attachHandWeapon(bones['handr'], bank.weaponChainScene, -1, 'chain'),
   };
 
+  const gripMorphMeshes: THREE.Mesh[] = [];
+  model.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (
+      m.isMesh &&
+      m.morphTargetDictionary &&
+      m.morphTargetInfluences &&
+      ('Grip.L' in m.morphTargetDictionary || 'Grip.R' in m.morphTargetDictionary)
+    ) {
+      gripMorphMeshes.push(m);
+    }
+  });
+
   const restHipsY = bones['hips'] ? bones['hips'].position.y : 0;
   const rig: HqHumanRig = {
     root,
@@ -1019,10 +1033,23 @@ export function cloneHqHumanCharacter(
     avatarIdx: clampedAvatar,
     preserveModelColors: shouldPreserve,
     weapons,
+    gripMorphMeshes,
   };
   // Apply relaxed natural standing pose immediately so character never T-poses!
   poseHqHumanWalking(rig, 0, 0, 0);
   return rig;
+}
+
+export function setHqHumanGrip(rig: HqHumanRig, leftGrip: number, rightGrip: number): void {
+  const gl = Math.max(0, Math.min(1, leftGrip));
+  const gr = Math.max(0, Math.min(1, rightGrip));
+  for (const m of rig.gripMorphMeshes) {
+    const dict = m.morphTargetDictionary;
+    const inf = m.morphTargetInfluences;
+    if (!dict || !inf) continue;
+    if ('Grip.L' in dict) inf[dict['Grip.L']] = gl;
+    if ('Grip.R' in dict) inf[dict['Grip.R']] = gr;
+  }
 }
 
 export function setHqHumanWeaponVisual(
@@ -1031,6 +1058,8 @@ export function setHqHumanWeaponVisual(
   attackSide: 0 | 1 | 2,
   visible = true
 ): void {
+  // While mounted on bike/scooter, clench BOTH hands 100% into true 240°-curled grip fists!
+  setHqHumanGrip(rig, visible ? 1.0 : 0.25, visible ? 1.0 : 0.25);
   const w = rig.weapons;
   const isFist = visible && weapon === 0;
   const isBat = visible && weapon === 1;

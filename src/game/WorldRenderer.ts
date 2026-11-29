@@ -3200,7 +3200,8 @@ export class WorldRenderer {
         originY,
         onFoot?.aimHit ?? null,
         onFoot?.selectedBlock ?? 3,
-        Boolean(onFoot?.active)
+        Boolean(onFoot?.active),
+        onFoot?.canPlaceAim ?? true
       );
     }
 

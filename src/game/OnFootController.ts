@@ -41,6 +41,7 @@ export interface OnFootState {
   cameraMode: OnFootCameraMode;
   selectedBlock: BlockType;
   aimHit: VoxelRaycastHit | null;
+  canPlaceAim: boolean;
   parkedBike: ParkedBikeState;
   distToBike: number;
 }
@@ -78,6 +79,7 @@ export class OnFootController {
     cameraMode: 0,
     selectedBlock: 3, // Oak planks default
     aimHit: null,
+    canPlaceAim: false,
     parkedBike: { wx: 0, wy: 0, ws: 20, yaw: 0 },
     distToBike: 0,
   };
@@ -347,15 +349,133 @@ export class OnFootController {
   }
 
   /**
+   * Returns the exact crosshair ray in world (wx, wy, ws) space.
+   * Aligns with the actual camera in 3rd-person rear mode so the reticle matches the hit point with zero parallax!
+   */
+  getAimRay(): {
+    ox: number;
+    oy: number;
+    os: number;
+    dx: number;
+    dy: number;
+    ds: number;
+    maxDist: number;
+    minDist: number;
+  } {
+    const st = this.state;
+    const eye = this.getEyePosition();
+    const look = this.getLookDirection();
+
+    if (st.cameraMode === 1) {
+      // Match WorldRenderer's 3rd-person rear camera exactly
+      const backDist = 4.3;
+      const camWx = st.wx - look.dx * backDist;
+      const camWs = st.ws - look.ds * backDist;
+      const groundAtCam = openWorldGroundY(camWx, camWs);
+      const camWy = Math.max(groundAtCam + 0.55, eye.wy - look.dy * backDist + 0.65);
+
+      const targetWx = st.wx + look.dx * 10;
+      const targetWy = eye.wy + look.dy * 10;
+      const targetWs = st.ws + look.ds * 10;
+
+      const rdx = targetWx - camWx;
+      const rdy = targetWy - camWy;
+      const rds = targetWs - camWs;
+      const rLen = Math.hypot(rdx, rdy, rds) || 1;
+      const camToPlayerDist = Math.hypot(st.wx - camWx, eye.wy - camWy, st.ws - camWs);
+
+      return {
+        ox: camWx,
+        oy: camWy,
+        os: camWs,
+        dx: rdx / rLen,
+        dy: rdy / rLen,
+        ds: rds / rLen,
+        maxDist: camToPlayerDist + BUILD_REACH,
+        minDist: Math.max(0, camToPlayerDist - 0.25),
+      };
+    }
+
+    return {
+      ox: eye.wx,
+      oy: eye.wy,
+      os: eye.ws,
+      dx: look.dx,
+      dy: look.dy,
+      ds: look.ds,
+      maxDist: BUILD_REACH,
+      minDist: 0,
+    };
+  }
+
+  /**
    * Checks whether placing a voxel at (gx, gy, gz) would intersect the player's body.
+   * Uses a slightly forgiving horizontal radius (0.28m) and allows jump-pillaring beneath feet.
    */
   wouldIntersectPlayer(gx: number, gy: number, gz: number): boolean {
     const st = this.state;
+    const placeHalfW = 0.28;
     const ds = signedTrackDelta(gz + 0.5, st.ws);
-    if (Math.abs(ds) >= 0.5 + PLAYER_HALF_W) return false;
-    if (gx + 1 <= st.wx - PLAYER_HALF_W || gx >= st.wx + PLAYER_HALF_W) return false;
+    if (Math.abs(ds) >= 0.5 + placeHalfW) return false;
+    if (gx + 1 <= st.wx - placeHalfW || gx >= st.wx + placeHalfW) return false;
     if (gy + 1 <= st.wy + 0.05 || gy >= st.wy + PLAYER_HEIGHT - 0.05) return false;
     return true;
+  }
+
+  /**
+   * Returns true if placing at (gx, gy, gz) overlaps only the player's lower legs/feet during a jump
+   * and there is headroom to cleanly lift the player onto the new block top (Minecraft jump-towering).
+   */
+  private canLiftOntoBlock(gx: number, gy: number, gz: number, voxels: VoxelWorld): boolean {
+    const st = this.state;
+    if (st.wy < gy + 0.38) return false;
+    if (st.grounded && st.wy < gy + 0.65) return false;
+    const liftY = gy + 1.0;
+    if (voxels.overlapsBox(st.wx, liftY + 0.02, st.ws, 0.28, PLAYER_HEIGHT - 0.04, 0.28)) {
+      return false;
+    }
+    return true;
+  }
+
+  canPlaceAt(gx: number, gy: number, gz: number, voxels: VoxelWorld): boolean {
+    if (voxels.hasBlock(gx, gy, gz)) return false;
+    if (!this.wouldIntersectPlayer(gx, gy, gz)) return true;
+    return this.canLiftOntoBlock(gx, gy, gz, voxels);
+  }
+
+  /**
+   * After placing a block at (gx, gy, gz), smoothly lifts the player onto its top surface
+   * when jump-pillaring directly beneath themselves.
+   */
+  tryLiftOntoPlacedBlock(gx: number, gy: number, gz: number, voxels: VoxelWorld): void {
+    const st = this.state;
+    if (!this.wouldIntersectPlayer(gx, gy, gz)) return;
+    if (!this.canLiftOntoBlock(gx, gy, gz, voxels)) return;
+    st.wy = gy + 1.0;
+    if (st.vy < 0) st.vy = 0;
+    st.grounded = true;
+  }
+
+  refreshAim(voxels: VoxelWorld): void {
+    const st = this.state;
+    if (!st.active) {
+      st.aimHit = null;
+      st.canPlaceAim = false;
+      return;
+    }
+    const ray = this.getAimRay();
+    const hit = voxels.raycast(
+      ray.ox,
+      ray.oy,
+      ray.os,
+      ray.dx,
+      ray.dy,
+      ray.ds,
+      ray.maxDist,
+      ray.minDist
+    );
+    st.aimHit = hit;
+    st.canPlaceAim = hit ? this.canPlaceAt(hit.placeX, hit.placeY, hit.placeZ, voxels) : false;
   }
 
   update(
@@ -517,8 +637,6 @@ export class OnFootController {
     st.distToBike = Math.hypot(dBikeX, dBikeY, dBikeS);
 
     // 8. Raycast for Minecraft block highlight / placement target
-    const eye = this.getEyePosition();
-    const dir = this.getLookDirection();
-    st.aimHit = voxels.raycast(eye.wx, eye.wy, eye.ws, dir.dx, dir.dy, dir.ds, BUILD_REACH);
+    this.refreshAim(voxels);
   }
 }
