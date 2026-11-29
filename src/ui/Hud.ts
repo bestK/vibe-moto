@@ -1603,7 +1603,8 @@ export class Hud {
 
       const k = document.createElement('span');
       k.className = 'vm-weapon-key';
-      k.textContent = String(spec.id + 1);
+      k.textContent = i === 0 ? 'TAB' : '·';
+      chip.title = '按 Tab 切换或点击选择近战武器';
 
       const icon = document.createElement('span');
       icon.className = 'vm-weapon-icon';
@@ -2802,6 +2803,10 @@ export class Hud {
 
     if (isLeft) this.tapFlashLeftTimer = timer;
     else this.tapFlashRightTimer = timer;
+  }
+
+  setBuildHotbarSkillFocus(skillFocus: boolean): void {
+    this.buildDockEl.classList.toggle('is-skill-focus', skillFocus);
   }
 
   setOpenWorldMode(

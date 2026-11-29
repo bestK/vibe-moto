@@ -340,6 +340,7 @@ const mqtt = new MqttSync(
 
       hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
       audio.playHit(ev.weapon, isKo);
+      audio.playHurtVoice(isKo, false);
       if (isKo) {
         audio.playCrash();
       }
@@ -1982,6 +1983,7 @@ itemCallbacks = {
       onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.5 : 4.4);
     }
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
+    audio.playHurtVoice(isKo, false);
     if (isKo) {
       audio.playCrash();
     }
@@ -2088,6 +2090,7 @@ itemCallbacks = {
 const playerCallbacks: PlayerCallbacks = {
   onAttackSwing(_side: 1 | 2, weapon: WeaponType) {
     audio.playSwing();
+    audio.playAttackVoice(weapon !== 0);
     if (relicManager?.isActive()) {
       const pose = onFoot.state.active
         ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
@@ -2131,6 +2134,7 @@ const playerCallbacks: PlayerCallbacks = {
     }
 
     audio.playHit(weapon, confirmedKo);
+    audio.playHurtVoice(confirmedKo, true);
     world.triggerShake(confirmedKo ? 0.56 : 0.28, confirmedKo ? 0.32 : 0.18);
     if (damageNumbers) {
       const wp = getRiderWorldPos(target);
@@ -2198,6 +2202,7 @@ const playerCallbacks: PlayerCallbacks = {
       });
     }
     audio.playHit(1, confirmedKo);
+    audio.playHurtVoice(confirmedKo, true);
     world.spawnHitPopup(confirmedKo ? 'KO' : 'SLAM', target.s, target.x, target.y + 1.75);
     hud.pushBroadcast(
       t('wheelieSlamFeed', { name: player.state.name, target: target.name }),
@@ -2316,6 +2321,7 @@ const animalCallbacks: AnimalCallbacks = {
     audio.playAnimalSound(species);
     const knockDir = player.state.x >= x ? 1 : -1;
     const causedKo = player.applyExternalHit(24, knockDir * 11, false);
+    audio.playHurtVoice(causedKo, false);
     if (causedKo) {
       audio.playCrash();
     }
@@ -2335,6 +2341,7 @@ function handleBotHitPlayer(dmg: number, knockX: number, botName: string): void 
   const causedKo = player.applyExternalHit(dmg, knockX, false);
   hitstopTimer = Math.max(hitstopTimer, 0.036);
   audio.playHit(0, causedKo);
+  audio.playHurtVoice(causedKo, false);
   if (causedKo) {
     audio.playCrash();
   }
@@ -2452,6 +2459,7 @@ relicManager = new RelicLastStandManager(
         onFoot.applyKnockback(knockDir * 4.5, 0, causedKo ? 5.6 : 3.2);
       }
       audio.playHit(0, causedKo);
+      audio.playHurtVoice(causedKo, false);
       world.triggerShake(causedKo ? 0.55 : 0.26, causedKo ? 0.3 : 0.18);
       world.triggerFlash(0xff244f, causedKo ? 0.48 : 0.24);
       world.triggerChromaticPulse(causedKo ? 0.65 : 0.3);
@@ -2650,10 +2658,15 @@ function startRelicMode(): void {
   const relicX = activePose.fwdX * 14;
   const relicZ = activePose.fwdZ * 14;
   relicManager.start(relicX, relicZ, (vx, vz) => world.getVfxGroundY(vx, vz));
+  if (onFoot.state.active && !skillModeEnabled) {
+    skillModeEnabled = true;
+    vfxHud.setSkillModeEnabled(true);
+    hud.setBuildHotbarSkillFocus(true);
+  }
   if (!audio.playSkillSfx('relic_start')) {
     audio.playSpawnChime();
   }
-  hud.showToast('🏛️ 遗迹守卫已开启 · 按 L 退出', 'cyan', 'bolt');
+  hud.showToast('🏛️ 遗迹守卫已开启 · 按 1-0 放技能 · L 退出', 'cyan', 'bolt');
 }
 
 function stopRelicMode(): void {
@@ -2677,12 +2690,17 @@ vfxHud = new VfxCombatHud({
     armAbilitySlot(id);
   },
   onToggleSkillMode() {
+    if (!onFoot.state.active) {
+      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F 快捷施法', 'cyan');
+      return;
+    }
     skillModeEnabled = !skillModeEnabled;
     vfxHud.setSkillModeEnabled(skillModeEnabled);
+    hud.setBuildHotbarSkillFocus(skillModeEnabled);
     hud.showToast(
       skillModeEnabled
-        ? '⚡ 技能快捷键模式已开启 (1-4 Q E R F V X)'
-        : '🏍️ 技能快捷键模式已关闭 (恢复骑行/建造按键)',
+        ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
+        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · F 仍可快捷施法)',
       skillModeEnabled ? 'cyan' : 'gold'
     );
   },
@@ -2915,6 +2933,7 @@ handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
     }
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
     audio.playHit(2, isKo);
+    audio.playHurtVoice(isKo, false);
     if (isKo) audio.playCrash();
     world.triggerShake(isKo ? 0.68 : 0.36, isKo ? 0.38 : 0.22);
     world.triggerFlash(spec.accentHex, isKo ? 0.55 : 0.32);
@@ -2967,14 +2986,19 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     return;
   }
 
-  // Toggle Skill Hotkey Mode (KeyZ) — zero conflict with existing keys
+  // Toggle On-Foot Skill vs Build Hotbar (KeyZ) — Riding always has 1-9/0 dedicated to the 10 skills!
   if (e.code === 'KeyZ') {
+    if (!onFoot.state.active) {
+      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F 快捷施法', 'cyan');
+      return;
+    }
     skillModeEnabled = !skillModeEnabled;
     vfxHud.setSkillModeEnabled(skillModeEnabled);
+    hud.setBuildHotbarSkillFocus(skillModeEnabled);
     hud.showToast(
       skillModeEnabled
-        ? '⚡ 技能快捷键模式已开启 (1-4 Q E R F V X)'
-        : '🏍️ 技能快捷键模式已关闭 (恢复骑行/建造按键)',
+        ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
+        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · F 仍可快捷施法)',
       skillModeEnabled ? 'cyan' : 'gold'
     );
     return;
@@ -2986,20 +3010,8 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     return;
   }
 
-  // When Skill Hotkey Mode is ON, 1-4 Q E R F V X arm/cast all 10 GLSL abilities directly!
-  if (skillModeEnabled) {
-    const mappedAbility = SKILL_BY_KEYCODE.get(e.code);
-    if (mappedAbility) {
-      e.preventDefault();
-      if (abilitySystem.getArmedAbility() === mappedAbility) {
-        castLocalAbility(mappedAbility);
-      } else {
-        armAbilitySlot(mappedAbility);
-      }
-      return;
-    }
-  } else if (e.code === 'KeyF') {
-    // Quick-cast currently selected GLSL skill toward mouse or straight ahead
+  // Quick-cast currently selected GLSL skill (KeyF — zero conflict across riding & on-foot!)
+  if (e.code === 'KeyF') {
     castLocalAbility(abilitySystem.getSelectedAbility());
     return;
   }
@@ -3013,6 +3025,20 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.code >= 'Digit1' && e.code <= 'Digit5') {
       const idx = Number.parseInt(e.code.slice(5), 10) - 1;
       items.selectSniperTargetByIndex(idx, player.state, combatTargets, itemCallbacks);
+      return;
+    }
+  }
+
+  // 1-9 / 0 directly arm & cast all 10 GLSL skills whenever riding, OR when on-foot Skill Bar is active!
+  if (!onFoot.state.active || skillModeEnabled) {
+    const mappedAbility = SKILL_BY_KEYCODE.get(e.code);
+    if (mappedAbility) {
+      e.preventDefault();
+      if (abilitySystem.getArmedAbility() === mappedAbility) {
+        castLocalAbility(mappedAbility);
+      } else {
+        armAbilitySlot(mappedAbility);
+      }
       return;
     }
   }
@@ -3106,15 +3132,6 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     case 'KeyR':
     case 'KeyX':
       items.useHeldItem(player.state, combatTargets, itemCallbacks, 0);
-      break;
-    case 'Digit1':
-      player.cycleWeapon(0);
-      break;
-    case 'Digit2':
-      player.cycleWeapon(1);
-      break;
-    case 'Digit3':
-      player.cycleWeapon(2);
       break;
     case 'Tab':
       player.cycleWeapon();
@@ -3354,14 +3371,9 @@ function syncInputState(): void {
   inputState.nitro =
     pressedKeys.has('ShiftLeft') || pressedKeys.has('ShiftRight') || touchState.nitro;
   inputState.wheelie = pressedKeys.has('Space') || touchState.wheelie;
-  inputState.attackLeft =
-    pressedKeys.has('KeyJ') ||
-    pressedKeys.has('KeyQ') ||
-    pressedKeys.has('KeyZ') ||
-    touchState.attackLeft;
-  inputState.attackRight =
-    pressedKeys.has('KeyK') || pressedKeys.has('KeyE') || touchState.attackRight;
-  inputState.attackAuto = pressedKeys.has('KeyL') || pressedKeys.has('KeyF') || touchState.attackAuto;
+  inputState.attackLeft = pressedKeys.has('KeyJ') || touchState.attackLeft;
+  inputState.attackRight = pressedKeys.has('KeyK') || touchState.attackRight;
+  inputState.attackAuto = touchState.attackAuto;
   if (touchState.attackAuto) {
     touchState.attackAuto = false;
   }
@@ -4058,6 +4070,7 @@ function frame(nowPerfMs: number): void {
 
   // Sync 10-skill bar cooldowns, dock elevation (above on-foot voxel bar), Relic HUD & perf pill
   vfxHud.setBuildDockOffset(onFoot.state.active);
+  hud.setBuildHotbarSkillFocus(onFoot.state.active && skillModeEnabled);
   vfxHud.setSelectedAbility(abilitySystem.getSelectedAbility());
   vfxHud.setArmed(armedAbilityId !== null);
   for (let i = 0; i < ABILITY_SPECS.length; i++) {

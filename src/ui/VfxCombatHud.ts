@@ -119,6 +119,7 @@ export class VfxCombatHud {
   private selectedAbility: AbilityId | null = null;
   private isArmed = false;
   private skillModeEnabled = false;
+  private onFootElevated = false;
   private currentQuality: QualityLevel = 'high';
   private upgradeOffers: RelicUpgradeCard[] = [];
   private upgradeOpen = false;
@@ -250,10 +251,10 @@ export class VfxCombatHud {
           <button type="button" class="vfx-pill-btn vfx-pill-btn--relic" data-vfx-relic-toggle title="开启/退出 遗迹守卫肉鸽波次模式">
             🏛️ 遗迹守卫
           </button>
-          <button type="button" class="vfx-pill-btn vfx-pill-btn--mode" data-vfx-skill-mode title="切换 Z 技能快捷键模式（开启后 1-4 Q E R F V X 直接施法）">
-            <kbd>Z</kbd> <span data-vfx-skill-mode-label>技能键: 关</span>
+          <button type="button" class="vfx-pill-btn vfx-pill-btn--mode" data-vfx-skill-mode title="徒步时按 Z 切换 1-9/0 为技能栏或建造栏（骑车时 1-9/0 始终直接释放技能）">
+            <kbd>Z</kbd> <span data-vfx-skill-mode-label>1-0 技能就绪</span>
           </button>
-          <button type="button" class="vfx-pill-btn vfx-pill-btn--quick" data-vfx-quick-cast title="朝准星/前方快速释放当前选中技能">
+          <button type="button" class="vfx-pill-btn vfx-pill-btn--quick" data-vfx-quick-cast title="按 F 朝准星/前方瞬间释放当前选中技能">
             <kbd>F</kbd> 快捷施放
           </button>
           <button type="button" class="vfx-pill-btn vfx-pill-btn--perf" data-vfx-perf-btn title="点击切换特效画质档位 (HIGH / MED / LOW)">
@@ -427,7 +428,9 @@ export class VfxCombatHud {
   }
 
   public setBuildDockOffset(elevated: boolean): void {
+    this.onFootElevated = elevated;
     this.skillDock.classList.toggle('is-elevated', elevated);
+    this.refreshSkillKeyBadgeState();
   }
 
   public setSelectedAbility(id: AbilityId | null): void {
@@ -446,8 +449,22 @@ export class VfxCombatHud {
 
   public setSkillModeEnabled(enabled: boolean): void {
     this.skillModeEnabled = enabled;
-    this.skillModeBtn.classList.toggle('is-on', enabled);
-    this.skillModeLabel.textContent = enabled ? '技能键: 开' : '技能键: 关';
+    this.refreshSkillKeyBadgeState();
+  }
+
+  private refreshSkillKeyBadgeState(): void {
+    // Riding: 1-9/0 are ALWAYS dedicated to the 10 GLSL skills (zero conflict!).
+    // On-foot: Z cleanly switches 1-9/0 between Voxel Build Bar and 10-Skill Bar so the two rows never collide.
+    const keysActive = !this.onFootElevated || this.skillModeEnabled;
+    this.skillBar.classList.toggle('is-keys-inactive', !keysActive);
+    this.skillModeBtn.classList.toggle('is-on', keysActive);
+    if (!this.onFootElevated) {
+      this.skillModeLabel.textContent = '1-0 技能就绪';
+    } else {
+      this.skillModeLabel.textContent = this.skillModeEnabled
+        ? '1-0: 技能中'
+        : '1-0: 建造中';
+    }
   }
 
   public setAbilityCooldown(

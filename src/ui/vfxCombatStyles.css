@@ -259,6 +259,22 @@
   font-weight: 800;
   line-height: 1.1;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.vfx-skill-bar.is-keys-inactive .vfx-skill-slot__key {
+  opacity: 0;
+  transform: scale(0.75);
+  pointer-events: none;
+}
+
+.vm-build-dock.is-skill-focus {
+  opacity: 0.42;
+  transition: opacity 150ms ease;
+}
+
+.vm-build-dock.is-skill-focus .vm-hotbar-key {
+  opacity: 0;
 }
 
 .vfx-skill-slot__glyph {
