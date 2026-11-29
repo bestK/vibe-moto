@@ -16,7 +16,13 @@ import {
 import { AVATAR_COUNT } from './PixelAvatars';
 import { FallenCargo, RiderRenderState, TrafficCar, WEAPONS, WeaponType } from './types';
 import type { WeatherPhysicsMod } from './WeatherSystem';
-import type { BlockType, VoxelWorld } from './VoxelWorld';
+import {
+  BLOCK_SPEC_BY_ID,
+  BlockType,
+  VoxelVehicleImpact,
+  VoxelWorld,
+  wrapGridZ,
+} from './VoxelWorld';
 import { StaticObstacle, collectNearbyStaticObstacles } from './WorldObstacles';
 
 export interface InputState {
@@ -60,6 +66,7 @@ export interface PlayerCallbacks {
   onLeaveTrack?(): void;
   onReturnTrack?(): void;
   onBlockEffect?(kind: 'block' | 'slow' | 'boost' | 'crash', blockType: BlockType): void;
+  onVoxelImpact?(ev: VoxelVehicleImpact): void;
   onParticles(
     kind: ParticleKind,
     s: number,
@@ -1564,16 +1571,24 @@ export class PlayerPhysics {
       let highestSupport = roadBase;
       let solidHitType: BlockType | null = null;
       let solidHitGx = 0;
+      let solidHitGy = 0;
       let solidHitGs = 0;
       let solidHitIsFront = false;
       let solidHitFromFront = true;
       let solidHitScore = Infinity;
+      let destroyedAnyThisStep = false;
+      let minBreakRetention = 1.0;
+
+      const playerMass = st.turboShieldTimer > 0 ? 2.1 : st.nitroActive ? 1.38 : 1.05;
+      const impactForce = playerMass * Math.max(Math.abs(st.speed), 8);
 
       for (let gx = minX; gx <= maxX; gx++) {
         for (let gs = minS; gs <= maxS; gs++) {
+          const wgz = wrapGridZ(gs);
           for (let gy = minY; gy <= maxY; gy++) {
-            const bt = voxels.getBlock(gx, gy, gs);
+            const bt = voxels.getBlock(gx, gy, wgz);
             if (bt === null) continue;
+            const spec = BLOCK_SPEC_BY_ID[bt];
             const topY = gy + 1;
 
             if (bt === 9) {
@@ -1585,8 +1600,28 @@ export class PlayerPhysics {
                 touchedAsphalt = true;
               }
             } else if (isSlowVoxel(bt)) {
-              // Grass / Leaves: heavy drag + dust, never wall-crashes
+              // Grass / Leaves: fragile foliage breaks cleanly on fast impact; gentle speeds bog down
               if (abs.wy >= gy - 0.25 && abs.wy <= topY + 0.4) {
+                if (Math.abs(st.speed) >= (bt === 6 ? 7 : 18)) {
+                  const res = voxels.damageBlock(gx, gy, wgz, impactForce);
+                  cb.onVoxelImpact?.({
+                    gx,
+                    gy,
+                    gz: wgz,
+                    type: bt,
+                    destroyed: res.destroyed,
+                    remainingHp: res.remainingHp,
+                    maxHp: res.maxHp,
+                    impactForce,
+                    source: 'player',
+                    vehicleSpeed: Math.abs(st.speed),
+                  });
+                  if (res.destroyed) {
+                    destroyedAnyThisStep = true;
+                    minBreakRetention = Math.min(minBreakRetention, spec.breakSpeedRetention);
+                    continue;
+                  }
+                }
                 slowHit = bt;
                 if (topY <= abs.wy + 0.35 && topY > highestSupport) {
                   highestSupport = topY;
@@ -1604,7 +1639,29 @@ export class PlayerPhysics {
                   highestSupport = topY;
                 }
               } else if (topY > abs.wy + 0.12 && gy < abs.wy + 1.45) {
-                // Solid penetration! Never bypassed by st.y > 0.9 so 2+ tall walls always block!
+                // Evaluate material destructibility: brittle/damaged blocks shatter on impact!
+                if (this.blockHitCooldown <= 0 || spec.brittle) {
+                  const res = voxels.damageBlock(gx, gy, wgz, impactForce);
+                  cb.onVoxelImpact?.({
+                    gx,
+                    gy,
+                    gz: wgz,
+                    type: bt,
+                    destroyed: res.destroyed,
+                    remainingHp: res.remainingHp,
+                    maxHp: res.maxHp,
+                    impactForce,
+                    source: 'player',
+                    vehicleSpeed: Math.abs(st.speed),
+                  });
+                  if (res.destroyed) {
+                    destroyedAnyThisStep = true;
+                    minBreakRetention = Math.min(minBreakRetention, spec.breakSpeedRetention);
+                    continue;
+                  }
+                }
+
+                // Solid penetration on surviving block! Never bypassed by st.y > 0.9 so 2+ tall walls always block!
                 const wasBeforeS = prevAbs.ws + 0.85 <= gs + 0.06;
                 const wasAfterS = prevAbs.ws - 0.85 >= gs + 0.94;
                 const isFront = wasBeforeS || wasAfterS || ovS <= ovX;
@@ -1618,6 +1675,7 @@ export class PlayerPhysics {
                   solidHitScore = score;
                   solidHitType = bt;
                   solidHitGx = gx;
+                  solidHitGy = gy;
                   solidHitGs = gs;
                   solidHitIsFront = isFront;
                   solidHitFromFront = fromFront;
@@ -1627,6 +1685,11 @@ export class PlayerPhysics {
           }
         }
       }
+
+      if (destroyedAnyThisStep && solidHitType === null) {
+        st.speed *= minBreakRetention;
+      }
+      void solidHitGy;
 
       const blockRelY = Math.max(0, highestSupport - roadBase);
       finalSupportRelY = blockRelY;

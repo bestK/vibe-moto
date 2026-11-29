@@ -2189,6 +2189,153 @@ async function main() {
       recordFail('LAYOUT_DESKTOP_MOBILE', err.message);
     }
 
+    // ------------------------------------------------------------------
+    // TEST 18: On-Foot Vehicle vs Voxel Collision (Zero Clipping) & Material Destruction
+    // ------------------------------------------------------------------
+    try {
+      // Ensure we are on foot on desktop viewport so traffic simulates right in front of us
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.eval(`
+        if (!window.__VMOTO_OPENWORLD__.getState().onFoot) {
+          window.__VMOTO_OPENWORLD__.dismount();
+        }
+      `);
+      await cdp.waitFrames(10);
+
+      // 18A: Fragile Glass (7) placed across a car's lane shatters immediately on vehicle impact
+      const glassSetup = await cdp.eval(`(() => {
+        const ow = window.__VMOTO_OPENWORLD__;
+        const { traffic } = ow.getVehicles();
+        const car = traffic.find((c) => c.speed > 12) || traffic[0];
+        if (!car) return null;
+        const placed = [];
+        for (const dLat of [-1, 0, 1]) {
+          placed.push(ow.placeRoadBlockAt(car.s + 11, car.x + dLat, 7, 2));
+        }
+        return { carId: car.id, placed };
+      })()`);
+      assert(glassSetup && glassSetup.placed.length > 0, 'No active traffic car found for Glass shatter test');
+
+      let glassDestroyed = false;
+      for (let step = 0; step < 30; step++) {
+        await sleep(90);
+        const brokenCount = await cdp.eval(`(() => {
+          const ow = window.__VMOTO_OPENWORLD__;
+          const list = ${JSON.stringify(glassSetup.placed)};
+          let broken = 0;
+          for (const b of list) {
+            if (ow.getBlockAt(b.gx, b.gy, b.gz) === null) broken++;
+          }
+          return broken;
+        })()`);
+        if (brokenCount > 0) {
+          glassDestroyed = true;
+          break;
+        }
+      }
+      // Clean remaining glass
+      await cdp.eval(`(() => {
+        const ow = window.__VMOTO_OPENWORLD__;
+        for (const b of ${JSON.stringify(glassSetup.placed)}) {
+          ow.removeBlockAt(b.gx, b.gy, b.gz);
+          ow.removeBlockAt(b.gx, b.gy + 1, b.gz);
+        }
+      })()`);
+      assert(glassDestroyed, 'Incoming traffic car failed to shatter placed Glass (7) blocks');
+
+      // 18B: Tough Stone (2) full-road barricade stops incoming car with ZERO clipping and takes damage
+      const stoneSetup = await cdp.eval(`(() => {
+        const ow = window.__VMOTO_OPENWORLD__;
+        const { traffic } = ow.getVehicles();
+        const car = traffic.find((c) => c.type !== 4 && c.speed > 12) || traffic.find((c) => c.speed > 12);
+        if (!car) return null;
+        const wallS = car.s + 11;
+        const placed = [];
+        // Full 4-lane Stone barricade so car cannot swerve around it
+        for (let lat = -7; lat <= 7; lat += 1) {
+          placed.push(ow.placeRoadBlockAt(wallS, lat, 2, 2));
+        }
+        return { carId: car.id, carType: car.type, startS: car.s, wallGz: placed[0].gz, placed };
+      })()`);
+      assert(stoneSetup && stoneSetup.placed.length > 0, 'No active traffic car found for Stone zero-clipping test');
+
+      let clippedThrough = false;
+      let stoppedBeforeWall = false;
+      let stoneDamagedOrBroken = false;
+      let maxObservedSDelta = -999;
+
+      for (let step = 0; step < 26; step++) {
+        await sleep(75);
+        const probe = await cdp.eval(`(() => {
+          const ow = window.__VMOTO_OPENWORLD__;
+          const { traffic } = ow.getVehicles();
+          const car = traffic.find((c) => c.id === ${stoneSetup.carId});
+          const list = ${JSON.stringify(stoneSetup.placed)};
+          let maxDmg = 0;
+          let intactCount = 0;
+          for (const b of list) {
+            const bt = ow.getBlockAt(b.gx, b.gy, b.gz);
+            if (bt === 2) {
+              intactCount++;
+              const d = ow.getBlockDamageAt(b.gx, b.gy, b.gz);
+              if (d > maxDmg) maxDmg = d;
+            }
+          }
+          const wrapDelta = (a, b) => {
+            let d = (a - b) % 2400;
+            if (d > 1200) d -= 2400;
+            if (d < -1200) d += 2400;
+            return d;
+          };
+          return {
+            found: Boolean(car),
+            speed: car ? car.speed : -1,
+            sDeltaToWall: car ? wrapDelta(car.s, ${stoneSetup.wallGz}) : -999,
+            maxDmg,
+            intactCount,
+            totalCount: list.length,
+          };
+        })()`);
+        if (probe.found) {
+          if (probe.sDeltaToWall > maxObservedSDelta) maxObservedSDelta = probe.sDeltaToWall;
+          if (probe.intactCount === probe.totalCount && probe.sDeltaToWall > -0.8) {
+            clippedThrough = true;
+          }
+          if (probe.speed === 0 && probe.sDeltaToWall <= -1.2 && probe.sDeltaToWall > -9.0) {
+            stoppedBeforeWall = true;
+          }
+        }
+        if (probe.maxDmg > 0 || probe.intactCount < probe.totalCount) {
+          stoneDamagedOrBroken = true;
+        }
+      }
+
+      // Clean up Stone wall
+      await cdp.eval(`(() => {
+        const ow = window.__VMOTO_OPENWORLD__;
+        for (const b of ${JSON.stringify(stoneSetup.placed)}) {
+          ow.removeBlockAt(b.gx, b.gy, b.gz);
+          ow.removeBlockAt(b.gx, b.gy + 1, b.gz);
+        }
+      })()`);
+
+      assert(!clippedThrough, `Traffic car clipped through intact Stone wall! maxDeltaToWall=${maxObservedSDelta.toFixed(2)}m`);
+      assert(stoppedBeforeWall, `Traffic car did not halt cleanly in front of Stone wall (maxDelta=${maxObservedSDelta.toFixed(2)}m)`);
+      assert(stoneDamagedOrBroken, 'Stone wall did not accumulate impact damage on vehicle collision');
+
+      recordPass(
+        'VOXEL_VEHICLE_COLLISION_AND_DESTRUCTION',
+        `On-foot Glass (7) shattered on impact; Stone (2) halted car cleanly (0 clipping, maxΔ=${maxObservedSDelta.toFixed(2)}m) with structural damage`
+      );
+    } catch (err) {
+      recordFail('VOXEL_VEHICLE_COLLISION_AND_DESTRUCTION', err.message);
+    }
+
     // Final error sweep across entire session
     if (pageErrors.length > 0 || shaderErrors.length > 0 || unexpectedConsoleErrors.length > 0) {
       recordFail(

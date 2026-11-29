@@ -4,11 +4,20 @@ import {
   MAX_LATERAL,
   ROAD_HALF_WIDTH,
   RoadFrame,
+  roadX,
+  roadY,
   sampleRoadFrame,
   signedTrackDelta,
+  wrapTrackS,
 } from './RoadMath';
 import { AVATAR_COUNT } from './PixelAvatars';
 import { RiderRenderState, TrafficCar, WEAPONS, WeaponType } from './types';
+import {
+  BLOCK_SPEC_BY_ID,
+  VoxelVehicleImpact,
+  VoxelWorld,
+  wrapGridZ,
+} from './VoxelWorld';
 
 export interface CrateHint {
   s: number;
@@ -42,6 +51,7 @@ interface BotAgent {
   laneTimer: number;
   rageTimer: number;
   enragedKoCount: number;
+  voxelHitCooldown: number;
 }
 
 // 3 pack bots (yield as real players join) + 2 permanent Chinese delivery riders (always cruising!)
@@ -166,6 +176,7 @@ export class AiRivals {
         laneTimer: 0.3 + i * 0.2,
         rageTimer: 0,
         enragedKoCount: 0,
+        voxelHitCooldown: 0,
         state: {
           id: p.id,
           name: p.deliveryRole ? deliveryName(p.deliveryRole) : p.name,
@@ -244,7 +255,9 @@ export class AiRivals {
     traffic: TrafficCar[],
     nearbyRealCount: number,
     onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
-    crates?: readonly CrateHint[]
+    crates?: readonly CrateHint[],
+    voxels?: VoxelWorld,
+    onVoxelImpact?: (ev: VoxelVehicleImpact) => void
   ): RiderRenderState[] {
     const step = dt > 0.05 ? 0.05 : dt < 0.0001 ? 0.0001 : dt;
     this.time += step;
@@ -278,7 +291,7 @@ export class AiRivals {
         bot.active = true;
       }
 
-      this.updateBot(bot, step, local, traffic, onBotHitPlayer, crates);
+      this.updateBot(bot, step, local, traffic, onBotHitPlayer, crates, voxels, onVoxelImpact);
       this.activeList.push(bot.state);
     }
 
@@ -409,11 +422,17 @@ export class AiRivals {
     local: RiderRenderState,
     traffic: TrafficCar[],
     onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
-    crates?: readonly CrateHint[]
+    crates?: readonly CrateHint[],
+    voxels?: VoxelWorld,
+    onVoxelImpact?: (ev: VoxelVehicleImpact) => void
   ): void {
     const st = bot.state;
     const p = bot.profile;
+    const hasVoxels = Boolean(voxels && voxels.getBlockCount() > 0);
 
+    if (bot.voxelHitCooldown > 0) {
+      bot.voxelHitCooldown = Math.max(0, bot.voxelHitCooldown - dt);
+    }
     if (st.invulnTimer > 0) {
       st.invulnTimer = Math.max(0, st.invulnTimer - dt);
     }
@@ -442,13 +461,18 @@ export class AiRivals {
 
     sampleRoadFrame(st.s, this._frame);
 
-    // Handle bot wipeout slide & recovery
+    // Handle bot wipeout slide & recovery (also clamped against placed solid voxels!)
     if (st.crashed) {
+      const prevCrashS = st.s;
+      const prevCrashX = st.x;
       st.crashTimer += dt;
       st.speed = Math.max(0, st.speed - 25.0 * dt);
       st.vx *= Math.exp(-3.0 * dt);
       st.s += (st.speed / this._frame.tangentLen) * dt;
       st.x = clamp(st.x + st.vx * dt, -MAX_LATERAL, MAX_LATERAL);
+      if (hasVoxels && voxels) {
+        this.resolveBotVoxels(bot, prevCrashS, prevCrashX, voxels, onVoxelImpact, true);
+      }
 
       const remountTime = st.enraged ? 1.65 : BOT_CRASH_DURATION;
       if (st.crashTimer >= remountTime) {
@@ -519,11 +543,11 @@ export class AiRivals {
       isEnraged ||
       (errS > 48.0 && local.speed > 40.0 && st.speed > 42.0);
 
-    // Lane selection & traffic weaving (plus gentle bias toward road '?' crates!)
+    // Lane selection & traffic/voxel weaving (plus gentle bias toward road '?' crates!)
     bot.laneTimer -= dt;
     if (bot.laneTimer <= 0) {
       bot.laneTimer = isEnraged ? 0.1 : 0.16;
-      bot.targetX = this.chooseBestLateralX(bot, local, traffic, inDuel, crates);
+      bot.targetX = this.chooseBestLateralX(bot, local, traffic, inDuel, crates, hasVoxels ? voxels : undefined);
     }
 
     // Check immediate traffic evasion override (cyclic across 2400m seam, respecting long cargo trucks!)
@@ -578,11 +602,20 @@ export class AiRivals {
     }
 
     // Integrate motion
+    const prevS = st.s;
+    const prevX = st.x;
     st.s += (st.speed / this._frame.tangentLen) * dt;
     st.x = clamp(st.x + st.vx * dt, -MAX_LATERAL, MAX_LATERAL);
     const targetLean = clamp((st.vx / 11.0) * 0.48, -0.5, 0.5);
     st.lean += (targetLean - st.lean) * Math.min(1, dt * 10.0);
     st.wheelAngle = (st.wheelAngle + (st.speed / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+
+    // Swept voxel block collision & material-based destruction (ZERO clipping!)
+    if (hasVoxels && voxels) {
+      this.resolveBotVoxels(bot, prevS, prevX, voxels, onVoxelImpact, false);
+    } else if (st.y > 0) {
+      st.y = Math.max(0, st.y - 8.0 * dt);
+    }
 
     // Traffic side-bump protection for bots (including cargo trucks)
     for (let i = 0; i < traffic.length; i++) {
@@ -669,7 +702,8 @@ export class AiRivals {
     local: RiderRenderState,
     traffic: TrafficCar[],
     inDuel: boolean,
-    crates?: readonly CrateHint[]
+    crates?: readonly CrateHint[],
+    voxels?: VoxelWorld
   ): number {
     const st = bot.state;
     let idealX: number = LANE_CENTERS[bot.profile.prefLane];
@@ -683,7 +717,7 @@ export class AiRivals {
       );
     }
 
-    // Score each lane center plus ideal duel X for traffic clearance & nearby '?' crates
+    // Score each lane center plus ideal duel X for traffic clearance, placed roadblocks & nearby '?' crates
     let bestX = idealX;
     let bestScore = -1e9;
 
@@ -715,6 +749,35 @@ export class AiRivals {
         }
       }
 
+      // Avoid tough placed voxel walls ahead in this lane (while still letting bikes shatter glass/leaves)
+      if (voxels) {
+        for (let dist = 2.0; dist <= 22.0; dist += 2.0) {
+          const probeS = wrapTrackS(st.s + dist);
+          const wx = roadX(probeS) + candX;
+          const roadBase = roadY(probeS);
+          const wgz = wrapGridZ(Math.floor(probeS));
+          const minX = Math.floor(wx - 0.65);
+          const maxX = Math.floor(wx + 0.65);
+          const minY = Math.floor(roadBase + 0.1);
+          const maxY = Math.floor(roadBase + 1.5);
+          let blockedPenalty = 0;
+          for (let gx = minX; gx <= maxX; gx++) {
+            for (let gy = minY; gy <= maxY; gy++) {
+              const bt = voxels.getBlock(gx, gy, wgz);
+              if (bt === null) continue;
+              const spec = BLOCK_SPEC_BY_ID[bt];
+              if (spec.isRamp || spec.brittle) continue;
+              blockedPenalty = Math.max(blockedPenalty, spec.maxHp >= 100 ? 95 : 55);
+            }
+          }
+          if (blockedPenalty > 0) {
+            const prox = 1.0 - (dist - 2.0) / 20.0;
+            score -= blockedPenalty * (0.4 + prox * 0.8);
+            break;
+          }
+        }
+      }
+
       if (score > bestScore) {
         bestScore = score;
         bestX = candX;
@@ -722,5 +785,170 @@ export class AiRivals {
     }
 
     return clamp(bestX, -ROAD_HALF_WIDTH + 1.1, ROAD_HALF_WIDTH - 1.1);
+  }
+
+  private resolveBotVoxels(
+    bot: BotAgent,
+    prevS: number,
+    prevX: number,
+    voxels: VoxelWorld,
+    onVoxelImpact: ((ev: VoxelVehicleImpact) => void) | undefined,
+    isCrashedSlide: boolean
+  ): void {
+    const st = bot.state;
+    const totalDs = st.s - prevS;
+    const totalDx = st.x - prevX;
+    const maxMove = Math.max(Math.abs(totalDs), Math.abs(totalDx));
+    const subSteps = Math.max(1, Math.min(10, Math.ceil(maxMove / 0.45)));
+
+    const mass = st.turboShieldTimer > 0 ? 1.85 : st.enraged ? 1.25 : 1.0;
+    const preSpeed = st.speed;
+    let finalSupportRelY = 0;
+
+    let stepPrevS = prevS;
+    let stepPrevX = prevX;
+
+    for (let sub = 1; sub <= subSteps; sub++) {
+      const curS = prevS + (totalDs * sub) / subSteps;
+      const curX = prevX + (totalDx * sub) / subSteps;
+      const ws = wrapTrackS(curS);
+      const wx = roadX(ws) + curX;
+      const roadBase = roadY(ws);
+      const wy = roadBase + st.y;
+
+      const minX = Math.floor(wx - 0.52);
+      const maxX = Math.floor(wx + 0.52);
+      const minS = Math.floor(ws - 0.85);
+      const maxS = Math.floor(ws + 0.85);
+      const minY = Math.floor(Math.min(roadBase, wy) - 0.5);
+      const maxY = Math.floor(wy + 1.45);
+
+      let highestSupport = roadBase;
+      let survivedFront = false;
+      let survivedAny = false;
+      let destroyedAny = false;
+      let minRetention = 1.0;
+      let hitGx = 0;
+      let hitGs = 0;
+      let hitDistSq = Infinity;
+
+      const prevWs = wrapTrackS(stepPrevS);
+
+      for (let gx = minX; gx <= maxX; gx++) {
+        for (let gs = minS; gs <= maxS; gs++) {
+          const wgz = wrapGridZ(gs);
+          for (let gy = minY; gy <= maxY; gy++) {
+            const bt = voxels.getBlock(gx, gy, wgz);
+            if (bt === null) continue;
+            const spec = BLOCK_SPEC_BY_ID[bt];
+            const topY = gy + 1;
+
+            if (spec.isRamp) {
+              if (topY <= wy + 1.15 && topY > highestSupport) {
+                highestSupport = topY;
+              }
+              continue;
+            }
+
+            if (wy >= topY - 0.22) {
+              if (topY > highestSupport) highestSupport = topY;
+              continue;
+            }
+
+            if (topY <= wy + 0.12 || gy >= wy + 1.45) continue;
+
+            // Overlapping blocking voxel!
+            const ovX = Math.min(wx + 0.52, gx + 1) - Math.max(wx - 0.52, gx);
+            const ovS = Math.min(ws + 0.85, gs + 1) - Math.max(ws - 0.85, gs);
+            if (ovX <= 0.001 || ovS <= 0.001) continue;
+
+            if (bot.voxelHitCooldown <= 0 && !isCrashedSlide) {
+              const impactForce = mass * Math.max(preSpeed, 8);
+              const res = voxels.damageBlock(gx, gy, wgz, impactForce);
+              onVoxelImpact?.({
+                gx,
+                gy,
+                gz: wgz,
+                type: bt,
+                destroyed: res.destroyed,
+                remainingHp: res.remainingHp,
+                maxHp: res.maxHp,
+                impactForce,
+                source: 'bot',
+                vehicleSpeed: preSpeed,
+              });
+              if (res.destroyed) {
+                destroyedAny = true;
+                if (spec.breakSpeedRetention < minRetention) {
+                  minRetention = spec.breakSpeedRetention;
+                }
+                continue;
+              }
+            }
+
+            // Block survived — record closest blocking voxel to clamp cleanly outside
+            survivedAny = true;
+            const wasBeforeS = prevWs + 0.85 <= gs + 0.08;
+            const isFront = wasBeforeS || ovS <= ovX;
+            const d2 = (wx - (gx + 0.5)) ** 2 + (ws - (gs + 0.5)) ** 2;
+            const score = isFront ? d2 : d2 + 1000;
+            if (score < hitDistSq) {
+              hitDistSq = score;
+              hitGx = gx;
+              hitGs = gs;
+              survivedFront = isFront;
+            }
+          }
+        }
+      }
+
+      finalSupportRelY = Math.max(0, highestSupport - roadBase);
+
+      if (destroyedAny) {
+        st.speed = Math.max(8, st.speed * minRetention);
+        const wobbleDir = (bot.profile.colorIdx & 1) === 0 ? 1 : -1;
+        st.vx = clamp(st.vx + wobbleDir * (1.0 - minRetention) * 10.0, -14, 14);
+      }
+
+      if (survivedAny) {
+        bot.voxelHitCooldown = 0.4;
+        const pushDir = wx >= hitGx + 0.5 ? 1 : -1;
+
+        if (survivedFront) {
+          const targetWs = hitGs - 0.88;
+          const deltaS = signedTrackDelta(targetWs, ws);
+          st.s = Math.min(stepPrevS, curS + deltaS);
+          st.x = curX;
+          if (!isCrashedSlide && preSpeed > 24 && st.turboShieldTimer <= 0) {
+            st.speed = 0;
+            st.vx = pushDir * 5.0;
+            st.crashed = true;
+            st.crashTimer = 0;
+            st.nitroActive = false;
+            st.braking = false;
+          } else {
+            st.speed = 0;
+            st.vx = clamp(pushDir * 7.5, -14, 14);
+            bot.targetX = clamp(st.x + pushDir * 3.0, -ROAD_HALF_WIDTH + 1.1, ROAD_HALF_WIDTH - 1.1);
+          }
+        } else {
+          const targetWx = pushDir < 0 ? hitGx - 0.56 : hitGx + 1.56;
+          st.s = curS;
+          st.x = clamp(targetWx - roadX(ws), -MAX_LATERAL, MAX_LATERAL);
+          st.speed *= 0.68;
+          st.vx = clamp(pushDir * 7.5, -14, 14);
+        }
+        return;
+      }
+
+      stepPrevS = curS;
+      stepPrevX = curX;
+    }
+
+    if (finalSupportRelY > st.y) {
+      st.y = Math.min(finalSupportRelY, st.y + 1.15);
+    } else if (st.y > finalSupportRelY) {
+      st.y = Math.max(finalSupportRelY, st.y - 0.35);
+    }
   }
 }

@@ -11,9 +11,9 @@ import {
 } from './RoadMath';
 import { ZELDA_CLOUD_SHADOW_GLSL, ZELDA_WORLD_UNIFORMS } from './ZeldaToon';
 
-const GRASS_CELL = 2.4;
-const MAX_GRASS_INSTANCES = 2100;
-const MAX_FLOWER_INSTANCES = 280;
+const GRASS_CELL = 1.75;
+const MAX_GRASS_INSTANCES = 1800;
+const MAX_FLOWER_INSTANCES = 260;
 
 const GAS_STATION_STOPS = [420, 1620] as const;
 const DINER_STOPS = [900, 2100] as const;
@@ -30,30 +30,30 @@ interface GrassTierConfig {
 const GRASS_TIER_CONFIGS: readonly GrassTierConfig[] = [
   // Tier 0: Low / power-saving
   {
-    radiusM: 32,
-    innerDenseM: 18,
-    maxGrass: 680,
-    maxFlowers: 85,
-    fadeStart: 20,
-    fadeEnd: 32,
+    radiusM: 26,
+    innerDenseM: 15,
+    maxGrass: 560,
+    maxFlowers: 80,
+    fadeStart: 17,
+    fadeEnd: 26,
   },
   // Tier 1: Balanced
   {
-    radiusM: 42,
-    innerDenseM: 25,
-    maxGrass: 1350,
-    maxFlowers: 175,
-    fadeStart: 28,
-    fadeEnd: 42,
+    radiusM: 36,
+    innerDenseM: 22,
+    maxGrass: 1180,
+    maxFlowers: 165,
+    fadeStart: 24,
+    fadeEnd: 36,
   },
-  // Tier 2: Crisp HD (lean 2050 tufts × 9 tris = ~18k tris total for 55-60 FPS under active VFX!)
+  // Tier 2: Crisp HD (1750 volumetric 7-blade tussocks × 31 tris = ~54k tris in 1 draw call, 55-60 FPS!)
   {
-    radiusM: 52,
-    innerDenseM: 32,
-    maxGrass: 2050,
-    maxFlowers: 270,
-    fadeStart: 35,
-    fadeEnd: 52,
+    radiusM: 44,
+    innerDenseM: 26,
+    maxGrass: 1750,
+    maxFlowers: 250,
+    fadeStart: 28,
+    fadeEnd: 44,
   },
 ];
 
@@ -66,91 +66,123 @@ const FLOWER_PALETTE_DAY = [
   new THREE.Color('#ffe866'), // Bright dandelion
 ] as const;
 
+interface BladeSpec {
+  angle: number;
+  ox: number;
+  oz: number;
+  w: number;
+  h: number;
+  lean: number;
+  twist: number;
+  segments: 2 | 3;
+}
+
 /**
- * Builds a sleek 3-blade gracefully arched BOTW grass tuft BufferGeometry (only 9 triangles per tuft!).
- * Slender tapered blades curve organically outward to crisp pointed tips for unmistakable BOTW meadow feel.
+ * Builds a lush, volumetric 7-blade arched BOTW grass tussock (31 triangles total):
+ * - 5 slender outer blades with 3 smooth parabolic segments, subtle 3D twist & cylindrical normals
+ * - 2 shorter inner core shoots so the clump never reads as flat paper cards from any angle
+ * - Root normals point straight up (0, 1, 0) to blend seamlessly into the ground terrain
  */
 function createGrassTuftGeometry(): THREE.BufferGeometry {
-  const blades = [
-    { angle: 0.20, ox: -0.13, oz: -0.06, w: 0.132, h: 0.58, lean: 0.31 },
-    { angle: 2.32, ox: 0.14, oz: -0.07, w: 0.122, h: 0.50, lean: 0.27 },
-    { angle: 4.38, ox: 0.01, oz: 0.14, w: 0.118, h: 0.45, lean: 0.25 },
+  const blades: readonly BladeSpec[] = [
+    // 5 lush outer gracefully arching blades (3 segments each = 25 tris)
+    { angle: 0.18, ox: -0.08, oz: -0.05, w: 0.076, h: 0.46, lean: 0.27, twist: 0.24, segments: 3 },
+    { angle: 1.44, ox: 0.09, oz: -0.06, w: 0.072, h: 0.42, lean: 0.25, twist: -0.22, segments: 3 },
+    { angle: 2.68, ox: 0.10, oz: 0.07, w: 0.074, h: 0.44, lean: 0.26, twist: 0.20, segments: 3 },
+    { angle: 3.94, ox: -0.07, oz: 0.10, w: 0.070, h: 0.39, lean: 0.23, twist: -0.24, segments: 3 },
+    { angle: 5.20, ox: -0.11, oz: 0.03, w: 0.068, h: 0.36, lean: 0.21, twist: 0.18, segments: 3 },
+    // 2 shorter inner upright shoots filling the tussock core (2 segments each = 6 tris)
+    { angle: 0.85, ox: 0.01, oz: -0.02, w: 0.060, h: 0.30, lean: 0.12, twist: -0.16, segments: 2 },
+    { angle: 3.40, ox: -0.03, oz: 0.03, w: 0.058, h: 0.27, lean: 0.11, twist: 0.16, segments: 2 },
   ];
 
-  const vertsPerBlade = 5;
-  const trisPerBlade = 3;
-  const positions = new Float32Array(blades.length * vertsPerBlade * 3);
-  const normals = new Float32Array(blades.length * vertsPerBlade * 3);
-  const uvs = new Float32Array(blades.length * vertsPerBlade * 2);
-  const indices = new Uint16Array(blades.length * trisPerBlade * 3);
-
-  let vi = 0;
-  let ui = 0;
-  let ii = 0;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
 
   for (let b = 0; b < blades.length; b++) {
     const spec = blades[b];
-    const cosA = Math.cos(spec.angle);
-    const sinA = Math.sin(spec.angle);
-    const sx = cosA;
-    const sz = sinA;
-    const fx = -sinA;
-    const fz = cosA;
+    const baseV = positions.length / 3;
+    const segs = spec.segments;
+    const baseFwdX = -Math.sin(spec.angle);
+    const baseFwdZ = Math.cos(spec.angle);
 
-    const hw0 = spec.w * 0.5;
-    const hw1 = spec.w * 0.24; // Sharper BOTW blade taper toward pointed tip!
-    const h1 = spec.h * 0.56;
-    const h2 = spec.h;
-    const l1 = spec.lean * 0.34;
-    const l2 = spec.lean;
+    // Build pair rings for t = 0 .. (segs - 1) / segs, plus crisp pointed tip at t = 1
+    for (let s = 0; s < segs; s++) {
+      const t = s / segs;
+      // Smooth botanical taper (slightly fuller lower stem, slender pointed upper blade)
+      const widthScale = Math.pow(1 - t, 0.85) * (1 - t * 0.22);
+      const hw = spec.w * 0.5 * widthScale;
+      const y = spec.h * (t + 0.06 * t * (1 - t));
+      const arch = spec.lean * Math.pow(t, 1.85);
 
-    const baseV = b * vertsPerBlade;
+      // Gentle 3D longitudinal twist breaks flat-plane reflection
+      const ang = spec.angle + spec.twist * t;
+      const sx = Math.cos(ang);
+      const sz = Math.sin(ang);
+      const fx = -Math.sin(ang);
+      const fz = Math.cos(ang);
 
-    const pts: Array<[number, number, number, number, number]> = [
-      [spec.ox - sx * hw0, 0.0, spec.oz - sz * hw0, 0.0, 0.0],
-      [spec.ox + sx * hw0, 0.0, spec.oz + sz * hw0, 1.0, 0.0],
-      [spec.ox - sx * hw1 + fx * l1, h1, spec.oz - sz * hw1 + fz * l1, 0.14, 0.56],
-      [spec.ox + sx * hw1 + fx * l1, h1, spec.oz + sz * hw1 + fz * l1, 0.86, 0.56],
-      [spec.ox + fx * l2, h2, spec.oz + fz * l2, 0.5, 1.0],
-    ];
+      const cx = spec.ox + baseFwdX * arch;
+      const cz = spec.oz + baseFwdZ * arch;
 
-    const nx = fx * 0.24;
-    const ny = 0.94;
-    const nz = fz * 0.24;
-    const nInv = 1 / Math.hypot(nx, ny, nz);
+      // Subtle cup depth along blade edges so cross-section has 3D curvature
+      const cup = hw * 0.24 * (1 - t * 0.5);
 
-    for (let k = 0; k < pts.length; k++) {
-      const [px, py, pz, u, v] = pts[k];
-      positions[vi] = px;
-      positions[vi + 1] = py;
-      positions[vi + 2] = pz;
-      normals[vi] = nx * nInv;
-      normals[vi + 1] = ny * nInv;
-      normals[vi + 2] = nz * nInv;
-      vi += 3;
-      uvs[ui] = u;
-      uvs[ui + 1] = v;
-      ui += 2;
+      // Cylindrical normals: pure terrain-up (0,1,0) at base, curved outward & sideways higher up
+      const tilt = t * 0.42;
+      const sideCurve = t * 0.46;
+
+      // Left edge vertex
+      positions.push(cx - sx * hw - fx * cup, y, cz - sz * hw - fz * cup);
+      let lnx = fx * tilt - sx * sideCurve;
+      let lny = 1.0 - t * 0.12;
+      let lnz = fz * tilt - sz * sideCurve;
+      const lInv = 1 / Math.hypot(lnx, lny, lnz);
+      normals.push(lnx * lInv, lny * lInv, lnz * lInv);
+      uvs.push(0.0, t);
+
+      // Right edge vertex
+      positions.push(cx + sx * hw - fx * cup, y, cz + sz * hw - fz * cup);
+      let rnx = fx * tilt + sx * sideCurve;
+      let rny = 1.0 - t * 0.12;
+      let rnz = fz * tilt + sz * sideCurve;
+      const rInv = 1 / Math.hypot(rnx, rny, rnz);
+      normals.push(rnx * rInv, rny * rInv, rnz * rInv);
+      uvs.push(1.0, t);
     }
 
-    indices[ii++] = baseV + 0;
-    indices[ii++] = baseV + 1;
-    indices[ii++] = baseV + 2;
+    // Pointed tip vertex (t = 1)
+    const tipAng = spec.angle + spec.twist;
+    const tfx = -Math.sin(tipAng);
+    const tfz = Math.cos(tipAng);
+    positions.push(spec.ox + baseFwdX * spec.lean, spec.h, spec.oz + baseFwdZ * spec.lean);
+    const tnx = tfx * 0.45;
+    const tny = 0.89;
+    const tnz = tfz * 0.45;
+    const tInv = 1 / Math.hypot(tnx, tny, tnz);
+    normals.push(tnx * tInv, tny * tInv, tnz * tInv);
+    uvs.push(0.5, 1.0);
 
-    indices[ii++] = baseV + 1;
-    indices[ii++] = baseV + 3;
-    indices[ii++] = baseV + 2;
-
-    indices[ii++] = baseV + 2;
-    indices[ii++] = baseV + 3;
-    indices[ii++] = baseV + 4;
+    // Connect quads between rings
+    for (let s = 0; s < segs - 1; s++) {
+      const r0 = baseV + s * 2;
+      const r1 = r0 + 2;
+      indices.push(r0, r0 + 1, r1);
+      indices.push(r0 + 1, r1 + 1, r1);
+    }
+    // Top triangle to tip
+    const lastRing = baseV + (segs - 1) * 2;
+    const tipIdx = baseV + segs * 2;
+    indices.push(lastRing, lastRing + 1, tipIdx);
   }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
   return geo;
 }
 
@@ -164,8 +196,8 @@ function createWildflowerGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
 
   const flowers = [
-    { ox: -0.14, oz: -0.07, h: 0.64, r: 0.22, tiltX: 0.16, tiltZ: -0.09 },
-    { ox: 0.16, oz: 0.10, h: 0.50, r: 0.185, tiltX: -0.12, tiltZ: 0.14 },
+    { ox: -0.13, oz: -0.06, h: 0.48, r: 0.145, tiltX: 0.14, tiltZ: -0.08 },
+    { ox: 0.14, oz: 0.09, h: 0.38, r: 0.12, tiltX: -0.11, tiltZ: 0.12 },
   ];
 
   for (const f of flowers) {
@@ -250,25 +282,41 @@ void main() {
 	float anchorDist = length( camViewAnchor.xyz );
 	float distScale = 1.0 - smoothstep( uFadeStart, uFadeEnd, anchorDist );
 
-	// World-space sweeping BOTW wind gust wave + rapid local blade flutter
+	// World-space sweeping BOTW wind gust wave + per-blade independent micro-flutter
 	float gustCoord = dot( worldXS, uWindDir ) * 0.088 - uTime * 2.25;
 	float crossRipple = sin( worldXS.x * 0.055 - worldXS.y * 0.042 + uTime * 0.85 ) * 1.45;
 	float primaryGust = sin( gustCoord + crossRipple ) * 0.5 + 0.5;
 	float gustCrest = smoothstep( 0.28, 0.95, primaryGust );
-	float flutter = sin( uTime * 4.4 + worldXS.x * 0.65 + worldXS.y * 0.52 ) * 0.14;
+	float bladePhase = position.x * 9.5 + position.z * 11.3;
+	float flutter = sin( uTime * 4.3 + worldXS.x * 0.65 + worldXS.y * 0.52 + bladePhase ) * 0.13;
 	vGust = gustCrest;
 
-	vec3 localPos = position * vec3( 1.0, max( 0.0, distScale ), 1.0 );
+	vec3 localPos = position * vec3( 0.72 + 0.28 * distScale, max( 0.0, distScale ), 0.72 + 0.28 * distScale );
 	float hMask = uv.y * uv.y;
 
 	vec4 scenePos = modelMatrix * instanceMatrix * vec4( localPos, 1.0 );
-	float bendAmt = ( 0.14 + gustCrest * 0.50 + flutter ) * uWindStrength * hMask * distScale;
+	float bendAmt = ( 0.12 + gustCrest * 0.44 + flutter ) * uWindStrength * hMask * distScale;
 	scenePos.x += uWindDir.x * bendAmt;
 	scenePos.z -= uWindDir.y * bendAmt;
-	scenePos.y -= abs( bendAmt ) * 0.25;
+	scenePos.y -= abs( bendAmt ) * 0.22;
 
-	vWorldNormal = normalize( mat3( modelMatrix ) * mat3( instanceMatrix ) * normal );
-	vWorldViewDir = normalize( cameraPosition - scenePos.xyz );
+	vec3 worldNorm = normalize( mat3( modelMatrix ) * mat3( instanceMatrix ) * normal );
+	vec3 toCam = normalize( cameraPosition - scenePos.xyz );
+
+	// Subtle view-space anti-sliver thickening when a blade turns edge-on to camera (kills paper-card flicker)
+	vec2 horizNorm = worldNorm.xz;
+	float horizLen = length( horizNorm );
+	if ( horizLen > 0.01 && uv.y > 0.01 && uv.y < 0.99 ) {
+		vec2 horizView = normalize( toCam.xz + vec2( 1e-4 ) );
+		float edgeOn = 1.0 - smoothstep( 0.05, 0.52, abs( dot( horizNorm / horizLen, horizView ) ) );
+		vec3 camRight = vec3( viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] );
+		float edgeSign = ( uv.x - 0.5 ) * 2.0;
+		float thicken = edgeOn * 0.022 * ( 1.0 - uv.y * 0.65 ) * distScale;
+		scenePos.xyz += camRight * edgeSign * thicken;
+	}
+
+	vWorldNormal = worldNorm;
+	vWorldViewDir = toCam;
 
 	vec4 mvPosition = viewMatrix * scenePos;
 	vFogDepth = -mvPosition.z;
@@ -300,30 +348,40 @@ varying vec3 vWorldViewDir;
 void main() {
 	float h = clamp( vUv.y, 0.0, 1.0 );
 
-	// Grounded deep Hyrule emerald root matching terrain -> lush mid -> warm sunlit tip only at upper curve!
-	vec3 rootCol = uGroundColor * 0.42;
-	vec3 tipCol = mix( uTipColor, uGustTipColor, vGust * 0.78 );
-	vec3 col = mix( rootCol, uMidColor, smoothstep( 0.05, 0.62, h ) );
+	// Seamless BOTW ground-matched root -> rich vivid meadow mid -> warm sunlit curved tip
+	vec3 rootCol = uGroundColor * mix( 0.78, 0.95, smoothstep( 0.0, 0.30, h ) );
+	vec3 midCol = mix( uGroundColor * 0.98, uMidColor, 0.66 );
+	vec3 tipCol = mix( uTipColor, uGustTipColor, vGust * 0.72 );
+	vec3 col = mix( rootCol, midCol, smoothstep( 0.08, 0.56, h ) );
 	col = mix( col, tipCol, smoothstep( 0.56, 1.0, h ) );
-	col *= vInstanceTint;
+	col *= mix( vec3( 1.0 ), vInstanceTint, smoothstep( 0.05, 0.45, h ) );
 
-	// Subtle center-vein blade variation for painterly stroke crispness
-	float vein = 1.0 - abs( vUv.x - 0.5 ) * 0.18;
-	col *= vein;
+	// Soft cylindrical rounding highlight across blade width (replaces flat card look with organic roundness)
+	float roundProfile = 0.94 + 0.09 * sin( clamp( vUv.x, 0.0, 1.0 ) * 3.14159265 );
+	col *= mix( 1.0, roundProfile, smoothstep( 0.1, 0.6, h ) );
 
 	// Cloud shadow darkens grass equally with terrain while tinting shaded blades gently cool Hyrule emerald
 	float cloudLight = vCloudLight;
-	vec3 shadowCool = mix( vec3( 0.76, 0.86, 1.0 ), vec3( 1.0 ), cloudLight );
+	vec3 shadowCool = mix( vec3( 0.80, 0.89, 1.0 ), vec3( 1.0 ), cloudLight );
 
-	vec3 N = normalize( vWorldNormal );
+	// Blend base normal with pure terrain-up (0,1,0) so root lighting matches ground 1:1 with zero polygon seam!
+	vec3 bladeN = normalize( vWorldNormal );
+	if ( !gl_FrontFacing ) {
+		bladeN.xz = -bladeN.xz;
+	}
+	vec3 N = normalize( mix( vec3( 0.0, 1.0, 0.0 ), bladeN, smoothstep( 0.18, 0.82, h ) * 0.65 ) );
 	float ndotl = clamp( dot( N, uSunDir ) * 0.5 + 0.5, 0.0, 1.0 );
-	float celSun = mix( 0.56, 1.02, smoothstep( 0.30, 0.72, ndotl ) ) * cloudLight;
+	// Soft wrapped BOTW shading (eliminates harsh dark/light flat paper facets between adjacent blades)
+	float softSun = mix( 0.78, 1.06, smoothstep( 0.12, 0.88, ndotl ) ) * cloudLight;
 
 	vec3 viewDir = normalize( vWorldViewDir );
-	float backLight = pow( clamp( dot( -viewDir, uSunDir ), 0.0, 1.0 ), 3.2 ) * h * h * cloudLight * uDaylight;
-	vec3 directTerm = col * uSunColor * celSun;
-	vec3 skyTerm = col * mix( vec3( 0.36, 0.52, 0.78 ), uHemiSkyColor, 0.45 ) * ( 0.24 * cloudLight + 0.14 );
-	vec3 lit = ( directTerm + skyTerm ) * shadowCool + uGustTipColor * ( backLight * 0.12 + vGust * h * h * cloudLight * uDaylight * 0.028 );
+	// Translucent sunlit subsurface glow through slender upper tips
+	float backLight = pow( clamp( dot( -viewDir, uSunDir ), 0.0, 1.0 ), 2.6 ) * h * h * cloudLight * uDaylight;
+	float rimGlow = pow( 1.0 - abs( dot( N, viewDir ) ), 2.2 ) * h * 0.10 * cloudLight * uDaylight;
+	vec3 directTerm = col * uSunColor * softSun;
+	vec3 skyTerm = col * mix( vec3( 0.42, 0.58, 0.82 ), uHemiSkyColor, 0.5 ) * ( 0.28 * cloudLight + 0.18 );
+	vec3 lit = ( directTerm + skyTerm ) * shadowCool
+		+ uGustTipColor * ( backLight * 0.16 + rimGlow + vGust * h * h * cloudLight * uDaylight * 0.045 );
 
 	// Seamless Three.js linear fog integration
 	float fogFactor = smoothstep( uFogNear, uFogFar, vFogDepth );
@@ -591,10 +649,10 @@ export class ZeldaGrassSystem {
       this._tipCol.set('#64ad44');
       this._gustTipCol.set('#9fd456');
     } else {
-      // Authentic BOTW Hyrule Field deep emerald root -> lush sage-emerald mid -> sunlit chartreuse curved tip
-      this._midCol.set('#4d942f').lerp(terrainTint, 0.35);
-      this._tipCol.set('#7ec23c');
-      this._gustTipCol.set('#c0e04e');
+      // Authentic BOTW Hyrule Field vivid emerald root -> rich meadow green mid -> sunlit lime-gold curved tip
+      this._midCol.set('#3ca824').lerp(terrainTint, 0.30);
+      this._tipCol.set('#78cc34');
+      this._gustTipCol.set('#c4e64a');
     }
 
     (gu.uMidColor.value as THREE.Color).copy(this._midCol);
@@ -693,7 +751,19 @@ export class ZeldaGrassSystem {
         const h0 = hash1(seed);
 
         const isInner = distSq <= innerSq;
-        const tuftCount = isInner ? (h0 < 0.62 ? 2 : 1) : h0 < 0.70 ? 1 : 0;
+        // Soft organic meadow drift patches so grass grows in natural lush clusters instead of uniform isolated dots
+        const patchWave =
+          Math.sin(cellCenterWx * 0.13 + rowWs * 0.09) *
+          Math.cos(cellCenterWx * 0.07 - rowWs * 0.11);
+        const tuftCount = isInner
+          ? h0 < 0.56 + patchWave * 0.22
+            ? 2
+            : h0 < 0.88
+              ? 1
+              : 0
+          : h0 < 0.62 + patchWave * 0.18
+            ? 1
+            : 0;
         if (tuftCount === 0) continue;
 
         for (let k = 0; k < tuftCount && grassC < cfg.maxGrass; k++) {
@@ -704,9 +774,10 @@ export class ZeldaGrassSystem {
           const hRot = hash1(sK + 131);
           const hCol = hash1(sK + 193);
 
-          // Wide organic position jitter (±1.18 cells) completely breaks any grid alignment!
-          const offX = (hx - 0.5) * GRASS_CELL * 1.18 + (hash1(sK + 37) - 0.5) * 0.9;
-          const offS = (hz - 0.5) * GRASS_CELL * 1.18 + (hash1(sK + 71) - 0.5) * 0.9;
+          // Organic jitter breaks grid rows; second tuft nests slightly closer to form natural meadow clusters
+          const jitterSpread = k === 0 ? 1.12 : 0.78;
+          const offX = (hx - 0.5) * GRASS_CELL * jitterSpread + (hash1(sK + 37) - 0.5) * 0.65;
+          const offS = (hz - 0.5) * GRASS_CELL * jitterSpread + (hash1(sK + 71) - 0.5) * 0.65;
           const wx = cellCenterWx + offX;
           const ws = rowWs + offS;
 
@@ -726,27 +797,31 @@ export class ZeldaGrassSystem {
           }
 
           const vergeScale = absLat < vergeBandEnd
-            ? 0.72 + ((absLat - roadClearMin) / (vergeBandEnd - roadClearMin)) * 0.28
+            ? 0.70 + ((absLat - roadClearMin) / (vergeBandEnd - roadClearMin)) * 0.30
             : 1.0;
-          const farScale = isInner ? 1.0 : 1.16;
-          const scX = (0.85 + hScale * 0.72) * farScale;
-          const scZ = (0.85 + hash1(sK + 157) * 0.72) * farScale;
-          const scY = (0.76 + hScale * 0.68) * vergeScale;
+          const farScale = isInner ? 1.0 : 1.08;
+          // Keep lateral scale restrained so individual blades stay slender & botanical, never fat cards!
+          const scX = (0.82 + hScale * 0.44) * farScale;
+          const scZ = (0.82 + hash1(sK + 157) * 0.44) * farScale;
+          const scY = (0.74 + hScale * 0.54) * vergeScale;
 
           d.position.set(
             dx * GRASS_CELL + 0.5 * GRASS_CELL + offX,
-            wy - 0.06,
+            wy - 0.04,
             localZBase - 0.5 * GRASS_CELL - offS
           );
-          d.rotation.set(0, hRot * Math.PI * 2, 0);
+          // Slight natural pitch/roll jitter (±0.08 rad) breaks vertical uniformity
+          const tiltX = (hash1(sK + 211) - 0.5) * 0.16;
+          const tiltZ = (hash1(sK + 223) - 0.5) * 0.16;
+          d.rotation.set(tiltX, hRot * Math.PI * 2, tiltZ);
           d.scale.set(scX, scY, scZ);
           d.updateMatrix();
           this.grassInst.setMatrixAt(grassC, d.matrix);
 
-          // Rich painterly emerald-to-olive per-clump variation (no overly bright pale outliers)
-          const shade = 0.82 + hCol * 0.26;
-          const warm = 0.92 + hash1(sK + 241) * 0.14;
-          tint.setRGB(shade * warm, shade * 1.02, shade * 0.90);
+          // Harmonious painterly meadow variation (gentle emerald-to-sunlit olive, zero dark cutout blotches)
+          const shade = 0.90 + hCol * 0.18;
+          const warm = 0.95 + hash1(sK + 241) * 0.10;
+          tint.setRGB(shade * warm, shade * 1.02, shade * 0.94);
           this.grassInst.setColorAt(grassC, tint);
           grassC++;
 

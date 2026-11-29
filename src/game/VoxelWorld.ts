@@ -20,19 +20,150 @@ export interface BlockSpec {
   particleHex: number;
   transparent?: boolean;
   emissive?: boolean;
+  /** Structural durability (HP) against vehicle impacts; Infinity for indestructible surfaces (asphalt). */
+  maxHp: number;
+  /** Minimum impact force (mass * speed) required to crack/damage this material. */
+  minImpactForce: number;
+  /** Multiplier applied to vehicle speed when smashing cleanly through this block (0..1). */
+  breakSpeedRetention: number;
+  /** Whether vehicles can drive/climb smoothly over this block without breaking it. */
+  isRamp?: boolean;
+  /** Whether this material is brittle/shatters dramatically on break (glass, neon, leaves). */
+  brittle?: boolean;
+}
+
+export interface VoxelDamageResult {
+  hit: boolean;
+  destroyed: boolean;
+  type: BlockType | null;
+  remainingHp: number;
+  maxHp: number;
+  damageApplied: number;
+  spec: BlockSpec | null;
+}
+
+export interface VoxelVehicleImpact {
+  gx: number;
+  gy: number;
+  gz: number;
+  type: BlockType;
+  destroyed: boolean;
+  remainingHp: number;
+  maxHp: number;
+  impactForce: number;
+  source: 'player' | 'bot' | 'traffic';
+  vehicleSpeed: number;
 }
 
 export const BLOCK_SPECS: readonly BlockSpec[] = [
-  { id: 1, code: 'GRASS', zhName: '草方块', enName: 'GRASS', particleHex: 0x5ab552 },
-  { id: 2, code: 'STONE', zhName: '圆石', enName: 'STONE', particleHex: 0x8b95a5 },
-  { id: 3, code: 'WOOD', zhName: '木板', enName: 'PLANKS', particleHex: 0xc89252 },
-  { id: 4, code: 'BRICK', zhName: '红砖', enName: 'BRICK', particleHex: 0xc2543e },
-  { id: 5, code: 'LOG', zhName: '原木', enName: 'LOG', particleHex: 0x6f4b2d },
-  { id: 6, code: 'LEAF', zhName: '树叶', enName: 'LEAVES', particleHex: 0x3b9445 },
-  { id: 7, code: 'GLASS', zhName: '玻璃', enName: 'GLASS', particleHex: 0x7de8ff, transparent: true },
-  { id: 8, code: 'GLOW', zhName: '霓虹块', enName: 'NEON', particleHex: 0xffd166, emissive: true },
-  { id: 9, code: 'ROAD', zhName: '赛道砖', enName: 'ASPHALT', particleHex: 0x3b4359 },
-  { id: 10, code: 'COMPUTER', zhName: '电脑终端', enName: 'COMPUTER', particleHex: 0x00f5d4, emissive: true },
+  {
+    id: 1,
+    code: 'GRASS',
+    zhName: '草方块',
+    enName: 'GRASS',
+    particleHex: 0x5ab552,
+    maxHp: 42,
+    minImpactForce: 10,
+    breakSpeedRetention: 0.80,
+  },
+  {
+    id: 2,
+    code: 'STONE',
+    zhName: '圆石',
+    enName: 'STONE',
+    particleHex: 0x8b95a5,
+    maxHp: 230,
+    minImpactForce: 22,
+    breakSpeedRetention: 0.36,
+  },
+  {
+    id: 3,
+    code: 'WOOD',
+    zhName: '木板',
+    enName: 'PLANKS',
+    particleHex: 0xc89252,
+    maxHp: 72,
+    minImpactForce: 14,
+    breakSpeedRetention: 0.72,
+  },
+  {
+    id: 4,
+    code: 'BRICK',
+    zhName: '红砖',
+    enName: 'BRICK',
+    particleHex: 0xc2543e,
+    maxHp: 165,
+    minImpactForce: 18,
+    breakSpeedRetention: 0.45,
+  },
+  {
+    id: 5,
+    code: 'LOG',
+    zhName: '原木',
+    enName: 'LOG',
+    particleHex: 0x6f4b2d,
+    maxHp: 115,
+    minImpactForce: 16,
+    breakSpeedRetention: 0.58,
+  },
+  {
+    id: 6,
+    code: 'LEAF',
+    zhName: '树叶',
+    enName: 'LEAVES',
+    particleHex: 0x3b9445,
+    maxHp: 16,
+    minImpactForce: 4,
+    breakSpeedRetention: 0.94,
+    brittle: true,
+  },
+  {
+    id: 7,
+    code: 'GLASS',
+    zhName: '玻璃',
+    enName: 'GLASS',
+    particleHex: 0x7de8ff,
+    transparent: true,
+    maxHp: 22,
+    minImpactForce: 6,
+    breakSpeedRetention: 0.92,
+    brittle: true,
+  },
+  {
+    id: 8,
+    code: 'GLOW',
+    zhName: '霓虹块',
+    enName: 'NEON',
+    particleHex: 0xffd166,
+    emissive: true,
+    maxHp: 38,
+    minImpactForce: 10,
+    breakSpeedRetention: 0.86,
+    brittle: true,
+  },
+  {
+    id: 9,
+    code: 'ROAD',
+    zhName: '赛道砖',
+    enName: 'ASPHALT',
+    particleHex: 0x3b4359,
+    maxHp: Infinity,
+    minImpactForce: Infinity,
+    breakSpeedRetention: 1.0,
+    isRamp: true,
+  },
+  {
+    id: 10,
+    code: 'COMPUTER',
+    zhName: '电脑终端',
+    enName: 'COMPUTER',
+    particleHex: 0x00f5d4,
+    emissive: true,
+    maxHp: 52,
+    minImpactForce: 12,
+    breakSpeedRetention: 0.80,
+    brittle: true,
+  },
 ] as const;
 
 export const BLOCK_SPEC_BY_ID: Record<BlockType, BlockSpec> = {
@@ -428,6 +559,7 @@ function getVoxelMaterials(): Map<BlockType, THREE.Material | THREE.Material[]> 
 
 export class VoxelWorld {
   private readonly blocks = new Map<string, VoxelBlockEntry>();
+  private readonly blockDamage = new Map<string, number>();
   private version = 1;
   private roomKey = 'global';
   private saveTimer: number | null = null;
@@ -494,6 +626,7 @@ export class VoxelWorld {
     if (nextOwnerName !== undefined) entry.ownerName = nextOwnerName;
 
     this.blocks.set(key, entry);
+    this.blockDamage.delete(key);
     this.version++;
     if (save) this.scheduleSave();
     return true;
@@ -507,20 +640,109 @@ export class VoxelWorld {
     const prev = this.blocks.get(key);
     if (!prev) return null;
     this.blocks.delete(key);
+    this.blockDamage.delete(key);
     this.version++;
     if (save) this.scheduleSave();
     return prev.type;
   }
 
+  /**
+   * Returns normalized accumulated damage [0..1) for a block (used for battered visual feedback).
+   */
+  getBlockDamageRatio(gx: number, gy: number, gz: number): number {
+    const key = makeKey(Math.floor(gx), Math.floor(gy), wrapGridZ(gz));
+    const entry = this.blocks.get(key);
+    if (!entry) return 0;
+    const spec = BLOCK_SPEC_BY_ID[entry.type];
+    if (!Number.isFinite(spec.maxHp) || spec.maxHp <= 0) return 0;
+    const dmg = this.blockDamage.get(key) ?? 0;
+    return Math.min(0.99, Math.max(0, dmg / spec.maxHp));
+  }
+
+  /**
+   * Applies vehicle impact force (`mass * speed`) against a voxel according to its material properties.
+   * Fragile materials (Leaves, Glass, Neon) shatter easily; heavy masonry (Brick, Stone) absorb
+   * damage across hits and deflect/halt lighter vehicles until broken; Asphalt ramps are indestructible.
+   */
+  damageBlock(gx: number, gy: number, gz: number, impactForce: number, save = true): VoxelDamageResult {
+    const ix = Math.floor(gx);
+    const iy = Math.floor(gy);
+    const iz = wrapGridZ(gz);
+    const key = makeKey(ix, iy, iz);
+    const entry = this.blocks.get(key);
+    if (!entry) {
+      return {
+        hit: false,
+        destroyed: false,
+        type: null,
+        remainingHp: 0,
+        maxHp: 0,
+        damageApplied: 0,
+        spec: null,
+      };
+    }
+
+    const spec = BLOCK_SPEC_BY_ID[entry.type];
+    if (!Number.isFinite(spec.maxHp) || spec.isRamp) {
+      return {
+        hit: true,
+        destroyed: false,
+        type: entry.type,
+        remainingHp: Infinity,
+        maxHp: Infinity,
+        damageApplied: 0,
+        spec,
+      };
+    }
+
+    const force = Math.max(0, impactForce);
+    // Impacts below material's threshold only deal minor chip damage (25%), preventing zero-speed taps from shattering stone
+    const effectiveDamage = force >= spec.minImpactForce ? force : force * 0.25;
+    const prevDmg = this.blockDamage.get(key) ?? 0;
+    const nextDmg = prevDmg + effectiveDamage;
+
+    if (nextDmg >= spec.maxHp) {
+      this.blocks.delete(key);
+      this.blockDamage.delete(key);
+      this.version++;
+      if (save) this.scheduleSave();
+      return {
+        hit: true,
+        destroyed: true,
+        type: entry.type,
+        remainingHp: 0,
+        maxHp: spec.maxHp,
+        damageApplied: effectiveDamage,
+        spec,
+      };
+    }
+
+    if (effectiveDamage > 0.5) {
+      this.blockDamage.set(key, nextDmg);
+      this.version++;
+    }
+    return {
+      hit: true,
+      destroyed: false,
+      type: entry.type,
+      remainingHp: Math.max(0, spec.maxHp - nextDmg),
+      maxHp: spec.maxHp,
+      damageApplied: effectiveDamage,
+      spec,
+    };
+  }
+
   clearAll(save = true): void {
     if (this.blocks.size === 0) return;
     this.blocks.clear();
+    this.blockDamage.clear();
     this.version++;
     if (save) this.scheduleSave();
   }
 
   replaceFromServer(compact: readonly CompactVoxelTuple[]): void {
     this.blocks.clear();
+    this.blockDamage.clear();
     for (let i = 0; i < compact.length; i++) {
       const item = compact[i];
       if (
@@ -545,6 +767,7 @@ export class VoxelWorld {
   loadRoom(roomSlug: string): void {
     this.roomKey = roomSlug || 'global';
     this.blocks.clear();
+    this.blockDamage.clear();
     let loaded = false;
 
     try {
@@ -1231,9 +1454,18 @@ export class VoxelWorldVisual {
         if (c >= MAX_INSTANCES_PER_TYPE) continue;
 
         const inst = this.meshes.get(b.type)!;
-        d.position.set(dx, b.gy + 0.5 - originY, -ds);
-        d.rotation.set(0, 0, 0);
-        d.scale.set(1, 1, 1);
+        const dmgRatio = world.getBlockDamageRatio(b.gx, b.gy, b.gz);
+        if (dmgRatio > 0.01) {
+          const shrink = 1.0 - dmgRatio * 0.12;
+          const sign = ((b.gx + b.gz) & 1) === 0 ? 1 : -1;
+          d.position.set(dx, b.gy + 0.5 * shrink - originY, -ds);
+          d.rotation.set(dmgRatio * 0.09 * sign, dmgRatio * 0.07 * -sign, dmgRatio * 0.08 * sign);
+          d.scale.set(shrink, shrink, shrink);
+        } else {
+          d.position.set(dx, b.gy + 0.5 - originY, -ds);
+          d.rotation.set(0, 0, 0);
+          d.scale.set(1, 1, 1);
+        }
         d.updateMatrix();
         inst.setMatrixAt(c, d.matrix);
         this.counts.set(b.type, c + 1);

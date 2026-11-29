@@ -23,7 +23,13 @@ import { BlueprintManager, SavedBlueprint } from './game/BlueprintSystem';
 import { ResourceNodeManager } from './game/ResourceNodes';
 import { getLapNumber, openWorldGroundY, roadToWorldAbs, roadX, roadY, signedTrackDelta, wrapTrackS } from './game/RoadMath';
 import { CarItemEffectKind, TrafficSystem } from './game/TrafficSystem';
-import { BLOCK_SPEC_BY_ID, BlockType, VoxelWorld, groundPlaceGy } from './game/VoxelWorld';
+import {
+  BLOCK_SPEC_BY_ID,
+  BlockType,
+  VoxelVehicleImpact,
+  VoxelWorld,
+  groundPlaceGy,
+} from './game/VoxelWorld';
 import {
   BIKE_PALETTES,
   CombatHitEvent,
@@ -1318,6 +1324,98 @@ function placeAimedBlock(): boolean {
   return true;
 }
 
+let lastVehicleVoxelSfxMs = 0;
+
+function handleVehicleVoxelImpact(ev: VoxelVehicleImpact): void {
+  const spec = BLOCK_SPEC_BY_ID[ev.type];
+  const blockS = ev.gz + 0.5;
+  const blockLat = ev.gx + 0.5 - roadX(blockS);
+  const blockRelY = Math.max(0.25, ev.gy + 0.5 - openWorldGroundY(ev.gx + 0.5, blockS));
+  const viewerS = onFoot.state.active ? onFoot.state.ws : player.state.s;
+  const distToViewer = Math.abs(signedTrackDelta(blockS, viewerS));
+
+  if (ev.destroyed) {
+    if (distToViewer <= 105) {
+      const count = spec.brittle ? 14 : 16;
+      const spread = spec.brittle ? 6.8 : 5.8;
+      world.spawnParticles(
+        blockS,
+        blockLat,
+        blockRelY,
+        count,
+        spec.particleHex,
+        spread,
+        spec.brittle ? 0.14 : 0.19,
+        0.46,
+        15,
+        ev.vehicleSpeed * 0.35
+      );
+      if (spec.emissive || ev.type === 7) {
+        // Extra glistening glass/neon/tech shatter sparks
+        world.spawnParticles(
+          blockS,
+          blockLat,
+          blockRelY + 0.15,
+          8,
+          0xffffff,
+          7.5,
+          0.1,
+          0.32,
+          12,
+          ev.vehicleSpeed * 0.4
+        );
+      }
+      const nowMs = performance.now();
+      if (distToViewer <= 72 && nowMs - lastVehicleVoxelSfxMs > 70) {
+        lastVehicleVoxelSfxMs = nowMs;
+        audio.playBlockBreak();
+        if (spec.maxHp >= 140 && ev.vehicleSpeed > 16) {
+          audio.playCrash();
+        }
+      }
+      if (distToViewer <= 28) {
+        world.triggerShake(spec.brittle ? 0.12 : 0.28, 0.16);
+      }
+    }
+    mqtt.publishVoxelEvent({ op: 'del', gx: ev.gx, gy: ev.gy, gz: ev.gz });
+    serverClient?.sendVoxel('del', ev.gx, ev.gy, ev.gz);
+    if (onFoot.state.active) {
+      onFoot.refreshAim(voxels);
+    }
+  } else if (distToViewer <= 85) {
+    // Damaged but still standing: material chips + impact sparks!
+    world.spawnParticles(
+      blockS,
+      blockLat,
+      blockRelY,
+      5,
+      spec.particleHex,
+      4.2,
+      0.13,
+      0.32,
+      14,
+      ev.vehicleSpeed * 0.2
+    );
+    world.spawnParticles(
+      blockS,
+      blockLat,
+      blockRelY + 0.1,
+      4,
+      0xffd166,
+      5.5,
+      0.1,
+      0.24,
+      12,
+      ev.vehicleSpeed * 0.22
+    );
+    const nowMs = performance.now();
+    if (distToViewer <= 60 && nowMs - lastVehicleVoxelSfxMs > 120) {
+      lastVehicleVoxelSfxMs = nowMs;
+      audio.playBlockPlace();
+    }
+  }
+}
+
 function pickAimedBlock(): boolean {
   if (!onFoot.state.active) return false;
   const hit = onFoot.state.aimHit;
@@ -2511,6 +2609,9 @@ const playerCallbacks: PlayerCallbacks = {
         lastBlockSlowToastMs = nowMs;
       }
     }
+  },
+  onVoxelImpact(ev) {
+    handleVehicleVoxelImpact(ev);
   },
   onParticles(kind, s, x, y, vs = 0) {
     spawnParticlePreset(kind, s, x, y, vs);
@@ -3902,6 +4003,18 @@ const perfSnapshot: PerfSnapshot = {
       setOffTrackQuiet: (hidden: boolean) => void;
       navigateTo: (wx: number, ws: number, label: string) => void;
       getEconomy: () => EconomyState;
+      placeRoadBlockAt: (s: number, lat: number, type: BlockType, heightLayers?: number) => {
+        gx: number;
+        gy: number;
+        gz: number;
+      };
+      getBlockAt: (gx: number, gy: number, gz: number) => BlockType | null;
+      getBlockDamageAt: (gx: number, gy: number, gz: number) => number;
+      removeBlockAt: (gx: number, gy: number, gz: number) => BlockType | null;
+      getVehicles: () => {
+        traffic: Array<{ id: number; s: number; x: number; speed: number; type: number }>;
+        bots: Array<{ id: string; s: number; x: number; speed: number; crashed: boolean }>;
+      };
     };
   }
 ).__VMOTO_OPENWORLD__ = {
@@ -3934,6 +4047,36 @@ const perfSnapshot: PerfSnapshot = {
   },
   navigateTo: (wx: number, ws: number, label: string) => startNavigation(wx, ws, label),
   getEconomy: () => economyState,
+  placeRoadBlockAt: (s: number, lat: number, type: BlockType, heightLayers = 1) => {
+    const ws = wrapTrackS(s);
+    const gx = Math.floor(roadX(ws) + lat);
+    const gz = Math.floor(ws);
+    const gy = groundPlaceGy(gx + 0.5, gz + 0.5);
+    const layers = Math.max(1, Math.min(4, Math.trunc(heightLayers)));
+    for (let h = 0; h < layers; h++) {
+      voxels.setBlock(gx, gy + h, gz, type, false);
+    }
+    return { gx, gy, gz };
+  },
+  getBlockAt: (gx: number, gy: number, gz: number) => voxels.getBlock(gx, gy, gz),
+  getBlockDamageAt: (gx: number, gy: number, gz: number) => voxels.getBlockDamageRatio(gx, gy, gz),
+  removeBlockAt: (gx: number, gy: number, gz: number) => voxels.removeBlock(gx, gy, gz, false),
+  getVehicles: () => ({
+    traffic: currentTraffic.map((c) => ({
+      id: c.id,
+      s: c.s,
+      x: c.x + c.bumpOffset,
+      speed: c.speed,
+      type: c.type,
+    })),
+    bots: currentBots.map((b) => ({
+      id: b.id,
+      s: b.s,
+      x: b.x,
+      speed: b.speed,
+      crashed: b.crashed,
+    })),
+  }),
 };
 
 // Deterministic E2E Verification & Diagnostic Handle for GLSL VFX + Relic: Last Stand
@@ -4362,14 +4505,23 @@ function frame(nowPerfMs: number): void {
   if (hitstopTimer > 0) {
     hitstopTimer = Math.max(0, hitstopTimer - dt);
   } else {
-    currentTraffic = traffic.update(player.state.s, nowUtcSec, dt);
+    const simOriginS = onFoot.state.active ? onFoot.state.ws : player.state.s;
+    currentTraffic = traffic.update(
+      simOriginS,
+      nowUtcSec,
+      dt,
+      voxels,
+      handleVehicleVoxelImpact
+    );
     currentBots = ai.update(
       dt,
       player.state,
       currentTraffic,
       nearbyRealCount,
       handleBotHitPlayer,
-      items.visuals.crates
+      items.visuals.crates,
+      voxels,
+      handleVehicleVoxelImpact
     );
 
     combatTargets.length = 0;
