@@ -4456,7 +4456,7 @@ body {
 }
 
 .vm-hud-root.is-offtrack-quiet .vm-top-left-col {
-  max-width: calc(100vw - 24px);
+  max-width: calc(100vw - 180px);
 }
 
 /* Stash-to-Item-Bag button beside highway item tray */

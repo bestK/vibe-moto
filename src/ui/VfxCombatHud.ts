@@ -1,0 +1,679 @@
+import { ABILITY_GLYPHS, ABILITY_SPECS } from '../vfx/abilities/AbilitySpecs';
+import type {
+  AbilityId,
+  QualityLevel,
+  VfxStatsSnapshot,
+} from '../vfx/types';
+import type {
+  CombatAnnouncement,
+  RelicStateSnapshot,
+} from '../gameplay/relic/RelicLastStandManager';
+import type { RelicUpgradeCard } from '../gameplay/relic/RelicUpgradeSystem';
+
+export interface VfxCombatHudCallbacks {
+  onSelectAbility?: (id: AbilityId) => void;
+  onToggleSkillMode?: () => void;
+  onQuickCast?: () => void;
+  onToggleRelicMode?: () => void;
+  onExitRelicMode?: () => void;
+  onPickUpgrade?: (id: string) => void;
+  onRetryRelic?: () => void;
+  onCycleQuality?: (nextQuality: QualityLevel) => void;
+}
+
+interface SlotDomRefs {
+  button: HTMLButtonElement;
+  cdText: HTMLElement;
+  lastRatio: number;
+  lastCooling: boolean;
+  lastDisplay: string;
+}
+
+const QUALITY_ORDER: readonly QualityLevel[] = ['high', 'medium', 'low'];
+
+function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  const mm = String(Math.floor(total / 60)).padStart(2, '0');
+  const ss = String(total % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function formatNum(value: number): string {
+  return Math.round(value || 0).toLocaleString('en-US');
+}
+
+function blurActiveElement(): void {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement) {
+    active.blur();
+  }
+}
+
+function rarityLabelZh(rarity: RelicUpgradeCard['rarity']): string {
+  if (rarity === 'epic') return '史诗 EPIC';
+  if (rarity === 'rare') return '稀有 RARE';
+  return '普通 COMMON';
+}
+
+/**
+ * Unified Glassmorphic Combat HUD Suite:
+ * - Bottom 10-Skill Bar (1-4 Q E R F V X) + Z Skill-Mode toggle + F Quick-Cast
+ * - Relic: Last Stand toggle & Top-Center Live Wave HUD
+ * - 3-Card Roguelike Upgrade Picker Modal (1/2/3 or click)
+ * - Game Over / Summary Overlay (Retry / Return)
+ * - Center-Top Punch Announcement Banner (Wave / Elite / PvP KO / Multi-kill)
+ * - Compact VFX Perf Pill (FPS / Particles / Draw Calls / Quality toggle)
+ */
+export class VfxCombatHud {
+  private readonly callbacks: VfxCombatHudCallbacks;
+  private readonly root: HTMLDivElement;
+
+  // Skill dock refs
+  private readonly skillDock: HTMLDivElement;
+  private readonly skillBar: HTMLDivElement;
+  private readonly slots = new Map<AbilityId, SlotDomRefs>();
+  private readonly relicToggleBtn: HTMLButtonElement;
+  private readonly skillModeBtn: HTMLButtonElement;
+  private readonly skillModeLabel: HTMLElement;
+  private readonly quickCastBtn: HTMLButtonElement;
+  private readonly perfBtn: HTMLButtonElement;
+  private readonly perfText: HTMLElement;
+  private readonly perfTier: HTMLElement;
+
+  // Relic live HUD refs
+  private readonly relicHud: HTMLElement;
+  private readonly relicWaveEl: HTMLElement;
+  private readonly relicAliveEl: HTMLElement;
+  private readonly relicPendingEl: HTMLElement;
+  private readonly relicScoreEl: HTMLElement;
+  private readonly relicBestEl: HTMLElement;
+  private readonly relicCoinsEl: HTMLElement;
+  private readonly relicUpgradesEl: HTMLElement;
+  private readonly relicHpTextEl: HTMLElement;
+  private readonly relicHpFillEl: HTMLElement;
+  private readonly relicExitBtn: HTMLButtonElement;
+
+  // Announcement refs
+  private readonly announceRoot: HTMLDivElement;
+  private readonly announceEyebrow: HTMLElement;
+  private readonly announceMain: HTMLElement;
+  private readonly announceZh: HTMLElement;
+  private announceTimer = 0;
+  private announcePriority = -1;
+  private readonly announceCooldowns = new Map<string, number>();
+
+  // Modals
+  private readonly upgradeModal: HTMLDivElement;
+  private readonly upgradeGrid: HTMLDivElement;
+  private readonly gameoverModal: HTMLDivElement;
+  private readonly gameoverCard: HTMLDivElement;
+  private readonly goWaveEl: HTMLElement;
+  private readonly goKillsEl: HTMLElement;
+  private readonly goCoinsEl: HTMLElement;
+  private readonly goScoreEl: HTMLElement;
+  private readonly goTimeEl: HTMLElement;
+  private readonly goBestEl: HTMLElement;
+  private readonly goRetryBtn: HTMLButtonElement;
+  private readonly goReturnBtn: HTMLButtonElement;
+
+  private selectedAbility: AbilityId | null = null;
+  private isArmed = false;
+  private skillModeEnabled = false;
+  private currentQuality: QualityLevel = 'high';
+  private upgradeOffers: RelicUpgradeCard[] = [];
+  private upgradeOpen = false;
+  private gameoverOpen = false;
+  private relicActive = false;
+
+  constructor(
+    callbacks: VfxCombatHudCallbacks = {},
+    container: HTMLElement = document.body
+  ) {
+    this.callbacks = callbacks;
+
+    this.root = document.createElement('div');
+    this.root.className = 'vfx-combat-root';
+    this.root.innerHTML = this.buildMarkup();
+    container.appendChild(this.root);
+
+    this.skillDock = this.q<HTMLDivElement>('[data-vfx-skill-dock]');
+    this.skillBar = this.q<HTMLDivElement>('[data-vfx-skill-bar]');
+    this.relicToggleBtn = this.q<HTMLButtonElement>('[data-vfx-relic-toggle]');
+    this.skillModeBtn = this.q<HTMLButtonElement>('[data-vfx-skill-mode]');
+    this.skillModeLabel = this.q<HTMLElement>('[data-vfx-skill-mode-label]');
+    this.quickCastBtn = this.q<HTMLButtonElement>('[data-vfx-quick-cast]');
+    this.perfBtn = this.q<HTMLButtonElement>('[data-vfx-perf-btn]');
+    this.perfText = this.q<HTMLElement>('[data-vfx-perf-text]');
+    this.perfTier = this.q<HTMLElement>('[data-vfx-perf-tier]');
+
+    this.relicHud = this.q<HTMLElement>('[data-vfx-relic-hud]');
+    this.relicWaveEl = this.q<HTMLElement>('[data-vfx-wave]');
+    this.relicAliveEl = this.q<HTMLElement>('[data-vfx-alive]');
+    this.relicPendingEl = this.q<HTMLElement>('[data-vfx-pending]');
+    this.relicScoreEl = this.q<HTMLElement>('[data-vfx-score]');
+    this.relicBestEl = this.q<HTMLElement>('[data-vfx-best]');
+    this.relicCoinsEl = this.q<HTMLElement>('[data-vfx-coins]');
+    this.relicUpgradesEl = this.q<HTMLElement>('[data-vfx-upgrades-count]');
+    this.relicHpTextEl = this.q<HTMLElement>('[data-vfx-relic-hp-text]');
+    this.relicHpFillEl = this.q<HTMLElement>('[data-vfx-relic-hp-fill]');
+    this.relicExitBtn = this.q<HTMLButtonElement>('[data-vfx-relic-exit]');
+
+    this.announceRoot = this.q<HTMLDivElement>('[data-vfx-announcement]');
+    this.announceEyebrow = this.q<HTMLElement>('[data-vfx-ann-eyebrow]');
+    this.announceMain = this.q<HTMLElement>('[data-vfx-ann-main]');
+    this.announceZh = this.q<HTMLElement>('[data-vfx-ann-zh]');
+
+    this.upgradeModal = this.q<HTMLDivElement>('[data-vfx-upgrade-modal]');
+    this.upgradeGrid = this.q<HTMLDivElement>('[data-vfx-upgrade-grid]');
+
+    this.gameoverModal = this.q<HTMLDivElement>('[data-vfx-gameover-modal]');
+    this.gameoverCard = this.q<HTMLDivElement>('[data-vfx-gameover-card]');
+    this.goWaveEl = this.q<HTMLElement>('[data-go-wave]');
+    this.goKillsEl = this.q<HTMLElement>('[data-go-kills]');
+    this.goCoinsEl = this.q<HTMLElement>('[data-go-coins]');
+    this.goScoreEl = this.q<HTMLElement>('[data-go-score]');
+    this.goTimeEl = this.q<HTMLElement>('[data-go-time]');
+    this.goBestEl = this.q<HTMLElement>('[data-go-best]');
+    this.goRetryBtn = this.q<HTMLButtonElement>('[data-go-retry]');
+    this.goReturnBtn = this.q<HTMLButtonElement>('[data-go-return]');
+
+    this.bindEvents();
+  }
+
+  private q<T extends HTMLElement>(selector: string): T {
+    const el = this.root.querySelector(selector);
+    if (!el) {
+      throw new Error(`VfxCombatHud missing required element: ${selector}`);
+    }
+    return el as T;
+  }
+
+  private buildMarkup(): string {
+    const slotsHtml = ABILITY_SPECS.map((spec) => {
+      const glyph = ABILITY_GLYPHS[spec.id] ?? '';
+      return `
+        <button
+          type="button"
+          class="vfx-skill-slot"
+          data-ability-id="${spec.id}"
+          style="--vfx-accent:${spec.color}"
+          title="[${spec.keyLabel}] ${spec.zhName} (${spec.enName}) — ${spec.descriptionZh}"
+        >
+          <span class="vfx-skill-slot__key">${spec.keyLabel}</span>
+          <span class="vfx-skill-slot__glyph">${glyph}</span>
+          <span class="vfx-skill-slot__name">${spec.zhName}</span>
+          <span class="vfx-skill-slot__sweep" aria-hidden="true"></span>
+          <span class="vfx-skill-slot__cd-text" data-cd-text aria-hidden="true"></span>
+        </button>
+      `;
+    }).join('');
+
+    return `
+      <!-- Top-Center Relic: Last Stand Live Wave HUD -->
+      <section class="vfx-relic-hud" data-vfx-relic-hud aria-live="polite">
+        <div class="vfx-relic-hud__top">
+          <div class="vfx-relic-wave-badge">
+            🏛️ WAVE <span data-vfx-wave>1</span>
+            <small>ELITE</small>
+          </div>
+          <div class="vfx-relic-metrics">
+            <span>存活 <b data-vfx-alive>0</b></span>
+            <span>待出击 <b data-vfx-pending>0</b></span>
+            <span>分数 <b data-vfx-score>0</b></span>
+          </div>
+          <button type="button" class="vfx-relic-exit-btn" data-vfx-relic-exit>退出</button>
+        </div>
+        <div class="vfx-relic-bar-header">
+          <span>古代遗迹核心 · RELIC CORE</span>
+          <span data-vfx-relic-hp-text>1000 / 1000</span>
+        </div>
+        <div class="vfx-relic-bar-track">
+          <div class="vfx-relic-bar-fill" data-vfx-relic-hp-fill></div>
+        </div>
+        <div class="vfx-relic-hud__sub">
+          <span>金币 <b class="vfx-coin-val" data-vfx-coins>+0</b></span>
+          <span>强化 <b data-vfx-upgrades-count>0</b></span>
+          <span>最高波次 <b data-vfx-best>0</b></span>
+        </div>
+      </section>
+
+      <!-- Center-Top Event Announcement Banner -->
+      <div class="vfx-announcement" data-vfx-announcement aria-live="assertive">
+        <div class="vfx-announcement__eyebrow" data-vfx-ann-eyebrow></div>
+        <div class="vfx-announcement__main" data-vfx-ann-main></div>
+        <div class="vfx-announcement__zh" data-vfx-ann-zh></div>
+      </div>
+
+      <!-- Bottom Glassmorphic 10-Skill Bar + Utility Strip -->
+      <div class="vfx-skill-dock" data-vfx-skill-dock>
+        <div class="vfx-utility-strip">
+          <button type="button" class="vfx-pill-btn vfx-pill-btn--relic" data-vfx-relic-toggle title="开启/退出 遗迹守卫肉鸽波次模式">
+            🏛️ 遗迹守卫
+          </button>
+          <button type="button" class="vfx-pill-btn vfx-pill-btn--mode" data-vfx-skill-mode title="切换 Z 技能快捷键模式（开启后 1-4 Q E R F V X 直接施法）">
+            <kbd>Z</kbd> <span data-vfx-skill-mode-label>技能键: 关</span>
+          </button>
+          <button type="button" class="vfx-pill-btn vfx-pill-btn--quick" data-vfx-quick-cast title="朝准星/前方快速释放当前选中技能">
+            <kbd>F</kbd> 快捷施放
+          </button>
+          <button type="button" class="vfx-pill-btn vfx-pill-btn--perf" data-vfx-perf-btn title="点击切换特效画质档位 (HIGH / MED / LOW)">
+            <span data-vfx-perf-text>60 FPS · 0P · 0DC</span>
+            <span class="vfx-perf-tier" data-vfx-perf-tier data-quality="high">HIGH</span>
+          </button>
+        </div>
+        <div class="vfx-skill-bar" data-vfx-skill-bar>
+          ${slotsHtml}
+        </div>
+      </div>
+
+      <!-- 3-Card Roguelike Upgrade Picker Modal -->
+      <div class="vfx-modal-backdrop" data-vfx-upgrade-modal role="dialog" aria-modal="true" aria-label="选择强化卡牌">
+        <div class="vfx-upgrade-header">
+          <div class="vfx-upgrade-kicker">WAVE CLEARED · 波次肃清</div>
+          <h2>选择你的力量</h2>
+          <p>按数字键 1 / 2 / 3 或点击卡牌领取强化</p>
+        </div>
+        <div class="vfx-upgrade-grid" data-vfx-upgrade-grid></div>
+      </div>
+
+      <!-- Game Over / Summary Overlay -->
+      <div class="vfx-modal-backdrop vfx-gameover-modal" data-vfx-gameover-modal role="dialog" aria-modal="true" aria-label="遗迹守卫结算">
+        <div class="vfx-gameover-card" data-vfx-gameover-card>
+          <div class="vfx-gameover-kicker">RELIC: LAST STAND</div>
+          <h2>圣物失守</h2>
+          <p class="vfx-gameover-sub">ANCIENT RELIC SHATTERED</p>
+          <div class="vfx-record-badge">🏆 NEW RECORD · 刷新最高纪录！</div>
+          <div class="vfx-gameover-stats">
+            <div class="vfx-gameover-stat"><span>抵达波次</span><b data-go-wave>1</b></div>
+            <div class="vfx-gameover-stat"><span>击杀魔物</span><b data-go-kills>0</b></div>
+            <div class="vfx-gameover-stat"><span>获得金币</span><b class="is-gold" data-go-coins>+0</b></div>
+            <div class="vfx-gameover-stat"><span>总得分</span><b data-go-score>0</b></div>
+            <div class="vfx-gameover-stat"><span>坚守时长</span><b data-go-time>00:00</b></div>
+            <div class="vfx-gameover-stat"><span>历史最高波</span><b data-go-best>1</b></div>
+          </div>
+          <div class="vfx-gameover-actions">
+            <button type="button" class="vfx-action-btn vfx-action-btn--primary" data-go-retry>⚡ 再战一次</button>
+            <button type="button" class="vfx-action-btn vfx-action-btn--secondary" data-go-return>🏍️ 返回开放世界</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private bindEvents(): void {
+    const slotNodes = this.skillBar.querySelectorAll<HTMLButtonElement>('[data-ability-id]');
+    slotNodes.forEach((button) => {
+      const id = button.dataset.abilityId as AbilityId;
+      const cdText = button.querySelector<HTMLElement>('[data-cd-text]')!;
+      this.slots.set(id, {
+        button,
+        cdText,
+        lastRatio: -1,
+        lastCooling: false,
+        lastDisplay: '',
+      });
+
+      button.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+      });
+      button.addEventListener('click', (e) => {
+        e.stopPropagation();
+        blurActiveElement();
+        this.callbacks.onSelectAbility?.(id);
+      });
+    });
+
+    this.relicToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      this.callbacks.onToggleRelicMode?.();
+    });
+
+    this.relicExitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      this.callbacks.onExitRelicMode?.();
+    });
+
+    this.skillModeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      this.callbacks.onToggleSkillMode?.();
+    });
+
+    this.quickCastBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      this.callbacks.onQuickCast?.();
+    });
+
+    this.perfBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      const nextIdx = (QUALITY_ORDER.indexOf(this.currentQuality) + 1) % QUALITY_ORDER.length;
+      this.setQuality(QUALITY_ORDER[nextIdx]);
+      this.callbacks.onCycleQuality?.(this.currentQuality);
+    });
+
+    this.goRetryBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeModals();
+      this.callbacks.onRetryRelic?.();
+    });
+
+    this.goReturnBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeModals();
+      this.callbacks.onExitRelicMode?.();
+    });
+
+    window.addEventListener('keydown', this.handleModalKeyDown);
+  }
+
+  /**
+   * Modal-only keyboard handler: strictly no-op when no modal is open so
+   * gameplay keys are never blocked or swallowed.
+   */
+  private readonly handleModalKeyDown = (e: KeyboardEvent): void => {
+    if (!this.upgradeOpen && !this.gameoverOpen) return;
+
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+
+    if (this.upgradeOpen) {
+      let pickIdx = -1;
+      if (e.code === 'Digit1' || e.key === '1') pickIdx = 0;
+      else if (e.code === 'Digit2' || e.key === '2') pickIdx = 1;
+      else if (e.code === 'Digit3' || e.key === '3') pickIdx = 2;
+
+      if (pickIdx >= 0 && pickIdx < this.upgradeOffers.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        const picked = this.upgradeOffers[pickIdx];
+        this.hideUpgradeModal();
+        this.callbacks.onPickUpgrade?.(picked.id);
+      }
+      return;
+    }
+
+    if (this.gameoverOpen) {
+      if (e.code === 'KeyR' || e.code === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeModals();
+        this.callbacks.onRetryRelic?.();
+      } else if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeModals();
+        this.callbacks.onExitRelicMode?.();
+      }
+    }
+  };
+
+  public isModalOpen(): boolean {
+    return this.upgradeOpen || this.gameoverOpen;
+  }
+
+  public setVisible(visible: boolean): void {
+    this.skillDock.classList.toggle('is-hidden', !visible);
+  }
+
+  public setBuildDockOffset(elevated: boolean): void {
+    this.skillDock.classList.toggle('is-elevated', elevated);
+  }
+
+  public setSelectedAbility(id: AbilityId | null): void {
+    if (this.selectedAbility === id) return;
+    this.selectedAbility = id;
+    for (const [slotId, refs] of this.slots) {
+      refs.button.classList.toggle('is-selected', slotId === id);
+    }
+  }
+
+  public setArmed(armed: boolean): void {
+    if (this.isArmed === armed) return;
+    this.isArmed = armed;
+    this.skillBar.classList.toggle('is-armed', armed);
+  }
+
+  public setSkillModeEnabled(enabled: boolean): void {
+    this.skillModeEnabled = enabled;
+    this.skillModeBtn.classList.toggle('is-on', enabled);
+    this.skillModeLabel.textContent = enabled ? '技能键: 开' : '技能键: 关';
+  }
+
+  public setAbilityCooldown(
+    id: AbilityId,
+    remainingSec: number,
+    totalSec: number
+  ): void {
+    const refs = this.slots.get(id);
+    if (!refs) return;
+
+    const rem = Math.max(0, remainingSec);
+    const ratio = Math.max(0, Math.min(1, rem / Math.max(0.001, totalSec)));
+    const cooling = rem > 0.02;
+    const display = cooling
+      ? rem >= 10
+        ? String(Math.ceil(rem))
+        : rem.toFixed(1)
+      : '';
+
+    if (
+      Math.abs(ratio - refs.lastRatio) >= 0.008 ||
+      cooling !== refs.lastCooling
+    ) {
+      refs.button.style.setProperty('--vfx-cd', ratio.toFixed(3));
+      refs.button.classList.toggle('is-cooling', cooling);
+      if (refs.lastCooling && !cooling) {
+        refs.button.classList.remove('is-ready-flash');
+        void refs.button.offsetWidth;
+        refs.button.classList.add('is-ready-flash');
+      }
+      refs.lastRatio = ratio;
+      refs.lastCooling = cooling;
+    }
+
+    if (display !== refs.lastDisplay) {
+      refs.cdText.textContent = display;
+      refs.lastDisplay = display;
+    }
+  }
+
+  public setQuality(quality: QualityLevel): void {
+    this.currentQuality = quality;
+    this.perfTier.dataset.quality = quality;
+    this.perfTier.textContent =
+      quality === 'high' ? 'HIGH' : quality === 'medium' ? 'MED' : 'LOW';
+  }
+
+  public updatePerfStats(stats: VfxStatsSnapshot): void {
+    const fps = Math.max(0, Math.round(stats.fps));
+    const pText =
+      stats.particles >= 1000
+        ? `${(stats.particles / 1000).toFixed(1)}kP`
+        : `${Math.round(stats.particles)}P`;
+    this.perfText.textContent = `${fps} FPS · ${pText} · ${Math.round(stats.drawCalls)}DC`;
+    if (stats.quality !== this.currentQuality) {
+      this.setQuality(stats.quality);
+    }
+  }
+
+  public syncRelicState(snapshot: RelicStateSnapshot): void {
+    this.relicActive = snapshot.active;
+    this.relicToggleBtn.classList.toggle('is-active', snapshot.active);
+    this.relicToggleBtn.textContent = snapshot.active
+      ? `🏛️ 遗迹 W${snapshot.wave}`
+      : '🏛️ 遗迹守卫';
+
+    const showTopHud = snapshot.active && snapshot.phase !== 'gameover';
+    this.relicHud.classList.toggle('is-visible', showTopHud);
+    this.relicHud.classList.toggle('is-elite', snapshot.isEliteWave);
+    this.relicHud.classList.toggle(
+      'is-warn',
+      snapshot.relicHpRatio <= 0.48 && snapshot.relicHpRatio > 0.22
+    );
+    this.relicHud.classList.toggle('is-critical', snapshot.relicHpRatio <= 0.22);
+
+    if (snapshot.active) {
+      this.relicWaveEl.textContent = String(snapshot.wave);
+      this.relicAliveEl.textContent = String(snapshot.enemiesAlive);
+      this.relicPendingEl.textContent = String(snapshot.enemiesPending);
+      this.relicScoreEl.textContent = formatNum(snapshot.score);
+      this.relicBestEl.textContent = String(snapshot.bestWave);
+      this.relicCoinsEl.textContent = `+${formatNum(snapshot.coinsEarned)}`;
+      const totalStacks = snapshot.appliedUpgrades.reduce(
+        (acc, entry) => acc + entry.stacks,
+        0
+      );
+      this.relicUpgradesEl.textContent = String(totalStacks);
+      this.relicHpTextEl.textContent = `${snapshot.relicHp} / ${snapshot.relicMaxHp}`;
+      this.relicHpFillEl.style.width = `${Math.max(0, Math.min(100, snapshot.relicHpRatio * 100)).toFixed(1)}%`;
+    }
+
+    if (snapshot.phase === 'upgrading' && snapshot.upgradeChoices.length > 0) {
+      if (!this.upgradeOpen) {
+        this.showUpgradeModal(snapshot.upgradeChoices, snapshot.appliedUpgrades);
+      }
+    } else if (this.upgradeOpen) {
+      this.hideUpgradeModal();
+    }
+
+    if (snapshot.phase === 'gameover') {
+      if (!this.gameoverOpen) {
+        this.showGameOverModal(snapshot);
+      }
+    } else if (this.gameoverOpen) {
+      this.hideGameOverModal();
+    }
+  }
+
+  public showUpgradeModal(
+    offers: readonly RelicUpgradeCard[],
+    applied: RelicStateSnapshot['appliedUpgrades'] = []
+  ): void {
+    this.upgradeOffers = [...offers];
+    const stackMap = new Map(applied.map((e) => [e.card.id, e.stacks]));
+    this.upgradeGrid.replaceChildren();
+
+    offers.forEach((card, index) => {
+      const currentStacks = stackMap.get(card.id) ?? 0;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vfx-upgrade-card';
+      btn.dataset.rarity = card.rarity;
+      btn.style.setProperty('--card-accent', card.accent);
+      btn.innerHTML = `
+        <div class="vfx-upgrade-card__top">
+          <span class="vfx-upgrade-key">${index + 1}</span>
+          <span class="vfx-upgrade-rarity">${rarityLabelZh(card.rarity)}</span>
+        </div>
+        <div class="vfx-upgrade-icon">${card.icon}</div>
+        <h3>${card.titleZh}</h3>
+        <h4>${card.titleEn}</h4>
+        <p>${card.descriptionZh}</p>
+        <small>${currentStacks > 0 ? `当前已叠加 Lv.${currentStacks} → Lv.${currentStacks + 1}` : card.descriptionEn}</small>
+      `;
+      btn.addEventListener(
+        'click',
+        (e) => {
+          e.stopPropagation();
+          this.hideUpgradeModal();
+          this.callbacks.onPickUpgrade?.(card.id);
+        },
+        { once: true }
+      );
+      this.upgradeGrid.appendChild(btn);
+    });
+
+    this.upgradeOpen = true;
+    this.upgradeModal.classList.add('is-visible');
+  }
+
+  public hideUpgradeModal(): void {
+    this.upgradeOpen = false;
+    this.upgradeOffers = [];
+    this.upgradeModal.classList.remove('is-visible');
+    blurActiveElement();
+  }
+
+  public showGameOverModal(snapshot: RelicStateSnapshot): void {
+    this.goWaveEl.textContent = String(snapshot.wave);
+    this.goKillsEl.textContent = formatNum(snapshot.kills);
+    this.goCoinsEl.textContent = `+${formatNum(snapshot.coinsEarned)}`;
+    this.goScoreEl.textContent = formatNum(snapshot.score);
+    this.goTimeEl.textContent = formatDuration(snapshot.elapsedTime);
+    this.goBestEl.textContent = String(snapshot.bestWave);
+    this.gameoverCard.classList.toggle('is-new-record', snapshot.newRecord);
+    this.gameoverOpen = true;
+    this.gameoverModal.classList.add('is-visible');
+  }
+
+  public hideGameOverModal(): void {
+    this.gameoverOpen = false;
+    this.gameoverModal.classList.remove('is-visible');
+    blurActiveElement();
+  }
+
+  public closeModals(): void {
+    this.hideUpgradeModal();
+    this.hideGameOverModal();
+  }
+
+  public announce(payload: CombatAnnouncement): boolean {
+    const now = performance.now();
+    const priority = payload.priority ?? 2;
+    const duration = payload.duration ?? 1400;
+
+    if ((this.announceCooldowns.get(payload.key) ?? 0) > now) {
+      return false;
+    }
+    if (
+      this.announceRoot.classList.contains('is-visible') &&
+      priority < this.announcePriority
+    ) {
+      return false;
+    }
+
+    this.announcePriority = priority;
+    this.announceEyebrow.textContent = payload.eyebrow ?? '';
+    this.announceMain.textContent = payload.main;
+    this.announceZh.textContent = payload.zh ?? '';
+    this.announceRoot.dataset.tone = payload.tone ?? 'wave';
+
+    this.announceRoot.classList.remove('is-visible');
+    void this.announceRoot.offsetWidth;
+    this.announceRoot.classList.add('is-visible');
+
+    window.clearTimeout(this.announceTimer);
+    this.announceTimer = window.setTimeout(() => {
+      this.announceRoot.classList.remove('is-visible');
+      this.announcePriority = -1;
+    }, duration);
+
+    this.announceCooldowns.set(payload.key, now + Math.min(duration, 900));
+    return true;
+  }
+
+  public clearAnnouncements(): void {
+    window.clearTimeout(this.announceTimer);
+    this.announceRoot.classList.remove('is-visible');
+    this.announcePriority = -1;
+  }
+
+  public dispose(): void {
+    window.removeEventListener('keydown', this.handleModalKeyDown);
+    this.clearAnnouncements();
+    this.closeModals();
+    this.slots.clear();
+    this.root.remove();
+  }
+}

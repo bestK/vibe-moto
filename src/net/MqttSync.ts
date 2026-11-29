@@ -12,6 +12,8 @@ import {
 import { ROAD_HALF_WIDTH, dsForMeters, signedTrackDelta, wrapTrackS } from '../game/RoadMath';
 import { AVATAR_COUNT, isValidCustomAvatarDataUrl } from '../game/PixelAvatars';
 import { sanitizeCustomSkin, type CustomAvatarSkin } from '../game/CustomAvatarSystem';
+import { ABILITY_BY_ID } from '../vfx/abilities/AbilitySpecs';
+import type { AbilityId, SkillNetEvent } from '../vfx/types';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -53,6 +55,7 @@ export interface MqttCallbacks {
   onIncomingHit(ev: CombatHitEvent): void;
   onPeerEvent?(msg: string): void;
   onItemEvent?(ev: ItemNetEvent): void;
+  onSkillEvent?(ev: SkillNetEvent): void;
   onVoxelEvent?(ev: VoxelNetEvent): void;
   onRemoteCustomAvatar?(peerId: string, dataUrl: string | null): void;
   onRemoteCustomSkin?(peerId: string, skin: CustomAvatarSkin | null): void;
@@ -574,6 +577,10 @@ function fallbackPeerName(peerId: string): string {
 
 function isValidItemType(val: unknown): val is ItemType {
   return typeof val === 'string' && Object.prototype.hasOwnProperty.call(ITEM_BY_ID, val);
+}
+
+function isValidAbilityId(val: unknown): val is AbilityId {
+  return typeof val === 'string' && Object.prototype.hasOwnProperty.call(ABILITY_BY_ID, val);
 }
 
 function parseRoomMeta(payload: Uint8Array): RoomMeta | null {
@@ -1301,6 +1308,18 @@ export class MqttSync {
   publishItemEvent(ev: Omit<ItemNetEvent, 'from' | 'fromName' | 'ts'>): void {
     if (this.disposed || !this.isRoomActive()) return;
     const packet: ItemNetEvent = {
+      ...ev,
+      from: this.clientId,
+      fromName: this.name,
+      ts: Date.now(),
+    };
+    const payload = textEncoder.encode(JSON.stringify(packet));
+    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+  }
+
+  publishSkillEvent(ev: Omit<SkillNetEvent, 'from' | 'fromName' | 'ts'>): void {
+    if (this.disposed || !this.isRoomActive()) return;
+    const packet: SkillNetEvent = {
       ...ev,
       from: this.clientId,
       fromName: this.name,
@@ -2988,6 +3007,49 @@ export class MqttSync {
       if (typeof obj.seed === 'number' && Number.isFinite(obj.seed)) ev.seed = obj.seed;
 
       this.callbacks.onItemEvent?.(ev);
+      return;
+    }
+
+    if (obj.t === 'skill_cast' || obj.t === 'skill_hit') {
+      if (typeof obj.from !== 'string' || obj.from === this.clientId) return;
+      if (!isValidAbilityId(obj.ability)) return;
+
+      const fromName =
+        typeof obj.fromName === 'string' && obj.fromName.trim().length > 0
+          ? sanitizeName(obj.fromName, fallbackPeerName(obj.from))
+          : this.profiles.get(obj.from)?.name ?? fallbackPeerName(obj.from);
+      const ox = typeof obj.ox === 'number' && Number.isFinite(obj.ox) ? obj.ox : 0;
+      const oy = typeof obj.oy === 'number' && Number.isFinite(obj.oy) ? obj.oy : 0;
+      const oz = typeof obj.oz === 'number' && Number.isFinite(obj.oz) ? obj.oz : 0;
+      const tx = typeof obj.tx === 'number' && Number.isFinite(obj.tx) ? obj.tx : ox;
+      const ty = typeof obj.ty === 'number' && Number.isFinite(obj.ty) ? obj.ty : oy;
+      const tz = typeof obj.tz === 'number' && Number.isFinite(obj.tz) ? obj.tz : oz;
+      const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : Date.now();
+
+      const ev: SkillNetEvent = {
+        t: obj.t,
+        from: obj.from,
+        fromName,
+        ability: obj.ability,
+        ox,
+        oy,
+        oz,
+        tx,
+        ty,
+        tz,
+        ts,
+      };
+      if (typeof obj.to === 'string' && obj.to.length > 0) ev.to = obj.to;
+      if (typeof obj.dmg === 'number' && Number.isFinite(obj.dmg)) {
+        ev.dmg = clamp(obj.dmg, 0, 260);
+      }
+      if (typeof obj.knockX === 'number' && Number.isFinite(obj.knockX)) {
+        ev.knockX = clamp(obj.knockX, -45, 45);
+      }
+      if (typeof obj.ko === 'boolean') ev.ko = obj.ko;
+      if (typeof obj.seed === 'number' && Number.isFinite(obj.seed)) ev.seed = obj.seed;
+
+      this.callbacks.onSkillEvent?.(ev);
     }
   }
 

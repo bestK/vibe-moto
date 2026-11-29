@@ -1,0 +1,1022 @@
+/* ==========================================================================
+ * VFX Combat HUD & Relic: Last Stand Overlay Styles
+ * Self-contained glassmorphic combat layer designed to coexist cleanly with
+ * Vibe Moto's corner HUD clusters without overlapping any controls.
+ * ========================================================================== */
+
+.vfx-damage-numbers {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.vfx-combat-root {
+  position: fixed;
+  inset: 0;
+  z-index: auto;
+  pointer-events: none;
+  font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  color: #eef6ff;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.vfx-combat-root *,
+.vfx-combat-root *::before,
+.vfx-combat-root *::after {
+  box-sizing: border-box;
+}
+
+.vfx-combat-root button {
+  font-family: inherit;
+}
+
+/* ==========================================================================
+ * 1. BOTTOM GLASSMORPHIC 10-SKILL DOCK + UTILITY STRIP
+ * ========================================================================== */
+
+.vfx-skill-dock {
+  position: fixed;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+  transition: bottom 160ms ease, opacity 160ms ease;
+  z-index: 28;
+}
+
+.vfx-skill-dock.is-elevated {
+  bottom: max(126px, calc(env(safe-area-inset-bottom) + 120px));
+}
+
+.vfx-skill-dock.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.vfx-utility-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.vfx-pill-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 197, 255, 0.24);
+  background: rgba(9, 14, 24, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+  color: rgba(228, 240, 255, 0.88);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 140ms ease, background 140ms ease,
+    box-shadow 140ms ease, color 140ms ease;
+  white-space: nowrap;
+}
+
+.vfx-pill-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(125, 211, 252, 0.56);
+  background: rgba(16, 25, 40, 0.86);
+  color: #ffffff;
+}
+
+.vfx-pill-btn:active {
+  transform: translateY(0);
+}
+
+.vfx-pill-btn kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.vfx-pill-btn--relic {
+  border-color: rgba(76, 236, 255, 0.42);
+  background: linear-gradient(135deg, rgba(11, 36, 52, 0.84), rgba(14, 22, 38, 0.82));
+  color: #8bf3ff;
+}
+
+.vfx-pill-btn--relic.is-active {
+  border-color: #4cecff;
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.9), rgba(8, 51, 68, 0.92));
+  color: #ffffff;
+  box-shadow: 0 0 18px rgba(76, 236, 255, 0.4);
+}
+
+.vfx-pill-btn--mode.is-on {
+  border-color: rgba(74, 222, 128, 0.6);
+  background: rgba(11, 46, 32, 0.82);
+  color: #86efac;
+  box-shadow: 0 0 14px rgba(34, 197, 94, 0.28);
+}
+
+.vfx-pill-btn--quick {
+  border-color: rgba(253, 224, 71, 0.36);
+  color: #fef08a;
+}
+
+.vfx-pill-btn--perf {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(196, 222, 245, 0.86);
+  gap: 6px;
+}
+
+.vfx-perf-tier {
+  display: inline-block;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.vfx-perf-tier[data-quality='high'] {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+
+.vfx-perf-tier[data-quality='medium'] {
+  background: rgba(250, 204, 21, 0.22);
+  color: #fde047;
+}
+
+.vfx-perf-tier[data-quality='low'] {
+  background: rgba(248, 113, 113, 0.22);
+  color: #fca5a5;
+}
+
+.vfx-skill-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 13, 22, 0.62);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  pointer-events: auto;
+}
+
+.vfx-skill-slot {
+  appearance: none;
+  position: relative;
+  width: 60px;
+  height: 60px;
+  padding: 5px 2px 4px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(14, 20, 32, 0.72);
+  color: #eef6ff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 130ms ease, border-color 140ms ease, box-shadow 140ms ease,
+    background 140ms ease;
+}
+
+.vfx-skill-slot:hover {
+  transform: translateY(-3px);
+  border-color: var(--vfx-accent, #7dd3fc);
+  background: rgba(20, 30, 48, 0.88);
+}
+
+.vfx-skill-slot.is-selected {
+  border-color: var(--vfx-accent, #7dd3fc);
+  background: rgba(20, 30, 48, 0.92);
+  box-shadow: 0 0 0 1px var(--vfx-accent, #7dd3fc) inset,
+    0 0 18px -4px var(--vfx-accent, #7dd3fc);
+}
+
+.vfx-skill-bar.is-armed .vfx-skill-slot.is-selected {
+  animation: vfx-slot-armed 0.95s ease-in-out infinite;
+}
+
+@keyframes vfx-slot-armed {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px var(--vfx-accent, #7dd3fc) inset,
+      0 0 16px -3px var(--vfx-accent, #7dd3fc);
+  }
+  50% {
+    box-shadow: 0 0 0 2px #ffffff inset,
+      0 0 28px 1px var(--vfx-accent, #7dd3fc);
+  }
+}
+
+.vfx-skill-slot__key {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  z-index: 5;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(4, 8, 15, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(235, 245, 255, 0.9);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.vfx-skill-slot__glyph {
+  position: relative;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
+  margin-top: 8px;
+  color: var(--vfx-accent, #7dd3fc);
+  filter: drop-shadow(0 0 6px var(--vfx-accent, #7dd3fc));
+  transition: opacity 140ms ease, filter 140ms ease;
+}
+
+.vfx-skill-slot__glyph svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.vfx-skill-slot__name {
+  position: relative;
+  z-index: 1;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: rgba(236, 246, 255, 0.92);
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+}
+
+.vfx-skill-slot__sweep {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  background: conic-gradient(
+    from 0deg,
+    rgba(2, 6, 14, 0.88) calc(var(--vfx-cd, 0) * 360deg),
+    rgba(4, 9, 18, 0.25) 0
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms linear;
+}
+
+.vfx-skill-slot__cd-text {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms linear;
+}
+
+.vfx-skill-slot.is-cooling .vfx-skill-slot__sweep,
+.vfx-skill-slot.is-cooling .vfx-skill-slot__cd-text {
+  opacity: 1;
+}
+
+.vfx-skill-slot.is-cooling .vfx-skill-slot__glyph,
+.vfx-skill-slot.is-cooling .vfx-skill-slot__name {
+  opacity: 0.28;
+  filter: saturate(0.25);
+}
+
+.vfx-skill-slot.is-cooling {
+  border-color: rgba(255, 255, 255, 0.08);
+  cursor: not-allowed;
+}
+
+.vfx-skill-slot.is-ready-flash {
+  animation: vfx-slot-ready 0.55s ease-out;
+}
+
+@keyframes vfx-slot-ready {
+  0% {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 2px #ffffff inset, 0 0 18px 2px var(--vfx-accent, #7dd3fc);
+    filter: brightness(1.65);
+  }
+  100% {
+    filter: brightness(1);
+  }
+}
+
+/* ==========================================================================
+ * 2. RELIC: LAST STAND TOP-CENTER LIVE WAVE HUD
+ * ========================================================================== */
+
+.vfx-relic-hud {
+  position: fixed;
+  top: max(92px, calc(env(safe-area-inset-top) + 86px));
+  left: 50%;
+  transform: translateX(-50%) translateY(-10px);
+  width: min(410px, calc(100vw - 24px));
+  padding: 7px 12px 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(76, 236, 255, 0.36);
+  background: linear-gradient(180deg, rgba(8, 17, 29, 0.84), rgba(6, 11, 20, 0.78));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48), 0 0 24px rgba(56, 189, 248, 0.14);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 200ms ease, transform 200ms ease, visibility 200ms;
+  z-index: 28;
+}
+
+.vfx-relic-hud.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+  pointer-events: auto;
+}
+
+.vfx-relic-hud.is-critical {
+  border-color: rgba(255, 59, 92, 0.85);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 26px rgba(255, 42, 78, 0.4);
+}
+
+.vfx-relic-hud__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.vfx-relic-wave-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #79f2ff;
+}
+
+.vfx-relic-wave-badge small {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(192, 132, 252, 0.25);
+  border: 1px solid rgba(216, 180, 254, 0.55);
+  color: #f3e8ff;
+  font-size: 10px;
+  font-weight: 800;
+  display: none;
+}
+
+.vfx-relic-hud.is-elite .vfx-relic-wave-badge small {
+  display: inline-block;
+}
+
+.vfx-relic-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(210, 232, 248, 0.85);
+  font-variant-numeric: tabular-nums;
+}
+
+.vfx-relic-metrics b {
+  color: #ffffff;
+}
+
+.vfx-relic-exit-btn {
+  appearance: none;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 107, 129, 0.45);
+  background: rgba(58, 14, 26, 0.72);
+  color: #fda4af;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.vfx-relic-exit-btn:hover {
+  background: rgba(225, 29, 72, 0.85);
+  color: #ffffff;
+}
+
+.vfx-relic-bar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: rgba(195, 232, 248, 0.86);
+  margin-bottom: 4px;
+}
+
+.vfx-relic-bar-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(2, 6, 14, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.vfx-relic-bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #0ea5e9, #38bdf8, #67e8f9);
+  box-shadow: 0 0 12px rgba(76, 236, 255, 0.75);
+  transition: width 160ms ease;
+}
+
+.vfx-relic-hud.is-warn .vfx-relic-bar-fill {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.75);
+}
+
+.vfx-relic-hud.is-critical .vfx-relic-bar-fill {
+  background: linear-gradient(90deg, #e11d48, #ff5d73);
+  box-shadow: 0 0 16px rgba(255, 42, 78, 0.9);
+  animation: vfx-relic-crit-pulse 0.45s ease-in-out infinite alternate;
+}
+
+@keyframes vfx-relic-crit-pulse {
+  to {
+    filter: brightness(1.45);
+  }
+}
+
+.vfx-relic-hud__sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: rgba(196, 224, 242, 0.8);
+  font-variant-numeric: tabular-nums;
+}
+
+.vfx-relic-hud__sub b {
+  color: #ffffff;
+}
+
+.vfx-relic-hud__sub .vfx-coin-val {
+  color: #fde047;
+}
+
+/* ==========================================================================
+ * 3. CENTER-TOP EVENT ANNOUNCEMENT BANNER
+ * ========================================================================== */
+
+.vfx-announcement {
+  position: fixed;
+  top: 22%;
+  left: 50%;
+  width: min(820px, 92vw);
+  transform: translate(-50%, -50%) scale(0.72);
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 82;
+  filter: blur(8px);
+}
+
+.vfx-announcement.is-visible {
+  animation: vfx-announce-punch 1.4s cubic-bezier(0.16, 0.92, 0.24, 1) both;
+}
+
+.vfx-announcement__eyebrow {
+  min-height: 16px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.44em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+}
+
+.vfx-announcement__main {
+  margin-top: 4px;
+  font-size: clamp(32px, 5.8vw, 68px);
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.05em;
+  color: #5eeaff;
+  text-shadow: 2px 0 rgba(255, 40, 180, 0.35), -2px 0 rgba(34, 243, 255, 0.42),
+    0 4px 26px rgba(0, 0, 0, 0.72), 0 0 28px currentColor;
+}
+
+.vfx-announcement__zh {
+  margin-top: 8px;
+  font-size: clamp(13px, 1.9vw, 17px);
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: rgba(242, 252, 255, 0.95);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+}
+
+.vfx-announcement[data-tone='elite'] .vfx-announcement__main {
+  color: #e879f9;
+}
+
+.vfx-announcement[data-tone='clear'] .vfx-announcement__main {
+  color: #4ade80;
+}
+
+.vfx-announcement[data-tone='danger'] .vfx-announcement__main {
+  color: #fbbf24;
+}
+
+.vfx-announcement[data-tone='critical'] .vfx-announcement__main {
+  color: #ff3b5c;
+}
+
+.vfx-announcement[data-tone='pvp'] .vfx-announcement__main {
+  color: #ff8c2b;
+}
+
+.vfx-announcement[data-tone='combo'] .vfx-announcement__main {
+  color: #fde047;
+}
+
+@keyframes vfx-announce-punch {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.62);
+    filter: blur(10px);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+    filter: blur(0);
+  }
+  28%,
+  74% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -56%) scale(1.03);
+    filter: blur(2px);
+  }
+}
+
+/* ==========================================================================
+ * 4. 3-CARD ROGUELIKE UPGRADE MODAL
+ * ========================================================================== */
+
+.vfx-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 38%, rgba(20, 92, 130, 0.28), rgba(4, 8, 16, 0.9) 64%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 220ms ease, visibility 220ms;
+  z-index: 90;
+}
+
+.vfx-modal-backdrop.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.vfx-upgrade-header {
+  text-align: center;
+  margin-bottom: 22px;
+}
+
+.vfx-upgrade-kicker {
+  color: #4ade80;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.36em;
+  text-transform: uppercase;
+}
+
+.vfx-upgrade-header h2 {
+  margin: 8px 0 4px;
+  font-size: clamp(24px, 3.6vw, 40px);
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  text-shadow: 0 0 26px rgba(76, 236, 255, 0.45);
+}
+
+.vfx-upgrade-header p {
+  margin: 0;
+  color: rgba(186, 230, 253, 0.82);
+  font-size: 13px;
+  letter-spacing: 0.14em;
+}
+
+.vfx-upgrade-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 260px));
+  gap: 16px;
+  width: min(830px, 94vw);
+}
+
+.vfx-upgrade-card {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-height: 248px;
+  padding: 20px 18px 18px;
+  border-radius: 16px;
+  border: 1.5px solid rgba(125, 211, 252, 0.38);
+  background: linear-gradient(155deg, rgba(16, 36, 56, 0.94), rgba(7, 13, 24, 0.96));
+  color: #f0f9ff;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.vfx-upgrade-card::after {
+  content: '';
+  position: absolute;
+  inset: auto -25% -55% 20%;
+  height: 180px;
+  background: radial-gradient(circle, var(--card-accent, rgba(76, 236, 255, 0.25)), transparent 68%);
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.vfx-upgrade-card[data-rarity='rare'] {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: linear-gradient(155deg, rgba(15, 42, 74, 0.95), rgba(8, 14, 28, 0.97));
+}
+
+.vfx-upgrade-card[data-rarity='epic'] {
+  border-color: rgba(192, 132, 252, 0.8);
+  background: linear-gradient(155deg, rgba(48, 22, 78, 0.95), rgba(11, 10, 26, 0.97));
+  box-shadow: 0 0 28px rgba(168, 85, 247, 0.22);
+}
+
+.vfx-upgrade-card:hover,
+.vfx-upgrade-card:focus-visible {
+  transform: translateY(-6px) scale(1.02);
+  border-color: #ffffff;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55), 0 0 28px rgba(96, 216, 255, 0.35);
+  outline: none;
+}
+
+.vfx-upgrade-card__top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.vfx-upgrade-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.vfx-upgrade-rarity {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  background: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+
+.vfx-upgrade-card[data-rarity='rare'] .vfx-upgrade-rarity {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+
+.vfx-upgrade-card[data-rarity='epic'] .vfx-upgrade-rarity {
+  background: rgba(192, 132, 252, 0.25);
+  color: #e9d5ff;
+}
+
+.vfx-upgrade-icon {
+  font-size: 34px;
+  line-height: 1;
+  margin-bottom: 12px;
+}
+
+.vfx-upgrade-card h3 {
+  margin: 0 0 3px;
+  font-size: 19px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.vfx-upgrade-card h4 {
+  margin: 0 0 14px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--card-accent, #7dd3fc);
+}
+
+.vfx-upgrade-card p {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: #f1f5f9;
+}
+
+.vfx-upgrade-card small {
+  margin-top: auto;
+  font-size: 11px;
+  color: rgba(186, 214, 236, 0.72);
+}
+
+/* ==========================================================================
+ * 5. GAME OVER / SUMMARY OVERLAY
+ * ========================================================================== */
+
+.vfx-gameover-modal {
+  z-index: 92;
+  background: radial-gradient(circle at 50% 36%, rgba(160, 20, 48, 0.34), rgba(4, 6, 12, 0.94) 62%);
+}
+
+.vfx-gameover-card {
+  width: min(560px, 94vw);
+  padding: 28px 26px 26px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 90, 118, 0.45);
+  background: linear-gradient(180deg, rgba(22, 12, 22, 0.94), rgba(8, 10, 18, 0.96));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.68), 0 0 42px rgba(255, 42, 78, 0.2);
+  text-align: center;
+}
+
+.vfx-gameover-kicker {
+  color: #fb7185;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.4em;
+  text-transform: uppercase;
+}
+
+.vfx-gameover-card h2 {
+  margin: 8px 0 4px;
+  font-size: clamp(32px, 5vw, 48px);
+  font-weight: 900;
+  color: #ff4769;
+  text-shadow: 0 0 28px rgba(255, 42, 78, 0.55);
+}
+
+.vfx-gameover-sub {
+  margin: 0 0 18px;
+  color: rgba(255, 196, 206, 0.85);
+  font-size: 13px;
+  letter-spacing: 0.2em;
+}
+
+.vfx-record-badge {
+  display: none;
+  margin-bottom: 14px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.22);
+  border: 1px solid rgba(253, 224, 71, 0.65);
+  color: #fef08a;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+}
+
+.vfx-gameover-card.is-new-record .vfx-record-badge {
+  display: inline-block;
+}
+
+.vfx-gameover-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+.vfx-gameover-stat {
+  padding: 10px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.vfx-gameover-stat span {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(186, 206, 226, 0.78);
+  margin-bottom: 4px;
+}
+
+.vfx-gameover-stat b {
+  font-size: 20px;
+  font-weight: 900;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.vfx-gameover-stat b.is-gold {
+  color: #fde047;
+}
+
+.vfx-gameover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vfx-action-btn {
+  appearance: none;
+  min-width: 170px;
+  padding: 12px 20px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: transform 130ms ease, filter 130ms ease, box-shadow 130ms ease;
+}
+
+.vfx-action-btn:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.12);
+}
+
+.vfx-action-btn--primary {
+  border-color: #67e8f9;
+  background: linear-gradient(135deg, #0891b2, #22d3ee);
+  color: #031520;
+  box-shadow: 0 8px 24px rgba(34, 211, 238, 0.34);
+}
+
+.vfx-action-btn--secondary {
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+}
+
+/* ==========================================================================
+ * 6. RESPONSIVE MOBILE COMPACT LAYOUT (clears left joystick & right pedals)
+ * ========================================================================== */
+
+@media (max-width: 960px) {
+  .vfx-skill-dock {
+    bottom: max(10px, env(safe-area-inset-bottom));
+    max-width: calc(100vw - 260px);
+  }
+
+  .vfx-skill-bar {
+    gap: 4px;
+    padding: 4px 6px;
+    max-width: 100%;
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+  }
+
+  .vfx-skill-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .vfx-skill-slot {
+    flex: 0 0 52px;
+    width: 52px;
+    height: 50px;
+    padding: 4px 2px 3px;
+  }
+
+  .vfx-skill-slot__glyph {
+    width: 20px;
+    height: 20px;
+    margin-top: 6px;
+  }
+
+  .vfx-skill-slot__name {
+    font-size: 8.5px;
+  }
+}
+
+@media (max-width: 720px) {
+  .vfx-skill-dock {
+    max-width: calc(100vw - 16px);
+    bottom: max(214px, calc(env(safe-area-inset-bottom) + 210px));
+  }
+
+  .vfx-skill-dock.is-elevated {
+    bottom: max(108px, calc(env(safe-area-inset-bottom) + 102px));
+  }
+
+  .vfx-utility-strip {
+    gap: 4px;
+  }
+
+  .vfx-pill-btn {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 10px;
+  }
+
+  .vfx-pill-btn--perf {
+    display: none;
+  }
+
+  .vfx-upgrade-grid {
+    grid-template-columns: 1fr;
+    max-height: 66vh;
+    overflow-y: auto;
+  }
+
+  .vfx-upgrade-card {
+    min-height: 146px;
+    padding: 14px 16px;
+  }
+
+  .vfx-gameover-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}

@@ -78,6 +78,19 @@ const AVATAR_CYCLE_TARGETS = [
   { idx: 8, name: 'COWBOY' },
 ];
 
+const ALL_10_GLSL_SKILLS = [
+  'rift_sever',
+  'solar_phoenix',
+  'gravity_singularity',
+  'worldroot_bloom',
+  'frost_lance',
+  'storm_lance',
+  'cinder_fall',
+  'nova_beam',
+  'voltaic_snare',
+  'glacial_crown',
+];
+
 const results = [];
 
 function recordPass(name, detail) {
@@ -460,7 +473,7 @@ async function main() {
         '--headless=new',
         `--remote-debugging-port=${cdpPort}`,
         `--user-data-dir=${userDataDir}`,
-        '--window-size=1280,720',
+        '--window-size=1280,800',
         '--ignore-gpu-blocklist',
         '--enable-webgl',
         '--no-first-run',
@@ -480,6 +493,12 @@ async function main() {
     await cdp.send('Runtime.enable');
     await cdp.send('Network.enable');
     await cdp.send('Log.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
 
     // Block external Google Fonts so offline/CN networks never stall
     await cdp.send('Fetch.enable', {
@@ -637,7 +656,7 @@ async function main() {
       assert(missingGlbs.length === 0, `Missing fetched GLBs: ${missingGlbs.join(', ')}`);
       assert(non200Glbs.length === 0, `Non-200 GLBs: ${non200Glbs.join(', ')}`);
 
-      await cdp.screenshot('01_boot_riding_hq');
+      await cdp.screenshot('01_zelda_bloom_day');
 
       recordPass(
         'Boot & All GLB Assets HTTP 200',
@@ -645,6 +664,323 @@ async function main() {
       );
     } catch (err) {
       recordFail('Boot & All GLB Assets HTTP 200', err.message);
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 2B: VFX_BOOT — PostProcessing, DustMotes, ParticleEngine, 10-Skill HUD
+    // -------------------------------------------------------------------------
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      const bootInfo = await cdp.eval(`(() => {
+        const api = window.__vibeVfx;
+        if (!api) return null;
+        const st = api.getState();
+        const slots = Array.from(document.querySelectorAll('.vfx-skill-bar [data-ability-id]'));
+        const slotIds = slots.map((el) => el.getAttribute('data-ability-id'));
+        const dmgCanvas = document.querySelector('canvas.vfx-damage-numbers');
+        const dock = document.querySelector('.vfx-skill-dock');
+        const dockRect = dock ? dock.getBoundingClientRect() : null;
+        return {
+          subsystems: st.subsystems,
+          quality: st.quality,
+          vfxStats: st.vfxStats,
+          slotCount: slots.length,
+          slotIds,
+          hasDamageCanvas: Boolean(dmgCanvas && dmgCanvas.width > 0 && dmgCanvas.height > 0),
+          dockVisible: Boolean(dockRect && dockRect.width > 200 && dockRect.height > 40),
+        };
+      })()`);
+
+      assert(bootInfo, 'window.__vibeVfx diagnostic handle missing on boot');
+      assert(bootInfo.subsystems?.postProcessing, 'VfxPostProcessing not initialized');
+      assert(bootInfo.subsystems?.dustMotes, 'DustMotes not initialized');
+      assert(bootInfo.subsystems?.particleEngine, 'ParticleEngine not initialized');
+      assert(bootInfo.subsystems?.aimIndicators, 'AimIndicators not initialized');
+      assert(bootInfo.slotCount === 10, `Expected 10 skill slots in VfxCombatHud, got ${bootInfo.slotCount}`);
+      for (const id of ALL_10_GLSL_SKILLS) {
+        assert(bootInfo.slotIds.includes(id), `Missing skill slot in HUD: ${id}`);
+      }
+      assert(bootInfo.hasDamageCanvas, 'DamageNumbers overlay canvas missing or zero-sized');
+      assert(bootInfo.dockVisible, 'VfxCombatHud .vfx-skill-dock not visible');
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, `Runtime/shader errors detected on VFX boot`);
+
+      recordPass(
+        'VFX_BOOT',
+        `VfxPostProcessing + DustMotes + ParticleEngine + DamageNumbers + 10-skill HUD ready (quality=${bootInfo.quality}, 0 shader errors)`
+      );
+    } catch (err) {
+      recordFail('VFX_BOOT', err.message);
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 2C: VFX_AIM_INDICATORS — Line (frost_lance) & Area (gravity_singularity)
+    // -------------------------------------------------------------------------
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+
+      const lineArmed = await cdp.eval(`window.__vibeVfx.armSkill('frost_lance')`);
+      await cdp.waitFrames(6);
+      const lineState = await cdp.eval(`(() => {
+        const st = window.__vibeVfx.getState();
+        const barArmed = document.querySelector('.vfx-skill-bar')?.classList.contains('is-armed') || false;
+        const selected = document.querySelector('.vfx-skill-slot[data-ability-id="frost_lance"]')?.classList.contains('is-selected') || false;
+        return { armedAbility: st.armedAbility, barArmed, selected };
+      })()`);
+      assert(lineArmed && lineState.armedAbility === 'frost_lance', `Expected frost_lance armed, got ${JSON.stringify(lineState)}`);
+      assert(lineState.barArmed && lineState.selected, 'Expected HUD armed+selected state for frost_lance');
+
+      const areaArmed = await cdp.eval(`window.__vibeVfx.armSkill('gravity_singularity')`);
+      await cdp.waitFrames(6);
+      const areaState = await cdp.eval(`(() => {
+        const st = window.__vibeVfx.getState();
+        const barArmed = document.querySelector('.vfx-skill-bar')?.classList.contains('is-armed') || false;
+        const selected = document.querySelector('.vfx-skill-slot[data-ability-id="gravity_singularity"]')?.classList.contains('is-selected') || false;
+        return { armedAbility: st.armedAbility, barArmed, selected };
+      })()`);
+      assert(areaArmed && areaState.armedAbility === 'gravity_singularity', `Expected gravity_singularity armed, got ${JSON.stringify(areaState)}`);
+      assert(areaState.barArmed && areaState.selected, 'Expected HUD armed+selected state for gravity_singularity');
+
+      await cdp.eval(`window.__vibeVfx.disarm()`);
+      await cdp.waitFrames(4);
+      const disarmedState = await cdp.eval(`({
+        armedAbility: window.__vibeVfx.getState().armedAbility,
+        barArmed: document.querySelector('.vfx-skill-bar')?.classList.contains('is-armed') || false,
+      })`);
+      assert(disarmedState.armedAbility === null && !disarmedState.barArmed, 'Expected clean disarm');
+
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, 'Errors occurred during aim indicator verification');
+
+      recordPass(
+        'VFX_AIM_INDICATORS',
+        'Armed line skill (frost_lance) & area skill (gravity_singularity), verified HUD armed state & clean disarm with 0 errors'
+      );
+    } catch (err) {
+      recordFail('VFX_AIM_INDICATORS', err.message);
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 2D: VFX_ALL_10_SKILLS — Cast all 10 GLSL skills live on GPU + Action Shots
+    // -------------------------------------------------------------------------
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      let peakParticles = 0;
+      let peakActive = 0;
+      const castOk = [];
+
+      for (const skillId of ALL_10_GLSL_SKILLS) {
+        const ok = await cdp.eval(`window.__vibeVfx.castSkill(${JSON.stringify(skillId)}, { resetCooldown: true, distance: 14 })`);
+        assert(ok === true, `castSkill("${skillId}") returned false`);
+        await cdp.waitFrames(8);
+        const st = await cdp.eval(`window.__vibeVfx.getState()`);
+        peakParticles = Math.max(peakParticles, st.vfxStats?.particles || 0);
+        peakActive = Math.max(peakActive, st.activeAbilities || 0);
+        castOk.push(skillId);
+      }
+
+      // Let previous smoke-cast effects clear so showcase #1 renders cleanly
+      await sleep(2200);
+
+      // Live action showcase #1: nova_beam + solar_phoenix + frost_lance
+      await cdp.eval(`(() => {
+        window.__vibeVfx.castSkill('nova_beam', { resetCooldown: true, distance: 16 });
+        window.__vibeVfx.castSkill('solar_phoenix', { resetCooldown: true, distance: 15 });
+        window.__vibeVfx.castSkill('frost_lance', { resetCooldown: true, distance: 13 });
+      })()`);
+      await cdp.waitFrames(24);
+      const combo1State = await cdp.eval(`window.__vibeVfx.getState()`);
+      peakParticles = Math.max(peakParticles, combo1State.vfxStats?.particles || 0);
+      peakActive = Math.max(peakActive, combo1State.activeAbilities || 0);
+      await cdp.screenshot('02_glsl_nova_phoenix');
+
+      // Let combo #1 clear before casting combo #2
+      await sleep(2400);
+
+      // Live action showcase #2: gravity_singularity + worldroot_bloom + rift_sever
+      await cdp.eval(`(() => {
+        window.__vibeVfx.castSkill('gravity_singularity', { resetCooldown: true, distance: 12 });
+        window.__vibeVfx.castSkill('worldroot_bloom', { resetCooldown: true, distance: 15 });
+        window.__vibeVfx.castSkill('rift_sever', { resetCooldown: true, distance: 13 });
+      })()`);
+      await cdp.waitFrames(26);
+      const combo2State = await cdp.eval(`window.__vibeVfx.getState()`);
+      peakParticles = Math.max(peakParticles, combo2State.vfxStats?.particles || 0);
+      peakActive = Math.max(peakActive, combo2State.activeAbilities || 0);
+      await cdp.screenshot('03_glsl_singularity_worldroot');
+
+      assert(castOk.length === 10, `Expected 10/10 skills cast, got ${castOk.length}`);
+      assert(peakParticles > 0, `Expected GPU particles > 0 after casting 10 skills, got ${peakParticles}`);
+      assert(peakActive > 0, `Expected activeAbilities > 0 during casts, got ${peakActive}`);
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, `WebGL/console errors during 10-skill casting (shaderErrors=${shaderErrors.length})`);
+
+      recordPass(
+        'VFX_ALL_10_SKILLS',
+        `10/10 GLSL skills compiled & rendered live on GPU (peakParticles=${peakParticles}, peakActive=${peakActive}, 0 errors)`
+      );
+    } catch (err) {
+      recordFail('VFX_ALL_10_SKILLS', err.message);
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST 2E: RELIC_LAST_STAND — Wave 1, Enemy Combat, DamageNumbers, Upgrade Modal
+    // -------------------------------------------------------------------------
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+
+      const startSnap = await cdp.eval(`window.__vibeVfx.startRelic()`);
+      assert(startSnap && startSnap.active && startSnap.wave === 1, `Expected Relic wave 1 active, got ${JSON.stringify(startSnap)}`);
+
+      await cdp.waitFor(
+        `document.querySelector('.vfx-relic-hud.is-visible') !== null`,
+        { timeoutMs: 4000, label: 'Relic HUD visible' }
+      );
+
+      // Verify Relic top-center HUD does not overlap top-left toolbar or minimap
+      const relicHudOverlap = await cdp.eval(`(() => {
+        const rh = document.querySelector('.vfx-relic-hud')?.getBoundingClientRect();
+        const tl = document.querySelector('.vm-top-left')?.getBoundingClientRect();
+        const mm = document.querySelector('.vm-minimap')?.getBoundingClientRect();
+        const hits = [];
+        const check = (name, b) => {
+          if (!rh || !b || b.width < 2 || b.height < 2) return;
+          const ox = Math.min(rh.right, b.right) - Math.max(rh.left, b.left);
+          const oy = Math.min(rh.bottom, b.bottom) - Math.max(rh.top, b.top);
+          if (ox > 4 && oy > 4) hits.push(name + ':' + Math.round(ox) + 'x' + Math.round(oy));
+        };
+        check('.vm-top-left', tl);
+        check('.vm-minimap', mm);
+        return hits;
+      })()`);
+      assert(
+        relicHudOverlap.length === 0,
+        `Relic HUD overlaps existing HUD: ${relicHudOverlap.join(', ')}`
+      );
+
+      // Wait for countdown (2s) -> fighting phase and enemies to spawn
+      await cdp.waitFor(
+        `(() => {
+          const r = window.__vibeVfx.getState().relic;
+          return r.phase === 'fighting' && r.enemiesAlive >= 4;
+        })()`,
+        { timeoutMs: 12000, label: 'Relic wave 1 fighting with >= 4 enemies' }
+      );
+
+      // Let runners close in toward the Relic crystal (14m ahead)
+      await sleep(2600);
+
+      // Cast cinder_fall + worldroot_bloom + nova_beam at the Relic area
+      await cdp.eval(`(() => {
+        window.__vibeVfx.castSkill('cinder_fall', { resetCooldown: true, distance: 14 });
+        window.__vibeVfx.castSkill('worldroot_bloom', { resetCooldown: true, distance: 14 });
+      })()`);
+      await sleep(450);
+      await cdp.eval(`(() => {
+        window.__vibeVfx.castSkill('nova_beam', { resetCooldown: true, distance: 15 });
+        window.__vibeVfx.castSkill('gravity_singularity', { resetCooldown: true, distance: 14 });
+      })()`);
+
+      // Poll briefly to catch peak DamageNumbers pixels + enemy damage/kills
+      let dmgNonZeroPixels = 0;
+      let relicCombat = null;
+      let shotTaken = false;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        await cdp.waitFrames(4);
+        const probe = await cdp.eval(`(() => {
+          const c = document.querySelector('canvas.vfx-damage-numbers');
+          let drawn = 0;
+          if (c) {
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              const data = ctx.getImageData(0, 0, c.width, c.height).data;
+              for (let i = 3; i < data.length; i += 16) {
+                if (data[i] > 20) drawn++;
+              }
+            }
+          }
+          const r = window.__vibeVfx.getState().relic;
+          return { drawn, kills: r.kills, score: r.score, enemiesAlive: r.enemiesAlive, relicHp: r.relicHp };
+        })()`);
+        if (probe.drawn > dmgNonZeroPixels) dmgNonZeroPixels = probe.drawn;
+        relicCombat = probe;
+        if (!shotTaken && probe.drawn > 0) {
+          await cdp.screenshot('04_relic_last_stand');
+          shotTaken = true;
+        }
+        if (probe.kills > 0 && dmgNonZeroPixels > 0 && shotTaken) break;
+        if (attempt === 10 && probe.kills === 0) {
+          // Follow-up barrage if enemies took a bit longer to reach center
+          await cdp.eval(`(() => {
+            window.__vibeVfx.castSkill('cinder_fall', { resetCooldown: true, distance: 14 });
+            window.__vibeVfx.castSkill('nova_beam', { resetCooldown: true, distance: 16 });
+          })()`);
+        }
+      }
+
+      if (!shotTaken) {
+        await cdp.screenshot('04_relic_last_stand');
+      }
+
+      assert(
+        relicCombat && (relicCombat.kills > 0 || relicCombat.score > 0),
+        `Expected Relic enemies damaged/killed, got ${JSON.stringify(relicCombat)}`
+      );
+      assert(
+        dmgNonZeroPixels > 0,
+        `Expected floating DamageNumbers 2D canvas to draw visible pixels, got ${dmgNonZeroPixels}`
+      );
+
+      // Trigger 3-card Roguelike Upgrade modal
+      await cdp.eval(`window.__vibeVfx.triggerUpgradeModal()`);
+      await cdp.waitFor(
+        `document.querySelector('[data-vfx-upgrade-modal].is-visible') !== null && document.querySelectorAll('.vfx-upgrade-card').length === 3`,
+        { timeoutMs: 4000, label: '3-card Upgrade modal visible' }
+      );
+      await sleep(320); // allow fade-in transition to settle for crisp screenshot
+      await cdp.screenshot('05_relic_upgrade_modal');
+
+      // Click the first upgrade card via real CDP pointer click
+      await cdp.clickSelector('.vfx-upgrade-card');
+      await cdp.waitFor(
+        `document.querySelector('[data-vfx-upgrade-modal].is-visible') === null`,
+        { timeoutMs: 4000, label: 'Upgrade modal closed after clicking card' }
+      );
+      await cdp.waitFrames(6);
+
+      const afterUpgrade = await cdp.eval(`(() => {
+        const st = window.__vibeVfx.getState();
+        const ae = document.activeElement;
+        const stuckInModal = Boolean(ae instanceof HTMLElement && ae.closest('[data-vfx-upgrade-modal]'));
+        return {
+          modalOpen: st.modalOpen,
+          appliedCount: st.relic.appliedUpgrades.length,
+          stuckInModal,
+        };
+      })()`);
+      assert(!afterUpgrade.modalOpen, 'Expected upgrade modal closed in VfxCombatHud state');
+      assert(afterUpgrade.appliedCount >= 1, `Expected >= 1 applied upgrade, got ${afterUpgrade.appliedCount}`);
+      assert(!afterUpgrade.stuckInModal, 'Keyboard focus stuck inside hidden upgrade modal');
+
+      // Stop Relic mode cleanly
+      await cdp.eval(`window.__vibeVfx.stopRelic()`);
+      await cdp.waitFor(
+        `window.__vibeVfx.getState().relic.active === false && document.querySelector('.vfx-relic-hud.is-visible') === null`,
+        { timeoutMs: 4000, label: 'Relic stopped cleanly' }
+      );
+
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, 'Errors occurred during RELIC_LAST_STAND flow');
+
+      recordPass(
+        'RELIC_LAST_STAND',
+        `Wave 1 spawned & fought (kills=${relicCombat.kills}, score=${relicCombat.score}), DamageNumbers canvas drew (${dmgNonZeroPixels} sampled px), 3-card Upgrade applied & modal closed cleanly, stopRelic OK`
+      );
+    } catch (err) {
+      try {
+        await cdp.eval(`window.__vibeVfx?.stopRelic?.()`);
+      } catch {}
+      recordFail('RELIC_LAST_STAND', err.message);
     }
 
     // -------------------------------------------------------------------------
@@ -756,8 +1092,9 @@ async function main() {
         seenSrcs.add(state.imgSrc);
         switchedSummary.push(`${target.idx}:${target.name}`);
 
-        if (target.idx === 2) await cdp.screenshot('02_avatar_shock_cat');
-        if (target.idx === 8) await cdp.screenshot('03_avatar_cowboy');
+        if (target.idx === 2) {
+          // Avatar verified live
+        }
       }
 
       assert(
@@ -817,8 +1154,6 @@ async function main() {
       );
       assert(camAfter === '3P', `Expected on-foot camera to switch 1P -> 3P, got "${camAfter}"`);
 
-      await cdp.screenshot('04_on_foot_3p_cowboy');
-
       // Right-click canvas center to place a block and assert block count increases
       const countBefore = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().blockCount`);
       const canvasCenter = await cdp.eval(`(() => {
@@ -833,8 +1168,6 @@ async function main() {
         countAfter > countBefore,
         `Expected blockCount to increase after right-click placement (before=${countBefore}, after=${countAfter})`
       );
-
-      await cdp.screenshot('05_on_foot_block_placed');
 
       const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
       assert(errAfter === errBefore, 'Errors occurred during on-foot build loop');
@@ -1002,7 +1335,7 @@ async function main() {
     }
 
     // -------------------------------------------------------------------------
-    // TEST 9: WebGL Performance (window.__VMOTO_PERF__)
+    // TEST 9: PERF_FPS — WebGL & Live VFX Performance (__VMOTO_PERF__ + __vibeVfx)
     // -------------------------------------------------------------------------
     try {
       // Remount back to riding mode for steady-state rendering perf check
@@ -1015,18 +1348,25 @@ async function main() {
         });
       }
 
+      // Trigger active GLSL VFX so FPS is measured under real VFX load
+      await cdp.eval(`(() => {
+        window.__vibeVfx.castSkill('nova_beam', { resetCooldown: true, distance: 16 });
+        window.__vibeVfx.castSkill('worldroot_bloom', { resetCooldown: true, distance: 14 });
+      })()`);
+
       // Let FPS estimator settle across ~1.2s of active rendering
-      await sleep(1200);
+      await sleep(1250);
       const perf = await cdp.eval(`(() => {
         const c = document.querySelector('canvas');
         const gl = c?.getContext('webgl2') || c?.getContext('webgl');
         const ext = gl?.getExtension('WEBGL_debug_renderer_info');
         const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown';
-        return { ...window.__VMOTO_PERF__, renderer };
+        const vfx = window.__vibeVfx?.getState()?.vfxStats || null;
+        return { ...window.__VMOTO_PERF__, vfx, renderer };
       })()`);
 
       const isSoftware = /swiftshader|llvmpipe|software/i.test(perf.renderer || '');
-      const minFps = isSoftware ? 20 : 50;
+      const minFps = isSoftware ? 20 : 45;
 
       assert(
         perf.triangles > 50000,
@@ -1039,27 +1379,18 @@ async function main() {
       );
 
       recordPass(
-        'WebGL Performance (__VMOTO_PERF__)',
-        `fps=${perf.fps} (>=${minFps}), triangles=${perf.triangles.toLocaleString()}, drawCalls=${perf.drawCalls}, renderer="${perf.renderer}"`
+        'PERF_FPS',
+        `fps=${perf.fps} (>=${minFps}), vfxFps=${Math.round(perf.vfx?.fps ?? 0)}, triangles=${perf.triangles.toLocaleString()}, drawCalls=${perf.drawCalls}, quality=${perf.vfx?.quality || 'n/a'}, renderer="${perf.renderer}"`
       );
     } catch (err) {
-      recordFail('WebGL Performance (__VMOTO_PERF__)', err.message);
+      recordFail('PERF_FPS', err.message);
     }
 
     // -------------------------------------------------------------------------
-    // TEST 10: Mobile Portrait 390x844 Layout (Zero Overflow / Overlap)
+    // TEST 10: LAYOUT_DESKTOP_MOBILE — 1280x800 Desktop & 390x844 Mobile Layout Audit
     // -------------------------------------------------------------------------
     try {
-      await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: 390,
-        height: 844,
-        deviceScaleFactor: 2,
-        mobile: true,
-      });
-      await cdp.eval(`window.dispatchEvent(new Event('resize'))`);
-      await cdp.waitFrames(15);
-
-      const inspectMobileLayout = async (modeLabel) => {
+      const inspectLayout = async (modeLabel) => {
         return cdp.eval(`(() => {
           const vw = window.innerWidth;
           const vh = window.innerHeight;
@@ -1073,7 +1404,6 @@ async function main() {
             return r.width > 1 && r.height > 1;
           };
 
-          // Check actual visible HUD widgets (not transparent full-width flex wrappers) for clipping & mutual overlap
           const selectors = [
             '.vm-top-left',
             '.vm-standings',
@@ -1081,6 +1411,7 @@ async function main() {
             '.vm-telemetry-cluster',
             '.vm-build-dock',
             '.vm-bottom-dock',
+            '.vfx-skill-dock',
           ];
           const boxes = [];
           const outOfBounds = [];
@@ -1095,7 +1426,6 @@ async function main() {
           for (const sel of selectors) {
             checkEl(document.querySelector(sel), sel);
           }
-          // Check visible feed pills individually (the .vm-feed flex wrapper itself is transparent)
           document.querySelectorAll('.vm-feed-line').forEach((el, idx) => checkEl(el, '.vm-feed-line[' + idx + ']'));
 
           const overlaps = [];
@@ -1115,40 +1445,76 @@ async function main() {
         })()`);
       };
 
-      const ridingMobile = await inspectMobileLayout('riding');
-      await cdp.screenshot('06_mobile_390x844_riding');
+      // 10A: Desktop 1280x800 (riding + on-foot)
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.eval(`window.dispatchEvent(new Event('resize'))`);
+      await cdp.waitFrames(12);
+      const ridingDesktop = await inspectLayout('desktop-riding');
 
-      // Also check on-foot mobile portrait layout
+      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {
+        timeoutMs: 4000,
+        label: 'desktop on-foot mode',
+      });
+      await cdp.waitFrames(12);
+      const onFootDesktop = await inspectLayout('desktop-on-foot');
+
+      // Return to riding before mobile switch
+      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
+        timeoutMs: 4000,
+        label: 'desktop remount before mobile',
+      });
+      await cdp.waitFrames(8);
+
+      // 10B: Mobile 390x844 (riding + on-foot) — let prior PERF_FPS beam expire first for clean shot
+      await sleep(2200);
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      await cdp.eval(`window.dispatchEvent(new Event('resize'))`);
+      await cdp.waitFrames(15);
+
+      const ridingMobile = await inspectLayout('mobile-riding');
+      await cdp.screenshot('06_mobile_390x844');
+
       await cdp.pressKey('g', 'KeyG', 71);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {
         timeoutMs: 4000,
         label: 'mobile on-foot mode',
       });
       await cdp.waitFrames(12);
-      const onFootMobile = await inspectMobileLayout('on-foot');
-      await cdp.screenshot('07_mobile_390x844_on_foot');
+      const onFootMobile = await inspectLayout('mobile-on-foot');
 
-      for (const report of [ridingMobile, onFootMobile]) {
+      for (const report of [ridingDesktop, onFootDesktop, ridingMobile, onFootMobile]) {
         assert(
           report.docOverflow <= 0,
-          `Mobile ${report.mode} horizontal overflow: +${report.docOverflow}px (vw=${report.vw})`
+          `${report.mode} horizontal overflow: +${report.docOverflow}px (vw=${report.vw})`
         );
         assert(
           report.outOfBounds.length === 0,
-          `Mobile ${report.mode} out-of-bounds HUD: ${report.outOfBounds.join('; ')}`
+          `${report.mode} out-of-bounds HUD: ${report.outOfBounds.join('; ')}`
         );
         assert(
           report.overlaps.length === 0,
-          `Mobile ${report.mode} HUD overlap: ${report.overlaps.join('; ')}`
+          `${report.mode} HUD overlap: ${report.overlaps.join('; ')}`
         );
       }
 
       recordPass(
-        'Mobile Portrait 390x844 Layout',
-        `Zero overflow & zero overlap in riding (${ridingMobile.visibleRegions.join(', ')}) and on-foot (${onFootMobile.visibleRegions.join(', ')})`
+        'LAYOUT_DESKTOP_MOBILE',
+        `Zero overflow & zero overlap in 1280x800 (riding + on-foot) and 390x844 mobile (riding + on-foot) including .vfx-skill-dock`
       );
     } catch (err) {
-      recordFail('Mobile Portrait 390x844 Layout', err.message);
+      recordFail('LAYOUT_DESKTOP_MOBILE', err.message);
     }
 
     // Final error sweep across entire session

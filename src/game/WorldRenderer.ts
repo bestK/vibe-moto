@@ -6,12 +6,14 @@ import {
   RoadFrame,
   SHOULDER_HALF_WIDTH,
   TRACK_LENGTH,
+  WorldAbsPos,
   getBiomeAt,
   getBoostPadInSlot,
   hash1,
   openWorldGroundY,
   roadFrameToLocalWorld,
   roadToLocalWorld,
+  roadToWorldAbs,
   roadX,
   roadY,
   sampleRoadFrame,
@@ -43,6 +45,29 @@ import {
 } from './types';
 import { BlockType, VoxelWorld, VoxelWorldVisual, wrapGridZ } from './VoxelWorld';
 import type { WeatherId, WeatherRenderSnapshot } from './WeatherSystem';
+import { AimIndicator, ZoneIndicator } from '../vfx/core/AimIndicators';
+import { DustMotes } from '../vfx/core/DustMotes';
+import { GroundDecals } from '../vfx/core/GroundDecals';
+import {
+  ItemGlslVfx,
+  type ItemAuraTrailState,
+  type ItemBombWarningInput,
+  type ItemRocketTrailInput,
+} from '../vfx/core/ItemGlslVfx';
+import { LightPool } from '../vfx/core/LightPool';
+import { ParticleEngine } from '../vfx/core/ParticleEngine';
+import {
+  PerformanceQualityController,
+  QUALITY_PROFILES as VFX_QUALITY_PROFILES,
+} from '../vfx/core/PerformanceQuality';
+import type { ParticleChannel, VfxCoreContext } from '../vfx/core/VfxContext';
+import { VfxPostProcessing } from '../vfx/core/VfxPostProcessing';
+import type {
+  AbilityHitZone,
+  AimMode,
+  QualityLevel,
+  VfxStatsSnapshot,
+} from '../vfx/types';
 
 // Progressive road LOD slices: 12m rear (-144m..-36m) for 360° open-world turning, 3m near (-24m..+108m), 6m far (+114m..+324m)
 const ROAD_SLICE_SNAP = 12.0;
@@ -273,6 +298,53 @@ export class WorldRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
+  public readonly vfxWorldRoot = new THREE.Group();
+  private vfxAnchorX = 0;
+  private vfxAnchorY = 0;
+  private vfxAnchorS = 0;
+  private vfxAnchorInitialized = false;
+  private lastOriginX = 0;
+  private lastOriginY = 0;
+  private lastOriginS = 0;
+  private lastSceneDrawCalls = 0;
+  private lastSceneTriangles = 0;
+  private readonly vfxPost: VfxPostProcessing;
+  private readonly lightPool: LightPool;
+  private readonly dustMotes: DustMotes;
+  private readonly particleEngine: ParticleEngine;
+  private readonly groundDecals: GroundDecals;
+  private readonly aimIndicator: AimIndicator;
+  private readonly zoneIndicator: ZoneIndicator;
+  private readonly perfQuality: PerformanceQualityController;
+  private readonly vfxContext: VfxCoreContext;
+  private readonly itemGlslVfx: ItemGlslVfx;
+  private abilityHitHandler: ((zone: AbilityHitZone) => void) | null = null;
+  private vfxSfxHandler: ((kind: string) => void) | null = null;
+  private readonly _raycaster = new THREE.Raycaster();
+  private readonly _ndc2 = new THREE.Vector2();
+  private readonly _rayPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly _rayHit = new THREE.Vector3();
+  private readonly _vfxTmp = new THREE.Vector3();
+  private readonly _vfxTmp2 = new THREE.Vector3();
+  private readonly _vfxDir = new THREE.Vector3();
+  private readonly _absTmp: WorldAbsPos = { wx: 0, wy: 0, ws: 0 };
+  private readonly _rocketTrailPool: ItemRocketTrailInput[] = Array.from({ length: 8 }, () => ({
+    position: new THREE.Vector3(),
+    velocity: new THREE.Vector3(),
+  }));
+  private readonly _rocketTrailActive: ItemRocketTrailInput[] = [];
+  private readonly _bombWarnPool: ItemBombWarningInput[] = Array.from({ length: 16 }, () => ({
+    position: new THREE.Vector3(),
+    groundY: 0,
+    fuseRatio: 0,
+    radius: 4.5,
+  }));
+  private readonly _bombWarnActive: ItemBombWarningInput[] = [];
+  private readonly _turboPos = new THREE.Vector3();
+  private readonly _magnetPos = new THREE.Vector3();
+  private readonly _bikeTrailPos = new THREE.Vector3();
+  private readonly _bikeTrailFwd = new THREE.Vector3();
+  private readonly _itemAuraState: ItemAuraTrailState = {};
   private readonly fog: THREE.Fog;
   private readonly skyDome: THREE.Mesh;
   private readonly skyDomeMat: THREE.MeshBasicMaterial;
@@ -1500,6 +1572,62 @@ export class WorldRenderer {
 
     this.applyRibbonDrawRange();
     this.applyVisualStyle();
+
+    // Floating-origin VFX world root & full GPU VFX + Post-Processing pipeline
+    this.vfxWorldRoot.name = 'VfxWorldRoot';
+    this.scene.add(this.vfxWorldRoot);
+
+    this.scene.onAfterRender = () => {
+      this.lastSceneDrawCalls = this.renderer.info.render.calls;
+      this.lastSceneTriangles = this.renderer.info.render.triangles;
+    };
+
+    const initialVfxQuality: QualityLevel =
+      initialTier === 2 ? 'high' : initialTier === 1 ? 'medium' : 'low';
+    const vfxScene = this.vfxWorldRoot as unknown as THREE.Scene;
+
+    this.vfxPost = new VfxPostProcessing(this.renderer, this.scene, this.camera, initialVfxQuality);
+    this.lightPool = new LightPool(vfxScene, 6);
+    this.dustMotes = new DustMotes(this.scene, 1600);
+    this.particleEngine = new ParticleEngine(vfxScene);
+    this.groundDecals = new GroundDecals(vfxScene);
+    this.aimIndicator = new AimIndicator(vfxScene);
+    this.zoneIndicator = new ZoneIndicator(vfxScene);
+    this.perfQuality = new PerformanceQualityController({
+      initialQuality: initialVfxQuality,
+      autoQuality: true,
+      onChange: (q) => {
+        this.applyVfxQualityProfile(q);
+      },
+    });
+    this.vfxContext = {
+      scene: vfxScene,
+      camera: this.camera,
+      particles: this.particleEngine,
+      lights: this.lightPool,
+      decals: this.groundDecals,
+      feedback: {
+        onShake: (intensity: number, duration = 0.24) => {
+          this.triggerShake(intensity, duration);
+        },
+        onFlash: (colorHex: number, strength: number) => {
+          this.triggerFlash(colorHex, strength);
+        },
+        onChromaticPulse: (strength: number) => {
+          this.triggerChromaticPulse(strength);
+        },
+        onSfx: (kind: string) => {
+          this.vfxSfxHandler?.(kind);
+        },
+      },
+      emitHitZone: (zone: AbilityHitZone) => {
+        this.abilityHitHandler?.(zone);
+      },
+      getGroundY: (vx: number, vz: number) => this.getVfxGroundY(vx, vz),
+    };
+    this.itemGlslVfx = new ItemGlslVfx(this.vfxContext);
+    this.applyVfxQualityProfile(initialVfxQuality);
+
     this.resize();
 
     // Non-blocking async load of sculpted Blender PBR GLB asset bank
@@ -2022,6 +2150,12 @@ export class WorldRenderer {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.vfxPost) {
+      this.vfxPost.resize(w, h, effectiveRatio);
+    }
+    if (this.dustMotes) {
+      this.dustMotes.setPixelRatio(effectiveRatio);
+    }
   }
 
   getViewportMetrics(): { cssW: number; cssH: number; bufW: number; bufH: number; camAspect: number; aspectDiff: number } {
@@ -2337,6 +2471,420 @@ export class WorldRenderer {
     this.shakeTime = Math.max(this.shakeTime, duration);
   }
 
+  // =========================================================================
+  // Floating-Origin VFX Coordinate & Pipeline Helpers
+  // =========================================================================
+
+  worldAbsToVfxLocal(
+    wx: number,
+    wy: number,
+    ws: number,
+    out = new THREE.Vector3()
+  ): THREE.Vector3 {
+    return out.set(
+      wx - this.vfxAnchorX,
+      wy - this.vfxAnchorY,
+      -signedTrackDelta(ws, this.vfxAnchorS)
+    );
+  }
+
+  vfxLocalToWorldAbs(vfxPos: THREE.Vector3): { wx: number; wy: number; ws: number } {
+    return {
+      wx: this.vfxAnchorX + vfxPos.x,
+      wy: this.vfxAnchorY + vfxPos.y,
+      ws: wrapTrackS(this.vfxAnchorS - vfxPos.z),
+    };
+  }
+
+  vfxLocalToScene(vfxPos: THREE.Vector3, out = new THREE.Vector3()): THREE.Vector3 {
+    return out.copy(vfxPos).add(this.vfxWorldRoot.position);
+  }
+
+  getVfxAnchorDistance(wx: number, ws: number): number {
+    if (!this.vfxAnchorInitialized) return Infinity;
+    const dx = wx - this.vfxAnchorX;
+    const ds = signedTrackDelta(ws, this.vfxAnchorS);
+    return Math.hypot(dx, ds);
+  }
+
+  recenterVfxAnchor(wx: number, wy: number, ws: number): void {
+    this.vfxAnchorX = wx;
+    this.vfxAnchorY = wy;
+    this.vfxAnchorS = wrapTrackS(ws);
+    this.vfxAnchorInitialized = true;
+    this.groundDecals.clear();
+    this.vfxWorldRoot.position.set(
+      this.vfxAnchorX - this.lastOriginX,
+      this.vfxAnchorY - this.lastOriginY,
+      -signedTrackDelta(this.vfxAnchorS, this.lastOriginS)
+    );
+    this.vfxWorldRoot.updateMatrixWorld(false);
+  }
+
+  getVfxGroundY(vx: number, vz: number): number {
+    const wx = this.vfxAnchorX + vx;
+    const ws = wrapTrackS(this.vfxAnchorS - vz);
+    return openWorldGroundY(wx, ws) - this.vfxAnchorY;
+  }
+
+  raycastVfxGround(
+    ndcX: number,
+    ndcY: number,
+    fallbackOriginVfx: THREE.Vector3,
+    fallbackDir: THREE.Vector3,
+    maxRange: number,
+    out = new THREE.Vector3()
+  ): THREE.Vector3 {
+    const safeRange = Math.max(2, maxRange);
+    let hitValid = false;
+
+    if (Number.isFinite(ndcX) && Number.isFinite(ndcY)) {
+      this._ndc2.set(ndcX, ndcY);
+      this._raycaster.setFromCamera(this._ndc2, this.camera);
+      const ray = this._raycaster.ray;
+      if (ray.direction.y < -0.025) {
+        const planeY = fallbackOriginVfx.y + this.vfxWorldRoot.position.y;
+        this._rayPlane.setComponents(0, 1, 0, -planeY);
+        if (ray.intersectPlane(this._rayPlane, this._rayHit)) {
+          const distToCam = this._rayHit.distanceTo(ray.origin);
+          if (distToCam > 0.5 && distToCam < 280) {
+            out.copy(this._rayHit).sub(this.vfxWorldRoot.position);
+            // Refine height against sloped open-world terrain (2 iterations)
+            for (let iter = 0; iter < 2; iter++) {
+              const terrainSceneY = this.getVfxGroundY(out.x, out.z) + this.vfxWorldRoot.position.y;
+              this._rayPlane.setComponents(0, 1, 0, -terrainSceneY);
+              if (ray.intersectPlane(this._rayPlane, this._rayHit)) {
+                out.copy(this._rayHit).sub(this.vfxWorldRoot.position);
+              }
+            }
+            hitValid = true;
+          }
+        }
+      }
+    }
+
+    if (!hitValid) {
+      this._vfxDir.copy(fallbackDir);
+      this._vfxDir.y = 0;
+      if (this._vfxDir.lengthSq() < 1e-4) {
+        this._vfxDir.set(0, 0, -1);
+      } else {
+        this._vfxDir.normalize();
+      }
+      const dist = Math.min(safeRange * 0.65, 16);
+      out.set(
+        fallbackOriginVfx.x + this._vfxDir.x * dist,
+        fallbackOriginVfx.y,
+        fallbackOriginVfx.z + this._vfxDir.z * dist
+      );
+    }
+
+    const dx = out.x - fallbackOriginVfx.x;
+    const dz = out.z - fallbackOriginVfx.z;
+    const horizDist = Math.hypot(dx, dz);
+    if (horizDist > safeRange) {
+      const s = safeRange / horizDist;
+      out.x = fallbackOriginVfx.x + dx * s;
+      out.z = fallbackOriginVfx.z + dz * s;
+    }
+
+    out.y = this.getVfxGroundY(out.x, out.z);
+    return out;
+  }
+
+  setAbilityHitHandler(fn: ((zone: AbilityHitZone) => void) | null): void {
+    this.abilityHitHandler = fn;
+  }
+
+  setVfxSfxHandler(fn: ((kind: string) => void) | null): void {
+    this.vfxSfxHandler = fn;
+  }
+
+  getVfxContext(): VfxCoreContext {
+    return this.vfxContext;
+  }
+
+  getVfxCamera(): THREE.PerspectiveCamera {
+    return this.camera;
+  }
+
+  getVfxQuality(): QualityLevel {
+    return this.perfQuality.getQuality();
+  }
+
+  setVfxQuality(q: QualityLevel): void {
+    this.perfQuality.setQuality(q, true);
+    this.applyVfxQualityProfile(q);
+  }
+
+  private applyVfxQualityProfile(q: QualityLevel): void {
+    const prof = VFX_QUALITY_PROFILES[q];
+    this.vfxPost.setQuality(q);
+    this.particleEngine.setDensityScale(prof.particleDensity);
+    this.dustMotes.setDensityScale(prof.dustDensity);
+    this.lightPool.setIntensityScale(q === 'low' ? 0.65 : 1.0);
+  }
+
+  getLastRenderStats(): { drawCalls: number; triangles: number } {
+    return {
+      drawCalls: this.lastSceneDrawCalls || this.renderer.info.render.calls,
+      triangles: this.lastSceneTriangles || this.renderer.info.render.triangles,
+    };
+  }
+
+  getVfxSubsystemStatus(): {
+    postProcessing: boolean;
+    dustMotes: boolean;
+    particleEngine: boolean;
+    aimIndicators: boolean;
+    quality: QualityLevel;
+  } {
+    return {
+      postProcessing: Boolean(this.vfxPost),
+      dustMotes: Boolean(this.dustMotes),
+      particleEngine: Boolean(this.particleEngine),
+      aimIndicators: Boolean(this.aimIndicator && this.zoneIndicator),
+      quality: this.perfQuality.getQuality(),
+    };
+  }
+
+  getVfxStats(activeAbilities: number): VfxStatsSnapshot {
+    const drawCalls = this.lastSceneDrawCalls || this.renderer.info.render.calls;
+    return {
+      fps: this.perfQuality.getFps(),
+      particles: this.particleEngine.getLiveCount(),
+      activeAbilities,
+      drawCalls,
+      quality: this.perfQuality.getQuality(),
+    };
+  }
+
+  updateAimPreview(
+    aimMode: AimMode,
+    originVfx: THREE.Vector3,
+    targetVfx: THREE.Vector3,
+    radius: number,
+    range: number,
+    accentHex: number,
+    elapsed: number,
+    reveal = 1.0,
+    valid = true
+  ): void {
+    if (aimMode === 'line') {
+      const dx = targetVfx.x - originVfx.x;
+      const dz = targetVfx.z - originVfx.z;
+      const dist = Math.max(3.5, Math.min(range, Math.hypot(dx, dz)));
+      const yaw = Math.atan2(dx, dz);
+      const gy = this.getVfxGroundY(originVfx.x, originVfx.z);
+      this.aimIndicator.update(originVfx, yaw, dist, radius, gy, accentHex, elapsed, reveal, valid);
+      this.aimIndicator.setVisible(true);
+      this.zoneIndicator.setVisible(false);
+    } else {
+      const targetGy = this.getVfxGroundY(targetVfx.x, targetVfx.z);
+      const casterGy = this.getVfxGroundY(originVfx.x, originVfx.z);
+      this.zoneIndicator.update(
+        originVfx,
+        targetVfx,
+        radius,
+        range,
+        targetGy,
+        accentHex,
+        elapsed,
+        reveal,
+        valid,
+        casterGy
+      );
+      this.zoneIndicator.setVisible(true);
+      this.aimIndicator.setVisible(false);
+    }
+  }
+
+  hideAimPreview(): void {
+    this.aimIndicator.setVisible(false);
+    this.zoneIndicator.setVisible(false);
+  }
+
+  triggerFlash(colorHex: number, strength = 0.4): void {
+    this.vfxPost.triggerFlash(colorHex, strength);
+  }
+
+  triggerChromaticPulse(strength = 0.55): void {
+    this.vfxPost.triggerChromaticPulse(strength);
+  }
+
+  triggerExplosionGlsl(
+    s: number,
+    x: number,
+    y: number,
+    colorHex = 0xff6b24,
+    scale = 1.0
+  ): void {
+    roadToWorldAbs(s, x, y, this._absTmp);
+    this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, this._vfxTmp);
+    this.itemGlslVfx.spawnExplosionBurst(this._vfxTmp, colorHex, scale);
+  }
+
+  triggerExplosionGlslAtVfx(
+    posVfx: THREE.Vector3,
+    colorHex = 0xff6b24,
+    scale = 1.0
+  ): void {
+    this.itemGlslVfx.spawnExplosionBurst(posVfx, colorHex, scale);
+  }
+
+  triggerSniperBeamGlsl(
+    fromS: number,
+    fromX: number,
+    fromY: number,
+    toS: number,
+    toX: number,
+    toY: number,
+    colorHex = 0x38f9ff
+  ): void {
+    roadToWorldAbs(fromS, fromX, fromY, this._absTmp);
+    this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, this._vfxTmp);
+    roadToWorldAbs(toS, toX, toY, this._absTmp);
+    this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, this._vfxTmp2);
+    this.itemGlslVfx.spawnSniperNovaBeam(this._vfxTmp, this._vfxTmp2, colorHex);
+  }
+
+  private computeDaylightFactor(biome: number, weather?: WeatherRenderSnapshot): number {
+    const weatherDay = (id: WeatherId): number => {
+      switch (id) {
+        case 'clear':
+          return 1.0;
+        case 'snow':
+          return 0.94;
+        case 'fog':
+          return 0.84;
+        case 'storm':
+          return 0.58;
+        case 'sunset':
+          return 0.52;
+      }
+    };
+
+    let day = 1.0;
+    if (weather) {
+      const a = weatherDay(weather.prev);
+      const b = weatherDay(weather.current);
+      day = a + (b - a) * THREE.MathUtils.clamp(weather.transition, 0, 1);
+      if (weather.lightningFlash > 0.02) {
+        day = Math.min(1.0, day + weather.lightningFlash * 0.25);
+      }
+    }
+    // Biome 3 is the Twilight Neon Ridge — lower daylight factor so glowing VFX bloom vividly
+    if (biome === 3) {
+      day = Math.min(day, 0.24);
+    }
+    return THREE.MathUtils.clamp(day, 0.14, 1.0);
+  }
+
+  private updateItemGlslAurasAndTrails(
+    local: RiderRenderState,
+    itemVisuals: ItemVisuals | undefined,
+    onFoot: OnFootState | undefined,
+    dt: number,
+    timeSec: number
+  ): void {
+    // 1. Active RPG rockets fiery wake
+    this._rocketTrailActive.length = 0;
+    if (itemVisuals) {
+      let rIdx = 0;
+      for (let i = 0; i < itemVisuals.rockets.length && rIdx < this._rocketTrailPool.length; i++) {
+        const r = itemVisuals.rockets[i];
+        if (!r.active) continue;
+        roadToWorldAbs(r.s, r.x, r.y, this._absTmp);
+        const slot = this._rocketTrailPool[rIdx++];
+        this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, slot.position);
+        slot.velocity!.set(r.vx, 0, -r.vs);
+        this._rocketTrailActive.push(slot);
+      }
+    }
+
+    // 2. Active Airstrike bombs red-gold warning rings
+    this._bombWarnActive.length = 0;
+    if (itemVisuals) {
+      let bIdx = 0;
+      for (let i = 0; i < itemVisuals.bombs.length && bIdx < this._bombWarnPool.length; i++) {
+        const b = itemVisuals.bombs[i];
+        if (!b.active) continue;
+        roadToWorldAbs(b.s, b.x, b.y, this._absTmp);
+        const slot = this._bombWarnPool[bIdx++];
+        this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, slot.position);
+        slot.groundY = this.getVfxGroundY(slot.position.x, slot.position.z);
+        slot.fuseRatio = 1.0 - THREE.MathUtils.clamp(b.fuse / Math.max(0.1, b.maxFuse), 0, 1);
+        slot.radius = 4.5;
+        this._bombWarnActive.push(slot);
+      }
+    }
+
+    // 3. Resolve local bike position & heading in VFX local space
+    const riding = !onFoot?.active && !local.crashed;
+    let bikeHeading = 0;
+    if (riding) {
+      if (local.freeRoam && local.worldX !== undefined && local.worldS !== undefined) {
+        this.worldAbsToVfxLocal(
+          local.worldX,
+          local.worldY ?? openWorldGroundY(local.worldX, local.worldS),
+          local.worldS,
+          this._bikeTrailPos
+        );
+        bikeHeading = local.heading ?? 0;
+        this._bikeTrailFwd.set(-Math.sin(bikeHeading), 0, -Math.cos(bikeHeading));
+      } else {
+        roadToWorldAbs(local.s, local.x, local.y, this._absTmp);
+        this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, this._bikeTrailPos);
+        sampleRoadFrame(local.s, this._f);
+        this._bikeTrailFwd.set(this._f.tx, 0, this._f.tz).normalize();
+        bikeHeading = Math.atan2(this._bikeTrailFwd.x, this._bikeTrailFwd.z);
+      }
+    }
+
+    const turboActive = riding && local.turboShieldTimer > 0;
+    const magnetActive = riding && local.magnetTimer > 0;
+
+    this._itemAuraState.rockets = this._rocketTrailActive;
+    this._itemAuraState.bombs = this._bombWarnActive;
+    this._itemAuraState.turbo = turboActive
+      ? {
+          active: true,
+          position: this._turboPos.copy(this._bikeTrailPos),
+          heading: Math.atan2(this._bikeTrailFwd.x, this._bikeTrailFwd.z),
+          speed: local.speed,
+          intensity: 0.95,
+        }
+      : {
+          active: false,
+          position: this._turboPos,
+          heading: 0,
+          speed: 0,
+        };
+    this._itemAuraState.magnet = magnetActive
+      ? {
+          active: true,
+          position: this._magnetPos.copy(this._bikeTrailPos),
+          radius: 2.35,
+        }
+      : {
+          active: false,
+          position: this._magnetPos,
+        };
+    this._itemAuraState.bikeTrail = riding
+      ? {
+          position: this._bikeTrailPos,
+          heading: bikeHeading,
+          forwardDir: this._bikeTrailFwd,
+          speed: local.speed,
+          nitro: local.nitroActive || turboActive,
+          drifting: Math.abs(local.vx) > 3.2 || Math.abs(local.lean) > 0.42,
+          grounded: local.y <= 0.16,
+        }
+      : undefined;
+
+    this.itemGlslVfx.updateItemAuraAndTrails(dt, timeSec, this._itemAuraState);
+  }
+
   spawnParticles(
     s: number,
     x: number,
@@ -2368,6 +2916,42 @@ export class WorldRenderer {
         p.color.setHex(colorHex);
         p.gravity = gravity;
         spawned++;
+      }
+    }
+
+    // Also emit crisp GPU particles in floating-origin vfxWorldRoot
+    if (this.vfxAnchorInitialized) {
+      roadToWorldAbs(s, x, y, this._absTmp);
+      this.worldAbsToVfxLocal(this._absTmp.wx, this._absTmp.wy, this._absTmp.ws, this._vfxTmp);
+      const channel: ParticleChannel =
+        gravity <= 0
+          ? 'smoke'
+          : colorHex === 0xd4a373 || colorHex === 0x8d99ae
+            ? 'debris'
+            : colorHex === 0x38e2d4 || colorHex === 0x00f5d4 || colorHex === 0xbfe4ff || colorHex === 0xf0f8ff
+              ? 'soft'
+              : 'spark';
+      const gpuCount = Math.max(2, Math.min(28, Math.round(count * 0.85)));
+      this.particleEngine.emitBurst(channel, this._vfxTmp, gpuCount, {
+        color: colorHex,
+        speedMin: Math.max(1.2, speedSpread * 0.32),
+        speedMax: Math.max(2.5, speedSpread * 1.1),
+        upBias: gravity <= 0 ? 0.75 : 0.4,
+        spread: 0.38,
+        lifeMin: Math.max(0.16, life * 0.7),
+        lifeMax: Math.max(0.28, life * 1.25),
+        sizeMin: Math.max(0.12, size * 0.9),
+        sizeMax: Math.max(0.24, size * 1.9),
+        gravity: gravity <= 0 ? Math.abs(gravity) * 0.8 : -gravity * 0.85,
+      });
+      if (count >= 12 && speedSpread >= 8) {
+        this.particleEngine.emit({
+          channel: 'ring',
+          position: this._vfxTmp,
+          color: colorHex,
+          life: 0.32,
+          size: Math.max(0.8, size * 4.5),
+        });
       }
     }
   }
@@ -2445,8 +3029,28 @@ export class WorldRenderer {
         ? local.worldY
         : roadY(originS);
 
+    // Sync floating-origin VFX world root to current floating origin
+    this.lastOriginX = originX;
+    this.lastOriginY = originY;
+    this.lastOriginS = originS;
+    if (!this.vfxAnchorInitialized) {
+      this.vfxAnchorX = originX;
+      this.vfxAnchorY = originY;
+      this.vfxAnchorS = wrapTrackS(originS);
+      this.vfxAnchorInitialized = true;
+    }
+    this.vfxWorldRoot.position.set(
+      this.vfxAnchorX - originX,
+      this.vfxAnchorY - originY,
+      -signedTrackDelta(this.vfxAnchorS, originS)
+    );
+    this.vfxWorldRoot.updateMatrixWorld(false);
+
     // Smooth biome + weather atmosphere blending
     const biome = getBiomeAt(originS);
+    const daylight = this.computeDaylightFactor(biome, weather);
+    this.vfxPost.setDaylightFactor(daylight);
+    this.dustMotes.setDaylightFactor(daylight);
     if (weather) {
       this.applyWeatherAtmosphere(biome, weather, dt);
     } else {
@@ -2572,7 +3176,16 @@ export class WorldRenderer {
       this.skyDomeBlend.position.copy(this.camera.position);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // 9. Update atmospheric dust motes, GPU particles, pooled lights, ground decals, item GLSL VFX & auto-quality
+    this.dustMotes.update(timeSec, this.camera.position);
+    this.updateItemGlslAurasAndTrails(local, itemVisuals, onFoot, dt, timeSec);
+    this.itemGlslVfx.update(dt, timeSec);
+    this.particleEngine.update(timeSec, dt);
+    this.lightPool.update(dt);
+    this.groundDecals.update(dt, timeSec);
+    this.perfQuality.update(dt, true);
+
+    this.vfxPost.render(dt);
   }
 
   private applyWeatherAtmosphere(biome: number, w: WeatherRenderSnapshot, dt: number): void {

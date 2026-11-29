@@ -1,8 +1,10 @@
 import './style.css';
+import './ui/vfxCombatStyles.css';
+import * as THREE from 'three';
 import { RetroAudio } from './audio/RetroAudio';
 import { AiRivals } from './game/AiRivals';
 import { AnimalCallbacks, AnimalSpecies, AnimalSystem, CrossingAnimal } from './game/AnimalSystem';
-import { ItemCallbacks, ItemSystem } from './game/ItemSystem';
+import { ItemCallbacks, ItemSystem, getRiderWorldPos } from './game/ItemSystem';
 import {
   AVATAR_COUNT,
   PIXEL_AVATARS,
@@ -19,9 +21,9 @@ import { InputState, ParticleKind, PlayerCallbacks, PlayerPhysics } from './game
 import { OnFootController, OnFootInput } from './game/OnFootController';
 import { BlueprintManager, SavedBlueprint } from './game/BlueprintSystem';
 import { ResourceNodeManager } from './game/ResourceNodes';
-import { getLapNumber, openWorldGroundY, roadX, signedTrackDelta, wrapTrackS } from './game/RoadMath';
+import { getLapNumber, openWorldGroundY, roadToWorldAbs, roadX, roadY, signedTrackDelta, wrapTrackS } from './game/RoadMath';
 import { CarItemEffectKind, TrafficSystem } from './game/TrafficSystem';
-import { BLOCK_SPEC_BY_ID, BlockType, VoxelWorld } from './game/VoxelWorld';
+import { BLOCK_SPEC_BY_ID, BlockType, VoxelWorld, groundPlaceGy } from './game/VoxelWorld';
 import {
   BIKE_PALETTES,
   CombatHitEvent,
@@ -33,6 +35,7 @@ import {
   RiderRenderState,
   TrafficCar,
   VoxelNetEvent,
+  WEAPONS,
   WeaponType,
 } from './game/types';
 import { CameraMode, WorldRenderer } from './game/WorldRenderer';
@@ -64,6 +67,20 @@ import {
   WorldMapRemotePlayer,
   WorldMapSnapshot,
 } from './ui/WorldMapModal';
+import { DamageNumbers } from './ui/DamageNumbers';
+import { VfxCombatHud } from './ui/VfxCombatHud';
+import { AbilitySystem } from './vfx/abilities/AbilitySystem';
+import { ABILITY_BY_ID, ABILITY_SPECS } from './vfx/abilities/AbilitySpecs';
+import type {
+  AbilityHitZone,
+  AbilityId,
+  QualityLevel,
+  SkillNetEvent,
+} from './vfx/types';
+import {
+  RelicLastStandManager,
+  type RelicStateSnapshot,
+} from './gameplay/relic/RelicLastStandManager';
 
 const STORAGE_NAME_KEY = 'vibemoto_name';
 const STORAGE_COLOR_KEY = 'vibemoto_color';
@@ -271,6 +288,11 @@ let economyModal!: EconomyModal;
 let worldMapModal!: WorldMapModal;
 let avatarStudioModal!: AvatarStudioModal;
 let minimapHud!: MinimapHud;
+let damageNumbers!: DamageNumbers;
+let abilitySystem!: AbilitySystem;
+let relicManager!: RelicLastStandManager;
+let vfxHud!: VfxCombatHud;
+let handleIncomingSkillEventRef: ((ev: SkillNetEvent) => void) | null = null;
 
 function spawnPackWarpFx(target: PackSpawnTarget): void {
   if (onFoot.state.active) {
@@ -349,6 +371,9 @@ const mqtt = new MqttSync(
     onItemEvent(ev: ItemNetEvent) {
       items.handleNetEvent(ev, player.state, itemCallbacks);
     },
+    onSkillEvent(ev: SkillNetEvent) {
+      handleIncomingSkillEventRef?.(ev);
+    },
     onVoxelEvent(ev: VoxelNetEvent) {
       if (ev.op === 'set' && ev.b && ev.b >= 1 && ev.b <= 10) {
         voxels.setBlock(ev.gx, ev.gy, ev.gz, ev.b as BlockType, true, ev.ownerId, ev.ownerName);
@@ -414,7 +439,8 @@ function isUiBlockingGameplay(): boolean {
     Boolean(aiBuilderModal?.isOpen()) ||
     Boolean(economyModal?.isOpen()) ||
     Boolean(worldMapModal?.isOpen()) ||
-    Boolean(avatarStudioModal?.isOpen())
+    Boolean(avatarStudioModal?.isOpen()) ||
+    Boolean(vfxHud?.isModalOpen())
   );
 }
 
@@ -884,8 +910,9 @@ function getBuildOriginForPlayer(): { gx: number; gy: number; gz: number } {
   const fwdS = Math.cos(pose.yaw);
   const tx = pose.wx + fwdX * 4.0;
   const ts = pose.ws + fwdS * 4.0;
-  const ty = openWorldGroundY(tx, ts);
-  return { gx: Math.floor(tx), gy: Math.floor(ty + 0.05), gz: Math.floor(ts) };
+  const gx = Math.floor(tx);
+  const gz = Math.floor(ts);
+  return { gx, gy: groundPlaceGy(gx + 0.5, gz + 0.5), gz };
 }
 
 function enqueueBlockBuildPlan(
@@ -1888,11 +1915,13 @@ itemCallbacks = {
   },
   onHitRival(target, _item: ItemType, dmg, knockX, ko, spinOut) {
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
+    let confirmedKo = ko;
     if (target.isBot) {
       const botKo = spinOut
         ? ai.applySpinOut(target.id, 1.3, dmg)
         : ai.applyHit(target.id, dmg, knockX);
-      if (ko || botKo) {
+      confirmedKo = ko || botKo;
+      if (confirmedKo) {
         player.state.kos += 1;
         player.state.nitro = Math.min(100, player.state.nitro + 32);
         awardRaceCoins('ko', 60);
@@ -1901,6 +1930,16 @@ itemCallbacks = {
       player.state.kos += 1;
       player.state.nitro = Math.min(100, player.state.nitro + 32);
       awardRaceCoins('ko', 60);
+    }
+    if (damageNumbers) {
+      const wp = getRiderWorldPos(target);
+      const vfxPos = world.worldAbsToVfxLocal(wp.wx, wp.wy, wp.ws);
+      damageNumbers.spawnDamage(vfxPos, dmg, {
+        targetId: target.id,
+        color: '#ffbe3b',
+        isCrit: dmg >= 60,
+        isKill: confirmedKo,
+      });
     }
   },
   onPoliceDragRival(target, dt, shoveX) {
@@ -1947,6 +1986,17 @@ itemCallbacks = {
       audio.playCrash();
     }
     world.triggerShake(isKo ? 0.68 : 0.36, isKo ? 0.38 : 0.22);
+    world.triggerFlash(0xff2a54, isKo ? 0.52 : 0.26);
+    world.triggerChromaticPulse(isKo ? 0.78 : 0.36);
+    if (damageNumbers) {
+      const pPose = onFoot.state.active
+        ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws }
+        : player.getWorldPose();
+      damageNumbers.spawnPlayerHit(
+        world.worldAbsToVfxLocal(pPose.wx, pPose.wy, pPose.ws),
+        dmg
+      );
+    }
     const fxS = onFoot.state.active ? onFoot.state.ws : player.state.s;
     const fxX = onFoot.state.active ? onFoot.state.wx - roadX(fxS) : player.state.x;
     spawnParticlePreset('crash', fxS, fxX, 0.9, onFoot.state.active ? 0 : player.state.speed * 0.35);
@@ -1991,9 +2041,17 @@ itemCallbacks = {
       case 'sniperLock':
         audio.playSniperLock();
         break;
-      case 'sniperShot':
+      case 'sniperShot': {
         audio.playSniperShot();
+        const l = items.visuals.sniperLaser;
+        world.triggerSniperBeamGlsl(l.fromS, l.fromX, l.fromY, l.toS, l.toX, l.toY, 0x38f9ff);
+        if (relicManager?.isActive()) {
+          const absHit = roadToWorldAbs(l.toS, l.toX, l.toY, { wx: 0, wy: 0, ws: 0 });
+          const vfxHit = world.worldAbsToVfxLocal(absHit.wx, absHit.wy, absHit.ws);
+          relicManager.applyWeaponOrItemHit(vfxHit, 5.2, 85, '#38f9ff');
+        }
         break;
+      }
       case 'siren':
         audio.playSiren();
         break;
@@ -2008,7 +2066,17 @@ itemCallbacks = {
         break;
     }
   },
-  onParticles: spawnParticlePreset,
+  onParticles(kind, s, x, y, vs = 0) {
+    spawnParticlePreset(kind, s, x, y, vs);
+    if (kind === 'crash') {
+      world.triggerExplosionGlsl(s, x, y, 0xff6b24, 0.95);
+      if (relicManager?.isActive()) {
+        const absHit = roadToWorldAbs(s, x, y, { wx: 0, wy: 0, ws: 0 });
+        const vfxHit = world.worldAbsToVfxLocal(absHit.wx, absHit.wy, absHit.ws);
+        relicManager.applyWeaponOrItemHit(vfxHit, 6.2, 56, '#ff7b29');
+      }
+    }
+  },
   onPopup(kind, s, x, y) {
     world.spawnHitPopup(kind, s, x, y);
   },
@@ -2018,8 +2086,22 @@ itemCallbacks = {
 };
 
 const playerCallbacks: PlayerCallbacks = {
-  onAttackSwing(_side: 1 | 2, _weapon: WeaponType) {
+  onAttackSwing(_side: 1 | 2, weapon: WeaponType) {
     audio.playSwing();
+    if (relicManager?.isActive()) {
+      const pose = onFoot.state.active
+        ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
+        : player.getWorldPose();
+      const fwdX = -Math.sin(pose.yaw);
+      const fwdS = Math.cos(pose.yaw);
+      const hitVfx = world.worldAbsToVfxLocal(
+        pose.wx + fwdX * 2.2,
+        pose.wy + 0.8,
+        pose.ws + fwdS * 2.2
+      );
+      const spec = WEAPONS[weapon] ?? WEAPONS[0];
+      relicManager.applyWeaponOrItemHit(hitVfx, spec.reach + 1.4, spec.damage * 1.15, '#fde047');
+    }
   },
   onHitLanded(
     target: RiderRenderState,
@@ -2050,6 +2132,19 @@ const playerCallbacks: PlayerCallbacks = {
 
     audio.playHit(weapon, confirmedKo);
     world.triggerShake(confirmedKo ? 0.56 : 0.28, confirmedKo ? 0.32 : 0.18);
+    if (damageNumbers) {
+      const wp = getRiderWorldPos(target);
+      damageNumbers.spawnDamage(
+        world.worldAbsToVfxLocal(wp.wx, wp.wy, wp.ws),
+        dmg,
+        {
+          targetId: target.id,
+          color: '#fde047',
+          isCrit: weapon === 1,
+          isKill: confirmedKo,
+        }
+      );
+    }
 
     const popupKind = confirmedKo
       ? 'KO'
@@ -2186,7 +2281,17 @@ const playerCallbacks: PlayerCallbacks = {
       }
     }
   },
-  onParticles: spawnParticlePreset,
+  onParticles(kind, s, x, y, vs = 0) {
+    spawnParticlePreset(kind, s, x, y, vs);
+    if (kind === 'crash') {
+      world.triggerExplosionGlsl(s, x, y, 0xff6b24, 0.95);
+      if (relicManager?.isActive()) {
+        const absHit = roadToWorldAbs(s, x, y, { wx: 0, wy: 0, ws: 0 });
+        const vfxHit = world.worldAbsToVfxLocal(absHit.wx, absHit.wy, absHit.ws);
+        relicManager.applyWeaponOrItemHit(vfxHit, 6.2, 56, '#ff7b29');
+      }
+    }
+  },
 };
 
 ai.setOnDeliveryEnrage((riderName, role) => {
@@ -2254,6 +2359,563 @@ function handleBotHitPlayer(dmg: number, knockX: number, botName: string): void 
   );
 }
 
+// =========================================================================
+// GLSL VFX Abilities, Open-World Relic: Last Stand, & Combat Feedback HUD
+// =========================================================================
+
+const SKILL_BY_KEYCODE = new Map<string, AbilityId>(
+  ABILITY_SPECS.map((spec) => [spec.keyCode, spec.id])
+);
+const _vfxOriginTmp = new THREE.Vector3();
+const _vfxTargetTmp = new THREE.Vector3();
+const _vfxFwdTmp = new THREE.Vector3();
+const _vfxEntityTmp = new THREE.Vector3();
+const _vfxCamTmp = new THREE.Vector3();
+const _vfxAbsTmp = { wx: 0, wy: 0, ws: 0 };
+
+let skillModeEnabled = false;
+let mouseNdcX = Number.NaN;
+let mouseNdcY = Number.NaN;
+let aimRevealTimer = 0;
+let lastRelicHudSyncSec = 0;
+let lastVfxStatsSyncSec = 0;
+
+function getLocalPoseForVfx(): {
+  wx: number;
+  wy: number;
+  ws: number;
+  yaw: number;
+  fwdX: number;
+  fwdZ: number;
+} {
+  const pose = onFoot.state.active
+    ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
+    : player.getWorldPose();
+  // In RoadMath/PlayerPhysics: yaw=0 points along +ws (which is -Z in floating-origin/VFX space),
+  // and +yaw turns left (-wx).
+  const fwdX = -Math.sin(pose.yaw);
+  const fwdZ = -Math.cos(pose.yaw);
+  return { wx: pose.wx, wy: pose.wy, ws: pose.ws, yaw: pose.yaw, fwdX, fwdZ };
+}
+
+function testPointInHitZone(pos: THREE.Vector3, zone: AbilityHitZone): boolean {
+  const r = Math.max(0.4, zone.radius);
+  if (zone.shape === 'line' && zone.end) {
+    const ax = zone.center.x;
+    const az = zone.center.z;
+    const bx = zone.end.x;
+    const bz = zone.end.z;
+    const abx = bx - ax;
+    const abz = bz - az;
+    const lenSq = abx * abx + abz * abz;
+    const tFrac =
+      lenSq > 1e-6
+        ? Math.max(0, Math.min(1, ((pos.x - ax) * abx + (pos.z - az) * abz) / lenSq))
+        : 0;
+    const cx = ax + abx * tFrac;
+    const cz = az + abz * tFrac;
+    const dx = pos.x - cx;
+    const dz = pos.z - cz;
+    return dx * dx + dz * dz <= r * r;
+  }
+  const dx = pos.x - zone.center.x;
+  const dz = pos.z - zone.center.z;
+  const d2 = dx * dx + dz * dz;
+  if (zone.shape === 'ring') {
+    const inner = Math.max(0, zone.innerRadius ?? 0);
+    return d2 >= inner * inner && d2 <= r * r;
+  }
+  return d2 <= r * r;
+}
+
+damageNumbers = new DamageNumbers(world.getVfxCamera());
+damageNumbers.setWorldRoot(world.vfxWorldRoot);
+abilitySystem = new AbilitySystem(world.getVfxContext());
+
+function awardRelicCoins(amount: number): void {
+  if (amount <= 0) return;
+  awardRaceCoins('race', amount);
+}
+
+relicManager = new RelicLastStandManager(
+  world.vfxWorldRoot as unknown as THREE.Scene,
+  {
+    onAwardCoins(amount: number) {
+      awardRelicCoins(amount);
+    },
+    onPlayerDamaged(amount: number, enemyPos: THREE.Vector3) {
+      const pose = getLocalPoseForVfx();
+      const playerVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
+      const knockDir = playerVfx.x >= enemyPos.x ? 1 : -1;
+      const causedKo = player.applyExternalHit(amount, knockDir * 6.5, false);
+      if (onFoot.state.active) {
+        onFoot.applyKnockback(knockDir * 4.5, 0, causedKo ? 5.6 : 3.2);
+      }
+      audio.playHit(0, causedKo);
+      world.triggerShake(causedKo ? 0.55 : 0.26, causedKo ? 0.3 : 0.18);
+      world.triggerFlash(0xff244f, causedKo ? 0.48 : 0.24);
+      world.triggerChromaticPulse(causedKo ? 0.65 : 0.3);
+      damageNumbers.spawnPlayerHit(playerVfx, amount);
+    },
+    onPlayerHealed(amount: number, fullHeal?: boolean) {
+      const mods = relicManager.getModifiers();
+      const maxHp = 100 + mods.maxHpBonus;
+      const before = player.state.hp;
+      player.state.hp = fullHeal ? maxHp : Math.min(maxHp, player.state.hp + amount);
+      const gained = Math.max(0, Math.round(player.state.hp - before));
+      if (gained > 0) {
+        const pose = getLocalPoseForVfx();
+        const playerVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
+        damageNumbers.spawnHeal(playerVfx, gained, fullHeal ? '圣物赐福' : '治疗');
+      }
+    },
+    onModifiersChanged(mods) {
+      abilitySystem.setUpgradeModifiers(mods);
+    },
+    onAnnouncement(payload) {
+      vfxHud.announce(payload);
+    },
+    onEnemyDeathVfx(pos, archetype, isVolatile) {
+      if (isVolatile || archetype === 'elite') {
+        world.triggerExplosionGlslAtVfx(
+          pos,
+          isVolatile ? 0xff6b24 : 0xa855f7,
+          archetype === 'elite' ? 1.25 : 0.85
+        );
+        audio.playExplosion();
+      } else {
+        const ctx = world.getVfxContext();
+        ctx.particles.emitBurst('spark', pos, 14, {
+          color: 0xffd166,
+          colorAlt: 0xff5d22,
+          speedMin: 4,
+          speedMax: 12,
+          upBias: 0.55,
+          spread: 0.4,
+          lifeMin: 0.22,
+          lifeMax: 0.5,
+          sizeMin: 0.16,
+          sizeMax: 0.34,
+          gravity: -12,
+        });
+      }
+    },
+    onRelicDamagedVfx(pos, _amount, critical) {
+      world.triggerShake(critical ? 0.42 : 0.2, 0.22);
+      if (critical) {
+        world.triggerFlash(0xff244f, 0.32);
+      }
+      const ctx = world.getVfxContext();
+      ctx.particles.emitBurst('spark', pos, 12, {
+        color: 0x4cecff,
+        colorAlt: 0xff4d6d,
+        speedMin: 4,
+        speedMax: 11,
+        upBias: 0.5,
+        spread: 0.5,
+        lifeMin: 0.2,
+        lifeMax: 0.45,
+        sizeMin: 0.14,
+        sizeMax: 0.3,
+      });
+    },
+    onStateChange(snapshot: RelicStateSnapshot) {
+      vfxHud.syncRelicState(snapshot);
+      if (snapshot.phase === 'upgrading' || snapshot.phase === 'gameover') {
+        clearHeldInputs();
+        exitPointerLockSafe();
+      }
+    },
+  },
+  damageNumbers
+);
+
+function getAimTargetVfx(id: AbilityId, forceAheadDist?: number): {
+  origin: THREE.Vector3;
+  target: THREE.Vector3;
+} {
+  const spec = ABILITY_BY_ID[id];
+  const pose = getLocalPoseForVfx();
+  const origin = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp).clone();
+  origin.y = world.getVfxGroundY(origin.x, origin.z) + 1.05;
+  _vfxFwdTmp.set(pose.fwdX, 0, pose.fwdZ);
+
+  let target: THREE.Vector3;
+  if (typeof forceAheadDist === 'number') {
+    const dist = Math.max(4, Math.min(spec.range, forceAheadDist));
+    target = new THREE.Vector3(
+      origin.x + _vfxFwdTmp.x * dist,
+      origin.y,
+      origin.z + _vfxFwdTmp.z * dist
+    );
+    target.y = world.getVfxGroundY(target.x, target.z);
+  } else {
+    target = world.raycastVfxGround(
+      mouseNdcX,
+      mouseNdcY,
+      origin,
+      _vfxFwdTmp,
+      spec.range,
+      _vfxTargetTmp.clone()
+    );
+  }
+  return { origin, target };
+}
+
+function castLocalAbility(
+  id: AbilityId,
+  opts?: { forceAheadDist?: number; resetCooldown?: boolean }
+): boolean {
+  audio.unlock();
+  if (opts?.resetCooldown) {
+    abilitySystem.resetCooldowns();
+  }
+  if (!abilitySystem.canCast(id)) {
+    const rem = abilitySystem.getCooldownRemaining(id);
+    hud.showToast(`${ABILITY_BY_ID[id].zhName} 冷却中 (${rem.toFixed(1)}s)`, 'gold');
+    return false;
+  }
+
+  const { origin, target } = getAimTargetVfx(id, opts?.forceAheadDist);
+  const castParams = abilitySystem.castLocal(
+    id,
+    origin,
+    target,
+    mqtt.clientId,
+    player.state.name
+  );
+  if (!castParams) return false;
+
+  world.hideAimPreview();
+  vfxHud.setSelectedAbility(id);
+  vfxHud.setArmed(false);
+  audio.playBoost();
+
+  const absOrigin = world.vfxLocalToWorldAbs(castParams.origin);
+  const absTarget = world.vfxLocalToWorldAbs(castParams.target);
+  mqtt.publishSkillEvent({
+    t: 'skill_cast',
+    ability: castParams.id,
+    ox: absOrigin.wx,
+    oy: absOrigin.wy,
+    oz: absOrigin.ws,
+    tx: absTarget.wx,
+    ty: absTarget.wy,
+    tz: absTarget.ws,
+    seed: castParams.seed,
+  });
+  return true;
+}
+
+function armAbilitySlot(id: AbilityId): void {
+  audio.unlock();
+  if (abilitySystem.getArmedAbility() === id) {
+    abilitySystem.disarm();
+    world.hideAimPreview();
+    vfxHud.setArmed(false);
+    return;
+  }
+  abilitySystem.armAbility(id);
+  vfxHud.setSelectedAbility(id);
+  if (abilitySystem.getArmedAbility() === id) {
+    aimRevealTimer = 0;
+    vfxHud.setArmed(true);
+    audio.playPickup();
+  } else {
+    const rem = abilitySystem.getCooldownRemaining(id);
+    vfxHud.setArmed(false);
+    hud.showToast(`${ABILITY_BY_ID[id].zhName} 冷却中 (${rem.toFixed(1)}s)`, 'gold');
+  }
+}
+
+function startRelicMode(): void {
+  audio.unlock();
+  const pose = getLocalPoseForVfx();
+  // Step cleanly into open-world free-roam beside the highway if currently locked on track
+  if (!player.state.freeRoam && !onFoot.state.active) {
+    const sideX = pose.wx + 14;
+    const safeY = openWorldGroundY(sideX, pose.ws);
+    player.remountAt(sideX, safeY, pose.ws, pose.yaw);
+  }
+  const activePose = getLocalPoseForVfx();
+  world.recenterVfxAnchor(activePose.wx, activePose.wy, activePose.ws);
+  damageNumbers.clear();
+
+  const relicX = activePose.fwdX * 14;
+  const relicZ = activePose.fwdZ * 14;
+  relicManager.start(relicX, relicZ, (vx, vz) => world.getVfxGroundY(vx, vz));
+  audio.playSpawnChime();
+  hud.showToast('🏛️ 遗迹守卫已开启 · 按 L 退出', 'cyan', 'bolt');
+}
+
+function stopRelicMode(): void {
+  if (!relicManager.isActive()) return;
+  relicManager.stop();
+  vfxHud.closeModals();
+  vfxHud.syncRelicState(relicManager.getSnapshot());
+  hud.showToast('已退出遗迹守卫模式', 'gold');
+}
+
+function toggleRelicMode(): void {
+  if (relicManager.isActive()) {
+    stopRelicMode();
+  } else {
+    startRelicMode();
+  }
+}
+
+vfxHud = new VfxCombatHud({
+  onSelectAbility(id: AbilityId) {
+    armAbilitySlot(id);
+  },
+  onToggleSkillMode() {
+    skillModeEnabled = !skillModeEnabled;
+    vfxHud.setSkillModeEnabled(skillModeEnabled);
+    hud.showToast(
+      skillModeEnabled
+        ? '⚡ 技能快捷键模式已开启 (1-4 Q E R F V X)'
+        : '🏍️ 技能快捷键模式已关闭 (恢复骑行/建造按键)',
+      skillModeEnabled ? 'cyan' : 'gold'
+    );
+  },
+  onQuickCast() {
+    castLocalAbility(abilitySystem.getSelectedAbility());
+  },
+  onToggleRelicMode() {
+    toggleRelicMode();
+  },
+  onExitRelicMode() {
+    stopRelicMode();
+  },
+  onPickUpgrade(id: string) {
+    const res = relicManager.selectUpgrade(id);
+    if (!res) {
+      const direct = relicManager.getUpgradeSystem().applyUpgrade(id);
+      if (direct) {
+        abilitySystem.setUpgradeModifiers(direct.modifiers);
+      }
+    }
+    audio.playPickup();
+  },
+  onRetryRelic() {
+    audio.unlock();
+    relicManager.retry();
+    audio.playSpawnChime();
+  },
+  onCycleQuality(nextQuality: QualityLevel) {
+    world.setVfxQuality(nextQuality);
+    hud.showToast(`VFX 画质: ${nextQuality.toUpperCase()}`, 'cyan');
+  },
+}, hudContainer);
+vfxHud.setSelectedAbility(abilitySystem.getSelectedAbility());
+vfxHud.setQuality(world.getVfxQuality());
+vfxHud.setSkillModeEnabled(skillModeEnabled);
+
+// Wire GLSL Ability Hit Zones -> Relic PvE + Healing + PvP/Bots + Traffic + Animals
+world.setAbilityHitHandler((zone: AbilityHitZone) => {
+  const spec = ABILITY_BY_ID[zone.abilityId];
+
+  // 1. Open-World Relic: Last Stand PvE horde combat
+  relicManager.applyAbilityHitZone(zone);
+
+  // 2. Healing abilities (e.g. Worldroot Bloom) heal local player & spawn floating green number
+  if (zone.healAmount && zone.healAmount > 0 && zone.isLocal) {
+    const pose = getLocalPoseForVfx();
+    const playerVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
+    const dx = playerVfx.x - zone.center.x;
+    const dz = playerVfx.z - zone.center.z;
+    const healRange = zone.radius + 4.5;
+    if (dx * dx + dz * dz <= healRange * healRange) {
+      const maxHp = 100 + relicManager.getModifiers().maxHpBonus;
+      const before = player.state.hp;
+      player.state.hp = Math.min(maxHp, player.state.hp + zone.healAmount);
+      const healed = Math.max(1, Math.round(player.state.hp - before) || Math.round(zone.healAmount));
+      damageNumbers.spawnHeal(playerVfx, healed, '灵脉治疗');
+    }
+  }
+
+  // 3. PvP & AI Bots
+  const absCenter = world.vfxLocalToWorldAbs(zone.center);
+  for (let i = 0; i < combatTargets.length; i++) {
+    const target = combatTargets[i];
+    if (target.id === zone.casterId || target.crashed) continue;
+    const wp = getRiderWorldPos(target);
+    world.worldAbsToVfxLocal(wp.wx, wp.wy, wp.ws, _vfxEntityTmp);
+    if (!testPointInHitZone(_vfxEntityTmp, zone)) continue;
+
+    const dmg = Math.max(4, Math.round(zone.damage * (zone.isDot ? 0.52 : 0.88)));
+    const outward = _vfxEntityTmp.x >= zone.center.x ? 1 : -1;
+    const knockMag = zone.pullStrength
+      ? -Math.min(18, zone.pullStrength * 0.65)
+      : Math.min(20, Math.max(8, zone.knockback ?? 11));
+    const knockX = outward * knockMag;
+    const spinOut = Boolean(zone.slowFactor && zone.slowFactor < 0.6 && !zone.isDot);
+
+    let confirmedKo = false;
+    if (target.isBot) {
+      confirmedKo = spinOut
+        ? ai.applySpinOut(target.id, Math.min(1.8, zone.slowDuration ?? 1.2), dmg)
+        : ai.applyHit(target.id, dmg, knockX);
+      if (confirmedKo && zone.isLocal) {
+        player.state.kos += 1;
+        player.state.nitro = Math.min(100, player.state.nitro + 30);
+        awardRaceCoins('ko', 60);
+        hud.showToast(`⚡ ${spec?.zhName ?? '技能'} 击倒 ${target.name}!`, 'gold', 'skull');
+        vfxHud.announce({
+          key: `skill-ko-${target.id}`,
+          eyebrow: spec?.enName.toUpperCase() ?? 'ABILITY KO',
+          main: `KO · ${target.name}`,
+          zh: `${spec?.zhName ?? '技能'} 瞬杀对手！`,
+          tone: 'pvp',
+          duration: 1250,
+          priority: 4,
+        });
+      }
+    } else if (zone.isLocal) {
+      confirmedKo = target.hp - dmg <= 0;
+      mqtt.publishSkillEvent({
+        t: 'skill_hit',
+        ability: zone.abilityId,
+        ox: absCenter.wx,
+        oy: absCenter.wy,
+        oz: absCenter.ws,
+        tx: wp.wx,
+        ty: wp.wy,
+        tz: wp.ws,
+        to: target.id,
+        dmg,
+        knockX,
+        ko: confirmedKo,
+      });
+      if (confirmedKo) {
+        player.state.kos += 1;
+        player.state.nitro = Math.min(100, player.state.nitro + 30);
+        awardRaceCoins('ko', 60);
+        vfxHud.announce({
+          key: `pvp-ko-${target.id}`,
+          eyebrow: 'PVP ELIMINATION',
+          main: `KO · ${target.name}`,
+          zh: `${spec?.zhName ?? '技能'} 击倒玩家 ${target.name}！`,
+          tone: 'pvp',
+          duration: 1500,
+          priority: 5,
+        });
+      }
+    }
+
+    damageNumbers.spawnDamage(_vfxEntityTmp, dmg, {
+      targetId: target.id,
+      color: zone.color,
+      isCrit: !zone.isDot && dmg >= 44,
+      isKill: confirmedKo,
+      isDot: zone.isDot,
+    });
+  }
+
+  // 4. Traffic Cars & Crossing Animals (dramatic scatter on primary bursts)
+  if (!zone.isDot) {
+    for (let i = 0; i < currentTraffic.length; i++) {
+      const car = currentTraffic[i];
+      roadToWorldAbs(car.s, car.x + car.bumpOffset, 0.85, _vfxAbsTmp);
+      world.worldAbsToVfxLocal(_vfxAbsTmp.wx, _vfxAbsTmp.wy, _vfxAbsTmp.ws, _vfxEntityTmp);
+      if (!testPointInHitZone(_vfxEntityTmp, zone)) continue;
+      const dirX = _vfxEntityTmp.x >= zone.center.x ? 1 : -1;
+      itemCallbacks.onAffectTraffic?.(car, zone.slowFactor ? 'trap' : 'blast', dirX);
+    }
+
+    for (let i = 0; i < currentAnimals.length; i++) {
+      const animal = currentAnimals[i];
+      if (!animal.active) continue;
+      roadToWorldAbs(animal.s, animal.x, 0.6, _vfxAbsTmp);
+      world.worldAbsToVfxLocal(_vfxAbsTmp.wx, _vfxAbsTmp.wy, _vfxAbsTmp.ws, _vfxEntityTmp);
+      if (!testPointInHitZone(_vfxEntityTmp, zone)) continue;
+      animal.hitTimer = 1.6;
+      animal.dir = _vfxEntityTmp.x >= zone.center.x ? 1 : -1;
+      animal.speedX = Math.max(animal.speedX, 11);
+      world.spawnParticles(animal.s, animal.x, 0.7, 8, spec?.accentHex ?? 0xffd166, 7.5);
+    }
+  }
+});
+
+world.setVfxSfxHandler((kind: string) => {
+  switch (kind) {
+    case 'explosion':
+    case 'impact':
+    case 'burst':
+      audio.playExplosion();
+      break;
+    case 'beam':
+    case 'sniper':
+    case 'thunder':
+      audio.playSniperShot();
+      break;
+    case 'heal':
+    case 'bloom':
+      audio.playFuelChime();
+      break;
+    case 'slash':
+    case 'swing':
+      audio.playSwing();
+      break;
+    default:
+      audio.playBoost();
+      break;
+  }
+});
+
+// Wire Multiplayer Incoming GLSL Skill Casts & PvP Hits
+handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
+  const spec = ABILITY_BY_ID[ev.ability];
+  if (!spec) return;
+
+  if (ev.t === 'skill_cast') {
+    const originVfx = world.worldAbsToVfxLocal(ev.ox, ev.oy, ev.oz, new THREE.Vector3());
+    const targetVfx = world.worldAbsToVfxLocal(ev.tx, ev.ty, ev.tz, new THREE.Vector3());
+    const pose = getLocalPoseForVfx();
+    const localVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
+    if (originVfx.distanceTo(localVfx) > 165 && targetVfx.distanceTo(localVfx) > 165) {
+      return;
+    }
+    abilitySystem.castRemote({
+      id: ev.ability,
+      casterId: ev.from,
+      casterName: ev.fromName,
+      isLocal: false,
+      origin: originVfx,
+      target: targetVfx,
+      groundY: world.getVfxGroundY(targetVfx.x, targetVfx.z),
+      seed: ev.seed,
+    });
+    return;
+  }
+
+  if (ev.t === 'skill_hit' && ev.to === mqtt.clientId) {
+    const dmg = Math.max(4, Math.round(ev.dmg ?? spec.baseDamage * 0.7));
+    const knockX = ev.knockX ?? 10;
+    const causedKo = player.applyExternalHit(dmg, knockX, Boolean(ev.ko));
+    const isKo = causedKo || Boolean(ev.ko);
+    if (onFoot.state.active) {
+      onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.4 : 4.2);
+    }
+    hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
+    audio.playHit(2, isKo);
+    if (isKo) audio.playCrash();
+    world.triggerShake(isKo ? 0.68 : 0.36, isKo ? 0.38 : 0.22);
+    world.triggerFlash(spec.accentHex, isKo ? 0.55 : 0.32);
+    world.triggerChromaticPulse(isKo ? 0.85 : 0.45);
+    const pose = getLocalPoseForVfx();
+    const playerVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
+    damageNumbers.spawnPlayerHit(playerVfx, dmg);
+    hud.showToast(
+      isKo
+        ? `💀 被 ${ev.fromName} 的「${spec.zhName}」击倒！`
+        : `⚡ 被 ${ev.fromName} 的「${spec.zhName}」命中 (-${dmg})`,
+      'red',
+      isKo ? 'skull' : 'blast'
+    );
+  }
+};
+
 // Unlock Web Audio safely on first user gesture
 function unlockAudioOnce(): void {
   audio.unlock();
@@ -2280,6 +2942,51 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 
   pressedKeys.add(e.code);
   if (e.repeat) return;
+
+  // Cancel armed GLSL ability with Escape
+  if (e.code === 'Escape' && abilitySystem.getArmedAbility()) {
+    abilitySystem.disarm();
+    world.hideAimPreview();
+    vfxHud.setArmed(false);
+    return;
+  }
+
+  // Toggle Skill Hotkey Mode (KeyZ) — zero conflict with existing keys
+  if (e.code === 'KeyZ') {
+    skillModeEnabled = !skillModeEnabled;
+    vfxHud.setSkillModeEnabled(skillModeEnabled);
+    hud.showToast(
+      skillModeEnabled
+        ? '⚡ 技能快捷键模式已开启 (1-4 Q E R F V X)'
+        : '🏍️ 技能快捷键模式已关闭 (恢复骑行/建造按键)',
+      skillModeEnabled ? 'cyan' : 'gold'
+    );
+    return;
+  }
+
+  // Toggle Open-World Relic: Last Stand (KeyL)
+  if (e.code === 'KeyL') {
+    toggleRelicMode();
+    return;
+  }
+
+  // When Skill Hotkey Mode is ON, 1-4 Q E R F V X arm/cast all 10 GLSL abilities directly!
+  if (skillModeEnabled) {
+    const mappedAbility = SKILL_BY_KEYCODE.get(e.code);
+    if (mappedAbility) {
+      e.preventDefault();
+      if (abilitySystem.getArmedAbility() === mappedAbility) {
+        castLocalAbility(mappedAbility);
+      } else {
+        armAbilitySlot(mappedAbility);
+      }
+      return;
+    }
+  } else if (e.code === 'KeyF') {
+    // Quick-cast currently selected GLSL skill toward mouse or straight ahead
+    castLocalAbility(abilitySystem.getSelectedAbility());
+    return;
+  }
 
   // Sniper target selection shortcuts (1..5 pick target, Escape cancels)
   if (items.isSniperSelecting()) {
@@ -2416,6 +3123,28 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
   if (e.target !== canvas || isUiBlockingGameplay()) return;
   audio.unlock();
 
+  // Track pointer NDC for ground targeting
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    mouseNdcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    mouseNdcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  // When a GLSL ability is armed: left-click/tap casts it, right-click cancels aiming
+  const armedId = abilitySystem.getArmedAbility();
+  if (armedId) {
+    if (e.button === 2) {
+      abilitySystem.disarm();
+      world.hideAimPreview();
+      vfxHud.setArmed(false);
+      return;
+    }
+    if (e.button === 0 || e.pointerType === 'touch') {
+      castLocalAbility(armedId);
+      return;
+    }
+  }
+
   // On-Foot Minecraft-style look + build/break controls
   if (onFoot.state.active) {
     if (e.pointerType === 'touch') {
@@ -2508,6 +3237,11 @@ window.addEventListener('mousemove', (e: MouseEvent) => {
 });
 
 window.addEventListener('pointermove', (e: PointerEvent) => {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    mouseNdcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    mouseNdcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  }
   if (!onFoot.state.active || dragLookPointerId === null || e.pointerId !== dragLookPointerId) return;
   if (document.pointerLockElement === canvas) return;
   const dx = e.clientX - dragLookLastX;
@@ -2742,6 +3476,95 @@ const perfSnapshot: PerfSnapshot = {
   },
   navigateTo: (wx: number, ws: number, label: string) => startNavigation(wx, ws, label),
   getEconomy: () => economyState,
+};
+
+// Deterministic E2E Verification & Diagnostic Handle for GLSL VFX + Relic: Last Stand
+(
+  window as unknown as {
+    __vibeVfx?: {
+      castSkill: (
+        id: AbilityId,
+        opts?: { resetCooldown?: boolean; distance?: number }
+      ) => boolean;
+      armSkill: (id: AbilityId) => boolean;
+      disarm: () => void;
+      startRelic: () => RelicStateSnapshot;
+      stopRelic: () => void;
+      triggerUpgradeModal: () => void;
+      setQuality: (q: QualityLevel) => void;
+      setSkillMode: (enabled: boolean) => void;
+      getState: () => {
+        selectedAbility: AbilityId;
+        armedAbility: AbilityId | null;
+        skillModeEnabled: boolean;
+        activeAbilities: number;
+        quality: QualityLevel;
+        modalOpen: boolean;
+        subsystems: ReturnType<WorldRenderer['getVfxSubsystemStatus']>;
+        vfxStats: ReturnType<WorldRenderer['getVfxStats']>;
+        relic: RelicStateSnapshot;
+      };
+    };
+  }
+).__vibeVfx = {
+  castSkill(id: AbilityId, opts?: { resetCooldown?: boolean; distance?: number }) {
+    return castLocalAbility(id, {
+      resetCooldown: opts?.resetCooldown ?? true,
+      forceAheadDist: opts?.distance ?? 14,
+    });
+  },
+  armSkill(id: AbilityId) {
+    abilitySystem.resetCooldowns();
+    abilitySystem.armAbility(id);
+    aimRevealTimer = 0.25;
+    vfxHud.setSelectedAbility(id);
+    vfxHud.setArmed(abilitySystem.getArmedAbility() === id);
+    return abilitySystem.getArmedAbility() === id;
+  },
+  disarm() {
+    abilitySystem.disarm();
+    world.hideAimPreview();
+    vfxHud.setArmed(false);
+  },
+  startRelic() {
+    if (!relicManager.isActive()) {
+      startRelicMode();
+    }
+    return relicManager.getSnapshot();
+  },
+  stopRelic() {
+    stopRelicMode();
+  },
+  triggerUpgradeModal() {
+    if (relicManager.isActive()) {
+      relicManager.forceUpgradePhase();
+    } else {
+      const snap = relicManager.getSnapshot();
+      const offers = relicManager.getUpgradeSystem().rollChoices(3, Math.max(1, snap.wave));
+      vfxHud.showUpgradeModal(offers, snap.appliedUpgrades);
+    }
+  },
+  setQuality(q: QualityLevel) {
+    world.setVfxQuality(q);
+    vfxHud.setQuality(q);
+  },
+  setSkillMode(enabled: boolean) {
+    skillModeEnabled = enabled;
+    vfxHud.setSkillModeEnabled(enabled);
+  },
+  getState() {
+    return {
+      selectedAbility: abilitySystem.getSelectedAbility(),
+      armedAbility: abilitySystem.getArmedAbility(),
+      skillModeEnabled,
+      activeAbilities: abilitySystem.getActiveCount(),
+      quality: world.getVfxQuality(),
+      modalOpen: vfxHud.isModalOpen(),
+      subsystems: world.getVfxSubsystemStatus(),
+      vfxStats: world.getVfxStats(abilitySystem.getActiveCount()),
+      relic: relicManager.getSnapshot(),
+    };
+  },
 };
 
 function syncPerfViewportMetrics(): void {
@@ -3137,6 +3960,56 @@ function frame(nowPerfMs: number): void {
     items.update(dt, player.state, combatTargets, allRiders, itemCallbacks, currentTraffic);
   }
 
+  // 4b. Step GLSL AbilitySystem, Open-World Relic: Last Stand, & Ground Aim Indicators
+  const vfxPose = getLocalPoseForVfx();
+  if (
+    !relicManager.isActive() &&
+    world.getVfxAnchorDistance(vfxPose.wx, vfxPose.ws) > 450
+  ) {
+    world.recenterVfxAnchor(vfxPose.wx, vfxPose.wy, vfxPose.ws);
+    damageNumbers.clear();
+  }
+  const playerVfxPos = world.worldAbsToVfxLocal(vfxPose.wx, vfxPose.wy, vfxPose.ws, _vfxOriginTmp);
+  abilitySystem.update(dt, timeSec);
+  _vfxCamTmp.copy(world.getVfxCamera().position).sub(world.vfxWorldRoot.position);
+  relicManager.update(
+    dt,
+    timeSec,
+    playerVfxPos,
+    !player.state.crashed,
+    (vx, vz) => world.getVfxGroundY(vx, vz),
+    _vfxCamTmp
+  );
+
+  const armedAbilityId = abilitySystem.getArmedAbility();
+  if (armedAbilityId && !isUiBlockingGameplay()) {
+    aimRevealTimer += dt;
+    const spec = ABILITY_BY_ID[armedAbilityId];
+    const mods = relicManager.getModifiers();
+    _vfxFwdTmp.set(vfxPose.fwdX, 0, vfxPose.fwdZ);
+    const aimTarget = world.raycastVfxGround(
+      mouseNdcX,
+      mouseNdcY,
+      playerVfxPos,
+      _vfxFwdTmp,
+      spec.range,
+      _vfxTargetTmp
+    );
+    world.updateAimPreview(
+      spec.aimMode,
+      playerVfxPos,
+      aimTarget,
+      spec.radius * mods.radiusMul,
+      spec.range,
+      spec.accentHex,
+      timeSec,
+      Math.min(1, aimRevealTimer / 0.18),
+      abilitySystem.canCast(armedAbilityId)
+    );
+  } else {
+    world.hideAimPreview();
+  }
+
   // 5. Engine + weather audio, 3D HD-pixel frame, weather FX & throttled HUD refresh
   audio.updateEngine(
     onFoot.state.active ? 0 : Math.abs(player.state.speed),
@@ -3163,6 +4036,29 @@ function frame(nowPerfMs: number): void {
     namedBuildingsBuf,
     navTarget
   );
+
+  // Project floating 3D->2D combat damage numbers after camera matrices are updated
+  damageNumbers.update(dt);
+
+  // Sync 10-skill bar cooldowns, dock elevation (above on-foot voxel bar), Relic HUD & perf pill
+  vfxHud.setBuildDockOffset(onFoot.state.active);
+  vfxHud.setSelectedAbility(abilitySystem.getSelectedAbility());
+  vfxHud.setArmed(armedAbilityId !== null);
+  for (let i = 0; i < ABILITY_SPECS.length; i++) {
+    const spec = ABILITY_SPECS[i];
+    const rem = abilitySystem.getCooldownRemaining(spec.id);
+    const ratio = abilitySystem.getCooldownRatio(spec.id);
+    const total = ratio > 0.001 ? rem / ratio : spec.cooldown;
+    vfxHud.setAbilityCooldown(spec.id, rem, total);
+  }
+  if (relicManager.isActive() && timeSec - lastRelicHudSyncSec >= 0.066) {
+    lastRelicHudSyncSec = timeSec;
+    vfxHud.syncRelicState(relicManager.getSnapshot());
+  }
+  if (timeSec - lastVfxStatsSyncSec >= 0.35) {
+    lastVfxStatsSyncSec = timeSec;
+    vfxHud.updatePerfStats(world.getVfxStats(abilitySystem.getActiveCount()));
+  }
   hud.setWeather(weather.render.current, weather.render.lightningFlash);
   hud.setEnragedWarning(ai.isAnyDeliveryEnraged());
   hud.setSniperState(items.getSniperHudState(), items.getSniperCandidates());
@@ -3180,8 +4076,9 @@ function frame(nowPerfMs: number): void {
   const perfElapsed = nowPerfMs - perfWindowStartMs;
   if (perfElapsed >= 1000) {
     const info = world.renderer.info;
-    perfSnapshot.drawCalls = info.render.calls;
-    perfSnapshot.triangles = info.render.triangles;
+    const renderStats = world.getLastRenderStats();
+    perfSnapshot.drawCalls = renderStats.drawCalls;
+    perfSnapshot.triangles = renderStats.triangles;
     perfSnapshot.geometries = info.memory.geometries;
     perfSnapshot.textures = info.memory.textures;
     perfSnapshot.fps = Math.round((perfFrameCount * 1000) / perfElapsed);
