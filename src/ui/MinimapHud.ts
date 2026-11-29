@@ -438,6 +438,56 @@ export class MinimapHud {
       }
     }
 
+    // 9b. Active Multiplayer Co-op Relic Crystal Beacon (pulsing cyan diamond or edge chevron!)
+    const activeRelic = snapshot.activeRelic;
+    if (activeRelic) {
+      const rp = toScreen(activeRelic.wx, activeRelic.ws);
+      const margin = 8;
+      const inBounds =
+        rp.sx >= margin && rp.sx <= w - margin && rp.sy >= margin && rp.sy <= h - margin;
+      if (inBounds) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(76, 236, 255, ${0.45 + pulse * 0.5})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(rp.sx, rp.sy, 5 + pulse * 3.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#4cecff';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(rp.sx, rp.sy - 4.8);
+        ctx.lineTo(rp.sx + 3.8, rp.sy);
+        ctx.lineTo(rp.sx, rp.sy + 4.8);
+        ctx.lineTo(rp.sx - 3.8, rp.sy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const ang = Math.atan2(rp.sy - cy, rp.sx - cx);
+        const maxR = Math.min(cx, cy) - 7;
+        const ex = cx + Math.cos(ang) * maxR;
+        const ey = cy + Math.sin(ang) * maxR;
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#4cecff';
+        ctx.beginPath();
+        ctx.moveTo(5.5, 0);
+        ctx.lineTo(-3.8, -4);
+        ctx.lineTo(-1.8, 0);
+        ctx.lineTo(-3.8, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#05070d';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // 10. Local Player Heading Arrow (always crisp center)
     ctx.save();
     ctx.translate(cx, cy);

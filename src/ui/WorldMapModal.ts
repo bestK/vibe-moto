@@ -44,6 +44,18 @@ export interface WorldMapNavTarget {
   ws: number;
 }
 
+export interface WorldMapActiveRelic {
+  runId: string;
+  hostName: string;
+  wx: number;
+  ws: number;
+  wave: number;
+  relicHp: number;
+  relicMaxHp: number;
+  coopCount: number;
+  isLocalJoined: boolean;
+}
+
 export interface WorldMapSnapshot {
   playerWx: number;
   playerWy?: number;
@@ -57,6 +69,7 @@ export interface WorldMapSnapshot {
   namedBuildings?: readonly NamedBuilding[];
   teleportCards: number;
   navTarget?: WorldMapNavTarget | null;
+  activeRelic?: WorldMapActiveRelic | null;
 }
 
 export interface WorldMapModalCallbacks {
@@ -71,6 +84,7 @@ export interface WorldMapModalCallbacks {
   ): void | Promise<void>;
   onNavigateTo?(wx: number, ws: number, label: string): void;
   onCancelNavigation?(): void;
+  onJoinCoopRelic?(): void;
   onAddMarker(
     name: string,
     wx: number,
@@ -1284,6 +1298,55 @@ export class WorldMapModal {
       }
     }
 
+    // 10b. Ongoing Multiplayer Co-op Relic Crystal Beacon
+    const activeRelic = this.snapshot.activeRelic;
+    if (activeRelic) {
+      const rp = this.worldToScreen(activeRelic.wx, activeRelic.ws);
+      const relicPulse = (nowMs * 0.0016) % 1;
+      const hpPct =
+        activeRelic.relicMaxHp > 0
+          ? Math.max(0, Math.min(100, Math.round((activeRelic.relicHp / activeRelic.relicMaxHp) * 100)))
+          : 100;
+
+      ctx.save();
+      // Expanding cyan-emerald sanctuary shockwave rings
+      ctx.strokeStyle = `rgba(56, 226, 212, ${(1 - relicPulse) * 0.72})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(rp.sx, rp.sy, 8 + relicPulse * 22, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Static sanctuary aura
+      ctx.fillStyle = 'rgba(56, 226, 212, 0.18)';
+      ctx.beginPath();
+      ctx.arc(rp.sx, rp.sy, 14, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crystal diamond icon
+      ctx.fillStyle = '#4cecff';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(rp.sx, rp.sy - 9);
+      ctx.lineTo(rp.sx + 7, rp.sy);
+      ctx.lineTo(rp.sx, rp.sy + 9);
+      ctx.lineTo(rp.sx - 7, rp.sy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      pendingLabels.push({
+        text: `🏛️ 联机遗迹 W${activeRelic.wave} · ${activeRelic.coopCount}人 (${hpPct}%)`,
+        x: rp.sx + 13,
+        y: rp.sy - 2,
+        textColor: '#a5f3fc',
+        borderColor: '#38bdf8',
+        priority: 105,
+        force: true,
+      });
+    }
+
     // 11. Selected Target Crosshair
     if (this.selectedWx !== null && this.selectedWs !== null) {
       const sel = this.worldToScreen(this.selectedWx, this.selectedWs);
@@ -1339,9 +1402,13 @@ export class WorldMapModal {
   private buildingNameDraft = '';
 
   private computePanelSignature(): string {
+    const r = this.snapshot.activeRelic;
+    const relicSig = r
+      ? `${r.runId}:${r.wave}:${Math.round(r.relicHp / 10)}:${r.coopCount}:${r.isLocalJoined ? 1 : 0}`
+      : 'none';
     if (this.activeTab === 'markers') {
       return (
-        'm|' +
+        `m|${relicSig}|` +
         this.snapshot.markers.map((m) => `${m.id}:${m.name}:${Math.round(m.wx)},${Math.round(m.ws)}`).join(';')
       );
     }
@@ -1597,6 +1664,68 @@ export class WorldMapModal {
   }
 
   private renderMarkersTab(): void {
+    // Active Multiplayer Co-op Relic Banner Card (pinned at top when a Relic battle is live!)
+    const activeRelic = this.snapshot.activeRelic;
+    if (activeRelic) {
+      const hpPct =
+        activeRelic.relicMaxHp > 0
+          ? Math.max(0, Math.min(100, Math.round((activeRelic.relicHp / activeRelic.relicMaxHp) * 100)))
+          : 100;
+      const card = document.createElement('div');
+      card.style.cssText =
+        'padding:8px 9px;border-radius:8px;border:1px solid rgba(56,189,248,0.62);background:linear-gradient(135deg,rgba(10,32,52,0.92),rgba(12,44,48,0.88));margin-bottom:8px;display:flex;flex-direction:column;gap:5px;';
+
+      const title = document.createElement('div');
+      title.style.cssText = 'font-size:11px;font-weight:800;color:#7dd3fc;display:flex;justify-content:space-between;align-items:center;';
+      title.textContent = `🏛️ 联机遗迹 · WAVE ${activeRelic.wave}`;
+      const badge = document.createElement('span');
+      badge.style.cssText = 'font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(34,197,94,0.24);color:#86efac;border:1px solid rgba(74,222,128,0.5);';
+      badge.textContent = `${activeRelic.coopCount}人协防`;
+      title.appendChild(badge);
+
+      const meta = document.createElement('div');
+      meta.style.cssText = 'font-size:10px;color:#cbd5e1;';
+      meta.textContent = `房主: ${activeRelic.hostName} · 水晶血量 ${hpPct}% · (${Math.round(activeRelic.wx)}, ${Math.round(activeRelic.ws)})`;
+
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
+
+      const locBtn = document.createElement('button');
+      locBtn.type = 'button';
+      locBtn.className = 'vm-home-btn vm-home-btn-public';
+      locBtn.style.cssText = 'height:24px;padding:0 8px;font-size:10px;flex:1;';
+      locBtn.textContent = '定位';
+      locBtn.addEventListener('click', () => {
+        this.focusPoint(activeRelic.wx, activeRelic.ws, true);
+      });
+
+      const navBtn = document.createElement('button');
+      navBtn.type = 'button';
+      navBtn.className = 'vm-home-btn vm-home-btn-public';
+      navBtn.style.cssText = 'height:24px;padding:0 8px;font-size:10px;flex:1;';
+      navBtn.textContent = '🧭 导航';
+      navBtn.addEventListener('click', () => {
+        this.cb.onNavigateTo?.(activeRelic.wx, activeRelic.ws, `联机遗迹 W${activeRelic.wave}`);
+      });
+
+      actions.append(locBtn, navBtn);
+
+      if (!activeRelic.isLocalJoined && this.cb.onJoinCoopRelic) {
+        const joinBtn = document.createElement('button');
+        joinBtn.type = 'button';
+        joinBtn.className = 'vm-home-btn vm-home-btn-primary';
+        joinBtn.style.cssText = 'height:24px;padding:0 9px;font-size:10px;flex:1.4;';
+        joinBtn.textContent = '⚡ 免费传送协防';
+        joinBtn.addEventListener('click', () => {
+          this.cb.onJoinCoopRelic?.();
+        });
+        actions.appendChild(joinBtn);
+      }
+
+      card.append(title, meta, actions);
+      this.panelBodyEl.appendChild(card);
+    }
+
     // Add marker form
     const form = document.createElement('div');
     form.className = 'vm-home-lobby';

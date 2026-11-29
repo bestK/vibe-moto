@@ -798,6 +798,35 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
     }
   }
 
+  let activeRelic: WorldMapSnapshot['activeRelic'] = null;
+  if (relicManager && relicManager.isActive()) {
+    const snap = relicManager.getSnapshot();
+    const absPos = world.vfxLocalToWorldAbs(snap.relicPosition);
+    activeRelic = {
+      runId: snap.coopRunId || 'local',
+      hostName: snap.coopHostName || player.state.name,
+      wx: absPos.wx,
+      ws: absPos.ws,
+      wave: snap.wave,
+      relicHp: snap.relicHp,
+      relicMaxHp: snap.relicMaxHp,
+      coopCount: snap.coopPlayerCount,
+      isLocalJoined: true,
+    };
+  } else if (pendingCoopInvite && performance.now() - pendingCoopInvite.seenAtMs < 10_000) {
+    activeRelic = {
+      runId: pendingCoopInvite.runId,
+      hostName: pendingCoopInvite.hostName,
+      wx: pendingCoopInvite.wx,
+      ws: pendingCoopInvite.ws,
+      wave: pendingCoopInvite.wave,
+      relicHp: pendingCoopInvite.relicHp,
+      relicMaxHp: pendingCoopInvite.relicMaxHp,
+      coopCount: pendingCoopInvite.coopCount,
+      isLocalJoined: false,
+    };
+  }
+
   return {
     playerWx: pose.wx,
     playerWy: pose.wy,
@@ -819,6 +848,7 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
     namedBuildings,
     navTarget,
     teleportCards: economyState.teleportCards ?? 0,
+    activeRelic,
   };
 }
 
@@ -1139,15 +1169,17 @@ function breakAimedBlock(): boolean {
   world.spawnParticles(blockS, blockLat, blockRelY, 10, spec.particleHex, 5.2, 0.16, 0.38, 16, 0);
   mqtt.publishVoxelEvent({ op: 'del', gx: hit.gx, gy: hit.gy, gz: hit.gz });
   serverClient?.sendVoxel('del', hit.gx, hit.gy, hit.gz);
+  onFoot.refreshAim(voxels);
   return true;
 }
 
 function placeAimedBlock(): boolean {
   if (!onFoot.state.active) return false;
+  onFoot.refreshAim(voxels);
   const hit = onFoot.state.aimHit;
   onFoot.triggerSwing();
   if (!hit) return false;
-  if (onFoot.wouldIntersectPlayer(hit.placeX, hit.placeY, hit.placeZ)) {
+  if (!onFoot.canPlaceAt(hit.placeX, hit.placeY, hit.placeZ, voxels)) {
     return false;
   }
   const blockType = onFoot.state.selectedBlock;
@@ -1162,6 +1194,8 @@ function placeAimedBlock(): boolean {
   const ownerName = acc?.displayName || player.state.name;
   const ok = voxels.setBlock(hit.placeX, hit.placeY, hit.placeZ, blockType, true, ownerId, ownerName);
   if (!ok) return false;
+  onFoot.tryLiftOntoPlacedBlock(hit.placeX, hit.placeY, hit.placeZ, voxels);
+  onFoot.refreshAim(voxels);
 
   const nextEco = serverClient.adjustLocalInventory(blockType, -1);
   syncEconomyUi(nextEco);
@@ -1655,6 +1689,10 @@ worldMapModal = new WorldMapModal(hudContainer, {
   },
   onCancelNavigation() {
     cancelNavigation(false);
+  },
+  onJoinCoopRelic() {
+    worldMapModal.close();
+    joinPendingCoopRelic();
   },
   async onAddMarker(name, wx, wy, ws, color) {
     const res = await serverClient.saveMapMarker({ name, wx, wy, ws, color });
