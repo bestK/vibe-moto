@@ -1,4 +1,5 @@
 import { WeaponType } from '../game/types';
+import { SkillAudioSynth } from './SkillAudioSynth';
 
 const GEAR_BOUNDS = [0, 16, 28, 41, 54, 78] as const;
 
@@ -30,7 +31,17 @@ type SfxKey =
   | 'harvest'
   | 'shield_on'
   | 'intruder_alert'
-  | 'ui_click';
+  | 'ui_click'
+  | 'rage_roar'
+  | 'vo_ko'
+  | 'vo_lap'
+  | 'animal_cow'
+  | 'animal_sheep'
+  | 'animal_dog'
+  | 'animal_boar'
+  | 'animal_goose'
+  | 'engine_idle'
+  | 'engine_high';
 
 const SFX_MANIFEST: Record<SfxKey, string> = {
   swing: 'swing.mp3',
@@ -61,6 +72,16 @@ const SFX_MANIFEST: Record<SfxKey, string> = {
   shield_on: 'shield_on.mp3',
   intruder_alert: 'intruder_alert.mp3',
   ui_click: 'ui_click.mp3',
+  rage_roar: 'rage_roar.mp3',
+  vo_ko: 'vo_ko.mp3',
+  vo_lap: 'vo_lap.mp3',
+  animal_cow: 'animal_cow.mp3',
+  animal_sheep: 'animal_sheep.mp3',
+  animal_dog: 'animal_dog.mp3',
+  animal_boar: 'animal_boar.mp3',
+  animal_goose: 'animal_goose.mp3',
+  engine_idle: 'engine_idle.mp3',
+  engine_high: 'engine_high.mp3',
 };
 
 const SFX_KEYS = Object.keys(SFX_MANIFEST) as SfxKey[];
@@ -121,6 +142,15 @@ export class RetroAudio {
   private exhaustFilter: BiquadFilterNode | null = null;
   private exhaustGain: GainNode | null = null;
 
+  // Dual-layer seamless sampled motorcycle engine (idle rumble + high-RPM superbike roar)
+  private engineIdleSrc: AudioBufferSourceNode | null = null;
+  private engineIdleGain: GainNode | null = null;
+  private engineHighSrc: AudioBufferSourceNode | null = null;
+  private engineHighGain: GainNode | null = null;
+  private engineSampleFilter: BiquadFilterNode | null = null;
+  private engineSampleGain: GainNode | null = null;
+  private engineSampleReady = false;
+
   // Nitro whoosh + turbocharger spool whistle nodes
   private nitroFilter: BiquadFilterNode | null = null;
   private nitroGain: GainNode | null = null;
@@ -133,6 +163,7 @@ export class RetroAudio {
   private smoothWeatherLevel = 0;
 
   private noiseBuffer: AudioBuffer | null = null;
+  private skillSynth = new SkillAudioSynth();
 
   // Lazy non-blocking studio sample bank (CC0 Freesound SFX curated via vibe-motion/sound)
   private samples = new Map<SfxKey, AudioBuffer>();
@@ -370,11 +401,71 @@ export class RetroAudio {
           if (!this.ctx) return;
           const decoded = await this.ctx.decodeAudioData(raw.slice(0));
           this.samples.set(key, decoded);
+          if (key === 'engine_idle' || key === 'engine_high') {
+            this.startSampledEngineIfReady();
+          }
         } catch {
           // Offline or decode issue: silently retain procedural Web Audio fallback
         }
       })
     );
+  }
+
+  private startSampledEngineIfReady(): void {
+    if (this.engineSampleReady || !this.ctx || !this.engineBus) return;
+    const idleBuf = this.samples.get('engine_idle');
+    const highBuf = this.samples.get('engine_high');
+    if (!idleBuf || !highBuf) return;
+
+    try {
+      const ctx = this.ctx;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 720;
+      filter.Q.value = 0.85;
+
+      const master = ctx.createGain();
+      master.gain.value = 0.001;
+      filter.connect(master);
+      master.connect(this.engineBus);
+
+      const createLoopNode = (buf: AudioBuffer): [AudioBufferSourceNode, GainNode] => {
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const g = ctx.createGain();
+        g.gain.value = 0;
+        src.connect(g);
+        g.connect(filter);
+
+        // Both engine loops are strictly periodic with period=2.5s and +/-0.20s guard bands
+        // to eliminate MP3 encoder padding clicks across browsers.
+        const period = 2.5;
+        const startOffset = 0.2;
+        if (buf.duration > startOffset + period + 0.05) {
+          src.loopStart = startOffset;
+          src.loopEnd = startOffset + period;
+          src.start(0, startOffset);
+        } else {
+          src.start(0);
+        }
+        return [src, g];
+      };
+
+      const [idleSrc, idleGain] = createLoopNode(idleBuf);
+      const [highSrc, highGain] = createLoopNode(highBuf);
+      idleGain.gain.value = 1;
+
+      this.engineIdleSrc = idleSrc;
+      this.engineIdleGain = idleGain;
+      this.engineHighSrc = highSrc;
+      this.engineHighGain = highGain;
+      this.engineSampleFilter = filter;
+      this.engineSampleGain = master;
+      this.engineSampleReady = true;
+    } catch {
+      // Retain procedural engine fallback on any Web Audio scheduling error
+    }
   }
 
   getSampleStatus(): { loaded: number; total: number; keys: string[] } {
@@ -527,30 +618,65 @@ export class RetroAudio {
     this.engineSchedAccum = 0;
 
     const now = this.ctx.currentTime;
-    const baseFreq = 46 + this.smoothRpm * 158;
-    this.engineOscSaw.frequency.setTargetAtTime(baseFreq, now, 0.02);
-    this.engineOscTri.frequency.setTargetAtTime(baseFreq * 0.5015, now, 0.02);
-    this.engineOscHarm.frequency.setTargetAtTime(baseFreq * 1.497, now, 0.02);
+    if (
+      this.engineSampleReady &&
+      this.engineIdleSrc &&
+      this.engineIdleGain &&
+      this.engineHighSrc &&
+      this.engineHighGain &&
+      this.engineSampleFilter &&
+      this.engineSampleGain
+    ) {
+      // Smoothly crossfade from synth fallback to dual-layer real motorcycle engine recordings
+      this.engineGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      this.exhaustGain.gain.setTargetAtTime(0.0001, now, 0.08);
 
-    // 5th-harmonic sportbike bite blooms naturally at mid/high RPM
-    const harmMix = crashed ? 0.03 : 0.07 + clamp(this.smoothRpm, 0, 1.2) * 0.19;
-    this.engineHarmGain.gain.setTargetAtTime(harmMix, now, 0.03);
+      const rpm = clamp(this.smoothRpm, 0.05, 1.25);
+      const blend = clamp((rpm - 0.24) / 0.56, 0, 1);
+      const idleWeight = Math.cos(blend * Math.PI * 0.5);
+      const highWeight = Math.sin(blend * Math.PI * 0.5);
 
-    const cutoff = 210 + this.smoothRpm * 1180 + this.smoothNitro * 540;
-    this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.025);
+      const idleRate = clamp(0.78 + rpm * 0.78, 0.72, 1.8);
+      const highRate = clamp(0.68 + rpm * 0.64 + this.smoothNitro * 0.14, 0.65, 1.72);
+      this.engineIdleSrc.playbackRate.setTargetAtTime(idleRate, now, 0.03);
+      this.engineHighSrc.playbackRate.setTargetAtTime(highRate, now, 0.03);
 
-    const gainTarget = crashed
-      ? 0.022
-      : 0.078 + Math.min(1, clampedSpeed / 58) * 0.095 + this.smoothNitro * 0.035;
-    this.engineGain.gain.setTargetAtTime(gainTarget, now, 0.03);
+      this.engineIdleGain.gain.setTargetAtTime(idleWeight, now, 0.04);
+      this.engineHighGain.gain.setTargetAtTime(highWeight, now, 0.04);
 
-    // Mechanical exhaust rumble texture
-    this.exhaustFilter.frequency.setTargetAtTime(145 + this.smoothRpm * 270, now, 0.03);
-    this.exhaustGain.gain.setTargetAtTime(
-      crashed ? 0.008 : 0.024 + clamp(this.smoothRpm, 0, 1.1) * 0.038,
-      now,
-      0.03
-    );
+      const sampleCutoff = crashed ? 360 : 620 + rpm * 2900 + this.smoothNitro * 1650;
+      this.engineSampleFilter.frequency.setTargetAtTime(sampleCutoff, now, 0.03);
+
+      const sampleMaster = crashed
+        ? 0.022
+        : 0.19 + Math.min(1, clampedSpeed / 58) * 0.23 + this.smoothNitro * 0.08;
+      this.engineSampleGain.gain.setTargetAtTime(sampleMaster, now, 0.035);
+    } else {
+      const baseFreq = 46 + this.smoothRpm * 158;
+      this.engineOscSaw.frequency.setTargetAtTime(baseFreq, now, 0.02);
+      this.engineOscTri.frequency.setTargetAtTime(baseFreq * 0.5015, now, 0.02);
+      this.engineOscHarm.frequency.setTargetAtTime(baseFreq * 1.497, now, 0.02);
+
+      // 5th-harmonic sportbike bite blooms naturally at mid/high RPM
+      const harmMix = crashed ? 0.03 : 0.07 + clamp(this.smoothRpm, 0, 1.2) * 0.19;
+      this.engineHarmGain.gain.setTargetAtTime(harmMix, now, 0.03);
+
+      const cutoff = 210 + this.smoothRpm * 1180 + this.smoothNitro * 540;
+      this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.025);
+
+      const gainTarget = crashed
+        ? 0.022
+        : 0.078 + Math.min(1, clampedSpeed / 58) * 0.095 + this.smoothNitro * 0.035;
+      this.engineGain.gain.setTargetAtTime(gainTarget, now, 0.03);
+
+      // Mechanical exhaust rumble texture
+      this.exhaustFilter.frequency.setTargetAtTime(145 + this.smoothRpm * 270, now, 0.03);
+      this.exhaustGain.gain.setTargetAtTime(
+        crashed ? 0.008 : 0.024 + clamp(this.smoothRpm, 0, 1.1) * 0.038,
+        now,
+        0.03
+      );
+    }
 
     // Nitro jet air whoosh + smooth turbocharger spool whistle
     this.nitroFilter.frequency.setTargetAtTime(920 + this.smoothRpm * 760, now, 0.03);
@@ -815,6 +941,13 @@ export class RetroAudio {
           cooldownMs: 60,
         });
         this.playKoFanfare();
+        this.playSample('vo_ko', {
+          volume: 0.84,
+          rate: 1.0,
+          rateJitter: 0.02,
+          delay: 0.09,
+          cooldownMs: 450,
+        });
       }
       return;
     }
@@ -875,6 +1008,13 @@ export class RetroAudio {
 
     if (ko) {
       this.playKoFanfare();
+      this.playSample('vo_ko', {
+        volume: 0.84,
+        rate: 1.0,
+        rateJitter: 0.02,
+        delay: 0.09,
+        cooldownMs: 450,
+      });
     }
   }
 
@@ -1043,6 +1183,18 @@ export class RetroAudio {
       osc.start(t);
       osc.stop(t + 0.19);
     }
+  }
+
+  playLapComplete(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    this.playSpawnChime();
+    this.playSample('vo_lap', {
+      volume: 0.82,
+      rate: 1.0,
+      rateJitter: 0.015,
+      delay: 0.08,
+      cooldownMs: 800,
+    });
   }
 
   playPickup(): void {
@@ -1313,6 +1465,18 @@ export class RetroAudio {
 
   playRageRoar(): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    if (
+      this.playSample('rage_roar', {
+        volume: 0.82,
+        rate: 1.0,
+        rateJitter: 0.04,
+        cooldownMs: 400,
+      })
+    ) {
+      this.playSubPunch(120, 42, 0.24, 0.26);
+      return;
+    }
+
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
@@ -1364,6 +1528,26 @@ export class RetroAudio {
 
   playAnimalSound(species: 'cow' | 'sheep' | 'dog' | 'boar' | 'goose'): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const sampleKey: SfxKey = `animal_${species}`;
+    const volumeMap: Record<typeof species, number> = {
+      cow: 0.78,
+      sheep: 0.74,
+      dog: 0.76,
+      boar: 0.82,
+      goose: 0.72,
+    };
+    if (
+      this.playSample(sampleKey, {
+        volume: volumeMap[species],
+        rate: 1.0,
+        rateJitter: 0.06,
+        pan: (Math.random() * 2 - 1) * 0.25,
+        cooldownMs: 220,
+      })
+    ) {
+      return;
+    }
+
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
@@ -1756,6 +1940,11 @@ export class RetroAudio {
       return;
     }
     this.playHorn();
+  }
+
+  playSkillSfx(kind: string, pan = 0): boolean {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return false;
+    return this.skillSynth.play(kind, this.ctx, this.sfxBus, this.noiseBuffer, pan);
   }
 
   playUiClick(): void {

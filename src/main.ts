@@ -2520,7 +2520,11 @@ relicManager = new RelicLastStandManager(
       });
     },
     onStateChange(snapshot: RelicStateSnapshot) {
+      const wasUpgrading = vfxHud.isModalOpen();
       vfxHud.syncRelicState(snapshot);
+      if (snapshot.phase === 'upgrading' && !wasUpgrading) {
+        audio.playSkillSfx('relic_wave_clear');
+      }
       if (snapshot.phase === 'upgrading' || snapshot.phase === 'gameover') {
         clearHeldInputs();
         exitPointerLockSafe();
@@ -2589,7 +2593,7 @@ function castLocalAbility(
   world.hideAimPreview();
   vfxHud.setSelectedAbility(id);
   vfxHud.setArmed(false);
-  audio.playBoost();
+  // Each ability triggers its own bespoke procedural cast & impact SFX via world.setVfxSfxHandler!
 
   const absOrigin = world.vfxLocalToWorldAbs(castParams.origin);
   const absTarget = world.vfxLocalToWorldAbs(castParams.target);
@@ -2620,7 +2624,9 @@ function armAbilitySlot(id: AbilityId): void {
   if (abilitySystem.getArmedAbility() === id) {
     aimRevealTimer = 0;
     vfxHud.setArmed(true);
-    audio.playPickup();
+    if (!audio.playSkillSfx('skill_arm')) {
+      audio.playPickup();
+    }
   } else {
     const rem = abilitySystem.getCooldownRemaining(id);
     vfxHud.setArmed(false);
@@ -2644,7 +2650,9 @@ function startRelicMode(): void {
   const relicX = activePose.fwdX * 14;
   const relicZ = activePose.fwdZ * 14;
   relicManager.start(relicX, relicZ, (vx, vz) => world.getVfxGroundY(vx, vz));
-  audio.playSpawnChime();
+  if (!audio.playSkillSfx('relic_start')) {
+    audio.playSpawnChime();
+  }
   hud.showToast('🏛️ 遗迹守卫已开启 · 按 L 退出', 'cyan', 'bolt');
 }
 
@@ -2695,12 +2703,16 @@ vfxHud = new VfxCombatHud({
         abilitySystem.setUpgradeModifiers(direct.modifiers);
       }
     }
-    audio.playPickup();
+    if (!audio.playSkillSfx('relic_upgrade')) {
+      audio.playPickup();
+    }
   },
   onRetryRelic() {
     audio.unlock();
     relicManager.retry();
-    audio.playSpawnChime();
+    if (!audio.playSkillSfx('relic_start')) {
+      audio.playSpawnChime();
+    }
   },
   onCycleQuality(nextQuality: QualityLevel) {
     world.setVfxQuality(nextQuality);
@@ -2838,6 +2850,10 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
 });
 
 world.setVfxSfxHandler((kind: string) => {
+  // First route all 10 GLSL abilities (20 cast/impact phases) & Relic cues to bespoke Web Audio procedural synth
+  if (audio.playSkillSfx(kind)) {
+    return;
+  }
   switch (kind) {
     case 'explosion':
     case 'impact':
@@ -3772,7 +3788,7 @@ function frame(nowPerfMs: number): void {
     const curLap = getLapNumber(player.state.s);
     if (curLap > lastLap) {
       lastLap = curLap;
-      audio.playSpawnChime();
+      audio.playLapComplete();
       const lapLabel = t('lapToast', { lap: curLap });
       hud.showToast(`${lapLabel} +200💰`, 'gold', 'flag');
       hud.pushBroadcast(`${player.state.name} ${lapLabel}`, 'gold', 'flag');
