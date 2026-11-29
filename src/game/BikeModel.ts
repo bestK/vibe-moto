@@ -18,12 +18,14 @@ import {
 import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas, getPixelAtlas } from './PixelTextures';
 import {
+  cloneCustomWeaponMesh,
   cloneHqDeliveryBox,
   cloneHqHumanCharacter,
   cloneHqSuperbike,
   poseHqHumanRiding,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
+  type CustomWeaponKind,
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
@@ -386,6 +388,11 @@ export class BikeVisual {
   private readonly rightBat: THREE.Mesh;
   private readonly leftChain: THREE.Mesh;
   private readonly rightChain: THREE.Mesh;
+  private readonly leftCustomWeapons: Partial<Record<WeaponType, THREE.Group>> = {};
+  private readonly rightCustomWeapons: Partial<Record<WeaponType, THREE.Group>> = {};
+  private readonly crashBarGroup = new THREE.Group();
+  private readonly crashBarMat: THREE.MeshLambertMaterial;
+  private lastCrashBarLevel = 0;
 
   // Nameplate sprite (allocated only when showNameplate is true)
   private readonly plateCanvas: HTMLCanvasElement | null = null;
@@ -581,6 +588,47 @@ export class BikeVisual {
     this.rightChain.rotation.x = -Math.PI * 0.45;
     this.rightChain.visible = false;
     this.rightArmPivot.add(this.rightChain);
+
+    // Procedural custom comedy weapons for pixel mode (3: stool, 4: pan, 5: scallion, 6: deliverybox)
+    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind }[] = [
+      { id: 3, kind: 'stool' },
+      { id: 4, kind: 'pan' },
+      { id: 5, kind: 'scallion' },
+      { id: 6, kind: 'deliverybox' },
+    ];
+    for (const def of customDefs) {
+      const wL = cloneCustomWeaponMesh(def.kind);
+      wL.position.set(-0.04, -0.32, -0.32);
+      wL.rotation.x = Math.PI * 0.58;
+      wL.visible = false;
+      this.leftArmPivot.add(wL);
+      this.leftCustomWeapons[def.id] = wL;
+
+      const wR = cloneCustomWeaponMesh(def.kind);
+      wR.position.set(0.04, -0.32, -0.32);
+      wR.rotation.x = Math.PI * 0.58;
+      wR.visible = false;
+      this.rightArmPivot.add(wR);
+      this.rightCustomWeapons[def.id] = wR;
+    }
+
+    // Garage mod visual: Reinforced side crash guard bars (visible when crashBarLevel > 0)
+    this.crashBarMat = new THREE.MeshLambertMaterial({ color: 0xd8e2ec, flatShading: true });
+    const barRailGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.88, 8);
+    barRailGeo.rotateX(Math.PI / 2);
+    const barStrutGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.24, 8);
+    barStrutGeo.rotateZ(Math.PI / 2);
+    for (const sx of [-1, 1]) {
+      const rail = new THREE.Mesh(barRailGeo, this.crashBarMat);
+      rail.position.set(sx * 0.42, 0.56, -0.06);
+      const frontStrut = new THREE.Mesh(barStrutGeo, this.crashBarMat);
+      frontStrut.position.set(sx * 0.3, 0.56, -0.44);
+      const rearStrut = new THREE.Mesh(barStrutGeo, this.crashBarMat);
+      rearStrut.position.set(sx * 0.3, 0.56, 0.32);
+      this.crashBarGroup.add(rail, frontStrut, rearStrut);
+    }
+    this.crashBarGroup.visible = false;
+    this.bikePivot.add(this.crashBarGroup);
 
     // Single-draw-call merged idle legs + articulated kick legs (only shown during fist/kick attack!)
     const initLegMat = getCachedLambertMat(0x1a1c26);
@@ -1124,6 +1172,16 @@ export class BikeVisual {
       this.auraMesh.visible = false;
     }
 
+    // Garage visual: crash guard bars (Lv1 chrome, Lv2 titanium gold, Lv3 cyber cyan-gold)
+    const crashLv = state.crashBarLevel ?? 0;
+    if (crashLv !== this.lastCrashBarLevel) {
+      this.lastCrashBarLevel = crashLv;
+      this.crashBarGroup.visible = crashLv > 0;
+      if (crashLv === 1) this.crashBarMat.color.setHex(0xd8e2ec);
+      else if (crashLv === 2) this.crashBarMat.color.setHex(0xffbe3b);
+      else if (crashLv >= 3) this.crashBarMat.color.setHex(0x38e2d4);
+    }
+
     // Dual nitro / enraged exhaust flames (single merged mesh!)
     const showFlames = !state.onFoot && (enraged || state.nitroActive || state.turboShieldTimer > 0) && !state.crashed;
     this.nitroFlameMesh.visible = showFlames;
@@ -1133,9 +1191,11 @@ export class BikeVisual {
       if (this.nitroFlameMesh.geometry !== targetGeo) {
         this.nitroFlameMesh.geometry = targetGeo;
       }
+      const modScale = 1 + (state.engineLevel ?? 0) * 0.14 + (state.nitroLevel ?? 0) * 0.12;
       const flicker =
-        (enraged || state.turboShieldTimer > 0 ? 1.38 : 0.8) + 0.45 * Math.sin(timeSec * 48);
-      this.nitroFlameMesh.scale.set(1, 1, flicker);
+        ((enraged || state.turboShieldTimer > 0 ? 1.38 : 0.85) + 0.45 * Math.sin(timeSec * 48)) * modScale;
+      const widthScale = 1 + (state.engineLevel ?? 0) * 0.08;
+      this.nitroFlameMesh.scale.set(widthScale, widthScale, flicker);
     }
 
     const hqOn = this.isHqActive();
@@ -1153,6 +1213,12 @@ export class BikeVisual {
       this.rightBat.visible = false;
       this.leftChain.visible = false;
       this.rightChain.visible = false;
+      for (const k of [3, 4, 5, 6] as const) {
+        const wl = this.leftCustomWeapons[k];
+        const wr = this.rightCustomWeapons[k];
+        if (wl) wl.visible = false;
+        if (wr) wr.visible = false;
+      }
       this.bikePivot.position.set(0, 0, 0);
       this.bikePivot.rotation.set(0, 0, -0.18);
     } else if (state.crashed) {
@@ -1257,6 +1323,13 @@ export class BikeVisual {
     this.rightBat.visible = showBat && attackSide !== 1;
     this.leftChain.visible = showChain && attackSide === 1;
     this.rightChain.visible = showChain && attackSide !== 1;
+    for (const k of [3, 4, 5, 6] as const) {
+      const showCustom = !hqOn && weapon === k;
+      const wl = this.leftCustomWeapons[k];
+      const wr = this.rightCustomWeapons[k];
+      if (wl) wl.visible = showCustom && attackSide === 1;
+      if (wr) wr.visible = showCustom && attackSide !== 1;
+    }
 
     if (hqOn && this.hqHumanRig) {
       setHqHumanWeaponVisual(this.hqHumanRig, weapon, attackSide, true);

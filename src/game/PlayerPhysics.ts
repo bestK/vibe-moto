@@ -15,6 +15,7 @@ import {
 } from './RoadMath';
 import { AVATAR_COUNT } from './PixelAvatars';
 import { FallenCargo, RiderRenderState, TrafficCar, WEAPONS, WeaponType } from './types';
+import { DEFAULT_GARAGE_MODIFIERS, type GarageModifiers } from './GarageSystem';
 import type { WeatherPhysicsMod } from './WeatherSystem';
 import {
   BLOCK_SPEC_BY_ID,
@@ -176,6 +177,8 @@ export class PlayerPhysics {
   private asphaltBoostTimer = 0;
   private voxelSupportY = 0;
   private speedMultiplier = 1.0;
+  private garageMods: GarageModifiers = { ...DEFAULT_GARAGE_MODIFIERS };
+  private unlockedWeapons: WeaponType[] = [0, 1, 2];
 
   // Open-world free-roam Euclidean pose
   private freeWx = 0;
@@ -254,7 +257,30 @@ export class PlayerPhysics {
   }
 
   getSpeedMultiplier(): number {
-    return this.speedMultiplier;
+    return this.speedMultiplier * this.garageMods.topSpeedMul;
+  }
+
+  setGarageModifiers(mods: GarageModifiers): void {
+    this.garageMods = { ...mods };
+    this.state.engineLevel = mods.engineLevel;
+    this.state.nitroLevel = mods.nitroLevel;
+    this.state.crashBarLevel = mods.crashBarLevel;
+  }
+
+  getGarageModifiers(): GarageModifiers {
+    return this.garageMods;
+  }
+
+  setUnlockedWeapons(weapons: readonly WeaponType[]): void {
+    const valid = weapons.filter((w) => w >= 0 && w < WEAPONS.length);
+    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2];
+    if (!this.unlockedWeapons.includes(this.state.weapon)) {
+      this.state.weapon = this.unlockedWeapons[0];
+    }
+  }
+
+  getUnlockedWeapons(): readonly WeaponType[] {
+    return this.unlockedWeapons;
   }
 
   private resetFeelTimers(): void {
@@ -293,10 +319,14 @@ export class PlayerPhysics {
   }
 
   cycleWeapon(next?: WeaponType): WeaponType {
+    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2] as WeaponType[]);
     if (next !== undefined) {
-      this.state.weapon = next;
+      if (pool.includes(next)) {
+        this.state.weapon = next;
+      }
     } else {
-      this.state.weapon = ((this.state.weapon + 1) % 3) as WeaponType;
+      const idx = pool.indexOf(this.state.weapon);
+      this.state.weapon = pool[(idx + 1) % pool.length];
     }
     return this.state.weapon;
   }
@@ -677,8 +707,9 @@ export class PlayerPhysics {
     const st = this.state;
     if (st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
 
+    const effectiveDmg = Math.max(1, Math.round(dmg * this.garageMods.damageTakenMul));
     if (st.onFoot) {
-      st.hp = Math.max(0, st.hp - dmg);
+      st.hp = Math.max(0, st.hp - effectiveDmg);
       if (forceKo || st.hp <= 0) {
         st.hp = 0;
         st.spinOutTimer = 0;
@@ -688,8 +719,8 @@ export class PlayerPhysics {
       return false;
     }
 
-    st.hp = Math.max(0, st.hp - dmg);
-    st.vx = clamp(st.vx + knockX, -24, 24);
+    st.hp = Math.max(0, st.hp - effectiveDmg);
+    st.vx = clamp(st.vx + knockX * (1 - this.garageMods.crashBarLevel * 0.08), -24, 24);
     st.speed = Math.max(10, st.speed * 0.9);
 
     if (forceKo || st.hp <= 0) {
@@ -848,7 +879,7 @@ export class PlayerPhysics {
         cb.onParticles('spark', st.s, st.x, 0.25, st.speed * 0.35);
       }
 
-      if (st.crashTimer >= WIPEOUT_DURATION) {
+      if (st.crashTimer >= WIPEOUT_DURATION * this.garageMods.crashRecoveryMul) {
         st.crashed = false;
         st.crashTimer = 0;
         st.hp = this.getMaxHp();
@@ -932,9 +963,9 @@ export class PlayerPhysics {
 
     st.nitroActive = wantsNitro;
     if (st.nitroActive) {
-      st.nitro = Math.max(0, st.nitro - 24.0 * step);
+      st.nitro = Math.max(0, st.nitro - 24.0 * this.garageMods.nitroDrainMul * step);
     } else if (st.speed > 26) {
-      st.nitro = Math.min(100, st.nitro + 2.2 * step);
+      st.nitro = Math.min(100, st.nitro + 2.2 * this.garageMods.nitroRegenMul * step);
     }
 
     // Wheelie charge boost + charge-slam + over-wheelie flip + short-tap hop (Space)
@@ -1051,7 +1082,8 @@ export class PlayerPhysics {
     }
 
     // Longitudinal acceleration / braking / off-road drag / wheelie boost / turbo shield
-    const spdMul = this.speedMultiplier;
+    const spdMul = this.speedMultiplier * this.garageMods.topSpeedMul;
+    const accelGarageMul = this.speedMultiplier * this.garageMods.accelMul;
     const onShoulder = Math.abs(st.x) > ROAD_HALF_WIDTH && st.y < 0.2;
     const wheelieBoosting = st.wheelieCharge > 0.12 && !onShoulder;
     const wheelieBonus = wheelieBoosting ? WHEELIE_SPEED_BONUS : 0;
@@ -1063,7 +1095,7 @@ export class PlayerPhysics {
     } else if (st.nitroActive) {
       topSpeed = TOP_SPEED_NITRO + wheelieBonus * 0.5;
     } else if (onShoulder) {
-      topSpeed = TOP_SPEED_OFFROAD;
+      topSpeed = TOP_SPEED_OFFROAD * this.garageMods.offroadSpeedMul;
     }
     if (this.asphaltBoostTimer > 0) {
       topSpeed *= 1.12;
@@ -1078,7 +1110,7 @@ export class PlayerPhysics {
 
     st.braking = inp.brake && st.speed > 0.5;
 
-    const weatherGrip = weatherMod ? weatherMod.grip : 1.0;
+    const weatherGrip = Math.min(1.0, (weatherMod ? weatherMod.grip : 1.0) + this.garageMods.weatherGripBonus);
     const weatherBrake = weatherMod ? weatherMod.brakeMul : 1.0;
     const weatherWindX = weatherMod ? weatherMod.windX : 0;
 
@@ -1102,7 +1134,7 @@ export class PlayerPhysics {
       if (this.boostPadTimer > 0) accel += 26.0;
       if (st.turboShieldTimer > 0) accel += 36.0;
       if (onShoulder && !st.nitroActive && st.turboShieldTimer <= 0) accel *= 0.55;
-      accel *= spdMul;
+      accel *= accelGarageMul;
 
       if (st.speed < topSpeed) {
         st.speed = Math.min(topSpeed, st.speed + accel * step);
@@ -1148,7 +1180,7 @@ export class PlayerPhysics {
     const airFactor = st.y > 0.15 ? 0.48 : 1.0;
     const spinFactor = st.spinOutTimer > 0 ? 0.35 : 1.0;
     const asphaltGrip = this.asphaltBoostTimer > 0 ? 1.12 : 1.0;
-    const steerGrip = (0.85 + 0.15 * weatherGrip) * asphaltGrip;
+    const steerGrip = (0.85 + 0.15 * weatherGrip) * asphaltGrip * this.garageMods.steerGripMul;
     const steerAccel =
       effectiveSteer *
       45.0 *
@@ -1392,11 +1424,12 @@ export class PlayerPhysics {
           const knockX = knockDir * spec.knockback;
           const ko = t.hp - dmg <= 0;
 
+          const bonusN2o = spec.bonusNitro ?? 0;
           if (ko) {
             st.kos += 1;
-            st.nitro = Math.min(100, st.nitro + 36);
+            st.nitro = Math.min(100, st.nitro + (36 + bonusN2o) * this.garageMods.nitroRegenMul);
           } else {
-            st.nitro = Math.min(100, st.nitro + 16);
+            st.nitro = Math.min(100, st.nitro + (16 + bonusN2o) * this.garageMods.nitroRegenMul);
           }
 
           // Tactile attacker recoil
@@ -2032,7 +2065,7 @@ export class PlayerPhysics {
         cb.onParticles('spark', st.s, st.x, st.y + 0.25, st.speed * 0.35);
       }
 
-      if (st.crashTimer >= WIPEOUT_DURATION) {
+      if (st.crashTimer >= WIPEOUT_DURATION * this.garageMods.crashRecoveryMul) {
         st.crashed = false;
         st.crashTimer = 0;
         st.hp = this.getMaxHp();
@@ -2110,13 +2143,14 @@ export class PlayerPhysics {
 
     st.nitroActive = wantsNitro;
     if (st.nitroActive) {
-      st.nitro = Math.max(0, st.nitro - 22.0 * step);
+      st.nitro = Math.max(0, st.nitro - 22.0 * this.garageMods.nitroDrainMul * step);
     } else if (Math.abs(st.speed) > 12) {
-      st.nitro = Math.min(100, st.nitro + 3.0 * step);
+      st.nitro = Math.min(100, st.nitro + 3.0 * this.garageMods.nitroRegenMul * step);
     }
 
     // Acceleration, braking & slow reverse gear
-    const spdMul = this.speedMultiplier;
+    const spdMul = this.speedMultiplier * this.garageMods.topSpeedMul * this.garageMods.offroadSpeedMul;
+    const accelFreeMul = this.speedMultiplier * this.garageMods.accelMul;
     let topOffroad = (st.turboShieldTimer > 0 ? 74.0 : st.nitroActive ? 58.0 : 42.0) * spdMul;
     if (this.asphaltBoostTimer > 0) {
       topOffroad *= 1.12;
@@ -2139,7 +2173,7 @@ export class PlayerPhysics {
         if (st.nitroActive && this.nitroKickTimer > 0) {
           accel += 16.0 * (this.nitroKickTimer / 0.24);
         }
-        accel *= spdMul;
+        accel *= accelFreeMul;
         st.speed = Math.min(topOffroad, st.speed + accel * step);
       }
     } else if (inp.brake) {
@@ -2556,11 +2590,12 @@ export class PlayerPhysics {
           const knockX = knockDir * spec.knockback;
           const ko = t.hp - dmg <= 0;
 
+          const bonusN2o = spec.bonusNitro ?? 0;
           if (ko) {
             st.kos += 1;
-            st.nitro = Math.min(100, st.nitro + 36);
+            st.nitro = Math.min(100, st.nitro + (36 + bonusN2o) * this.garageMods.nitroRegenMul);
           } else {
-            st.nitro = Math.min(100, st.nitro + 16);
+            st.nitro = Math.min(100, st.nitro + (16 + bonusN2o) * this.garageMods.nitroRegenMul);
           }
 
           cb.onHitLanded(t, dmg, side, st.weapon, knockX, ko);

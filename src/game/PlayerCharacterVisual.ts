@@ -8,10 +8,12 @@ import {
   getCustomSkinVersion,
 } from './CustomAvatarSystem';
 import {
+  cloneCustomWeaponMesh,
   cloneHqHumanCharacter,
   poseHqHumanWalking,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
+  type CustomWeaponKind,
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
@@ -129,9 +131,11 @@ export class PlayerCharacterVisual {
   private readonly fpArmMat: THREE.MeshLambertMaterial;
   private readonly fpBatGroup = new THREE.Group();
   private readonly fpChainGroup = new THREE.Group();
+  private readonly fpCustomGroups: Partial<Record<WeaponType, THREE.Group>> = {};
   private fpHqWeaponsBuilt = false;
   private readonly pixelBatMesh: THREE.Mesh;
   private readonly pixelChainMesh: THREE.Mesh;
+  private readonly pixelCustomMeshes: Partial<Record<WeaponType, THREE.Group>> = {};
   private readonly pixelWeaponMat: THREE.MeshLambertMaterial;
   private readonly pixelChainMat: THREE.MeshLambertMaterial;
   private currentWeapon: WeaponType = 0;
@@ -261,6 +265,21 @@ export class PlayerCharacterVisual {
     this.pixelChainMesh.visible = false;
     this.rightArmPivot.add(this.pixelChainMesh);
 
+    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind }[] = [
+      { id: 3, kind: 'stool' },
+      { id: 4, kind: 'pan' },
+      { id: 5, kind: 'scallion' },
+      { id: 6, kind: 'deliverybox' },
+    ];
+    for (const def of customDefs) {
+      const m3p = cloneCustomWeaponMesh(def.kind);
+      m3p.position.set(0.02, -0.5, -0.08);
+      m3p.rotation.set(-Math.PI * 0.42, 0, 0);
+      m3p.visible = false;
+      this.rightArmPivot.add(m3p);
+      this.pixelCustomMeshes[def.id] = m3p;
+    }
+
     this.leftLegPivot.position.set(-0.14, 0.68, 0);
     this.legL = new THREE.Mesh(geos.leg, this.legMat);
     this.leftLegPivot.add(this.legL);
@@ -320,6 +339,24 @@ export class PlayerCharacterVisual {
     this.fpChainGroup.rotation.set(-0.34, 0.22, 0.18);
     this.fpChainGroup.visible = false;
     this.fpHandGroup.add(this.fpChainGroup);
+
+    const fpCustomDefs: readonly { id: WeaponType; kind: CustomWeaponKind; scale: number }[] = [
+      { id: 3, kind: 'stool', scale: 0.72 },
+      { id: 4, kind: 'pan', scale: 0.78 },
+      { id: 5, kind: 'scallion', scale: 0.74 },
+      { id: 6, kind: 'deliverybox', scale: 0.68 },
+    ];
+    for (const def of fpCustomDefs) {
+      const grp = new THREE.Group();
+      const mesh = cloneCustomWeaponMesh(def.kind);
+      mesh.scale.setScalar(def.scale);
+      grp.add(mesh);
+      grp.position.set(0.42, -0.44, -0.64);
+      grp.rotation.set(-0.32, 0.25, 0.16);
+      grp.visible = false;
+      this.fpHandGroup.add(grp);
+      this.fpCustomGroups[def.id] = grp;
+    }
 
     this.fpHandGroup.visible = false;
   }
@@ -403,6 +440,13 @@ export class PlayerCharacterVisual {
     this.fpBlockMesh.visible = showBlock;
     this.fpBatGroup.visible = showBat;
     this.fpChainGroup.visible = showChain;
+
+    for (const k of [3, 4, 5, 6] as const) {
+      const pm = this.pixelCustomMeshes[k];
+      if (pm) pm.visible = !activeHq && w === k;
+      const fg = this.fpCustomGroups[k];
+      if (fg) fg.visible = w === k;
+    }
 
     for (const child of this.fpBatGroup.children) {
       if (child.name === 'fp_pixel_weapon') child.visible = !activeHq;

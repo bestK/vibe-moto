@@ -513,11 +513,19 @@ const WEAPON_NAMES: Readonly<Record<Lang, Readonly<Record<WeaponType, string>>>>
     0: '拳脚',
     1: '球棒',
     2: '铁链',
+    3: '折叠凳',
+    4: '平底锅',
+    5: '山东大葱',
+    6: '外卖箱',
   },
   en: {
     0: 'FIST',
     1: 'BAT',
     2: 'CHAIN',
+    3: 'STOOL',
+    4: 'PAN',
+    5: 'SCALLION',
+    6: 'BOX',
   },
 };
 

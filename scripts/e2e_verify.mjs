@@ -1584,13 +1584,16 @@ async function main() {
 
       // Riding right-click now triggers right melee swing (attackSide === 2), while KeyF quick-casts GLSL skill
       await cdp.eval(`(() => {
+        if (window.__vibeSync.localPose?.crashed) {
+          window.__VMOTO_OPENWORLD__.returnToTrack();
+        }
         const id = window.__vibeVfx.getState().selectedAbility;
         window.__vibeVfx.armSkill(id);
         window.__vibeVfx.disarm();
       })()`);
       await cdp.waitFrames(2);
       await cdp.mouseClick(canvasCenter.x, canvasCenter.y, 'right');
-      await cdp.waitFrames(2);
+      await cdp.waitFrames(1);
       const afterRightClickPose = await cdp.eval(`window.__vibeSync.localPose`);
       assert(
         afterRightClickPose.attackSide === 2,

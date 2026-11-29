@@ -2443,6 +2443,7 @@ export class MqttSync {
     if (local.magnetTimer > 0) itemBits |= 1 << 4;
     if (local.turboShieldTimer > 0) itemBits |= 1 << 5;
     if (local.spinOutTimer > 0) itemBits |= 1 << 6;
+    if ((local.weapon & 0x04) !== 0) itemBits |= 1 << 7;
 
     view.setFloat64(0, local.s, true);
     view.setFloat32(8, local.x, true);
@@ -2597,8 +2598,8 @@ export class MqttSync {
     const lean = view.getInt16(22, true) / 1000;
     const hp = clamp(view.getUint8(24), 0, 100);
     const flags = view.getUint8(25);
-    const weaponRaw = flags & 0x03;
-    const weapon: WeaponType = weaponRaw === 1 || weaponRaw === 2 ? weaponRaw : 0;
+    const weaponLow = flags & 0x03;
+    let weaponRaw = weaponLow;
     const attackSideRaw = (flags >> 2) & 0x03;
     const attackSide: 0 | 1 | 2 = attackSideRaw === 1 || attackSideRaw === 2 ? attackSideRaw : 0;
     const nitroActive = (flags & (1 << 4)) !== 0;
@@ -2626,7 +2627,12 @@ export class MqttSync {
       magnetActive = (itemBits & (1 << 4)) !== 0;
       turboShield = (itemBits & (1 << 5)) !== 0;
       spinOut = (itemBits & (1 << 6)) !== 0;
+      if ((itemBits & (1 << 7)) !== 0) {
+        weaponRaw |= 0x04;
+      }
     }
+    const weapon: WeaponType =
+      weaponRaw >= 0 && weaponRaw <= 6 ? (weaponRaw as WeaponType) : 0;
 
     const cx = clamp(x, -100000, 100000);
     const cy = clamp(y, -64, 256);
@@ -3120,7 +3126,11 @@ export class MqttSync {
       const dmg = typeof obj.dmg === 'number' && Number.isFinite(obj.dmg) ? clamp(obj.dmg, 0, 200) : 0;
       const knockX = typeof obj.knockX === 'number' && Number.isFinite(obj.knockX) ? clamp(obj.knockX, -30, 30) : 0;
       const side: 1 | 2 = obj.side === 1 ? 1 : 2;
-      const weapon: WeaponType = obj.weapon === 1 || obj.weapon === 2 ? obj.weapon : 0;
+      const rawWeapon = Number(obj.weapon);
+      const weapon: WeaponType =
+        Number.isInteger(rawWeapon) && rawWeapon >= 0 && rawWeapon <= 6
+          ? (rawWeapon as WeaponType)
+          : 0;
       const s = typeof obj.s === 'number' && Number.isFinite(obj.s) ? obj.s : 0;
       const x = typeof obj.x === 'number' && Number.isFinite(obj.x) ? obj.x : 0;
       const fromName =

@@ -977,6 +977,25 @@ export class ServerClient {
     }
   }
 
+  async spendCoins(
+    amount: number
+  ): Promise<{ ok: boolean; state: EconomyState; error?: string }> {
+    const cost = Math.max(0, Math.floor(amount));
+    if (cost <= 0) {
+      return { ok: true, state: this.lastEconomyState };
+    }
+    const base = this.token ? { ...this.lastEconomyState } : loadGuestEconomyState();
+    if (base.coins < cost) {
+      return { ok: false, state: base, error: '金币不足' };
+    }
+    base.coins -= cost;
+    if (!this.token) {
+      saveGuestEconomyState(base);
+    }
+    this.lastEconomyState = base;
+    return { ok: true, state: base };
+  }
+
   async buyShopItem(
     itemId: string,
     qty = 1

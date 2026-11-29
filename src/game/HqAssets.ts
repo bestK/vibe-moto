@@ -80,6 +80,130 @@ export interface HqWeaponSlots {
   rightBat: THREE.Object3D | null;
   leftChain: THREE.Object3D | null;
   rightChain: THREE.Object3D | null;
+  leftStool: THREE.Object3D | null;
+  rightStool: THREE.Object3D | null;
+  leftPan: THREE.Object3D | null;
+  rightPan: THREE.Object3D | null;
+  leftScallion: THREE.Object3D | null;
+  rightScallion: THREE.Object3D | null;
+  leftDeliveryBox: THREE.Object3D | null;
+  rightDeliveryBox: THREE.Object3D | null;
+}
+
+export type CustomWeaponKind = 'stool' | 'pan' | 'scallion' | 'deliverybox';
+
+let _customWeaponMasters: Record<CustomWeaponKind, THREE.Group> | null = null;
+
+function makeWeaponToonMat(color: number, specular = 0.28): THREE.MeshToonMaterial {
+  return createZeldaToonMaterial({
+    color,
+    rimColor: 0xfff6dc,
+    rimStrength: 0.42,
+    rimPower: 2.4,
+    shadowTint: 0x5c7ec8,
+    shadowTintStrength: 0.44,
+    specularStrength: specular,
+    specularPower: 28,
+  });
+}
+
+/**
+ * Procedural cel-shaded 3D models for unlockable Chinese highway comedy weapons
+ * (handle anchored at origin, weapon body extending along +Y to match GLB bat/chain grip).
+ */
+export function getCustomWeaponMaster(kind: CustomWeaponKind): THREE.Group {
+  if (!_customWeaponMasters) {
+    // 1. Folding Stool (折凳 — 红色凳面 + 银色交叉金属折叠腿)
+    const stool = new THREE.Group();
+    const steelMat = makeWeaponToonMat(0xd5dee8, 0.55);
+    const seatMat = makeWeaponToonMat(0xe53935, 0.35);
+    const capMat = makeWeaponToonMat(0x1f2633, 0.15);
+    const legGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.58, 8);
+    for (const sx of [-0.14, 0.14]) {
+      const l1 = new THREE.Mesh(legGeo, steelMat);
+      l1.position.set(sx, 0.34, 0);
+      l1.rotation.x = 0.34;
+      const l2 = new THREE.Mesh(legGeo, steelMat);
+      l2.position.set(sx, 0.34, 0);
+      l2.rotation.x = -0.34;
+      stool.add(l1, l2);
+    }
+    const barGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.32, 8);
+    barGeo.rotateZ(Math.PI / 2);
+    const gripBar = new THREE.Mesh(barGeo, capMat);
+    gripBar.position.set(0, 0.06, 0);
+    const midBar = new THREE.Mesh(barGeo, steelMat);
+    midBar.position.set(0, 0.34, 0);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.065, 0.3), seatMat);
+    seat.position.set(0, 0.62, 0);
+    const seatTrim = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.072, 0.12), capMat);
+    seatTrim.position.set(0, 0.62, 0);
+    stool.add(gripBar, midBar, seat, seatTrim);
+
+    // 2. Cast-Iron Frying Pan (平底锅 — 木柄 + 铸铁深黑圆锅)
+    const pan = new THREE.Group();
+    const woodMat = makeWeaponToonMat(0x9c6230, 0.18);
+    const ironMat = makeWeaponToonMat(0x262c38, 0.62);
+    const rimMat = makeWeaponToonMat(0x4b5568, 0.68);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.024, 0.38, 8), woodMat);
+    handle.position.set(0, 0.16, 0);
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.12, 0.032), rimMat);
+    neck.position.set(0, 0.36, 0);
+    const panBase = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.21, 0.065, 16), ironMat);
+    panBase.rotation.x = Math.PI / 2;
+    panBase.position.set(0, 0.58, 0);
+    const panRim = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.024, 8, 18), rimMat);
+    panRim.position.set(0, 0.58, 0.025);
+    pan.add(handle, neck, panBase, panRim);
+
+    // 3. Giant Shandong Scallion (山东大葱 — 洁白葱白 + 翠绿分叉长葱叶)
+    const scallion = new THREE.Group();
+    const whiteMat = makeWeaponToonMat(0xf4f7f2, 0.2);
+    const lightGreenMat = makeWeaponToonMat(0x74d66d, 0.22);
+    const deepGreenMat = makeWeaponToonMat(0x1f9d47, 0.26);
+    const stalkWhite = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.52, 10), whiteMat);
+    stalkWhite.position.set(0, 0.24, 0);
+    const stalkMid = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.048, 0.34, 10), lightGreenMat);
+    stalkMid.position.set(0, 0.65, 0);
+    const leafMain = new THREE.Mesh(new THREE.ConeGeometry(0.044, 0.54, 10), deepGreenMat);
+    leafMain.position.set(0, 1.06, 0);
+    const leafLeft = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.42, 8), deepGreenMat);
+    leafLeft.position.set(-0.07, 0.96, 0.02);
+    leafLeft.rotation.z = 0.28;
+    const leafRight = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.38, 8), deepGreenMat);
+    leafRight.position.set(0.065, 0.92, -0.02);
+    leafRight.rotation.z = -0.25;
+    scallion.add(stalkWhite, stalkMid, leafMain, leafLeft, leafRight);
+
+    // 4. Insulated Delivery Box (外卖保温箱 — 明黄硬壳保温箱 + 反光白条 + 黑提手)
+    const deliverybox = new THREE.Group();
+    const yellowMat = makeWeaponToonMat(0xffc914, 0.34);
+    const lidMat = makeWeaponToonMat(0xefa600, 0.32);
+    const strapMat = makeWeaponToonMat(0x1b202b, 0.2);
+    const stripeMat = makeWeaponToonMat(0xf8fafc, 0.48);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 0.05), strapMat);
+    grip.position.set(0, 0.04, 0);
+    const stemL = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.04), strapMat);
+    stemL.position.set(-0.08, 0.12, 0);
+    const stemR = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.04), strapMat);
+    stemR.position.set(0.08, 0.12, 0);
+    const boxBody = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.38), yellowMat);
+    boxBody.position.set(0, 0.4, 0);
+    const boxLid = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 0.41), lidMat);
+    boxLid.position.set(0, 0.62, 0);
+    const reflectBand = new THREE.Mesh(new THREE.BoxGeometry(0.435, 0.075, 0.395), stripeMat);
+    reflectBand.position.set(0, 0.34, 0);
+    const logoPlate = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.11, 0.4), strapMat);
+    logoPlate.position.set(0, 0.49, 0);
+    deliverybox.add(grip, stemL, stemR, boxBody, boxLid, reflectBand, logoPlate);
+
+    _customWeaponMasters = { stool, pan, scallion, deliverybox };
+  }
+  return _customWeaponMasters[kind];
+}
+
+export function cloneCustomWeaponMesh(kind: CustomWeaponKind): THREE.Group {
+  return getCustomWeaponMaster(kind).clone(true);
 }
 
 export interface HqHumanRig {
@@ -1289,7 +1413,7 @@ export function cloneHqHumanCharacter(
     bone: THREE.Bone | undefined,
     src: THREE.Group | null,
     sideSign: 1 | -1,
-    kind: 'fist' | 'bat' | 'chain'
+    kind: 'fist' | 'bat' | 'chain' | CustomWeaponKind
   ): THREE.Object3D | null => {
     if (!bone || !src) return null;
     const wScale = new THREE.Vector3();
@@ -1303,7 +1427,8 @@ export function cloneHqHumanCharacter(
       holder.rotation.set(0, Math.PI * 0.5, -sideSign * Math.PI * 0.5);
     } else {
       // Exact fist-palm centroid in Hand.L/R bone space: shaft (+Y in glTF) sits dead-center inside the clenched fist and exits outward (+Z)!
-      holder.scale.setScalar(0.86 * invS);
+      const scaleMul = kind === 'scallion' ? 0.96 : kind === 'deliverybox' ? 0.88 : 0.86;
+      holder.scale.setScalar(scaleMul * invS);
       holder.position.set(sideSign * 0.008 * invS, 0.088 * invS, -0.01 * invS);
       holder.rotation.set(Math.PI * 0.5, 0, 0);
     }
@@ -1320,6 +1445,14 @@ export function cloneHqHumanCharacter(
     rightBat: attachHandWeapon(bones['handr'], bank.weaponBatScene, -1, 'bat'),
     leftChain: attachHandWeapon(bones['handl'], bank.weaponChainScene, 1, 'chain'),
     rightChain: attachHandWeapon(bones['handr'], bank.weaponChainScene, -1, 'chain'),
+    leftStool: attachHandWeapon(bones['handl'], getCustomWeaponMaster('stool'), 1, 'stool'),
+    rightStool: attachHandWeapon(bones['handr'], getCustomWeaponMaster('stool'), -1, 'stool'),
+    leftPan: attachHandWeapon(bones['handl'], getCustomWeaponMaster('pan'), 1, 'pan'),
+    rightPan: attachHandWeapon(bones['handr'], getCustomWeaponMaster('pan'), -1, 'pan'),
+    leftScallion: attachHandWeapon(bones['handl'], getCustomWeaponMaster('scallion'), 1, 'scallion'),
+    rightScallion: attachHandWeapon(bones['handr'], getCustomWeaponMaster('scallion'), -1, 'scallion'),
+    leftDeliveryBox: attachHandWeapon(bones['handl'], getCustomWeaponMaster('deliverybox'), 1, 'deliverybox'),
+    rightDeliveryBox: attachHandWeapon(bones['handr'], getCustomWeaponMaster('deliverybox'), -1, 'deliverybox'),
   };
 
   const gripMorphMeshes: THREE.Mesh[] = [];
@@ -1377,12 +1510,24 @@ export function setHqHumanWeaponVisual(
   const isFist = visible && weapon === 0;
   const isBat = visible && weapon === 1;
   const isChain = visible && weapon === 2;
+  const isStool = visible && weapon === 3;
+  const isPan = visible && weapon === 4;
+  const isScallion = visible && weapon === 5;
+  const isDeliveryBox = visible && weapon === 6;
   if (w.leftFist) w.leftFist.visible = isFist && (attackSide === 1 || attackSide === 0);
   if (w.rightFist) w.rightFist.visible = isFist && (attackSide === 2 || attackSide === 0);
   if (w.leftBat) w.leftBat.visible = isBat && attackSide === 1;
   if (w.rightBat) w.rightBat.visible = isBat && attackSide !== 1;
   if (w.leftChain) w.leftChain.visible = isChain && attackSide === 1;
   if (w.rightChain) w.rightChain.visible = isChain && attackSide !== 1;
+  if (w.leftStool) w.leftStool.visible = isStool && attackSide === 1;
+  if (w.rightStool) w.rightStool.visible = isStool && attackSide !== 1;
+  if (w.leftPan) w.leftPan.visible = isPan && attackSide === 1;
+  if (w.rightPan) w.rightPan.visible = isPan && attackSide !== 1;
+  if (w.leftScallion) w.leftScallion.visible = isScallion && attackSide === 1;
+  if (w.rightScallion) w.rightScallion.visible = isScallion && attackSide !== 1;
+  if (w.leftDeliveryBox) w.leftDeliveryBox.visible = isDeliveryBox && attackSide === 1;
+  if (w.rightDeliveryBox) w.rightDeliveryBox.visible = isDeliveryBox && attackSide !== 1;
 }
 
 const _tmpDeltaQ = new THREE.Quaternion();
@@ -1436,7 +1581,7 @@ export function poseHqHumanRiding(
           ? -0.58 + ((attackPhase - 0.22) / 0.4) * 2.18
           : 1.6 * (1 - (attackPhase - 0.62) / 0.38);
 
-    const weaponAmp = weapon === 2 ? 1.18 : weapon === 1 ? 1.1 : 1.0;
+    const weaponAmp = weapon === 2 || weapon === 5 ? 1.18 : weapon === 3 || weapon === 6 ? 1.24 : weapon >= 1 ? 1.12 : 1.0;
     if (attackSide === 1) {
       armAttackL = sw * weaponAmp;
       torsoTwistY = sw * 0.22;
@@ -1480,7 +1625,7 @@ export function poseHqHumanRiding(
   applyBoneEulerDelta(rig, 'LowerLeg.R', 1.18 - legSwingR * 0.85, 0, 0);
 
   // BOTH hands symmetrically gripping the handlebars (-rz swings L forward, +rz swings R forward)
-  const weaponPitchLift = weapon === 2 ? 0.28 : weapon === 1 ? 0.18 : 0.0;
+  const weaponPitchLift = weapon === 2 || weapon === 5 ? 0.28 : weapon >= 1 ? 0.2 : 0.0;
   const strikeL = Math.max(0, armAttackL);
   const strikeR = Math.max(0, armAttackR);
   applyBoneEulerDelta(
@@ -1708,7 +1853,7 @@ export function poseHqHumanWalking(
   applyBoneEulerDelta(rig, 'UpperArm.L', -1.28 + finalArmLiftL, 0, -finalArmFwdL);
   applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, -finalElbowL);
 
-  const hasMeleeWeapon = weapon === 1 || weapon === 2;
+  const hasMeleeWeapon = weapon >= 1;
   const readyLift = hasMeleeWeapon ? 0.24 : 0;
   const readyFwd = hasMeleeWeapon ? 0.28 : 0;
   const swingBoost = hasMeleeWeapon ? 1.28 : 1.0;

@@ -1,6 +1,6 @@
 import type { PixelIconId } from '../ui/PixelIcons';
 
-export type WeaponType = 0 | 1 | 2; // 0: Fist/Kick, 1: Spiked Bat, 2: Steel Chain
+export type WeaponType = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0: Fist, 1: Bat, 2: Chain, 3: Folding Stool, 4: Frying Pan, 5: Scallion, 6: Delivery Box
 
 export type ItemType =
   | 'rpg'
@@ -85,12 +85,18 @@ export interface WeaponSpec {
   knockback: number;
   cooldown: number;
   duration: number;
+  unlockPrice?: number;
+  bonusNitro?: number;
 }
 
 export const WEAPONS: readonly WeaponSpec[] = [
   { id: 0, code: 'FIST', damage: 24, reach: 2.55, knockback: 9.5, cooldown: 0.34, duration: 0.24 },
   { id: 1, code: 'BAT', damage: 38, reach: 3.15, knockback: 14.5, cooldown: 0.48, duration: 0.32 },
   { id: 2, code: 'CHAIN', damage: 32, reach: 3.65, knockback: 12.5, cooldown: 0.44, duration: 0.30 },
+  { id: 3, code: 'STOOL', damage: 44, reach: 3.05, knockback: 19.5, cooldown: 0.54, duration: 0.34, unlockPrice: 260 },
+  { id: 4, code: 'PAN', damage: 42, reach: 2.95, knockback: 14.0, cooldown: 0.42, duration: 0.28, unlockPrice: 320, bonusNitro: 6 },
+  { id: 5, code: 'SCALLION', damage: 28, reach: 4.15, knockback: 10.5, cooldown: 0.31, duration: 0.24, unlockPrice: 180 },
+  { id: 6, code: 'DELIVERY', damage: 52, reach: 3.35, knockback: 17.5, cooldown: 0.62, duration: 0.36, unlockPrice: 420 },
 ] as const;
 
 export interface BikePalette {
@@ -140,6 +146,9 @@ export interface RiderRenderState {
   hp: number;
   maxHp?: number;
   nitro: number;
+  crashBarLevel?: number;
+  engineLevel?: number;
+  nitroLevel?: number;
   weapon: WeaponType;
   attackSide: 0 | 1 | 2; // 0 none, 1 left, 2 right
   attackPhase: number; // 0..1

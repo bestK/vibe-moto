@@ -1,6 +1,17 @@
-import { ITEM_BY_ID, type HeldItemSlot, type ItemType } from '../game/types';
+import { ITEM_BY_ID, WEAPONS, type HeldItemSlot, type ItemType, type WeaponType } from '../game/types';
+import {
+  BIKE_MOD_SPECS,
+  MAX_BIKE_MOD_LEVEL,
+  UNLOCKABLE_WEAPONS,
+  computeGarageModifiers,
+  createDefaultGarageState,
+  getNextModPrice,
+  isWeaponUnlocked,
+  type BikeModId,
+  type GarageState,
+} from '../game/GarageSystem';
 import { getBlockSwatchUrl, type BlockType } from '../game/VoxelWorld';
-import { getLang, itemName } from '../i18n';
+import { getLang, itemName, weaponName } from '../i18n';
 import {
   BLOCK_CATALOG,
   createDefaultEconomyState,
@@ -11,9 +22,9 @@ import {
   type ServerBlueprint,
   type ServerClient,
 } from '../net/ServerClient';
-import { ITEM_ICON_MAP, getPixelIconSvg } from './PixelIcons';
+import { ITEM_ICON_MAP, WEAPON_ICON_MAP, getPixelIconSvg, type PixelIconId } from './PixelIcons';
 
-export type EconomyTab = 'shop' | 'market' | 'bag' | 'blueprints';
+export type EconomyTab = 'shop' | 'garage' | 'market' | 'bag' | 'blueprints';
 
 export interface BlueprintSelectionInfo {
   pos1: { gx: number; gy: number; gz: number } | null;
@@ -30,6 +41,8 @@ export interface EconomyModalCallbacks {
   onEconomyUpdated?(state: EconomyState): void;
   onBuyShopItem?(itemId: string, qty: number): Promise<void> | void;
   onShopPurchased?(kind: 'block' | 'bag' | 'shield' | 'teleport'): void;
+  onUpgradeBikeMod?(modId: BikeModId): Promise<void> | void;
+  onBuyOrEquipWeapon?(weaponId: WeaponType): Promise<void> | void;
   onStashHeldItem?(heldIndex: number, item: ItemType): Promise<void> | void;
   onUseBagItem?(bagIndex: number, item: ItemType): Promise<void> | void;
   onSetBlueprintCornerA?(): void;
@@ -65,6 +78,8 @@ export class EconomyModal {
   private activeTab: EconomyTab = 'shop';
   private busy = false;
   private state: EconomyState = createDefaultEconomyState();
+  private garageState: GarageState = createDefaultGarageState();
+  private equippedWeapon: WeaponType = 0;
   private heldItems: HeldItemSlot[] = [];
   private blueprints: ServerBlueprint[] = [];
   private selInfo: BlueprintSelectionInfo | null = null;
@@ -173,17 +188,18 @@ export class EconomyModal {
     statusWrap.append(this.coinPillEl, this.shieldPillEl, closeBtn);
     head.append(titleWrap, statusWrap);
 
-    // 4-Tab Bar
+    // 5-Tab Bar
     const tabBar = document.createElement('div');
     tabBar.className = 'vm-eco-tabs';
     tabBar.style.display = 'grid';
-    tabBar.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
+    tabBar.style.gridTemplateColumns = 'repeat(5, minmax(0, 1fr))';
     tabBar.style.gap = '6px';
 
     const makeTab = (id: EconomyTab, label: string): HTMLButtonElement => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'vm-home-btn';
+      btn.dataset.ecoTab = id;
       btn.style.minWidth = '0';
       btn.style.overflow = 'hidden';
       btn.style.textOverflow = 'ellipsis';
@@ -198,6 +214,7 @@ export class EconomyModal {
 
     this.tabBtns = {
       shop: makeTab('shop', '商店'),
+      garage: makeTab('garage', '改装'),
       market: makeTab('market', '交易行'),
       bag: makeTab('bag', '道具袋'),
       blueprints: makeTab('blueprints', '蓝图'),
@@ -258,12 +275,16 @@ export class EconomyModal {
     state: EconomyState,
     heldItems?: HeldItemSlot[],
     blueprints?: ServerBlueprint[],
-    selInfo?: BlueprintSelectionInfo | null
+    selInfo?: BlueprintSelectionInfo | null,
+    garageState?: GarageState,
+    equippedWeapon?: WeaponType
   ): void {
     this.state = state;
     if (heldItems !== undefined) this.heldItems = heldItems;
     if (blueprints !== undefined) this.blueprints = blueprints;
     if (selInfo !== undefined) this.selInfo = selInfo;
+    if (garageState !== undefined) this.garageState = garageState;
+    if (equippedWeapon !== undefined) this.equippedWeapon = equippedWeapon;
     this.updateHeaderPills();
     if (this.modalOpen) {
       this.renderActiveTab();
@@ -294,7 +315,7 @@ export class EconomyModal {
   }
 
   private updateTabHighlight(): void {
-    const keys: EconomyTab[] = ['shop', 'market', 'bag', 'blueprints'];
+    const keys: EconomyTab[] = ['shop', 'garage', 'market', 'bag', 'blueprints'];
     for (const k of keys) {
       const btn = this.tabBtns[k];
       if (k === this.activeTab) {
@@ -323,7 +344,7 @@ export class EconomyModal {
 
   private setIconText(
     el: HTMLElement,
-    iconId: 'coin' | 'shield' | 'bag' | 'teleport',
+    iconId: PixelIconId,
     text: string,
     iconClass = 'vm-icon-sm',
     iconAfter = false
@@ -368,6 +389,8 @@ export class EconomyModal {
     this.bodyEl.textContent = '';
     if (this.activeTab === 'shop') {
       this.renderShopTab();
+    } else if (this.activeTab === 'garage') {
+      this.renderGarageTab();
     } else if (this.activeTab === 'market') {
       this.renderMarketTab();
     } else if (this.activeTab === 'bag') {
@@ -439,6 +462,30 @@ export class EconomyModal {
 
     summary.append(statsWrap, qtyToggle);
     this.bodyEl.appendChild(summary);
+
+    // Quick-jump banner to Garage (Bike Mods & Chinese Highway Weapons)
+    const garageBanner = document.createElement('button');
+    garageBanner.type = 'button';
+    garageBanner.className = 'vm-garage-banner';
+    const gbLeft = document.createElement('span');
+    gbLeft.className = 'vm-garage-banner-left';
+    this.setIconText(
+      gbLeft,
+      'bike',
+      getLang() === 'zh'
+        ? '摩托改装 & 国风武器库（引擎/钢瓶/护杠 · 折凳/平底锅/大葱/外卖箱）'
+        : 'BIKE GARAGE & WEAPONS (Mods · Stool / Pan / Scallion / Box)',
+      'vm-icon-sm',
+      false
+    );
+    const gbRight = document.createElement('span');
+    gbRight.className = 'vm-garage-banner-cta';
+    gbRight.textContent = getLang() === 'zh' ? '进入改装 →' : 'OPEN →';
+    garageBanner.append(gbLeft, gbRight);
+    garageBanner.addEventListener('click', () => {
+      this.switchTab('garage');
+    });
+    this.bodyEl.appendChild(garageBanner);
 
     // Section 1: Gear square slots
     const gearItems = this.state.shop.filter(
@@ -579,6 +626,218 @@ export class EconomyModal {
     }
 
     this.bodyEl.appendChild(blockGrid);
+  }
+
+  // -------------------------------------------------------------------------
+  // TAB 2: BIKE GARAGE (Vehicle Mods & Unlockable Comedy Melee Weapons)
+  // -------------------------------------------------------------------------
+  private renderGarageTab(): void {
+    const zh = getLang() === 'zh';
+    const mods = computeGarageModifiers(this.garageState);
+
+    // 1. Live Bike Performance Telemetry Bar
+    const perfBox = document.createElement('div');
+    perfBox.className = 'vm-garage-perf';
+
+    const topKmh = Math.round(58 * 3.6 * mods.topSpeedMul);
+    const nitroKmh = Math.round(74 * 3.6 * mods.topSpeedMul);
+    const maxHp = 100 + mods.maxHpBonus;
+    const nitroEndurance = Math.round((1 / mods.nitroDrainMul) * 100);
+    const gripPct = Math.round(mods.steerGripMul * 100);
+
+    const perfStats: readonly { label: string; value: string; pct: number; cls: string }[] = [
+      {
+        label: zh ? '极速 / 氮气' : 'TOP / N2O',
+        value: `${topKmh} / ${nitroKmh} km/h`,
+        pct: Math.min(100, 58 + mods.engineLevel * 14),
+        cls: 'is-orange',
+      },
+      {
+        label: zh ? '氮气续航' : 'NITRO CAP',
+        value: `${nitroEndurance}%`,
+        pct: Math.min(100, 55 + mods.nitroLevel * 15),
+        cls: 'is-cyan',
+      },
+      {
+        label: zh ? '护甲血量' : 'MAX HP',
+        value: `${maxHp} HP`,
+        pct: Math.min(100, 52 + mods.crashBarLevel * 16),
+        cls: 'is-gold',
+      },
+      {
+        label: zh ? '操控抓地' : 'GRIP',
+        value: `${gripPct}%`,
+        pct: Math.min(100, 58 + mods.tiresLevel * 14),
+        cls: 'is-green',
+      },
+    ];
+
+    for (const st of perfStats) {
+      const cell = document.createElement('div');
+      cell.className = 'vm-garage-perf-cell';
+      const top = document.createElement('div');
+      top.className = 'vm-garage-perf-top';
+      const lbl = document.createElement('span');
+      lbl.textContent = st.label;
+      const val = document.createElement('span');
+      val.className = `vm-garage-perf-val ${st.cls}`;
+      val.textContent = st.value;
+      top.append(lbl, val);
+
+      const bar = document.createElement('div');
+      bar.className = 'vm-garage-perf-bar';
+      const fill = document.createElement('div');
+      fill.className = `vm-garage-perf-fill ${st.cls}`;
+      fill.style.width = `${st.pct}%`;
+      bar.appendChild(fill);
+
+      cell.append(top, bar);
+      perfBox.appendChild(cell);
+    }
+    this.bodyEl.appendChild(perfBox);
+
+    // 2. Bike Mods Grid (4 upgradeable modules Lv.0..3)
+    const modTitle = document.createElement('div');
+    modTitle.className = 'vm-shop-sec-title is-cyan';
+    modTitle.textContent = zh ? '摩托车改装（永久生效 · Lv.0 → Lv.3）' : 'BIKE MODIFICATIONS (Lv.0 → Lv.3)';
+    this.bodyEl.appendChild(modTitle);
+
+    const modGrid = document.createElement('div');
+    modGrid.className = 'vm-garage-grid';
+
+    for (const spec of BIKE_MOD_SPECS) {
+      const lv = this.garageState.mods[spec.id] ?? 0;
+      const nextPrice = getNextModPrice(this.garageState, spec.id);
+      const maxed = nextPrice === null;
+      const cantAfford = !maxed && this.state.coins < nextPrice;
+
+      const card = document.createElement('div');
+      card.className = `vm-garage-card${maxed ? ' is-maxed' : ''}`;
+      card.style.setProperty('--mod-accent', spec.accent);
+
+      const head = document.createElement('div');
+      head.className = 'vm-garage-card-head';
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'vm-garage-card-icon';
+      iconWrap.innerHTML = getPixelIconSvg(spec.icon, 'vm-icon-md');
+      const titleBox = document.createElement('div');
+      titleBox.className = 'vm-garage-card-titles';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'vm-garage-card-name';
+      nameEl.textContent = zh ? spec.zhName : spec.enName;
+      const descEl = document.createElement('div');
+      descEl.className = 'vm-garage-card-desc';
+      descEl.textContent = zh ? spec.zhDesc : spec.enDesc;
+      titleBox.append(nameEl, descEl);
+
+      const lvBadge = document.createElement('span');
+      lvBadge.className = 'vm-garage-lv-badge';
+      lvBadge.textContent = `LV.${lv}/${MAX_BIKE_MOD_LEVEL}`;
+      head.append(iconWrap, titleBox, lvBadge);
+
+      const pips = document.createElement('div');
+      pips.className = 'vm-garage-pips';
+      for (let i = 0; i < MAX_BIKE_MOD_LEVEL; i++) {
+        const pip = document.createElement('span');
+        pip.className = i < lv ? 'vm-garage-pip is-lit' : 'vm-garage-pip';
+        pips.appendChild(pip);
+      }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `vm-garage-btn${maxed ? ' is-maxed' : ''}`;
+      btn.dataset.garageMod = spec.id;
+      btn.disabled = this.busy || maxed || cantAfford;
+      if (maxed) {
+        btn.textContent = zh ? '已满级 MAX' : 'MAXED';
+      } else {
+        this.setIconText(
+          btn,
+          'coin',
+          `${zh ? '升级' : 'UPGRADE'} · ${nextPrice}`,
+          'vm-icon-xs',
+          false
+        );
+      }
+      btn.addEventListener('click', () => {
+        void this.cb.onUpgradeBikeMod?.(spec.id);
+      });
+
+      card.append(head, pips, btn);
+      modGrid.appendChild(card);
+    }
+    this.bodyEl.appendChild(modGrid);
+
+    // 3. Unlockable Comedy Melee Weapons Grid
+    const wepTitle = document.createElement('div');
+    wepTitle.className = 'vm-shop-sec-title is-gold';
+    wepTitle.textContent = zh
+      ? '国风近战武器库（解锁后按 TAB 随时切换 · 骑行/徒步通用）'
+      : 'HIGHWAY MELEE ARSENAL (TAB to cycle · Riding & On-Foot)';
+    this.bodyEl.appendChild(wepTitle);
+
+    const wepGrid = document.createElement('div');
+    wepGrid.className = 'vm-garage-grid';
+
+    for (const meta of UNLOCKABLE_WEAPONS) {
+      const spec = WEAPONS[meta.id];
+      const unlocked = isWeaponUnlocked(this.garageState, meta.id);
+      const equipped = this.equippedWeapon === meta.id;
+      const cantAfford = !unlocked && this.state.coins < meta.price;
+
+      const card = document.createElement('div');
+      card.className = `vm-garage-card is-weapon${equipped ? ' is-equipped' : unlocked ? ' is-unlocked' : ''}`;
+      card.style.setProperty('--mod-accent', meta.accent);
+
+      const head = document.createElement('div');
+      head.className = 'vm-garage-card-head';
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'vm-garage-card-icon';
+      iconWrap.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[meta.id], 'vm-icon-md');
+
+      const titleBox = document.createElement('div');
+      titleBox.className = 'vm-garage-card-titles';
+      const nameRow = document.createElement('div');
+      nameRow.className = 'vm-garage-card-name';
+      nameRow.textContent = weaponName(meta.id);
+      const descEl = document.createElement('div');
+      descEl.className = 'vm-garage-card-desc';
+      descEl.textContent = zh ? meta.zhDesc : meta.enDesc;
+      titleBox.append(nameRow, descEl);
+
+      const tagEl = document.createElement('span');
+      tagEl.className = 'vm-garage-lv-badge';
+      tagEl.textContent = zh ? meta.zhTag : meta.enTag;
+      head.append(iconWrap, titleBox, tagEl);
+
+      const statsRow = document.createElement('div');
+      statsRow.className = 'vm-garage-wep-stats';
+      statsRow.innerHTML =
+        `<span>${zh ? '伤' : 'DMG'} <b>${spec.damage}</b></span>` +
+        `<span>${zh ? '距' : 'RNG'} <b>${spec.reach.toFixed(1)}m</b></span>` +
+        `<span>${zh ? '退' : 'KB'} <b>${spec.knockback}</b></span>` +
+        `<span>${zh ? '冷' : 'CD'} <b>${spec.cooldown.toFixed(2)}s</b></span>`;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `vm-garage-btn${equipped ? ' is-equipped' : unlocked ? ' is-equip' : ''}`;
+      btn.dataset.garageWeapon = String(meta.id);
+      btn.disabled = this.busy || equipped || cantAfford;
+      if (equipped) {
+        btn.textContent = zh ? '✓ 已装备' : '✓ EQUIPPED';
+      } else if (unlocked) {
+        btn.textContent = zh ? '立即装备' : 'EQUIP NOW';
+      } else {
+        this.setIconText(btn, 'coin', `${zh ? '解锁' : 'UNLOCK'} · ${meta.price}`, 'vm-icon-xs', false);
+      }
+      btn.addEventListener('click', () => {
+        void this.cb.onBuyOrEquipWeapon?.(meta.id);
+      });
+
+      card.append(head, statsRow, btn);
+      wepGrid.appendChild(card);
+    }
+    this.bodyEl.appendChild(wepGrid);
   }
 
   // -------------------------------------------------------------------------

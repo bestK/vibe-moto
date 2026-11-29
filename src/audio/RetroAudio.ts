@@ -1211,11 +1211,41 @@ export class RetroAudio {
   playHit(weapon: WeaponType, ko: boolean): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     const pan = (Math.random() * 2 - 1) * 0.16;
-    const key: SfxKey = weapon === 0 ? 'hit_punch' : weapon === 1 ? 'hit_bat' : 'hit_chain';
-    const sampleVol = weapon === 0 ? 0.78 : weapon === 1 ? 0.84 : 0.82;
+
+    // Signature metallic CLANG resonance for Frying Pan (weapon 4)
+    if (weapon === 4) {
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      const freqs = ko ? [980, 1520, 2340] : [1120, 1740, 2680];
+      for (let i = 0; i < freqs.length; i++) {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = i === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freqs[i], now);
+        osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.86, now + 0.32);
+        g.gain.setValueAtTime(0.22 / (i + 1), now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + (ko ? 0.38 : 0.28));
+        osc.connect(g);
+        g.connect(this.sfxBus);
+        osc.start(now);
+        osc.stop(now + 0.4);
+      }
+      this.playSubPunch(ko ? 160 : 135, 42, 0.14, ko ? 0.4 : 0.26);
+    }
+
+    const key: SfxKey =
+      weapon === 0
+        ? 'hit_punch'
+        : weapon === 1 || weapon === 3 || weapon === 6
+          ? 'hit_bat'
+          : 'hit_chain';
+    const sampleVol =
+      weapon === 6 ? 0.92 : weapon === 3 ? 0.88 : weapon === 5 ? 0.72 : weapon === 0 ? 0.78 : 0.84;
+    const baseRate =
+      weapon === 5 ? 1.24 : weapon === 6 ? 0.82 : weapon === 3 ? 0.88 : weapon === 4 ? 1.18 : 1.0;
     const played = this.playSample(key, {
-      volume: ko ? Math.min(0.95, sampleVol * 1.1) : sampleVol,
-      rate: ko ? 0.94 : 1.0,
+      volume: ko ? Math.min(0.96, sampleVol * 1.1) : sampleVol,
+      rate: ko ? baseRate * 0.94 : baseRate,
       rateJitter: 0.055,
       pan,
       cooldownMs: 35,

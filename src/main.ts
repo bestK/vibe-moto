@@ -18,6 +18,18 @@ import {
   setPeerCustomSkin,
 } from './game/CustomAvatarSystem';
 import { InputState, ParticleKind, PlayerCallbacks, PlayerPhysics } from './game/PlayerPhysics';
+import {
+  BIKE_MOD_BY_ID,
+  MAX_BIKE_MOD_LEVEL,
+  UNLOCKABLE_WEAPONS,
+  computeGarageModifiers,
+  getNextModPrice,
+  isWeaponUnlocked,
+  loadGarageState,
+  saveGarageState,
+  type BikeModId,
+  type GarageState,
+} from './game/GarageSystem';
 import { OnFootController, OnFootInput } from './game/OnFootController';
 import { BlueprintManager, SavedBlueprint } from './game/BlueprintSystem';
 import { ResourceNodeManager } from './game/ResourceNodes';
@@ -217,6 +229,7 @@ const resourceNodes = new ResourceNodeManager();
 const blueprints = new BlueprintManager();
 
 let economyState: EconomyState = createDefaultEconomyState();
+let garageState: GarageState = loadGarageState();
 let savedBlueprints: ServerBlueprint[] = [];
 let mapMarkers: MapMarker[] = [];
 let intruderRecords: IntruderRecord[] = [];
@@ -752,8 +765,92 @@ function syncEconomyUi(next: EconomyState): void {
   hud.setInventoryCounts(next.inventory);
   aiBuilderModal?.updateInventory(next.inventory);
   if (economyModal?.isOpen()) {
-    economyModal.refreshState(next, player.state.heldItems, savedBlueprints, getBlueprintSelectionInfo());
+    economyModal.refreshState(
+      next,
+      player.state.heldItems,
+      savedBlueprints,
+      getBlueprintSelectionInfo(),
+      garageState,
+      player.state.weapon
+    );
   }
+}
+
+function syncGarageToControllers(healAddedHp = false): void {
+  const gMods = computeGarageModifiers(garageState);
+  const relicMods = relicManager?.getModifiers();
+  const prevMaxHp = player.getMaxHp();
+  player.setGarageModifiers(gMods);
+  player.setUnlockedWeapons(garageState.unlockedWeapons);
+  const nextMaxHp = 100 + gMods.maxHpBonus + (relicMods?.maxHpBonus ?? 0);
+  player.setMaxHp(nextMaxHp);
+  if (healAddedHp && nextMaxHp > prevMaxHp && !player.state.crashed) {
+    player.state.hp = Math.min(nextMaxHp, player.state.hp + (nextMaxHp - prevMaxHp));
+  }
+  hud?.setUnlockedWeapons(garageState.unlockedWeapons);
+}
+
+async function handleUpgradeBikeMod(modId: BikeModId): Promise<boolean> {
+  const spec = BIKE_MOD_BY_ID[modId];
+  const curLv = garageState.mods[modId] ?? 0;
+  const price = getNextModPrice(garageState, modId);
+  if (price === null || curLv >= MAX_BIKE_MOD_LEVEL) {
+    hud.showToast(`${spec.zhName} 已达满级`, 'gold', 'shop');
+    return false;
+  }
+  const spend = await serverClient.spendCoins(price);
+  if (!spend.ok) {
+    hud.showToast(spend.error || '金币不足', 'red', 'warning');
+    return false;
+  }
+  garageState = {
+    ...garageState,
+    mods: { ...garageState.mods, [modId]: curLv + 1 },
+  };
+  saveGarageState(garageState);
+  syncGarageToControllers(true);
+  syncEconomyUi(spend.state);
+  audio.playShopBuy();
+  hud.showToast(`🏍️ ${spec.zhName} 升级至 LV.${curLv + 1}！`, 'gold', spec.icon);
+  return true;
+}
+
+async function handleBuyOrEquipWeapon(weaponId: WeaponType): Promise<boolean> {
+  if (isWeaponUnlocked(garageState, weaponId)) {
+    player.cycleWeapon(weaponId);
+    audio.playUiClick();
+    hud.showToast(`已装备：${weaponName(weaponId)}`, 'cyan', WEAPON_ICON_MAP[weaponId]);
+    if (economyModal?.isOpen()) {
+      economyModal.refreshState(
+        economyState,
+        player.state.heldItems,
+        savedBlueprints,
+        getBlueprintSelectionInfo(),
+        garageState,
+        player.state.weapon
+      );
+    }
+    return true;
+  }
+  const meta = UNLOCKABLE_WEAPONS.find((w) => w.id === weaponId);
+  if (!meta) return false;
+  const spend = await serverClient.spendCoins(meta.price);
+  if (!spend.ok) {
+    hud.showToast(spend.error || '金币不足', 'red', 'warning');
+    return false;
+  }
+  const nextUnlocked = Array.from(new Set([...garageState.unlockedWeapons, weaponId])).sort((a, b) => a - b);
+  garageState = {
+    ...garageState,
+    unlockedWeapons: nextUnlocked,
+  };
+  saveGarageState(garageState);
+  syncGarageToControllers(false);
+  player.cycleWeapon(weaponId);
+  syncEconomyUi(spend.state);
+  audio.playShopBuy();
+  hud.showToast(`⚔️ 已解锁并装备：${weaponName(weaponId)}！`, 'gold', WEAPON_ICON_MAP[weaponId]);
+  return true;
 }
 
 function syncIntruderVisuals(): void {
@@ -2216,7 +2313,9 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
         economyState,
         player.state.heldItems,
         savedBlueprints,
-        getBlueprintSelectionInfo()
+        getBlueprintSelectionInfo(),
+        garageState,
+        player.state.weapon
       );
       void refreshEconomyAndBlueprints();
     }
@@ -2234,6 +2333,12 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
     } else {
       audio.playShopBuy();
     }
+  },
+  async onUpgradeBikeMod(modId) {
+    await handleUpgradeBikeMod(modId);
+  },
+  async onBuyOrEquipWeapon(weaponId) {
+    await handleBuyOrEquipWeapon(weaponId);
   },
   onStashHeldItem(_heldIdx, _item) {
     stashCurrentHeldItem();
@@ -2323,6 +2428,7 @@ if (savedStyle === 'pixel') {
   hud.setPixelScale(1);
 }
 syncEconomyUi(serverClient.getCachedEconomyState());
+syncGarageToControllers(true);
 serverClient.connectRoom(initialRoomInfo.room);
 void serverClient.verifySession().then((acc) => {
   if (acc) {
@@ -2895,7 +3001,8 @@ function syncUpgradeModifiersToControllers(mods: AbilityUpgradeModifiers): void 
   abilitySystem.setUpgradeModifiers(mods);
   player.setSpeedMultiplier(mods.speedMul);
   onFoot.setSpeedMultiplier(mods.speedMul);
-  player.setMaxHp(100 + mods.maxHpBonus);
+  const gMods = computeGarageModifiers(garageState);
+  player.setMaxHp(100 + gMods.maxHpBonus + mods.maxHpBonus);
 }
 
 relicManager = new RelicLastStandManager(
@@ -2921,7 +3028,8 @@ relicManager = new RelicLastStandManager(
     },
     onPlayerHealed(amount: number, fullHeal?: boolean) {
       const mods = relicManager.getModifiers();
-      player.setMaxHp(100 + mods.maxHpBonus);
+      const gMods = computeGarageModifiers(garageState);
+      player.setMaxHp(100 + gMods.maxHpBonus + mods.maxHpBonus);
       const maxHp = player.getMaxHp();
       const before = player.state.hp;
       player.state.hp = fullHeal ? maxHp : Math.min(maxHp, player.state.hp + amount);
@@ -4274,6 +4382,14 @@ const perfSnapshot: PerfSnapshot = {
         s: number;
       };
       openShop: (tab?: EconomyTab) => void;
+      openGarage: () => void;
+      getGarage: () => {
+        state: GarageState;
+        mods: ReturnType<typeof computeGarageModifiers>;
+        weapon: WeaponType;
+      };
+      upgradeBikeMod: (modId: BikeModId) => Promise<boolean>;
+      buyOrEquipWeapon: (weaponId: WeaponType) => Promise<boolean>;
       openAi: () => void;
       openSsh: () => void;
       openMap: (tab?: 'markers' | 'buildings' | 'intruders' | 'players') => void;
@@ -4311,6 +4427,14 @@ const perfSnapshot: PerfSnapshot = {
     s: player.state.s,
   }),
   openShop: (tab?: EconomyTab) => economyModal.open(tab ?? 'shop'),
+  openGarage: () => economyModal.open('garage'),
+  getGarage: () => ({
+    state: garageState,
+    mods: computeGarageModifiers(garageState),
+    weapon: player.state.weapon,
+  }),
+  upgradeBikeMod: (modId: BikeModId) => handleUpgradeBikeMod(modId),
+  buyOrEquipWeapon: (weaponId: WeaponType) => handleBuyOrEquipWeapon(weaponId),
   openAi: () => aiBuilderModal.open(economyState.inventory),
   openSsh: () => webSshModal.open(),
   openMap: (tab?: 'markers' | 'buildings' | 'intruders' | 'players') => {

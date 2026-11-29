@@ -91,7 +91,7 @@ export interface HudCallbacks {
   onTogglePixelScale(): number;
   onCycleCamera(): number;
   onCycleWeather?(): WeatherId;
-  onSelectWeapon(w: 0 | 1 | 2): void;
+  onSelectWeapon(w: WeaponType): void;
   onRegroupPack(): void;
   onGyroSteer(steer: number | null): void;
   onRoomModalToggle?(open: boolean): void;
@@ -527,6 +527,7 @@ export class Hud {
   private readonly itemSlots: ItemSlotRefs[] = [];
   private readonly weaponChips: HTMLButtonElement[] = [];
   private readonly weaponLabelEls: HTMLSpanElement[] = [];
+  private unlockedWeapons: WeaponType[] = [0, 1, 2];
   private readonly weaponTabLabelEl: HTMLSpanElement;
   private readonly weaponCycleBtnEl: HTMLButtonElement;
   private readonly weaponCycleIconEl: HTMLSpanElement;
@@ -1865,7 +1866,7 @@ export class Hud {
     this.weaponTabLabelEl.textContent = t('weaponSwapTag');
     weaponTabBtn.append(tabKey, this.weaponTabLabelEl);
     weaponTabBtn.addEventListener('click', () => {
-      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      const next = this.getNextUnlockedWeapon();
       this.callbacks.onSelectWeapon(next);
       this.applyWeaponHighlight(next, false);
       weaponTabBtn.blur();
@@ -1876,7 +1877,10 @@ export class Hud {
       const spec = WEAPONS[i];
       const chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = i === 0 ? 'vm-weapon-chip is-active' : 'vm-weapon-chip';
+      const unlocked = this.unlockedWeapons.includes(spec.id);
+      chip.className =
+        (i === 0 ? 'vm-weapon-chip is-active' : 'vm-weapon-chip') +
+        (unlocked ? '' : ' is-hidden');
       chip.title = `${weaponName(spec.id)} · 按 Tab 切武器或点击选择`;
 
       const icon = document.createElement('span');
@@ -1916,7 +1920,7 @@ export class Hud {
     this.weaponCycleBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.weaponCycleBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      const next = this.getNextUnlockedWeapon();
       this.callbacks.onSelectWeapon(next);
       this.applyWeaponHighlight(next, false);
       this.weaponCycleBtnEl.blur();
@@ -2293,7 +2297,7 @@ export class Hud {
     this.footWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.footWeaponBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      const next = this.getNextUnlockedWeapon();
       this.callbacks.onSelectWeapon(next);
       this.applyWeaponHighlight(next, false);
       this.footWeaponBtnEl.blur();
@@ -2348,7 +2352,7 @@ export class Hud {
     this.hotbarWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.hotbarWeaponBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      const next = this.getNextUnlockedWeapon();
       this.callbacks.onSelectWeapon(next);
       this.applyWeaponHighlight(next, false);
       this.hotbarWeaponBtnEl.blur();
@@ -5168,10 +5172,41 @@ export class Hud {
     }
   }
 
+  setUnlockedWeapons(weapons: readonly WeaponType[]): void {
+    const valid = weapons.filter((w) => w >= 0 && w < WEAPONS.length);
+    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2];
+    this.syncVisibleWeaponChips(this.lastWeapon);
+  }
+
+  private getNextUnlockedWeapon(): WeaponType {
+    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2] as WeaponType[]);
+    const idx = pool.indexOf(this.lastWeapon);
+    return pool[(idx + 1) % pool.length];
+  }
+
+  private syncVisibleWeaponChips(activeWeapon: WeaponType): void {
+    // Keep desktop dock compact (max 3 visible chips so .vm-bottom-dock never overlaps center .vfx-skill-dock)
+    const pool = this.unlockedWeapons;
+    const shown = new Set<WeaponType>();
+    shown.add(activeWeapon);
+    // Prioritize newly unlocked custom weapons (3..6) alongside core weapons up to 3 chips max
+    for (let i = pool.length - 1; i >= 0 && shown.size < 3; i--) {
+      shown.add(pool[i]);
+    }
+    for (let i = 0; i < this.weaponChips.length; i++) {
+      const id = WEAPONS[i].id;
+      const isShown = pool.includes(id) && shown.has(id);
+      this.weaponChips[i].classList.toggle('is-hidden', !isShown);
+    }
+  }
+
   private applyWeaponHighlight(weapon: WeaponType, swinging: boolean): void {
     const weaponChanged = weapon !== this.lastWeapon;
     this.lastWeapon = weapon;
     this.lastSwinging = swinging;
+    if (weaponChanged) {
+      this.syncVisibleWeaponChips(weapon);
+    }
     for (let i = 0; i < this.weaponChips.length; i++) {
       const active = i === weapon;
       this.weaponChips[i].classList.toggle('is-active', active);

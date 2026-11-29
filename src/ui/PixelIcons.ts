@@ -52,6 +52,10 @@ export type PixelIconId =
   | 'weapon_fist'
   | 'weapon_bat'
   | 'weapon_chain'
+  | 'weapon_stool'
+  | 'weapon_pan'
+  | 'weapon_scallion'
+  | 'weapon_deliverybox'
   | 'walk'
   | 'cube'
   | 'pickaxe'
@@ -565,6 +569,43 @@ const ICON_BODIES: Readonly<Record<PixelIconId, string>> = {
     '<rect x="1" y="11" width="4" height="4" fill="#cbd5e1"/>' +
     '<rect x="2" y="12" width="2" height="2" fill="#10141f"/>',
 
+  weapon_stool:
+    '<rect x="2" y="2" width="12" height="3" fill="#ef4444"/>' +
+    '<rect x="3" y="3" width="10" height="1" fill="#fca5a5"/>' +
+    '<rect x="3" y="5" width="2" height="9" fill="#cbd5e1"/>' +
+    '<rect x="11" y="5" width="2" height="9" fill="#cbd5e1"/>' +
+    '<rect x="5" y="7" width="6" height="2" fill="#94a3b8"/>' +
+    '<rect x="7" y="8" width="2" height="2" fill="#f8fafc"/>' +
+    '<rect x="2" y="13" width="3" height="2" fill="#475569"/>' +
+    '<rect x="11" y="13" width="3" height="2" fill="#475569"/>',
+
+  weapon_pan:
+    '<rect x="6" y="2" width="8" height="8" fill="#1e293b"/>' +
+    '<rect x="7" y="1" width="6" height="10" fill="#334155"/>' +
+    '<rect x="7" y="3" width="6" height="6" fill="#0f172a"/>' +
+    '<rect x="8" y="3" width="3" height="2" fill="#64748b"/>' +
+    '<rect x="5" y="9" width="2" height="2" fill="#94a3b8"/>' +
+    '<rect x="3" y="11" width="3" height="2" fill="#b45309"/>' +
+    '<rect x="1" y="13" width="3" height="2" fill="#78350f"/>',
+
+  weapon_scallion:
+    '<rect x="11" y="1" width="3" height="5" fill="#16a34a"/>' +
+    '<rect x="9" y="2" width="2" height="5" fill="#22c55e"/>' +
+    '<rect x="8" y="5" width="4" height="4" fill="#4ade80"/>' +
+    '<rect x="6" y="8" width="4" height="3" fill="#bbf7d0"/>' +
+    '<rect x="4" y="10" width="4" height="3" fill="#f8fafc"/>' +
+    '<rect x="2" y="12" width="3" height="2" fill="#e2e8f0"/>' +
+    '<rect x="1" y="14" width="2" height="1" fill="#cbd5e1"/>',
+
+  weapon_deliverybox:
+    '<rect x="2" y="4" width="12" height="10" fill="#facc15"/>' +
+    '<rect x="2" y="3" width="12" height="2" fill="#eab308"/>' +
+    '<rect x="5" y="1" width="6" height="2" fill="#1e293b"/>' +
+    '<rect x="6" y="2" width="4" height="1" fill="#facc15"/>' +
+    '<rect x="2" y="9" width="12" height="2" fill="#f8fafc"/>' +
+    '<rect x="5" y="6" width="6" height="2" fill="#1e293b"/>' +
+    '<rect x="3" y="12" width="10" height="2" fill="#ca8a04"/>',
+
   walk:
     '<g fill="currentColor">' +
     '<rect x="6" y="1" width="4" height="3"/>' +
@@ -788,6 +829,10 @@ export const WEAPON_ICON_MAP: Readonly<Record<WeaponType, PixelIconId>> = {
   0: 'weapon_fist',
   1: 'weapon_bat',
   2: 'weapon_chain',
+  3: 'weapon_stool',
+  4: 'weapon_pan',
+  5: 'weapon_scallion',
+  6: 'weapon_deliverybox',
 };
 
 export const WEATHER_ICON_MAP: Readonly<Record<WeatherId, PixelIconId>> = {
