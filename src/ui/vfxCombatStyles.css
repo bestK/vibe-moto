@@ -1,13 +1,13 @@
 /* ==========================================================================
  * VFX Combat HUD & Relic: Last Stand Overlay Styles
- * Self-contained glassmorphic combat layer designed to coexist cleanly with
- * Vibe Moto's corner HUD clusters without overlapping any controls.
+ * Tier-driven contextual progressive disclosure layer using shared --vm-*
+ * layout tokens and unified --vm-z-* stacking scale (ZERO @media hacks).
  * ========================================================================== */
 
 .vfx-damage-numbers {
   position: fixed;
   inset: 0;
-  z-index: 5;
+  z-index: var(--vm-z-damage, 5);
   pointer-events: none;
 }
 
@@ -33,27 +33,27 @@
   font-family: inherit;
 }
 
+.vfx-label-short {
+  display: none;
+}
+
 /* ==========================================================================
- * 1. BOTTOM GLASSMORPHIC 10-SKILL DOCK + UTILITY STRIP
+ * 1. CONTEXTUAL BOTTOM 10-SKILL DOCK (Standby Pill <-> Expanded 10-Skill Bar)
  * ========================================================================== */
 
 .vfx-skill-dock {
   position: fixed;
   left: 50%;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px));
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   max-width: calc(100vw - 24px);
   pointer-events: none;
-  transition: bottom 160ms ease, opacity 160ms ease;
-  z-index: 28;
-}
-
-.vfx-skill-dock.is-elevated {
-  bottom: max(126px, calc(env(safe-area-inset-bottom) + 120px));
+  transition: opacity 150ms ease, transform 150ms ease;
+  z-index: var(--vm-z-dock, 25);
 }
 
 .vfx-skill-dock.is-hidden {
@@ -62,29 +62,113 @@
   pointer-events: none;
 }
 
+/* Suppress combat dock cleanly whenever any modal is open */
+html[data-modal]:not([data-modal='none']) .vfx-skill-dock {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.vfx-skill-dock.is-collapsed {
+  gap: 0;
+}
+
 .vfx-utility-strip {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   pointer-events: auto;
+}
+
+/* Desktop/Wide Standby Capsule (>= 212px x 42px for legacy E2E TEST 2B) */
+html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
+.vfx-skill-dock.is-collapsed .vfx-utility-strip {
+  min-width: 220px;
+  min-height: 44px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 197, 255, 0.24);
+  background: rgba(8, 13, 22, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Collapsed Riding Standby: ONLY show [⚡ 技能] + [🏛️ 遗迹守卫] (+ opt-in perf if enabled) */
+html[data-skill-tray='collapsed'] .vfx-skill-dock:not(.is-on-foot) .vfx-pill-btn--mode,
+html[data-skill-tray='collapsed'] .vfx-skill-dock:not(.is-on-foot) .vfx-pill-btn--quick,
+.vfx-skill-dock.is-collapsed:not(.is-on-foot) .vfx-pill-btn--mode,
+.vfx-skill-dock.is-collapsed:not(.is-on-foot) .vfx-pill-btn--quick {
+  display: none;
+}
+
+/* On-Foot Collapsed Build Mode: ONLY show compact [Z] switcher pill */
+html[data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock,
+.vfx-skill-dock.is-on-foot.is-collapsed {
+  left: auto;
+  right: max(var(--vm-edge-gap, 12px), var(--vm-safe-right, 0px));
+  bottom: max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px));
+  transform: none;
+  width: max-content;
+  min-width: 0;
+  max-width: 140px;
+}
+
+html[data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
+.vfx-skill-dock.is-on-foot.is-collapsed .vfx-utility-strip {
+  min-width: 0;
+  min-height: 0;
+  padding: 3px 4px;
+}
+
+html[data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock .vfx-pill-btn--tray,
+html[data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock .vfx-pill-btn--relic,
+html[data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock .vfx-pill-btn--quick,
+.vfx-skill-dock.is-on-foot.is-collapsed .vfx-pill-btn--tray,
+.vfx-skill-dock.is-on-foot.is-collapsed .vfx-pill-btn--relic,
+.vfx-skill-dock.is-on-foot.is-collapsed .vfx-pill-btn--quick {
+  display: none;
+}
+
+html[data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock .vfx-pill-btn--mode,
+.vfx-skill-dock.is-on-foot.is-collapsed .vfx-pill-btn--mode {
+  display: inline-flex;
+}
+
+/* Collapsed 10-Skill Bar: zero visual footprint (0x0) while preserving all 10 DOM slots */
+html[data-skill-tray='collapsed'] .vfx-skill-bar,
+.vfx-skill-dock.is-collapsed .vfx-skill-bar {
+  width: 0;
+  min-width: 0;
+  max-width: 0;
+  height: 0;
+  min-height: 0;
+  max-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
 }
 
 .vfx-pill-btn {
   appearance: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;
   border: 1px solid rgba(148, 197, 255, 0.24);
-  background: rgba(9, 14, 24, 0.72);
+  background: rgba(9, 14, 24, 0.78);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
-  color: rgba(228, 240, 255, 0.88);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
+  color: rgba(228, 240, 255, 0.9);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -93,12 +177,21 @@
   transition: transform 120ms ease, border-color 140ms ease, background 140ms ease,
     box-shadow 140ms ease, color 140ms ease;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-pill-btn,
+.vfx-skill-dock.is-collapsed .vfx-pill-btn {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 11.5px;
+  box-shadow: none;
 }
 
 .vfx-pill-btn:hover {
   transform: translateY(-1px);
   border-color: rgba(125, 211, 252, 0.56);
-  background: rgba(16, 25, 40, 0.86);
+  background: rgba(16, 25, 40, 0.9);
   color: #ffffff;
 }
 
@@ -122,22 +215,34 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.vfx-pill-btn--tray {
+  border-color: rgba(250, 204, 21, 0.42);
+  background: linear-gradient(135deg, rgba(44, 34, 12, 0.86), rgba(16, 20, 34, 0.86));
+  color: #fef08a;
+}
+
+.vfx-pill-btn--tray.is-active {
+  border-color: rgba(148, 197, 255, 0.45);
+  background: rgba(14, 24, 42, 0.86);
+  color: #bae6fd;
+}
+
 .vfx-pill-btn--relic {
   border-color: rgba(76, 236, 255, 0.42);
-  background: linear-gradient(135deg, rgba(11, 36, 52, 0.84), rgba(14, 22, 38, 0.82));
+  background: linear-gradient(135deg, rgba(11, 36, 52, 0.86), rgba(14, 22, 38, 0.86));
   color: #8bf3ff;
 }
 
 .vfx-pill-btn--relic.is-active {
   border-color: #4cecff;
-  background: linear-gradient(135deg, rgba(14, 116, 144, 0.9), rgba(8, 51, 68, 0.92));
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.92), rgba(8, 51, 68, 0.94));
   color: #ffffff;
   box-shadow: 0 0 18px rgba(76, 236, 255, 0.4);
 }
 
 .vfx-pill-btn--mode.is-on {
   border-color: rgba(74, 222, 128, 0.6);
-  background: rgba(11, 46, 32, 0.82);
+  background: rgba(11, 46, 32, 0.84);
   color: #86efac;
   box-shadow: 0 0 14px rgba(34, 197, 94, 0.28);
 }
@@ -147,12 +252,18 @@
   color: #fef08a;
 }
 
+/* Perf Pill: hidden by default unless explicitly toggled on via Utility Drawer */
 .vfx-pill-btn--perf {
+  display: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 10px;
   font-weight: 700;
-  color: rgba(196, 222, 245, 0.86);
+  color: rgba(196, 222, 245, 0.88);
   gap: 6px;
+}
+
+.vfx-pill-btn--perf.is-perf-visible {
+  display: inline-flex;
 }
 
 .vfx-perf-tier {
@@ -181,30 +292,34 @@
   color: #fca5a5;
 }
 
+/* Expanded 10-Skill Bar (height <= 64px on desktop, <= 56px on mobile) */
 .vfx-skill-bar {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 6px 8px;
-  border-radius: 16px;
+  height: 62px;
+  padding: 5px 7px;
+  border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(8, 13, 22, 0.62);
+  background: rgba(8, 13, 22, 0.68);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   pointer-events: auto;
+  max-width: 100%;
 }
 
 .vfx-skill-slot {
   appearance: none;
   position: relative;
-  width: 60px;
-  height: 60px;
-  padding: 5px 2px 4px;
-  border-radius: 11px;
+  flex: 0 0 auto;
+  width: 50px;
+  height: 50px;
+  padding: 4px 2px 3px;
+  border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(14, 20, 32, 0.72);
+  background: rgba(14, 20, 32, 0.76);
   color: #eef6ff;
   display: flex;
   flex-direction: column;
@@ -217,9 +332,9 @@
 }
 
 .vfx-skill-slot:hover {
-  transform: translateY(-3px);
+  transform: translateY(-2px);
   border-color: var(--vfx-accent, #7dd3fc);
-  background: rgba(20, 30, 48, 0.88);
+  background: rgba(20, 30, 48, 0.9);
 }
 
 .vfx-skill-slot.is-selected {
@@ -247,15 +362,15 @@
 
 .vfx-skill-slot__key {
   position: absolute;
-  top: 3px;
-  left: 4px;
+  top: 2px;
+  left: 3px;
   z-index: 5;
-  padding: 1px 4px;
+  padding: 1px 3.5px;
   border-radius: 4px;
-  background: rgba(4, 8, 15, 0.75);
+  background: rgba(4, 8, 15, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  color: rgba(235, 245, 255, 0.9);
-  font-size: 9px;
+  color: rgba(235, 245, 255, 0.92);
+  font-size: 8.5px;
   font-weight: 800;
   line-height: 1.1;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -268,11 +383,7 @@
   pointer-events: none;
 }
 
-.vm-build-dock.is-skill-focus {
-  opacity: 0.42;
-  transition: opacity 150ms ease;
-}
-
+/* Preserve legacy E2E TEST 10 assertion while hud-architect controls .vm-build-dock.is-skill-focus layout */
 .vm-build-dock.is-skill-focus .vm-hotbar-key {
   opacity: 0;
 }
@@ -280,9 +391,9 @@
 .vfx-skill-slot__glyph {
   position: relative;
   z-index: 1;
-  width: 24px;
-  height: 24px;
-  margin-top: 8px;
+  width: 21px;
+  height: 21px;
+  margin-top: 6px;
   color: var(--vfx-accent, #7dd3fc);
   filter: drop-shadow(0 0 6px var(--vfx-accent, #7dd3fc));
   transition: opacity 140ms ease, filter 140ms ease;
@@ -301,10 +412,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 9.5px;
+  font-size: 8.5px;
   font-weight: 700;
   color: rgba(236, 246, 255, 0.92);
-  line-height: 1.15;
+  line-height: 1.1;
   letter-spacing: 0.01em;
 }
 
@@ -330,7 +441,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
   color: #ffffff;
@@ -372,27 +483,39 @@
 }
 
 /* ==========================================================================
- * 2. RELIC: LAST STAND TOP-CENTER LIVE WAVE HUD
+ * 2. RELIC: LAST STAND TOP-CENTER LIVE WAVE HUD & CO-OP INVITE
  * ========================================================================== */
 
 .vfx-relic-hud {
   position: fixed;
-  top: max(92px, calc(env(safe-area-inset-top) + 86px));
+  top: var(--vm-top-center-y, 58px);
   left: 50%;
   transform: translateX(-50%) translateY(-10px);
-  width: min(410px, calc(100vw - 24px));
-  padding: 7px 12px 8px;
-  border-radius: 14px;
+  width: min(368px, calc(100vw - 20px));
+  max-width: min(368px, calc(100vw - 20px));
+  padding: 5px 10px 6px;
+  border-radius: 12px;
   border: 1px solid rgba(76, 236, 255, 0.36);
-  background: linear-gradient(180deg, rgba(8, 17, 29, 0.84), rgba(6, 11, 20, 0.78));
+  background: linear-gradient(180deg, rgba(8, 17, 29, 0.86), rgba(6, 11, 20, 0.8));
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48), 0 0 24px rgba(56, 189, 248, 0.14);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 200ms ease, transform 200ms ease, visibility 200ms;
-  z-index: 28;
+  transition: opacity 180ms ease, transform 180ms ease;
+  z-index: var(--vm-z-top-stack, 30);
+}
+
+html[data-layout-tier='wide'] .vfx-relic-hud {
+  top: max(var(--vm-edge-gap, 12px), var(--vm-safe-top, 0px));
+}
+
+.vfx-relic-hud:not(.is-visible) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: none;
 }
 
 .vfx-relic-hud.is-visible {
@@ -411,18 +534,19 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 7px;
+  gap: 7px;
+  margin-bottom: 3px;
 }
 
 .vfx-relic-wave-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: 5px;
+  font-size: 12.5px;
   font-weight: 900;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: #79f2ff;
+  white-space: nowrap;
 }
 
 .vfx-relic-wave-badge small {
@@ -431,7 +555,7 @@
   background: rgba(192, 132, 252, 0.25);
   border: 1px solid rgba(216, 180, 254, 0.55);
   color: #f3e8ff;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
   display: none;
 }
@@ -443,11 +567,12 @@
 .vfx-relic-metrics {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-size: 11px;
   font-weight: 700;
-  color: rgba(210, 232, 248, 0.85);
+  color: rgba(210, 232, 248, 0.86);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .vfx-relic-metrics b {
@@ -459,11 +584,13 @@
   padding: 3px 9px;
   border-radius: 7px;
   border: 1px solid rgba(255, 107, 129, 0.45);
-  background: rgba(58, 14, 26, 0.72);
+  background: rgba(58, 14, 26, 0.74);
   color: #fda4af;
   font-size: 10.5px;
   font-weight: 800;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -476,15 +603,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   color: rgba(195, 232, 248, 0.86);
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 
 .vfx-relic-bar-track {
   position: relative;
-  height: 10px;
+  height: 9px;
   border-radius: 999px;
   background: rgba(2, 6, 14, 0.75);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -522,7 +649,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 5px;
   font-size: 10.5px;
   color: rgba(196, 224, 242, 0.8);
   font-variant-numeric: tabular-nums;
@@ -554,13 +681,14 @@
 
 .vfx-coop-invite {
   position: fixed;
-  top: 96px;
+  top: calc(var(--vm-top-center-y, 56px) + var(--vm-relic-hud-h, 0px));
   left: 50%;
   transform: translateX(-50%) translateY(-10px);
+  max-width: calc(100vw - 20px);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: 8px;
+  padding: 7px 11px;
   border-radius: 14px;
   border: 1px solid rgba(56, 189, 248, 0.5);
   background: rgba(8, 16, 30, 0.88);
@@ -571,15 +699,24 @@
   font-size: 12px;
   font-weight: 700;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  z-index: 30;
-  transition: opacity 180ms ease, transform 180ms ease;
+  z-index: var(--vm-z-top-stack, 30);
+  transition: opacity 180ms ease, transform 180ms ease, visibility 180ms;
 }
 
 .vfx-coop-invite.is-visible {
   opacity: 1;
+  visibility: visible;
   transform: translateX(-50%) translateY(0);
   pointer-events: auto;
+}
+
+.vfx-coop-invite__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .vfx-coop-invite__join {
@@ -592,6 +729,8 @@
   font-size: 11px;
   font-weight: 800;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .vfx-coop-invite__join:hover {
@@ -600,13 +739,14 @@
 
 .vfx-coop-invite__dismiss {
   appearance: none;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.06);
   color: rgba(226, 238, 252, 0.78);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 /* ==========================================================================
@@ -622,7 +762,7 @@
   text-align: center;
   opacity: 0;
   pointer-events: none;
-  z-index: 82;
+  z-index: var(--vm-z-announce, 65);
   filter: blur(8px);
 }
 
@@ -642,7 +782,7 @@
 
 .vfx-announcement__main {
   margin-top: 4px;
-  font-size: clamp(32px, 5.8vw, 68px);
+  font-size: clamp(28px, 5.4vw, 64px);
   font-weight: 900;
   line-height: 1;
   letter-spacing: 0.05em;
@@ -653,7 +793,7 @@
 
 .vfx-announcement__zh {
   margin-top: 8px;
-  font-size: clamp(13px, 1.9vw, 17px);
+  font-size: clamp(12px, 1.8vw, 17px);
   font-weight: 700;
   letter-spacing: 0.2em;
   color: rgba(242, 252, 255, 0.95);
@@ -719,15 +859,16 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px;
   background: radial-gradient(circle at 50% 38%, rgba(20, 92, 130, 0.28), rgba(4, 8, 16, 0.9) 64%);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+  overflow-y: auto;
   transition: opacity 220ms ease, visibility 220ms;
-  z-index: 90;
+  z-index: var(--vm-z-modal-critical, 95);
 }
 
 .vfx-modal-backdrop.is-visible {
@@ -738,7 +879,7 @@
 
 .vfx-upgrade-header {
   text-align: center;
-  margin-bottom: 22px;
+  margin-bottom: 18px;
 }
 
 .vfx-upgrade-kicker {
@@ -750,8 +891,8 @@
 }
 
 .vfx-upgrade-header h2 {
-  margin: 8px 0 4px;
-  font-size: clamp(24px, 3.6vw, 40px);
+  margin: 6px 0 4px;
+  font-size: clamp(22px, 3.4vw, 38px);
   font-weight: 900;
   letter-spacing: 0.06em;
   color: #ffffff;
@@ -769,7 +910,7 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 260px));
   gap: 16px;
-  width: min(830px, 94vw);
+  width: min(830px, calc(100vw - 24px));
 }
 
 .vfx-upgrade-card {
@@ -778,8 +919,8 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  min-height: 248px;
-  padding: 20px 18px 18px;
+  min-height: 236px;
+  padding: 18px 16px 16px;
   border-radius: 16px;
   border: 1.5px solid rgba(125, 211, 252, 0.38);
   background: linear-gradient(155deg, rgba(16, 36, 56, 0.94), rgba(7, 13, 24, 0.96));
@@ -824,7 +965,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .vfx-upgrade-key {
@@ -863,20 +1004,20 @@
 }
 
 .vfx-upgrade-icon {
-  font-size: 34px;
+  font-size: 32px;
   line-height: 1;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .vfx-upgrade-card h3 {
   margin: 0 0 3px;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 900;
   color: #ffffff;
 }
 
 .vfx-upgrade-card h4 {
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -886,7 +1027,7 @@
 
 .vfx-upgrade-card p {
   margin: 0 0 8px;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1.45;
   color: #f1f5f9;
@@ -903,13 +1044,15 @@
  * ========================================================================== */
 
 .vfx-gameover-modal {
-  z-index: 92;
+  z-index: var(--vm-z-modal-critical, 95);
   background: radial-gradient(circle at 50% 36%, rgba(160, 20, 48, 0.34), rgba(4, 6, 12, 0.94) 62%);
 }
 
 .vfx-gameover-card {
-  width: min(560px, 94vw);
-  padding: 28px 26px 26px;
+  width: min(560px, calc(100vw - 20px));
+  max-height: var(--vm-modal-max-h, calc(100dvh - 20px));
+  overflow-y: auto;
+  padding: 24px 24px 22px;
   border-radius: 20px;
   border: 1px solid rgba(255, 90, 118, 0.45);
   background: linear-gradient(180deg, rgba(22, 12, 22, 0.94), rgba(8, 10, 18, 0.96));
@@ -927,22 +1070,22 @@
 
 .vfx-gameover-card h2 {
   margin: 8px 0 4px;
-  font-size: clamp(32px, 5vw, 48px);
+  font-size: clamp(28px, 5vw, 44px);
   font-weight: 900;
   color: #ff4769;
   text-shadow: 0 0 28px rgba(255, 42, 78, 0.55);
 }
 
 .vfx-gameover-sub {
-  margin: 0 0 18px;
+  margin: 0 0 16px;
   color: rgba(255, 196, 206, 0.85);
-  font-size: 13px;
+  font-size: 12.5px;
   letter-spacing: 0.2em;
 }
 
 .vfx-record-badge {
   display: none;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   padding: 4px 12px;
   border-radius: 999px;
   background: rgba(250, 204, 21, 0.22);
@@ -961,7 +1104,7 @@
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
-  margin-bottom: 22px;
+  margin-bottom: 20px;
 }
 
 .vfx-gameover-stat {
@@ -981,7 +1124,7 @@
 }
 
 .vfx-gameover-stat b {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 900;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
@@ -1001,8 +1144,9 @@
 
 .vfx-action-btn {
   appearance: none;
-  min-width: 170px;
-  padding: 12px 20px;
+  min-width: 156px;
+  min-height: 44px;
+  padding: 10px 18px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   font-size: 14px;
@@ -1030,82 +1174,514 @@
 }
 
 /* ==========================================================================
- * 6. RESPONSIVE MOBILE COMPACT LAYOUT (clears left joystick & right pedals)
+ * 6. LAYOUT-TIER & POINTER-CAPABILITY ADAPTATIONS (Single Source of Truth)
  * ========================================================================== */
 
-@media (max-width: 960px) {
-  .vfx-skill-dock {
-    bottom: max(10px, env(safe-area-inset-bottom));
-    max-width: calc(100vw - 260px);
-  }
-
-  .vfx-skill-bar {
-    gap: 4px;
-    padding: 4px 6px;
-    max-width: 100%;
-    overflow-x: auto;
-    justify-content: flex-start;
-    scrollbar-width: none;
-  }
-
-  .vfx-skill-bar::-webkit-scrollbar {
-    display: none;
-  }
-
-  .vfx-skill-slot {
-    flex: 0 0 52px;
-    width: 52px;
-    height: 50px;
-    padding: 4px 2px 3px;
-  }
-
-  .vfx-skill-slot__glyph {
-    width: 20px;
-    height: 20px;
-    margin-top: 6px;
-  }
-
-  .vfx-skill-slot__name {
-    font-size: 8.5px;
-  }
+/* --- Compact Desktop Tier (e.g. 1280x720 laptop, narrow desktop) --- */
+html[data-layout-tier='compact'] .vfx-skill-dock {
+  bottom: max(var(--vm-edge-gap, 10px), var(--vm-safe-bottom, 0px));
+  gap: 4px;
 }
 
-@media (max-width: 720px) {
-  .vfx-skill-dock {
-    max-width: calc(100vw - 16px);
-    bottom: max(214px, calc(env(safe-area-inset-bottom) + 210px));
-  }
+html[data-layout-tier='compact'] .vfx-skill-bar {
+  height: 58px;
+  padding: 4px 6px;
+  gap: 4px;
+}
 
-  .vfx-skill-dock.is-elevated {
-    bottom: max(108px, calc(env(safe-area-inset-bottom) + 102px));
-  }
+html[data-layout-tier='compact'] .vfx-skill-slot {
+  width: 48px;
+  height: 48px;
+}
 
-  .vfx-utility-strip {
-    gap: 4px;
-  }
+/* --- Coarse Pointer Touch Target Guarantee (>= 36px) --- */
+html[data-pointer='coarse'] .vfx-relic-exit-btn {
+  min-height: 36px;
+  min-width: 44px;
+  padding: 0 10px;
+}
 
-  .vfx-pill-btn {
-    height: 24px;
-    padding: 0 8px;
-    font-size: 10px;
-  }
+html[data-pointer='coarse'] .vfx-coop-invite__join,
+html[data-pointer='coarse'] .vfx-coop-invite__dismiss {
+  min-height: 36px;
+  min-width: 36px;
+}
 
-  .vfx-pill-btn--perf {
-    display: none;
-  }
+/* --- Shared Touch-Expanded Single-Row Layout (Tablet, Mobile-Landscape, Mobile-Portrait) --- */
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
 
-  .vfx-upgrade-grid {
-    grid-template-columns: 1fr;
-    max-height: 66vh;
-    overflow-y: auto;
-  }
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded .vfx-utility-strip,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded .vfx-utility-strip,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded .vfx-utility-strip {
+  flex-shrink: 0;
+  gap: 4px;
+}
 
-  .vfx-upgrade-card {
-    min-height: 146px;
-    padding: 14px 16px;
-  }
+/* On touch expanded riding: show compact collapse + quick-cast beside scrollable skill strip */
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded:not(.is-on-foot) .vfx-pill-btn--relic,
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded:not(.is-on-foot) .vfx-pill-btn--mode,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded:not(.is-on-foot) .vfx-pill-btn--relic,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded:not(.is-on-foot) .vfx-pill-btn--mode,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded:not(.is-on-foot) .vfx-pill-btn--relic,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded:not(.is-on-foot) .vfx-pill-btn--mode {
+  display: none;
+}
 
-  .vfx-gameover-stats {
-    grid-template-columns: repeat(2, 1fr);
-  }
+/* On touch expanded on-foot: show compact skill-mode toggle beside scrollable skill strip */
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--tray,
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--relic,
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--quick,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--tray,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--relic,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--quick,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--tray,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--relic,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded.is-on-foot .vfx-pill-btn--quick {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded .vfx-pill-btn,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded .vfx-pill-btn,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded .vfx-pill-btn {
+  min-width: 38px;
+  height: 44px;
+  padding: 0 8px;
+  font-size: 10.5px;
+  border-radius: 10px;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded .vfx-pill-btn--tray .vfx-pill-label,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded .vfx-pill-btn--tray .vfx-pill-label,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded .vfx-pill-btn--tray .vfx-pill-label {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded .vfx-pill-btn--quick kbd,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded .vfx-pill-btn--quick kbd,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded .vfx-pill-btn--quick kbd {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-expanded .vfx-skill-bar,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded .vfx-skill-bar,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded .vfx-skill-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 4px;
+  padding: 4px 5px;
+  height: 52px;
+  border-radius: 12px;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-bar::-webkit-scrollbar,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-bar::-webkit-scrollbar,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-bar::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-slot,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-slot,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-slot {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  padding: 3px 2px 2px;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-slot__glyph,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-slot__glyph,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-slot__glyph {
+  width: 18px;
+  height: 18px;
+  margin-top: 4px;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-slot__name,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-slot__name,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-slot__name {
+  font-size: 8px;
+}
+
+/* --- Tablet Tier (1024x768, 768x1024) --- */
+html[data-layout-tier='tablet'] .vfx-skill-dock {
+  bottom: max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px));
+  max-width: calc(100vw - 2 * (var(--vm-joy-size, 112px) + var(--vm-edge-gap, 12px) + 12px));
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-collapsed .vfx-utility-strip {
+  min-width: 0;
+  min-height: 42px;
+  padding: 3px 5px;
+}
+
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-collapsed .vfx-pill-btn {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+}
+
+html[data-layout-tier='tablet'][data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock,
+html[data-layout-tier='tablet'] .vfx-skill-dock.is-on-foot.is-collapsed {
+  left: max(var(--vm-edge-gap, 12px), var(--vm-safe-left, 0px));
+  right: auto;
+  bottom: calc(max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px)) + var(--vm-joy-size, 112px) + 8px);
+  transform: none;
+  max-width: calc(28vw - 16px);
+}
+
+html[data-layout-tier='tablet'] .vfx-relic-hud {
+  top: var(--vm-top-center-y, 58px);
+  width: min(348px, calc(100vw - 20px));
+  max-width: min(348px, calc(100vw - 20px));
+  padding: 4px 10px 5px;
+}
+
+/* Tablet Portrait (e.g. 768x1024): offset below sky telemetry so 0px overlap */
+html[data-layout-tier='tablet'] .vfx-combat-root[data-orientation='portrait'] .vfx-relic-hud {
+  top: calc(var(--vm-top-center-y, 58px) + 32px);
+}
+
+/* --- Mobile Landscape Tier (844x390, 667x375) --- */
+html[data-layout-tier='mobile-landscape'] .vfx-label-full {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-label-short {
+  display: inline;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock {
+  bottom: max(var(--vm-edge-gap, 8px), var(--vm-safe-bottom, 0px));
+  max-width: calc(100vw - 2 * (max(var(--vm-joy-size, 90px), 104px) + var(--vm-edge-gap, 8px) + 10px));
+}
+
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vfx-skill-dock.is-expanded,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded.is-relic-active {
+  max-width: min(360px, calc(100vw - 2 * (max(var(--vm-joy-size, 90px), 104px) + var(--vm-edge-gap, 8px) + 10px)));
+}
+
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vfx-skill-dock.is-expanded .vfx-utility-strip,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded.is-relic-active .vfx-utility-strip {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vfx-skill-dock.is-expanded .vfx-skill-bar,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded.is-relic-active .vfx-skill-bar {
+  height: 46px;
+  padding: 2px 4px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vfx-skill-slot,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-relic-active .vfx-skill-slot {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-collapsed .vfx-utility-strip {
+  min-width: 0;
+  min-height: 40px;
+  padding: 2px 4px;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-collapsed .vfx-pill-btn {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 9px;
+  font-size: 10.5px;
+}
+
+/* On-foot collapsed: tucked cleanly above left joystick (x < 28%W -> 0% center occlusion) */
+html[data-layout-tier='mobile-landscape'][data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock,
+html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-on-foot.is-collapsed {
+  left: max(var(--vm-edge-gap, 8px), var(--vm-safe-left, 0px));
+  right: auto;
+  bottom: calc(max(var(--vm-edge-gap, 8px), var(--vm-safe-bottom, 0px)) + var(--vm-joy-size, 90px) + 8px);
+  transform: none;
+  max-width: 140px;
+}
+
+/* Ultra-compact 2-row Relic HUD on Mobile Landscape (bottom <= 90px < 26% of 375px) */
+html[data-layout-tier='mobile-landscape'] .vfx-relic-hud {
+  top: calc(max(var(--vm-edge-gap, 8px), var(--vm-safe-top, 0px)) + var(--vm-top-bar-h, 32px) + 4px);
+  width: min(290px, calc(100vw - 16px));
+  max-width: min(290px, calc(100vw - 16px));
+  max-height: 46px;
+  padding: 2px 7px 3px;
+  border-radius: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-relic-hud__top {
+  gap: 5px;
+  margin-bottom: 2px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-relic-wave-badge {
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-relic-metrics {
+  gap: 6px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-relic-bar-header,
+html[data-layout-tier='mobile-landscape'] .vfx-relic-hud__sub {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-relic-bar-track {
+  height: 5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-coop-invite {
+  top: calc(max(6px, var(--vm-safe-top, 0px)) + var(--vm-top-bar-h, 32px) + 4px + var(--vm-relic-hud-h, 0px));
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+/* Compact Upgrade & GameOver Modals on Mobile Landscape (375px tall!) */
+html[data-layout-tier='mobile-landscape'] .vfx-modal-backdrop {
+  padding: 8px 12px;
+  justify-content: flex-start;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-header {
+  margin-bottom: 8px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-header h2 {
+  font-size: 20px;
+  margin: 2px 0;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-header p {
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: min(640px, calc(100vw - 24px));
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-card {
+  min-height: 0;
+  padding: 10px;
+  border-radius: 12px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-card__top {
+  margin-bottom: 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-icon {
+  font-size: 22px;
+  margin-bottom: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-card h3 {
+  font-size: 14px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-card h4 {
+  margin-bottom: 6px;
+  font-size: 9.5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-card p {
+  font-size: 11px;
+  line-height: 1.3;
+  margin-bottom: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-gameover-card {
+  padding: 12px 16px;
+  border-radius: 14px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-gameover-card h2 {
+  font-size: 24px;
+  margin: 2px 0;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-gameover-sub {
+  margin-bottom: 8px;
+  font-size: 10.5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-gameover-stats {
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-gameover-stat {
+  padding: 6px 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-gameover-stat b {
+  font-size: 15px;
+}
+
+/* --- Mobile Portrait Tier (390x844, 375x667) --- */
+html[data-layout-tier='mobile-portrait'] .vfx-label-full {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-label-short {
+  display: inline;
+}
+
+/* Standby Pill: <= 148px x 40px (>=38px touch targets) centered between joysticks */
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-collapsed {
+  left: 50%;
+  right: auto;
+  bottom: max(10px, var(--vm-safe-bottom, 0px));
+  transform: translateX(-50%);
+  max-width: 148px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-collapsed .vfx-utility-strip {
+  min-width: 0;
+  max-width: 148px;
+  min-height: 40px;
+  height: 40px;
+  padding: 0 2px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-collapsed .vfx-pill-btn {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  gap: 3px;
+}
+
+/* On-foot collapsed: sits cleanly in bottom-center gap below .vm-build-dock */
+html[data-layout-tier='mobile-portrait'][data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-on-foot.is-collapsed {
+  left: 50%;
+  right: auto;
+  bottom: max(10px, var(--vm-safe-bottom, 0px));
+  transform: translateX(-50%);
+  max-width: 148px;
+}
+
+/* Expanded 10-Skill Strip: above joysticks, <= 52px tall -> top >= 499px > 74% of 667px (0% center occlusion!) */
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded {
+  left: 50%;
+  right: auto;
+  bottom: calc(max(10px, var(--vm-safe-bottom, 0px)) + var(--vm-joy-size, 96px) + 8px);
+  transform: translateX(-50%);
+  width: calc(100vw - 20px);
+  max-width: calc(100vw - 20px);
+}
+
+/* Mobile Portrait Relic Combat: hide utility strip + compact slots to stay well under 28% coverage */
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vfx-skill-dock.is-expanded,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded.is-relic-active {
+  width: min(332px, calc(100vw - 24px));
+  max-width: min(332px, calc(100vw - 24px));
+}
+
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vfx-skill-dock.is-expanded .vfx-utility-strip,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded.is-relic-active .vfx-utility-strip {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vfx-skill-dock.is-expanded .vfx-skill-bar,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded.is-relic-active .vfx-skill-bar {
+  height: 46px;
+  padding: 2px 4px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vfx-skill-slot,
+html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-relic-active .vfx-skill-slot {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+}
+
+/* Compact 2-Row Relic HUD below Sky Telemetry & Collapsed Minimap (y ~ 80..128px < 26% of 667px) */
+html[data-layout-tier='mobile-portrait'] .vfx-relic-hud {
+  top: calc(var(--vm-top-center-y, 48px) + 32px);
+  width: min(306px, calc(100vw - 20px));
+  max-width: min(306px, calc(100vw - 20px));
+  max-height: 48px;
+  padding: 2px 8px 3px;
+  border-radius: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-relic-hud__top {
+  gap: 5px;
+  margin-bottom: 2px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-relic-wave-badge {
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-relic-metrics {
+  gap: 6px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-relic-bar-header,
+html[data-layout-tier='mobile-portrait'] .vfx-relic-hud__sub {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-relic-bar-track {
+  height: 5px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-coop-invite {
+  top: calc(var(--vm-top-center-y, 48px) + 34px + var(--vm-relic-hud-h, 0px));
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+/* Portrait Upgrade & GameOver Modals */
+html[data-layout-tier='mobile-portrait'] .vfx-upgrade-header {
+  margin-bottom: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-upgrade-grid {
+  grid-template-columns: 1fr;
+  gap: 10px;
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  width: calc(100vw - 24px);
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-upgrade-card {
+  min-height: 124px;
+  padding: 12px 14px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-gameover-card {
+  padding: 18px 14px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-gameover-stats {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vfx-action-btn {
+  min-width: 136px;
+  flex: 1 1 136px;
 }

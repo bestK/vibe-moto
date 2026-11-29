@@ -123,13 +123,17 @@ export class EconomyModal {
     });
 
     const card = document.createElement('div');
-    card.className = 'vm-slab vm-home-card';
-    card.style.width = 'min(760px, calc(100vw - 20px))';
+    card.className = 'vm-slab vm-home-card vm-modal-card--md';
+    card.style.maxHeight = 'var(--vm-modal-max-h, calc(100dvh - 20px))';
+    card.style.overflowY = 'auto';
+    card.style.overflowX = 'hidden';
     card.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     // Header
     const head = document.createElement('div');
     head.className = 'vm-home-head';
+    head.style.flexWrap = 'wrap';
+    head.style.gap = '6px';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'vm-home-title';
@@ -142,6 +146,7 @@ export class EconomyModal {
 
     const statusWrap = document.createElement('div');
     statusWrap.className = 'vm-home-status';
+    statusWrap.style.flexWrap = 'wrap';
 
     this.coinPillEl = document.createElement('span');
     this.coinPillEl.className = 'vm-coin-pill vm-home-room-pill';
@@ -156,7 +161,11 @@ export class EconomyModal {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'vm-home-btn vm-home-btn-resume';
-    closeBtn.style.height = '28px';
+    closeBtn.dataset.hudAction = 'close-modal';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.style.minWidth = '36px';
+    closeBtn.style.minHeight = '36px';
+    closeBtn.style.height = '36px';
     closeBtn.style.padding = '0 10px';
     closeBtn.textContent = '✕';
     closeBtn.addEventListener('click', () => this.close());
@@ -175,6 +184,10 @@ export class EconomyModal {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'vm-home-btn';
+      btn.style.minWidth = '0';
+      btn.style.overflow = 'hidden';
+      btn.style.textOverflow = 'ellipsis';
+      btn.style.whiteSpace = 'nowrap';
       btn.textContent = label;
       btn.addEventListener('click', () => {
         this.switchTab(id);
@@ -197,7 +210,9 @@ export class EconomyModal {
     this.bodyEl.style.display = 'flex';
     this.bodyEl.style.flexDirection = 'column';
     this.bodyEl.style.gap = '10px';
-    this.bodyEl.style.minHeight = '260px';
+    this.bodyEl.style.flex = '1 1 auto';
+    this.bodyEl.style.minHeight = '0';
+    this.bodyEl.style.minWidth = '0';
 
     card.append(head, tabBar, this.errorEl, this.bodyEl);
     this.overlayEl.appendChild(card);
@@ -553,12 +568,15 @@ export class EconomyModal {
     sellHead.append(sellTitle, refreshBtn);
 
     const formRow = document.createElement('div');
-    formRow.style.display = 'grid';
-    formRow.style.gridTemplateColumns = 'minmax(0, 1.5fr) 82px 92px auto';
+    formRow.style.display = 'flex';
+    formRow.style.flexWrap = 'wrap';
     formRow.style.gap = '6px';
+    formRow.style.minWidth = '0';
 
     const matSelect = document.createElement('select');
     matSelect.className = 'vm-home-input';
+    matSelect.style.flex = '2 1 150px';
+    matSelect.style.minWidth = '0';
     for (const blk of BLOCK_CATALOG) {
       const opt = document.createElement('option');
       opt.value = String(blk.id);
@@ -574,6 +592,8 @@ export class EconomyModal {
     const qtyInput = document.createElement('input');
     qtyInput.type = 'number';
     qtyInput.className = 'vm-home-input';
+    qtyInput.style.flex = '1 1 68px';
+    qtyInput.style.minWidth = '60px';
     qtyInput.min = '1';
     qtyInput.max = '99';
     qtyInput.value = String(this.sellQty);
@@ -585,6 +605,8 @@ export class EconomyModal {
     const priceInput = document.createElement('input');
     priceInput.type = 'number';
     priceInput.className = 'vm-home-input';
+    priceInput.style.flex = '1 1 76px';
+    priceInput.style.minWidth = '68px';
     priceInput.min = '1';
     priceInput.max = '99999';
     priceInput.value = String(this.sellPrice);
@@ -596,6 +618,7 @@ export class EconomyModal {
     const listBtn = document.createElement('button');
     listBtn.type = 'button';
     listBtn.className = 'vm-home-btn vm-home-btn-primary';
+    listBtn.style.flex = '1 0 auto';
     listBtn.textContent = '上架挂售';
     listBtn.disabled = this.busy || !authed;
     listBtn.addEventListener('click', () => {
@@ -635,6 +658,7 @@ export class EconomyModal {
         const row = document.createElement('div');
         row.className = 'vm-eco-card vm-home-lobby';
         row.style.flexDirection = 'row';
+        row.style.flexWrap = 'wrap';
         row.style.alignItems = 'center';
         row.style.justifyContent = 'space-between';
         row.style.gap = '8px';
@@ -910,11 +934,14 @@ export class EconomyModal {
 
     const saveRow = document.createElement('div');
     saveRow.style.display = 'flex';
+    saveRow.style.flexWrap = 'wrap';
     saveRow.style.gap = '6px';
 
     const nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.className = 'vm-home-input';
+    nameInput.style.flex = '1 1 140px';
+    nameInput.style.minWidth = '0';
     nameInput.maxLength = 28;
     nameInput.placeholder = '输入蓝图名称（如：海景车库）';
     nameInput.value = this.bpNameDraft;

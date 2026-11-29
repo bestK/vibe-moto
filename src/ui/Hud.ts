@@ -125,6 +125,9 @@ export interface HudCallbacks {
   onInteract?(): void;
   onStashItem?(): void;
   onCancelNavigation?(): void;
+  onDrawerToggle?(open: boolean): void;
+  onTogglePerf?(): boolean;
+  onToggleSkillMode?(): void;
 }
 
 const STANDINGS_SLOTS = 5;
@@ -295,6 +298,7 @@ export class Hud {
   private readonly weatherLabelEl: HTMLSpanElement;
   private readonly weatherFxEl: HTMLDivElement;
   private readonly homeBtnEl: HTMLButtonElement;
+  private readonly homeBtnLabelEl: HTMLSpanElement;
   private readonly mapBtnEl: HTMLButtonElement;
   private readonly mapLabelEl: HTMLSpanElement;
   private readonly mapBadgeEl: HTMLSpanElement;
@@ -320,6 +324,20 @@ export class Hud {
   private readonly shopBagBadgeEl: HTMLSpanElement;
   private readonly aiBuildBtnEl: HTMLButtonElement;
   private readonly aiBuildLabelEl: HTMLSpanElement;
+  // Collapsible Utility Drawer & Quick Controls
+  private readonly drawerToggleBtnEl: HTMLButtonElement;
+  private readonly drawerBadgeEl: HTMLSpanElement;
+  private readonly utilityDrawerEl: HTMLDivElement;
+  private readonly drawerLaunchTitleEl: HTMLDivElement;
+  private readonly drawerSettingsTitleEl: HTMLDivElement;
+  private readonly keycapsToggleBtnEl: HTMLButtonElement;
+  private readonly perfToggleBtnEl: HTMLButtonElement;
+  private readonly drawerCamBtnEl: HTMLButtonElement;
+  private readonly drawerCamLabelEl: HTMLSpanElement;
+  private readonly drawerPxBtnEl: HTMLButtonElement;
+  private drawerOpen = false;
+  private keycapsPinned = false;
+  private perfToggleActive = false;
 
   // Server & Game Account Modal
   private readonly serverOverlayEl: HTMLDivElement;
@@ -353,6 +371,7 @@ export class Hud {
   // Open-world Minecraft-style building HUD
   private readonly crosshairEl: HTMLDivElement;
   private readonly buildDockEl: HTMLDivElement;
+  private readonly buildSwitchBtnEl: HTMLButtonElement;
   private readonly buildBlockLabelEl: HTMLDivElement;
   private readonly buildHintEl: HTMLDivElement;
   private readonly hotbarSlotEls: HTMLButtonElement[] = [];
@@ -466,6 +485,8 @@ export class Hud {
 
   // Top-right standings & vertical radar
   private readonly standingRows: StandingRowRefs[] = [];
+  private readonly standingsMiniEl: HTMLDivElement;
+  private lastStandingsMiniText = '';
   private readonly radarTrackEl: HTMLDivElement;
   private readonly radarLocalEl: HTMLSpanElement;
   private readonly radarDots: RadarDotRefs[] = [];
@@ -484,9 +505,13 @@ export class Hud {
   private readonly hpTagEl: HTMLSpanElement;
   private readonly hpTrackEl: HTMLDivElement;
   private readonly hpSegs: HTMLSpanElement[] = [];
+  private readonly itemTrayEl: HTMLDivElement;
   private readonly itemSlots: ItemSlotRefs[] = [];
   private readonly weaponChips: HTMLButtonElement[] = [];
   private readonly weaponLabelEls: HTMLSpanElement[] = [];
+  private readonly weaponCycleBtnEl: HTMLButtonElement;
+  private readonly weaponCycleIconEl: HTMLSpanElement;
+  private readonly weaponCycleLabelEl: HTMLSpanElement;
 
   // Bottom-left keycaps
   private readonly keycapsEl: HTMLDivElement;
@@ -573,9 +598,16 @@ export class Hud {
   private readonly sortedBuf: RiderRenderState[] = [];
 
   private readonly onDocPointerDown = (e: PointerEvent): void => {
-    if (!this.avatarPopoverOpen) return;
-    if (!this.riderPillEl.contains(e.target as Node)) {
+    const target = e.target as Node;
+    if (this.avatarPopoverOpen && !this.riderPillEl.contains(target)) {
       this.setAvatarPopoverOpen(false);
+    }
+    if (
+      this.drawerOpen &&
+      !this.utilityDrawerEl.contains(target) &&
+      !this.drawerToggleBtnEl.contains(target)
+    ) {
+      this.setDrawerOpen(false);
     }
   };
 
@@ -590,6 +622,12 @@ export class Hud {
       e.preventDefault();
       e.stopPropagation();
       this.closeHomeModal();
+      return;
+    }
+    if (this.drawerOpen && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.setDrawerOpen(false);
       return;
     }
     if (!this.avatarPopoverOpen) return;
@@ -690,15 +728,17 @@ export class Hud {
 
     this.root = document.createElement('div');
     this.root.className = 'vm-hud-root';
+    this.root.dataset.drawer = 'closed';
 
     // -----------------------------------------------------------------------
-    // 1. TOP-LEFT COMPACT PILL CLUSTER + BROADCAST TICKER FEED
+    // 1. TOP-LEFT SINGLE-ROW CORE BAR + COLLAPSIBLE UTILITY DRAWER + FEED
     // -----------------------------------------------------------------------
     const topLeftCol = document.createElement('div');
     topLeftCol.className = 'vm-top-left-col';
 
     const topLeft = document.createElement('div');
     topLeft.className = 'vm-top-left';
+    topLeft.dataset.hudPanel = 'top-bar';
 
     this.riderPillEl = document.createElement('div');
     this.riderPillEl.className = 'vm-rider-pill';
@@ -706,6 +746,7 @@ export class Hud {
     this.avatarBtnEl = document.createElement('button');
     this.avatarBtnEl.type = 'button';
     this.avatarBtnEl.className = 'vm-avatar-btn';
+    this.avatarBtnEl.dataset.hudAction = 'avatar-picker';
     this.avatarBtnEl.title = 'Avatar';
     this.avatarBtnEl.setAttribute('aria-label', 'Select avatar');
     this.avatarBtnEl.setAttribute('aria-expanded', 'false');
@@ -781,11 +822,19 @@ export class Hud {
 
     this.homeBtnEl = document.createElement('button');
     this.homeBtnEl.type = 'button';
-    this.homeBtnEl.className = 'vm-btn vm-btn-home';
+    this.homeBtnEl.className = 'vm-btn vm-btn-home vm-drawer-item';
+    this.homeBtnEl.dataset.hudAction = 'open-home';
     this.homeBtnEl.title = t('homeTitle');
     this.homeBtnEl.setAttribute('aria-label', 'Room lobby');
-    this.homeBtnEl.innerHTML = getPixelIconSvg('home');
+    const homeIcon = document.createElement('span');
+    homeIcon.className = 'vm-btn-icon';
+    homeIcon.innerHTML = getPixelIconSvg('home', 'vm-icon-sm');
+    this.homeBtnLabelEl = document.createElement('span');
+    this.homeBtnLabelEl.className = 'vm-drawer-label';
+    this.homeBtnLabelEl.textContent = t('homeTitle');
+    this.homeBtnEl.append(homeIcon, this.homeBtnLabelEl);
     this.homeBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       if (this.homeModalOpen) this.closeHomeModal();
       else this.openHomeModal();
       this.homeBtnEl.blur();
@@ -794,6 +843,7 @@ export class Hud {
     this.muteBtnEl = document.createElement('button');
     this.muteBtnEl.type = 'button';
     this.muteBtnEl.className = 'vm-btn vm-btn-mute';
+    this.muteBtnEl.dataset.hudAction = 'toggle-mute';
     this.muteBtnEl.title = 'Audio';
     this.muteBtnEl.setAttribute('aria-label', 'Toggle audio');
     this.muteBtnEl.innerHTML = getPixelIconSvg('soundOn');
@@ -806,7 +856,7 @@ export class Hud {
     this.pxBtnEl = document.createElement('button');
     this.pxBtnEl.type = 'button';
     this.pxBtnEl.className = 'vm-btn vm-btn-px';
-    this.syncPixelScaleButton();
+    this.pxBtnEl.dataset.hudAction = 'toggle-pixel';
     this.pxBtnEl.addEventListener('click', () => {
       const nextScale = this.callbacks.onTogglePixelScale();
       this.applyPixelScale(nextScale);
@@ -816,6 +866,7 @@ export class Hud {
     this.camBtnEl = document.createElement('button');
     this.camBtnEl.type = 'button';
     this.camBtnEl.className = 'vm-btn vm-btn-cam';
+    this.camBtnEl.dataset.hudAction = 'cycle-camera';
     this.camBtnEl.title = 'Camera';
     this.camLabelEl = document.createElement('span');
     this.camLabelEl.className = 'vm-cam-label';
@@ -842,6 +893,7 @@ export class Hud {
     this.weatherBtnEl = document.createElement('button');
     this.weatherBtnEl.type = 'button';
     this.weatherBtnEl.className = 'vm-btn vm-btn-weather';
+    this.weatherBtnEl.dataset.hudAction = 'cycle-weather';
     this.weatherBtnEl.dataset.weather = this.currentWeather;
     this.weatherBtnEl.setAttribute('aria-label', 'Cycle weather');
     this.weatherIconEl = document.createElement('span');
@@ -862,6 +914,7 @@ export class Hud {
     this.langBtnEl = document.createElement('button');
     this.langBtnEl.type = 'button';
     this.langBtnEl.className = 'vm-btn vm-btn-lang';
+    this.langBtnEl.dataset.hudAction = 'toggle-lang';
     this.langBtnEl.title = 'Language';
     this.langBtnEl.setAttribute('aria-label', 'Switch language');
     this.langBtnEl.textContent = t('langBtn');
@@ -873,6 +926,7 @@ export class Hud {
     this.gyroBtnEl = document.createElement('button');
     this.gyroBtnEl.type = 'button';
     this.gyroBtnEl.className = 'vm-btn vm-btn-gyro';
+    this.gyroBtnEl.dataset.hudAction = 'toggle-gyro';
     this.gyroBtnEl.title = 'Gyro';
     this.gyroBtnEl.setAttribute('aria-label', 'Toggle gyroscope steering');
     this.gyroBtnEl.setAttribute('aria-pressed', 'false');
@@ -885,12 +939,14 @@ export class Hud {
     this.regroupBtnEl = document.createElement('button');
     this.regroupBtnEl.type = 'button';
     this.regroupBtnEl.className = 'vm-btn vm-btn-regroup';
+    this.regroupBtnEl.dataset.hudAction = 'regroup';
     this.regroupBtnEl.title = 'Regroup 5m';
     this.regroupBtnEl.setAttribute('aria-label', 'Regroup behind pack');
     this.regroupBtnEl.innerHTML = getPixelIconSvg('regroup');
     this.regroupBtnEl.disabled = true;
     this.regroupBtnEl.addEventListener('click', () => {
       if (!this.regroupBtnEl.disabled) {
+        this.setDrawerOpen(false);
         this.callbacks.onRegroupPack();
       }
       this.regroupBtnEl.blur();
@@ -899,6 +955,7 @@ export class Hud {
     this.dismountBtnEl = document.createElement('button');
     this.dismountBtnEl.type = 'button';
     this.dismountBtnEl.className = 'vm-btn vm-btn-dismount';
+    this.dismountBtnEl.dataset.hudAction = 'dismount-toggle';
     this.dismountBtnEl.title = `${t('dismountBtn')} (G)`;
     this.dismountIconEl = document.createElement('span');
     this.dismountIconEl.className = 'vm-btn-icon';
@@ -911,6 +968,7 @@ export class Hud {
     dismountKey.textContent = 'G';
     this.dismountBtnEl.append(this.dismountIconEl, this.dismountLabelEl, dismountKey);
     this.dismountBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onToggleDismount?.();
       this.dismountBtnEl.blur();
     });
@@ -918,6 +976,7 @@ export class Hud {
     this.returnTrackBtnEl = document.createElement('button');
     this.returnTrackBtnEl.type = 'button';
     this.returnTrackBtnEl.className = 'vm-btn vm-btn-track is-hidden';
+    this.returnTrackBtnEl.dataset.hudAction = 'return-track';
     this.returnTrackBtnEl.title = `${t('backToTrackBtn')} (H)`;
     const trackIcon = document.createElement('span');
     trackIcon.className = 'vm-btn-icon';
@@ -930,13 +989,15 @@ export class Hud {
     trackKey.textContent = 'H';
     this.returnTrackBtnEl.append(trackIcon, this.returnTrackLabelEl, trackKey);
     this.returnTrackBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onReturnToTrack?.();
       this.returnTrackBtnEl.blur();
     });
 
     this.serverBtnEl = document.createElement('button');
     this.serverBtnEl.type = 'button';
-    this.serverBtnEl.className = 'vm-btn vm-btn-server';
+    this.serverBtnEl.className = 'vm-btn vm-btn-server vm-drawer-item';
+    this.serverBtnEl.dataset.hudAction = 'open-server';
     this.serverBtnEl.title = t('serverModalTitle');
     this.serverDotEl = document.createElement('span');
     this.serverDotEl.className = 'vm-srv-dot';
@@ -949,6 +1010,7 @@ export class Hud {
     this.serverBtnLabelEl.textContent = t('serverAccountBtn');
     this.serverBtnEl.append(this.serverDotEl, srvIcon, this.serverBtnLabelEl);
     this.serverBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.openServerModal();
       this.serverBtnEl.blur();
     });
@@ -967,6 +1029,7 @@ export class Hud {
     this.coinValEl.textContent = '0';
     this.coinPillEl.append(coinIcon, this.coinValEl);
     this.coinPillEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onOpenEconomy?.('shop');
       this.coinPillEl.blur();
     });
@@ -984,6 +1047,7 @@ export class Hud {
     this.shieldValEl.textContent = '0:00';
     this.shieldPillEl.append(shieldIcon, this.shieldValEl);
     this.shieldPillEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onOpenEconomy?.('shop');
       this.shieldPillEl.blur();
     });
@@ -991,7 +1055,8 @@ export class Hud {
     // World Shop / Bag (B) button
     this.shopBtnEl = document.createElement('button');
     this.shopBtnEl.type = 'button';
-    this.shopBtnEl.className = 'vm-btn vm-btn-shop';
+    this.shopBtnEl.className = 'vm-btn vm-btn-shop vm-drawer-item';
+    this.shopBtnEl.dataset.hudAction = 'open-shop';
     this.shopBtnEl.title = t('shopBtnTitle');
     this.shopBtnEl.setAttribute('aria-label', 'World shop and bag');
     const shopIcon = document.createElement('span');
@@ -1007,6 +1072,7 @@ export class Hud {
     shopKey.textContent = 'B';
     this.shopBtnEl.append(shopIcon, this.shopLabelEl, this.shopBagBadgeEl, shopKey);
     this.shopBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onOpenEconomy?.('shop');
       this.shopBtnEl.blur();
     });
@@ -1014,7 +1080,8 @@ export class Hud {
     // World Map button (N) with unread intruder alert badge
     this.mapBtnEl = document.createElement('button');
     this.mapBtnEl.type = 'button';
-    this.mapBtnEl.className = 'vm-btn vm-btn-map';
+    this.mapBtnEl.className = 'vm-btn vm-btn-map vm-drawer-item';
+    this.mapBtnEl.dataset.hudAction = 'open-map';
     this.mapBtnEl.title = t('worldMapBtnTitle');
     this.mapBtnEl.setAttribute('aria-label', 'World Map');
     const mapIcon = document.createElement('span');
@@ -1030,6 +1097,7 @@ export class Hud {
     mapKey.textContent = 'N';
     this.mapBtnEl.append(mapIcon, this.mapLabelEl, this.mapBadgeEl, mapKey);
     this.mapBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onOpenWorldMap?.();
       this.mapBtnEl.blur();
     });
@@ -1037,7 +1105,8 @@ export class Hud {
     // Custom AI Avatar Studio button
     this.avatarStudioBtnEl = document.createElement('button');
     this.avatarStudioBtnEl.type = 'button';
-    this.avatarStudioBtnEl.className = 'vm-btn vm-btn-avatar-studio';
+    this.avatarStudioBtnEl.className = 'vm-btn vm-btn-avatar-studio vm-drawer-item';
+    this.avatarStudioBtnEl.dataset.hudAction = 'open-avatar-studio';
     this.avatarStudioBtnEl.title = t('avatarStudioBtnTitle');
     this.avatarStudioBtnEl.setAttribute('aria-label', 'Custom Avatar Studio');
     const studioIcon = document.createElement('span');
@@ -1048,6 +1117,7 @@ export class Hud {
     this.avatarStudioLabelEl.textContent = t('avatarStudioBtn');
     this.avatarStudioBtnEl.append(studioIcon, this.avatarStudioLabelEl);
     this.avatarStudioBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onOpenAvatarStudio?.();
       this.avatarStudioBtnEl.blur();
     });
@@ -1055,7 +1125,8 @@ export class Hud {
     // AI Builder button
     this.aiBuildBtnEl = document.createElement('button');
     this.aiBuildBtnEl.type = 'button';
-    this.aiBuildBtnEl.className = 'vm-btn vm-btn-ai';
+    this.aiBuildBtnEl.className = 'vm-btn vm-btn-ai vm-drawer-item';
+    this.aiBuildBtnEl.dataset.hudAction = 'open-ai-builder';
     this.aiBuildBtnEl.title = t('aiBuildBtnTitle');
     this.aiBuildBtnEl.setAttribute('aria-label', 'AI Builder');
     const aiIcon = document.createElement('span');
@@ -1066,32 +1137,167 @@ export class Hud {
     this.aiBuildLabelEl.textContent = t('aiBuildBtn');
     this.aiBuildBtnEl.append(aiIcon, this.aiBuildLabelEl);
     this.aiBuildBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
       this.callbacks.onOpenAiBuilder?.();
       this.aiBuildBtnEl.blur();
     });
 
+    // Utility Drawer Toggle Button [☰] (always visible in 1-row top bar)
+    this.drawerToggleBtnEl = document.createElement('button');
+    this.drawerToggleBtnEl.type = 'button';
+    this.drawerToggleBtnEl.className = 'vm-btn vm-btn-drawer';
+    this.drawerToggleBtnEl.dataset.hudAction = 'drawer-toggle';
+    this.drawerToggleBtnEl.setAttribute('aria-label', 'Utility menu');
+    this.drawerToggleBtnEl.setAttribute('aria-expanded', 'false');
+    this.drawerToggleBtnEl.title = getLang() === 'zh' ? '菜单与工具' : 'Menu & Tools';
+    const drawerIcon = document.createElement('span');
+    drawerIcon.className = 'vm-drawer-burger';
+    drawerIcon.textContent = '☰';
+    this.drawerBadgeEl = document.createElement('span');
+    this.drawerBadgeEl.className = 'vm-badge-count vm-drawer-badge is-hidden';
+    this.drawerToggleBtnEl.append(drawerIcon, this.drawerBadgeEl);
+    this.drawerToggleBtnEl.addEventListener('click', (e: MouseEvent) => {
+      e.stopPropagation();
+      if (this.editingName) {
+        this.finishEditingName(true);
+      }
+      if (this.avatarPopoverOpen) {
+        this.setAvatarPopoverOpen(false);
+      }
+      this.setDrawerOpen(!this.drawerOpen);
+      this.drawerToggleBtnEl.blur();
+    });
+
+    // Quick Display Pair (pinned in Top-Left on wide/desktop fine-pointer only)
+    const quickPair = document.createElement('div');
+    quickPair.className = 'vm-quick-pair';
+    quickPair.append(this.pxBtnEl, this.camBtnEl);
+
+    // Core 1-row Top-Left actions
     actions.append(
+      this.dismountBtnEl,
+      this.returnTrackBtnEl,
+      quickPair,
+      this.drawerToggleBtnEl
+    );
+
+    const statusGroup = document.createElement('div');
+    statusGroup.className = 'vm-status-group';
+    statusGroup.append(this.netBadgeEl, this.coinPillEl, this.shieldPillEl);
+
+    topLeft.append(this.riderPillEl, statusGroup, actions);
+
+    // Extra Utility Drawer Settings Buttons (Keycaps toggle, VFX Perf toggle, mirrored Cam/Px)
+    this.keycapsToggleBtnEl = document.createElement('button');
+    this.keycapsToggleBtnEl.type = 'button';
+    this.keycapsToggleBtnEl.className = 'vm-btn vm-btn-keycaps-toggle';
+    this.keycapsToggleBtnEl.dataset.hudAction = 'toggle-keycaps';
+    this.keycapsToggleBtnEl.setAttribute('aria-pressed', 'false');
+    this.keycapsToggleBtnEl.textContent = getLang() === 'zh' ? '键位' : 'KEYS';
+    this.keycapsToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏键位提示' : 'Toggle Keycaps';
+    this.keycapsToggleBtnEl.addEventListener('click', () => {
+      this.toggleKeycapsVisibility();
+      this.keycapsToggleBtnEl.blur();
+    });
+
+    this.perfToggleBtnEl = document.createElement('button');
+    this.perfToggleBtnEl.type = 'button';
+    this.perfToggleBtnEl.className = 'vm-btn vm-btn-perf-toggle';
+    this.perfToggleBtnEl.dataset.hudAction = 'toggle-perf';
+    this.perfToggleBtnEl.setAttribute('aria-pressed', 'false');
+    this.perfToggleBtnEl.textContent = getLang() === 'zh' ? '性能' : 'PERF';
+    this.perfToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏性能监控' : 'Toggle Perf Overlay';
+    this.perfToggleBtnEl.addEventListener('click', () => {
+      const next = this.callbacks.onTogglePerf?.();
+      if (typeof next === 'boolean') {
+        this.setPerfToggleActive(next);
+      }
+      this.perfToggleBtnEl.blur();
+    });
+
+    this.drawerPxBtnEl = document.createElement('button');
+    this.drawerPxBtnEl.type = 'button';
+    this.drawerPxBtnEl.className = 'vm-btn vm-drawer-display-btn';
+    this.drawerPxBtnEl.dataset.hudAction = 'toggle-pixel-drawer';
+    this.drawerPxBtnEl.addEventListener('click', () => {
+      const nextScale = this.callbacks.onTogglePixelScale();
+      this.applyPixelScale(nextScale);
+      this.drawerPxBtnEl.blur();
+    });
+
+    this.drawerCamBtnEl = document.createElement('button');
+    this.drawerCamBtnEl.type = 'button';
+    this.drawerCamBtnEl.className = 'vm-btn vm-drawer-display-btn';
+    this.drawerCamBtnEl.dataset.hudAction = 'cycle-camera-drawer';
+    const dCamIcon = document.createElement('span');
+    dCamIcon.className = 'vm-btn-icon';
+    dCamIcon.innerHTML = getPixelIconSvg('camera', 'vm-icon-sm');
+    this.drawerCamLabelEl = document.createElement('span');
+    this.drawerCamLabelEl.textContent = 'CAM';
+    this.drawerCamBtnEl.append(dCamIcon, this.drawerCamLabelEl);
+    this.drawerCamBtnEl.addEventListener('click', () => {
+      const nextMode = this.callbacks.onCycleCamera();
+      if (this.isOnFoot) {
+        this.setOnFootCameraMode((((Math.floor(nextMode) % 3) + 3) % 3) as 0 | 1 | 2);
+      } else {
+        this.applyCameraMode(nextMode);
+      }
+      this.drawerCamBtnEl.blur();
+    });
+
+    this.syncPixelScaleButton();
+
+    // Collapsible Utility Drawer (Closed by Default: data-drawer="closed")
+    this.utilityDrawerEl = document.createElement('div');
+    this.utilityDrawerEl.className = 'vm-slab vm-utility-drawer';
+    this.utilityDrawerEl.dataset.hudPanel = 'utility-drawer';
+    this.utilityDrawerEl.setAttribute('role', 'menu');
+    this.utilityDrawerEl.setAttribute('aria-label', 'Utility menu');
+    this.utilityDrawerEl.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
+
+    const launchSection = document.createElement('div');
+    launchSection.className = 'vm-drawer-section';
+    this.drawerLaunchTitleEl = document.createElement('div');
+    this.drawerLaunchTitleEl.className = 'vm-drawer-section-title';
+    this.drawerLaunchTitleEl.textContent = getLang() === 'zh' ? '世界与功能' : 'WORLD & MODES';
+    const launchGrid = document.createElement('div');
+    launchGrid.className = 'vm-drawer-grid';
+    launchGrid.append(
       this.homeBtnEl,
       this.mapBtnEl,
       this.shopBtnEl,
-      this.dismountBtnEl,
       this.avatarStudioBtnEl,
       this.aiBuildBtnEl,
-      this.returnTrackBtnEl,
-      this.serverBtnEl,
+      this.serverBtnEl
+    );
+    launchSection.append(this.drawerLaunchTitleEl, launchGrid);
+
+    const settingsSection = document.createElement('div');
+    settingsSection.className = 'vm-drawer-section';
+    this.drawerSettingsTitleEl = document.createElement('div');
+    this.drawerSettingsTitleEl.className = 'vm-drawer-section-title';
+    this.drawerSettingsTitleEl.textContent = getLang() === 'zh' ? '快捷设置' : 'QUICK SETTINGS';
+    const settingsGrid = document.createElement('div');
+    settingsGrid.className = 'vm-drawer-settings';
+    settingsGrid.append(
       this.muteBtnEl,
-      this.pxBtnEl,
-      this.camBtnEl,
       this.weatherBtnEl,
       this.langBtnEl,
       this.gyroBtnEl,
-      this.regroupBtnEl
+      this.regroupBtnEl,
+      this.keycapsToggleBtnEl,
+      this.perfToggleBtnEl,
+      this.drawerPxBtnEl,
+      this.drawerCamBtnEl
     );
-    topLeft.append(this.riderPillEl, this.netBadgeEl, this.coinPillEl, this.shieldPillEl, actions);
+    settingsSection.append(this.drawerSettingsTitleEl, settingsGrid);
+
+    this.utilityDrawerEl.append(launchSection, settingsSection);
 
     // 3-line pooled broadcast ticker feed (dedicated icon span + safe textContent span)
     const feedEl = document.createElement('div');
     feedEl.className = 'vm-feed';
+    feedEl.dataset.hudPanel = 'feed';
     feedEl.setAttribute('aria-live', 'polite');
     for (let i = 0; i < FEED_SLOTS; i++) {
       const line = document.createElement('div');
@@ -1108,13 +1314,18 @@ export class Hud {
       feedEl.appendChild(line);
     }
 
-    topLeftCol.append(topLeft, feedEl);
+    topLeftCol.append(topLeft, this.utilityDrawerEl, feedEl);
 
     // -----------------------------------------------------------------------
-    // 2. TOP-CENTER TOAST, INCOMING LOCK / ENRAGED WARNINGS & SNIPER UI
+    // 2. TOP-CENTER UNIFIED STACK (NAV, ALERTS, SNIPER PICKER, TOAST)
     // -----------------------------------------------------------------------
+    const topCenterStack = document.createElement('div');
+    topCenterStack.className = 'vm-top-center-stack';
+    topCenterStack.dataset.hudPanel = 'top-center-stack';
+
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'vm-toast';
+    this.toastEl.dataset.hudPanel = 'toast';
     this.toastEl.setAttribute('role', 'status');
     this.toastEl.setAttribute('aria-live', 'polite');
 
@@ -1129,6 +1340,7 @@ export class Hud {
     // Live Navigation Compass Pill
     this.navPillEl = document.createElement('div');
     this.navPillEl.className = 'vm-slab vm-nav-pill is-hidden';
+    this.navPillEl.dataset.hudPanel = 'nav-pill';
     this.navPillEl.setAttribute('role', 'status');
     this.navPillEl.setAttribute('aria-live', 'off');
     this.navPillEl.setAttribute('aria-hidden', 'true');
@@ -1165,6 +1377,7 @@ export class Hud {
 
     const alertStack = document.createElement('div');
     alertStack.className = 'vm-alert-stack';
+    alertStack.dataset.hudPanel = 'alert-stack';
 
     this.dangerLockEl = document.createElement('div');
     this.dangerLockEl.className = 'vm-danger-lock is-hidden';
@@ -1187,6 +1400,7 @@ export class Hud {
     // Sniper Target Selector Strip (5 pooled candidate cards + ESC)
     this.sniperPickerEl = document.createElement('div');
     this.sniperPickerEl.className = 'vm-slab vm-sniper-picker is-hidden';
+    this.sniperPickerEl.dataset.hudPanel = 'sniper-picker';
     for (let i = 0; i < SNIPER_SLOTS; i++) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1304,6 +1518,12 @@ export class Hud {
 
     const standingsEl = document.createElement('div');
     standingsEl.className = 'vm-slab vm-standings';
+    standingsEl.dataset.hudPanel = 'standings';
+
+    this.standingsMiniEl = document.createElement('div');
+    this.standingsMiniEl.className = 'vm-standings-mini';
+    this.standingsMiniEl.textContent = '#1/1 · L1';
+    standingsEl.appendChild(this.standingsMiniEl);
 
     for (let i = 0; i < STANDINGS_SLOTS; i++) {
       const row = document.createElement('div');
@@ -1414,6 +1634,7 @@ export class Hud {
 
     const telemetryCluster = document.createElement('div');
     telemetryCluster.className = 'vm-telemetry-cluster';
+    telemetryCluster.dataset.hudPanel = 'telemetry';
 
     // Wheelie Charge & Over-Flip Danger Bar
     this.wheelieWrapEl = document.createElement('div');
@@ -1504,9 +1725,11 @@ export class Hud {
     telemetryBar.append(speedHeader, gaugesEl);
     telemetryCluster.append(this.wheelieWrapEl, telemetryBar);
 
-    // Pooled 4-slot Multi-Item Powerup Tray (30s TTL when >=2 held)
-    const itemTray = document.createElement('div');
-    itemTray.className = 'vm-item-tray';
+    // Pooled 4-slot Multi-Item Powerup Tray (hidden when 0 items held!)
+    this.itemTrayEl = document.createElement('div');
+    this.itemTrayEl.className = 'vm-item-tray is-empty-tray';
+    this.itemTrayEl.dataset.hudPanel = 'item-tray';
+    const itemTray = this.itemTrayEl;
 
     for (let i = 0; i < MAX_HELD_ITEMS; i++) {
       const btn = document.createElement('button');
@@ -1595,6 +1818,7 @@ export class Hud {
 
     const weaponsEl = document.createElement('div');
     weaponsEl.className = 'vm-weapons';
+    weaponsEl.dataset.hudPanel = 'weapons';
     for (let i = 0; i < WEAPONS.length; i++) {
       const spec = WEAPONS[i];
       const chip = document.createElement('button');
@@ -1625,6 +1849,30 @@ export class Hud {
       this.weaponChips.push(chip);
       weaponsEl.appendChild(chip);
     }
+
+    // Compact single active-weapon cycle button for coarse/touch tiers (>=40px touch target)
+    this.weaponCycleBtnEl = document.createElement('button');
+    this.weaponCycleBtnEl.type = 'button';
+    this.weaponCycleBtnEl.className = 'vm-weapon-cycle-btn';
+    this.weaponCycleBtnEl.dataset.hudAction = 'cycle-weapon';
+    this.weaponCycleBtnEl.setAttribute('aria-label', 'Switch melee weapon');
+    this.weaponCycleBtnEl.title = '切换近战武器 (TAB)';
+    this.weaponCycleIconEl = document.createElement('span');
+    this.weaponCycleIconEl.className = 'vm-weapon-icon';
+    this.weaponCycleIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
+    this.weaponCycleLabelEl = document.createElement('span');
+    this.weaponCycleLabelEl.className = 'vm-weapon-cycle-label';
+    this.weaponCycleLabelEl.textContent = weaponName(WEAPONS[0].id);
+    this.weaponCycleBtnEl.append(this.weaponCycleIconEl, this.weaponCycleLabelEl);
+    this.weaponCycleBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.weaponCycleBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      this.callbacks.onSelectWeapon(next);
+      this.applyWeaponHighlight(next, false);
+      this.weaponCycleBtnEl.blur();
+    });
+    weaponsEl.appendChild(this.weaponCycleBtnEl);
 
     const bottomDock = document.createElement('div');
     bottomDock.className = 'vm-bottom-dock';
@@ -1657,6 +1905,7 @@ export class Hud {
     this.homeOverlayEl.className = 'vm-home-overlay';
     this.homeOverlayEl.setAttribute('role', 'dialog');
     this.homeOverlayEl.setAttribute('aria-modal', 'true');
+    this.homeOverlayEl.setAttribute('aria-label', 'Room Lobby');
     this.homeOverlayEl.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.target === this.homeOverlayEl && !this.homeBusy) {
         this.closeHomeModal();
@@ -1664,7 +1913,7 @@ export class Hud {
     });
 
     const homeCard = document.createElement('div');
-    homeCard.className = 'vm-slab vm-home-card';
+    homeCard.className = 'vm-slab vm-home-card vm-modal-card--sm';
     homeCard.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     const homeHead = document.createElement('div');
@@ -1900,6 +2149,7 @@ export class Hud {
     this.homeResumeBtnEl = document.createElement('button');
     this.homeResumeBtnEl.type = 'button';
     this.homeResumeBtnEl.className = 'vm-home-btn vm-home-btn-resume';
+    this.homeResumeBtnEl.dataset.hudAction = 'close-modal';
     this.homeResumeBtnEl.textContent = t('resumeRide');
     this.homeResumeBtnEl.addEventListener('click', () => {
       if (!this.homeBusy) this.closeHomeModal();
@@ -1931,6 +2181,7 @@ export class Hud {
     this.interactPillEl = document.createElement('button');
     this.interactPillEl.type = 'button';
     this.interactPillEl.className = 'vm-slab vm-interact-pill is-hidden';
+    this.interactPillEl.dataset.hudPanel = 'interact-pill';
     this.interactPillEl.setAttribute('aria-live', 'polite');
     this.interactIconEl = document.createElement('span');
     this.interactIconEl.className = 'vm-btn-icon';
@@ -1949,6 +2200,21 @@ export class Hud {
 
     this.buildDockEl = document.createElement('div');
     this.buildDockEl.className = 'vm-build-dock is-hidden';
+    this.buildDockEl.dataset.hudPanel = 'build-dock';
+
+    // Compact [Z 切建造] pill shown ONLY when on-foot skill mode owns Bottom-Center (.is-skill-focus)
+    this.buildSwitchBtnEl = document.createElement('button');
+    this.buildSwitchBtnEl.type = 'button';
+    this.buildSwitchBtnEl.className = 'vm-slab vm-build-switch-pill';
+    this.buildSwitchBtnEl.dataset.hudAction = 'switch-to-build';
+    this.buildSwitchBtnEl.textContent = getLang() === 'zh' ? '[Z] 切建造' : '[Z] Build';
+    this.buildSwitchBtnEl.title = getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';
+    this.buildSwitchBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.buildSwitchBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onToggleSkillMode?.();
+      this.buildSwitchBtnEl.blur();
+    });
 
     this.buildBlockLabelEl = document.createElement('div');
     this.buildBlockLabelEl.className = 'vm-build-block-label';
@@ -2026,11 +2292,17 @@ export class Hud {
     this.buildHintEl.className = 'vm-build-hint';
     this.buildHintEl.textContent = t('buildHint');
 
-    this.buildDockEl.append(this.buildBlockLabelEl, hotbar, this.buildHintEl);
+    this.buildDockEl.append(
+      this.buildSwitchBtnEl,
+      this.buildBlockLabelEl,
+      hotbar,
+      this.buildHintEl
+    );
 
     // Mobile On-Foot Action Buttons (Interact + Jump / Break + Place)
     this.footTouchActionsEl = document.createElement('div');
     this.footTouchActionsEl.className = 'vm-foot-touch-actions';
+    this.footTouchActionsEl.dataset.hudPanel = 'foot-actions';
 
     const footTopRow = document.createElement('div');
     footTopRow.className = 'vm-foot-touch-row';
@@ -2135,6 +2407,7 @@ export class Hud {
     this.serverOverlayEl.className = 'vm-home-overlay vm-srv-overlay';
     this.serverOverlayEl.setAttribute('role', 'dialog');
     this.serverOverlayEl.setAttribute('aria-modal', 'true');
+    this.serverOverlayEl.setAttribute('aria-label', 'Server and Account');
     this.serverOverlayEl.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.target === this.serverOverlayEl) {
         this.closeServerModal();
@@ -2142,7 +2415,7 @@ export class Hud {
     });
 
     const srvCard = document.createElement('div');
-    srvCard.className = 'vm-slab vm-home-card vm-srv-card';
+    srvCard.className = 'vm-slab vm-home-card vm-srv-card vm-modal-card--md';
     srvCard.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     const srvHead = document.createElement('div');
@@ -2159,6 +2432,8 @@ export class Hud {
     const srvCloseBtn = document.createElement('button');
     srvCloseBtn.type = 'button';
     srvCloseBtn.className = 'vm-home-icon-btn';
+    srvCloseBtn.dataset.hudAction = 'close-modal';
+    srvCloseBtn.setAttribute('aria-label', 'Close');
     srvCloseBtn.textContent = '×';
     srvCloseBtn.addEventListener('click', () => this.closeServerModal());
     srvHead.append(srvTitleWrap, srvCloseBtn);
@@ -2320,15 +2595,19 @@ export class Hud {
     srvCard.append(srvHead, srvSection, accSection);
     this.serverOverlayEl.appendChild(srvCard);
 
+    topCenterStack.append(
+      this.navPillEl,
+      alertStack,
+      this.sniperPickerEl,
+      this.toastEl
+    );
+
     this.root.append(
       this.weatherFxEl,
       this.tapFlashLeftEl,
       this.tapFlashRightEl,
       topLeftCol,
-      this.toastEl,
-      this.navPillEl,
-      alertStack,
-      this.sniperPickerEl,
+      topCenterStack,
       this.scopeLayerEl,
       topRight,
       bottomRight,
@@ -2353,6 +2632,67 @@ export class Hud {
   // -------------------------------------------------------------------------
   // PUBLIC API
   // -------------------------------------------------------------------------
+
+  getRootEl(): HTMLDivElement {
+    return this.root;
+  }
+
+  isDrawerOpen(): boolean {
+    return this.drawerOpen;
+  }
+
+  closeDrawer(): void {
+    this.setDrawerOpen(false);
+  }
+
+  setDrawerOpen(open: boolean): void {
+    if (this.drawerOpen === open) return;
+    this.drawerOpen = open;
+    const state = open ? 'open' : 'closed';
+    this.root.dataset.drawer = state;
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.drawer = state;
+    }
+    this.utilityDrawerEl.classList.toggle('is-open', open);
+    this.drawerToggleBtnEl.classList.toggle('is-active', open);
+    this.drawerToggleBtnEl.setAttribute('aria-expanded', String(open));
+    if (open) {
+      document.addEventListener('pointerdown', this.onDocPointerDown);
+      document.addEventListener('keydown', this.onDocKeyDown, true);
+    } else {
+      if (!this.avatarPopoverOpen) {
+        document.removeEventListener('pointerdown', this.onDocPointerDown);
+      }
+      if (!this.avatarPopoverOpen && !this.homeModalOpen && !this.serverModalOpen) {
+        document.removeEventListener('keydown', this.onDocKeyDown, true);
+      }
+    }
+    this.callbacks.onDrawerToggle?.(open);
+  }
+
+  setPerfToggleActive(active: boolean): void {
+    this.perfToggleActive = Boolean(active);
+    this.perfToggleBtnEl.classList.toggle('is-active', this.perfToggleActive);
+    this.perfToggleBtnEl.setAttribute('aria-pressed', String(this.perfToggleActive));
+  }
+
+  private toggleKeycapsVisibility(): void {
+    const currentlyHidden = this.keycapsFaded && !this.keycapsPinned;
+    if (currentlyHidden) {
+      this.keycapsPinned = true;
+      this.keycapsFaded = false;
+      this.ridingElapsed = 0;
+      this.keycapsEl.classList.remove('is-faded');
+      this.keycapsEl.classList.add('is-pinned');
+    } else {
+      this.keycapsPinned = false;
+      this.keycapsFaded = true;
+      this.keycapsEl.classList.remove('is-pinned');
+      this.keycapsEl.classList.add('is-faded');
+    }
+    this.keycapsToggleBtnEl.classList.toggle('is-active', this.keycapsPinned);
+    this.keycapsToggleBtnEl.setAttribute('aria-pressed', String(this.keycapsPinned));
+  }
 
   setConnectionStatus(status: ConnectionStatus, onlineCount: number): void {
     const safeCount = Math.max(1, Math.floor(onlineCount));
@@ -2647,6 +2987,9 @@ export class Hud {
   }
 
   openHomeModal(prefillRoom?: string, errorMsg?: string, requireAuth = false): void {
+    if (this.drawerOpen) {
+      this.setDrawerOpen(false);
+    }
     if (this.editingName) {
       this.finishEditingName(true);
     }
@@ -2704,11 +3047,17 @@ export class Hud {
     this.homeRoomInputEl.blur();
     this.homeTitleInputEl.blur();
     this.homePassInputEl.blur();
+    if (
+      document.activeElement instanceof HTMLElement &&
+      this.homeOverlayEl.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
     if (force) {
       this.homeTitleInputEl.value = '';
       this.homePassInputEl.value = '';
     }
-    if (!this.avatarPopoverOpen) {
+    if (!this.avatarPopoverOpen && !this.drawerOpen && !this.serverModalOpen) {
       document.removeEventListener('keydown', this.onDocKeyDown, true);
     }
     this.callbacks.onRoomModalToggle?.(false);
@@ -2938,14 +3287,21 @@ export class Hud {
     const safe = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
     if (safe === this.intruderBadgeCount) return;
     this.intruderBadgeCount = safe;
+    const text = safe > 99 ? '99+' : String(safe);
     if (safe > 0) {
-      this.mapBadgeEl.textContent = safe > 99 ? '99+' : String(safe);
+      this.mapBadgeEl.textContent = text;
       this.mapBadgeEl.classList.remove('is-hidden');
       this.mapBtnEl.classList.add('has-alert');
+      this.drawerBadgeEl.textContent = text;
+      this.drawerBadgeEl.classList.remove('is-hidden');
+      this.drawerToggleBtnEl.classList.add('has-alert');
     } else {
       this.mapBadgeEl.textContent = '';
       this.mapBadgeEl.classList.add('is-hidden');
       this.mapBtnEl.classList.remove('has-alert');
+      this.drawerBadgeEl.textContent = '';
+      this.drawerBadgeEl.classList.add('is-hidden');
+      this.drawerToggleBtnEl.classList.remove('has-alert');
     }
   }
 
@@ -3031,6 +3387,8 @@ export class Hud {
       this.camLabelEl.textContent = shortLabel;
       this.camBtnEl.title = footTitle;
       this.camBtnEl.classList.add('is-on-foot-cam');
+      this.drawerCamLabelEl.textContent = shortLabel;
+      this.drawerCamBtnEl.title = footTitle;
       for (let i = 0; i < this.camPips.length; i++) {
         this.camPips[i].classList.toggle('is-on', i === this.onFootCamMode);
       }
@@ -3038,6 +3396,8 @@ export class Hud {
       this.camLabelEl.textContent = 'CAM';
       this.camBtnEl.title = 'Camera';
       this.camBtnEl.classList.remove('is-on-foot-cam');
+      this.drawerCamLabelEl.textContent = `CAM ${this.cameraMode + 1}`;
+      this.drawerCamBtnEl.title = 'Camera';
       for (let i = 0; i < this.camPips.length; i++) {
         this.camPips[i].classList.toggle('is-on', i === this.cameraMode);
       }
@@ -3058,6 +3418,7 @@ export class Hud {
 
   openServerModal(): void {
     if (this.serverModalOpen) return;
+    if (this.drawerOpen) this.setDrawerOpen(false);
     if (this.avatarPopoverOpen) this.setAvatarPopoverOpen(false);
     if (this.homeModalOpen) this.closeHomeModal();
     this.serverModalOpen = true;
@@ -3073,7 +3434,13 @@ export class Hud {
     if (!this.serverModalOpen) return;
     this.serverModalOpen = false;
     this.serverOverlayEl.classList.remove('is-open');
-    if (!this.avatarPopoverOpen && !this.homeModalOpen) {
+    if (
+      document.activeElement instanceof HTMLElement &&
+      this.serverOverlayEl.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
+    if (!this.avatarPopoverOpen && !this.homeModalOpen && !this.drawerOpen) {
       document.removeEventListener('keydown', this.onDocKeyDown, true);
     }
     this.callbacks.onServerModalToggle?.(false);
@@ -3209,7 +3576,17 @@ export class Hud {
     this.langBtnEl.textContent = t('langBtn');
     this.weatherLabelEl.textContent = weatherName(this.currentWeather);
     this.homeBtnEl.title = t('homeTitle');
+    this.homeBtnLabelEl.textContent = t('homeTitle');
     this.homeTitleTextEl.textContent = t('homeTitle');
+    this.drawerLaunchTitleEl.textContent = getLang() === 'zh' ? '世界与功能' : 'WORLD & MODES';
+    this.drawerSettingsTitleEl.textContent = getLang() === 'zh' ? '快捷设置' : 'QUICK SETTINGS';
+    this.drawerToggleBtnEl.title = getLang() === 'zh' ? '菜单与工具' : 'Menu & Tools';
+    this.keycapsToggleBtnEl.textContent = getLang() === 'zh' ? '键位' : 'KEYS';
+    this.keycapsToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏键位提示' : 'Toggle Keycaps';
+    this.perfToggleBtnEl.textContent = getLang() === 'zh' ? '性能' : 'PERF';
+    this.perfToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏性能监控' : 'Toggle Perf Overlay';
+    this.buildSwitchBtnEl.textContent = getLang() === 'zh' ? '[Z] 切建造' : '[Z] Build';
+    this.buildSwitchBtnEl.title = getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';
     this.homeHostBadgeEl.textContent = t('hostBadge');
     this.homeRenameBtnEl.title = t('renameRoom');
     this.homeRenameInputEl.placeholder = t('roomTitlePlaceholder');
@@ -3232,6 +3609,7 @@ export class Hud {
     for (let i = 0; i < WEAPONS.length; i++) {
       this.weaponLabelEls[i].textContent = weaponName(WEAPONS[i].id);
     }
+    this.weaponCycleLabelEl.textContent = weaponName(this.lastWeapon);
 
     for (let i = 0; i < this.itemSlots.length; i++) {
       const ref = this.itemSlots[i];
@@ -3763,11 +4141,16 @@ export class Hud {
     this.avatarBtnEl.setAttribute('aria-expanded', String(open));
 
     if (open) {
+      if (this.drawerOpen) {
+        this.setDrawerOpen(false);
+      }
       document.addEventListener('pointerdown', this.onDocPointerDown);
       document.addEventListener('keydown', this.onDocKeyDown, true);
     } else {
-      document.removeEventListener('pointerdown', this.onDocPointerDown);
-      if (!this.homeModalOpen) {
+      if (!this.drawerOpen) {
+        document.removeEventListener('pointerdown', this.onDocPointerDown);
+      }
+      if (!this.homeModalOpen && !this.serverModalOpen && !this.drawerOpen) {
         document.removeEventListener('keydown', this.onDocKeyDown, true);
       }
     }
@@ -3864,16 +4247,26 @@ export class Hud {
     const isZh = getLang() === 'zh';
     const isRetro = this.pixelScale === 2;
     const compact = typeof window !== 'undefined' && window.innerWidth <= 640;
-    if (isRetro) {
-      this.pxBtnEl.textContent = isZh ? '像素' : 'PX';
-      this.pxBtnEl.title = t('pixelMode');
-      this.pxBtnEl.setAttribute('aria-label', t('pixelMode'));
-    } else {
-      this.pxBtnEl.textContent = compact ? 'PBR' : isZh ? '高画质' : 'PBR';
-      this.pxBtnEl.title = t('hdMode');
-      this.pxBtnEl.setAttribute('aria-label', t('hdMode'));
-    }
+    const label = isRetro
+      ? isZh
+        ? '像素'
+        : 'PX'
+      : compact
+        ? 'PBR'
+        : isZh
+          ? '高画质'
+          : 'PBR';
+    const title = isRetro ? t('pixelMode') : t('hdMode');
+    this.pxBtnEl.textContent = label;
+    this.pxBtnEl.title = title;
+    this.pxBtnEl.setAttribute('aria-label', title);
     this.pxBtnEl.classList.toggle('is-retro', isRetro);
+    if (this.drawerPxBtnEl) {
+      this.drawerPxBtnEl.textContent = label;
+      this.drawerPxBtnEl.title = title;
+      this.drawerPxBtnEl.setAttribute('aria-label', title);
+      this.drawerPxBtnEl.classList.toggle('is-retro', isRetro);
+    }
   }
 
   private applyCameraMode(mode: number): void {
@@ -3890,6 +4283,7 @@ export class Hud {
   private buildKeycaps(): HTMLDivElement {
     const wrap = document.createElement('div');
     wrap.className = 'vm-keycaps';
+    wrap.dataset.hudPanel = 'keycaps';
 
     const makeKey = (label: string, extraClass = '', accent = ''): HTMLSpanElement => {
       const el = document.createElement('span');
@@ -3930,6 +4324,7 @@ export class Hud {
     // -----------------------------------------------------------------------
     const leftStick = document.createElement('div');
     leftStick.className = 'vm-joy vm-joy-left';
+    leftStick.dataset.hudPanel = 'joy-left';
     leftStick.setAttribute('aria-label', 'Drive joystick');
 
     const lUp = document.createElement('span');
@@ -4076,6 +4471,7 @@ export class Hud {
     // -----------------------------------------------------------------------
     const rightStick = document.createElement('div');
     rightStick.className = 'vm-joy vm-joy-right';
+    rightStick.dataset.hudPanel = 'joy-right';
     rightStick.setAttribute('aria-label', 'Combat and stunt joystick');
 
     const rUp = document.createElement('span');
@@ -4275,7 +4671,7 @@ export class Hud {
       this.lastKeyMask = mask;
     }
 
-    if (!this.keycapsFaded && (speed > 4 || mask !== 0)) {
+    if (!this.keycapsPinned && !this.keycapsFaded && (speed > 4 || mask !== 0)) {
       this.ridingElapsed += dt;
       if (this.ridingElapsed >= KEYCAP_FADE_SEC) {
         this.keycapsFaded = true;
@@ -4291,6 +4687,7 @@ export class Hud {
     const count = heldItems ? Math.min(MAX_HELD_ITEMS, heldItems.length) : fallbackItem ? 1 : 0;
     if (count !== this.lastHeldItemCount) {
       this.lastHeldItemCount = count;
+      this.itemTrayEl.classList.toggle('is-empty-tray', count === 0);
       this.syncBagStashBtn();
     }
     const showTtl = count >= 2;
@@ -4532,6 +4929,7 @@ export class Hud {
   }
 
   private applyWeaponHighlight(weapon: WeaponType, swinging: boolean): void {
+    const weaponChanged = weapon !== this.lastWeapon;
     this.lastWeapon = weapon;
     this.lastSwinging = swinging;
     for (let i = 0; i < this.weaponChips.length; i++) {
@@ -4539,6 +4937,11 @@ export class Hud {
       this.weaponChips[i].classList.toggle('is-active', active);
       this.weaponChips[i].classList.toggle('is-swinging', active && swinging);
     }
+    if (weaponChanged) {
+      this.weaponCycleIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[weapon], 'vm-icon-sm');
+      this.weaponCycleLabelEl.textContent = weaponName(weapon);
+    }
+    this.weaponCycleBtnEl.classList.toggle('is-swinging', swinging);
   }
 
   private updateStandings(local: RiderRenderState, allRiders: RiderRenderState[]): void {
@@ -4561,6 +4964,14 @@ export class Hud {
         localRankIdx = i;
         break;
       }
+    }
+
+    const localRankNum = localRankIdx >= 0 ? localRankIdx + 1 : 1;
+    const localLapNum = getLapNumber(local.s);
+    const miniText = `#${localRankNum}/${total} · L${localLapNum}`;
+    if (miniText !== this.lastStandingsMiniText) {
+      this.lastStandingsMiniText = miniText;
+      this.standingsMiniEl.textContent = miniText;
     }
 
     const rowCount = Math.min(STANDINGS_SLOTS, total);

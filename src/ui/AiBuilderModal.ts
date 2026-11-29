@@ -376,13 +376,17 @@ export class AiBuilderModal {
     });
 
     const card = document.createElement('div');
-    card.className = 'vm-slab vm-home-card vm-ai-box';
-    card.style.width = 'min(640px, calc(100vw - 20px))';
+    card.className = 'vm-slab vm-home-card vm-modal-card--md vm-ai-box';
+    card.style.maxHeight = 'var(--vm-modal-max-h, calc(100dvh - 20px))';
+    card.style.overflowY = 'auto';
+    card.style.overflowX = 'hidden';
     card.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     // Header
     const head = document.createElement('div');
     head.className = 'vm-home-head';
+    head.style.flexWrap = 'wrap';
+    head.style.gap = '6px';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'vm-home-title';
@@ -396,7 +400,11 @@ export class AiBuilderModal {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'vm-home-btn vm-home-btn-resume';
-    closeBtn.style.height = '28px';
+    closeBtn.dataset.hudAction = 'close-modal';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.style.minWidth = '36px';
+    closeBtn.style.minHeight = '36px';
+    closeBtn.style.height = '36px';
     closeBtn.style.padding = '0 10px';
     closeBtn.textContent = '✕';
     closeBtn.addEventListener('click', () => this.close());
@@ -409,7 +417,7 @@ export class AiBuilderModal {
 
     const apiRow1 = document.createElement('div');
     apiRow1.style.display = 'grid';
-    apiRow1.style.gridTemplateColumns = 'minmax(0, 1.5fr) minmax(0, 1fr)';
+    apiRow1.style.gridTemplateColumns = 'repeat(auto-fit, minmax(140px, 1fr))';
     apiRow1.style.gap = '6px';
 
     this.baseUrlInputEl = document.createElement('input');
@@ -484,7 +492,7 @@ export class AiBuilderModal {
     this.promptInputEl = document.createElement('textarea');
     this.promptInputEl.className = 'vm-home-input';
     this.promptInputEl.rows = 3;
-    this.promptInputEl.style.height = '72px';
+    this.promptInputEl.style.height = '58px';
     this.promptInputEl.style.padding = '8px';
     this.promptInputEl.style.resize = 'vertical';
     this.promptInputEl.placeholder =
@@ -508,17 +516,19 @@ export class AiBuilderModal {
     // Action buttons
     const genActions = document.createElement('div');
     genActions.className = 'vm-home-actions';
+    genActions.style.flexWrap = 'wrap';
 
     this.localGenBtnEl = document.createElement('button');
     this.localGenBtnEl.type = 'button';
     this.localGenBtnEl.className = 'vm-home-btn vm-home-btn-public';
-    this.localGenBtnEl.style.flex = '1 1 auto';
+    this.localGenBtnEl.style.flex = '1 1 120px';
     this.localGenBtnEl.textContent = '本地免费生成';
     this.localGenBtnEl.addEventListener('click', () => this.runLocalGenerate());
 
     this.aiGenBtnEl = document.createElement('button');
     this.aiGenBtnEl.type = 'button';
     this.aiGenBtnEl.className = 'vm-home-btn vm-home-btn-primary';
+    this.aiGenBtnEl.style.flex = '1 1 120px';
     this.aiGenBtnEl.textContent = '调用 AI API 生成';
     this.aiGenBtnEl.addEventListener('click', () => {
       void this.runAiApiGenerate();

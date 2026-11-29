@@ -36,6 +36,7 @@ export class MinimapHud {
   private readonly cb: MinimapHudCallbacks;
 
   private collapsed = false;
+  private autoCollapsed = false;
   private lastDrawMs = 0;
   private cssW = 0;
   private cssH = 0;
@@ -50,6 +51,7 @@ export class MinimapHud {
 
     this.rootEl = document.createElement('div');
     this.rootEl.className = 'vm-minimap';
+    this.rootEl.dataset.hudPanel = 'minimap';
     if (this.collapsed) {
       this.rootEl.classList.add('is-collapsed');
     }
@@ -129,8 +131,7 @@ export class MinimapHud {
 
   setCollapsed(collapsed: boolean): void {
     this.collapsed = collapsed;
-    this.rootEl.classList.toggle('is-collapsed', collapsed);
-    this.toggleBtn.textContent = collapsed ? '+' : '−';
+    this.syncCollapsedUi();
     try {
       window.localStorage.setItem(STORAGE_COLLAPSED_KEY, collapsed ? '1' : '0');
     } catch {
@@ -138,8 +139,25 @@ export class MinimapHud {
     }
   }
 
+  /**
+   * Contextually collapses minimap to a compact header pill (e.g. mobile Relic combat)
+   * without overwriting the user's saved collapsed preference.
+   */
+  setAutoCollapsed(autoCollapsed: boolean): void {
+    if (this.autoCollapsed === autoCollapsed) return;
+    this.autoCollapsed = autoCollapsed;
+    this.syncCollapsedUi();
+  }
+
+  private syncCollapsedUi(): void {
+    const effective = this.collapsed || this.autoCollapsed;
+    this.rootEl.classList.toggle('is-collapsed', effective);
+    this.rootEl.classList.toggle('is-auto-collapsed', this.autoCollapsed && !this.collapsed);
+    this.toggleBtn.textContent = effective ? '+' : '−';
+  }
+
   isCollapsed(): boolean {
-    return this.collapsed;
+    return this.collapsed || this.autoCollapsed;
   }
 
   /**
@@ -170,8 +188,10 @@ export class MinimapHud {
       this.gapBadgeEl.classList.toggle('is-behind', typeof nearestGapMeters === 'number' && nearestGapMeters < 0);
     }
 
-    if (this.collapsed) return;
+    if (this.collapsed || this.autoCollapsed) return;
     if (!force && nowMs - this.lastDrawMs < 50) return;
+    const rect = this.canvasEl.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
     this.lastDrawMs = nowMs;
 
     const coordText = `${Math.round(snapshot.playerWx)}, ${Math.round(wrapTrackS(snapshot.playerWs))}`;
@@ -180,7 +200,6 @@ export class MinimapHud {
       this.coordEl.textContent = coordText;
     }
 
-    const rect = this.canvasEl.getBoundingClientRect();
     const w = Math.max(64, Math.round(rect.width || 124));
     const h = Math.max(64, Math.round(rect.height || 124));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);

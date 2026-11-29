@@ -66,6 +66,16 @@ import { AiBuildBlock, AiBuilderModal } from './ui/AiBuilderModal';
 import { AvatarStudioModal } from './ui/AvatarStudioModal';
 import { BlueprintSelectionInfo, EconomyModal, EconomyTab } from './ui/EconomyModal';
 import { Hud, TouchInputPatch } from './ui/Hud';
+import {
+  HudCombatState,
+  HudDrawerState,
+  HudModalId,
+  HudMode,
+  HudSkillTrayState,
+  LayoutManager,
+  LayoutTier,
+  PointerMode,
+} from './ui/LayoutManager';
 import { MinimapHud, MinimapRivalDot } from './ui/MinimapHud';
 import { ANIMAL_ICON_MAP, WEATHER_ICON_MAP, type PixelIconId } from './ui/PixelIcons';
 import { WebSshModal } from './ui/WebSshModal';
@@ -454,6 +464,77 @@ if (initialCustomAvatar) {
 }
 
 player = new PlayerPhysics(mqtt.clientId, initialName, colorIdx, initialAvatar);
+
+let vfxCombatModalState: 'none' | 'upgrade' | 'gameover' = 'none';
+const layoutManager = new LayoutManager();
+
+function computeHudState(): {
+  mode: HudMode;
+  combat: HudCombatState;
+  drawer: HudDrawerState;
+  skillTray: HudSkillTrayState;
+  modal: HudModalId;
+} {
+  const mode: HudMode = onFoot?.state.active
+    ? 'on-foot'
+    : player?.state.freeRoam
+      ? 'free-roam'
+      : 'riding';
+  const combat: HudCombatState = relicManager?.isActive()
+    ? 'relic'
+    : abilitySystem?.getArmedAbility() !== null && abilitySystem?.getArmedAbility() !== undefined
+      ? 'armed'
+      : 'idle';
+  const drawer: HudDrawerState = hud?.isDrawerOpen() ? 'open' : 'closed';
+  const skillTray: HudSkillTrayState =
+    typeof vfxHud?.isExpanded === 'function'
+      ? vfxHud.isExpanded()
+        ? 'expanded'
+        : 'collapsed'
+      : document.documentElement.dataset.skillTray === 'expanded'
+        ? 'expanded'
+        : 'collapsed';
+
+  let modal: HudModalId = 'none';
+  if (vfxCombatModalState !== 'none') {
+    modal = vfxCombatModalState;
+  } else if (hud?.isHomeModalOpen()) {
+    modal = 'home';
+  } else if (hud?.isServerModalOpen()) {
+    modal = 'server';
+  } else if (worldMapModal?.isOpen()) {
+    modal = 'map';
+  } else if (economyModal?.isOpen()) {
+    modal = 'economy';
+  } else if (avatarStudioModal?.isOpen()) {
+    modal = 'avatar';
+  } else if (aiBuilderModal?.isOpen()) {
+    modal = 'ai';
+  } else if (webSshModal?.isOpen()) {
+    modal = 'ssh';
+  }
+
+  return { mode, combat, drawer, skillTray, modal };
+}
+
+function syncHudState(): void {
+  const st = computeHudState();
+  layoutManager.syncStateAttr('mode', st.mode);
+  layoutManager.syncStateAttr('combat', st.combat);
+  layoutManager.syncStateAttr('drawer', st.drawer);
+  layoutManager.syncStateAttr('skillTray', st.skillTray);
+  layoutManager.syncStateAttr('modal', st.modal);
+
+  if (minimapHud) {
+    const tier = layoutManager.getState().tier;
+    const isMobileTier = tier === 'mobile-portrait' || tier === 'mobile-landscape';
+    minimapHud.setAutoCollapsed(isMobileTier && st.combat === 'relic');
+  }
+}
+
+layoutManager.subscribe(() => {
+  syncHudState();
+});
 
 function isUiBlockingGameplay(): boolean {
   return (
@@ -1449,6 +1530,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
       clearHeldInputs();
     }
     mqtt.setLobbyBrowsing(open);
+    syncHudState();
   },
   onRenameRoom(title: string) {
     if (mqtt.setRoomTitle(title)) {
@@ -1567,6 +1649,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
       exitPointerLockSafe();
       clearHeldInputs();
     }
+    syncHudState();
   },
   async onSaveServerUrl(url: string) {
     const saved = serverClient.setServerUrl(url);
@@ -1647,7 +1730,32 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   onCancelNavigation() {
     cancelNavigation(false);
   },
+  onDrawerToggle() {
+    syncHudState();
+  },
+  onTogglePerf() {
+    if (!vfxHud) return false;
+    const next = !vfxHud.isPerfVisible();
+    vfxHud.setPerfVisible(next);
+    return next;
+  },
+  onToggleSkillMode() {
+    if (!onFoot.state.active) return;
+    skillModeEnabled = !skillModeEnabled;
+    vfxHud.setSkillModeEnabled(skillModeEnabled);
+    hud.setBuildHotbarSkillFocus(skillModeEnabled);
+    hud.showToast(
+      skillModeEnabled
+        ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
+        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · F 仍可快捷施法)',
+      skillModeEnabled ? 'cyan' : 'gold'
+    );
+    syncHudState();
+  },
 });
+
+layoutManager.attachHudRoot(hud.getRootEl());
+syncHudState();
 
 minimapHud = new MinimapHud(hudContainer, {
   onOpenWorldMap() {
@@ -1732,9 +1840,11 @@ serverClient = new ServerClient(mqtt.clientId, initialName, {
 worldMapModal = new WorldMapModal(hudContainer, {
   onToggle(open) {
     if (open) {
+      hud.closeDrawer();
       exitPointerLockSafe();
       clearHeldInputs();
     }
+    syncHudState();
   },
   onToast(msg, accent) {
     hud.showToast(msg, accent ?? 'cyan', 'map');
@@ -1812,9 +1922,11 @@ worldMapModal = new WorldMapModal(hudContainer, {
 avatarStudioModal = new AvatarStudioModal(hudContainer, {
   onToggle(open) {
     if (open) {
+      hud.closeDrawer();
       exitPointerLockSafe();
       clearHeldInputs();
     }
+    syncHudState();
   },
   onToast(msg, accent) {
     hud.showToast(msg, accent ?? 'cyan', 'avatarStudio');
@@ -1858,9 +1970,11 @@ avatarStudioModal = new AvatarStudioModal(hudContainer, {
 webSshModal = new WebSshModal(hudContainer, serverClient, {
   onToggle(open) {
     if (open) {
+      hud.closeDrawer();
       exitPointerLockSafe();
       clearHeldInputs();
     }
+    syncHudState();
   },
   onToast(msg, accent) {
     hud.showToast(msg, accent ?? 'cyan', 'terminal');
@@ -1870,9 +1984,11 @@ webSshModal = new WebSshModal(hudContainer, serverClient, {
 aiBuilderModal = new AiBuilderModal(hudContainer, {
   onToggle(open) {
     if (open) {
+      hud.closeDrawer();
       exitPointerLockSafe();
       clearHeldInputs();
     }
+    syncHudState();
   },
   onToast(msg, accent) {
     hud.showToast(msg, accent ?? 'cyan', 'sparkle');
@@ -1886,6 +2002,7 @@ aiBuilderModal = new AiBuilderModal(hudContainer, {
 economyModal = new EconomyModal(hudContainer, serverClient, {
   onToggle(open) {
     if (open) {
+      hud.closeDrawer();
       exitPointerLockSafe();
       clearHeldInputs();
       economyModal.refreshState(
@@ -1896,6 +2013,7 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
       );
       void refreshEconomyAndBlueprints();
     }
+    syncHudState();
   },
   onToast(msg, accent) {
     hud.showToast(msg, accent ?? 'gold', 'shop');
@@ -2837,6 +2955,7 @@ function joinPendingCoopRelic(): boolean {
     audio.playSpawnChime();
   }
   hud.showToast(`🤝 已传送至 ${inv.hostName} 的联机遗迹 (W${inv.wave}) · 按 1-0 协同作战！`, 'cyan', 'bolt');
+  syncHudState();
   return true;
 }
 
@@ -2883,6 +3002,7 @@ function startRelicMode(): void {
     audio.playSpawnChime();
   }
   hud.showToast('🏛️ 联机遗迹守卫已开启 · 队友可一键协防 · L 退出', 'cyan', 'bolt');
+  syncHudState();
 }
 
 function stopRelicMode(): void {
@@ -2891,6 +3011,7 @@ function stopRelicMode(): void {
   vfxHud.closeModals();
   vfxHud.syncRelicState(relicManager.getSnapshot());
   hud.showToast('已退出遗迹守卫模式', 'gold');
+  syncHudState();
 }
 
 function toggleRelicMode(): void {
@@ -2960,10 +3081,21 @@ vfxHud = new VfxCombatHud({
     world.setVfxQuality(nextQuality);
     hud.showToast(`VFX 画质: ${nextQuality.toUpperCase()}`, 'cyan');
   },
+  onModalStateChange(modal) {
+    vfxCombatModalState = modal;
+    if (modal !== 'none') {
+      hud.closeDrawer();
+      exitPointerLockSafe();
+      clearHeldInputs();
+    }
+    syncHudState();
+  },
 }, hudContainer);
 vfxHud.setSelectedAbility(abilitySystem.getSelectedAbility());
 vfxHud.setQuality(world.getVfxQuality());
 vfxHud.setSkillModeEnabled(skillModeEnabled);
+hud.setPerfToggleActive(vfxHud.isPerfVisible());
+syncHudState();
 
 // Wire GLSL Ability Hit Zones -> Relic PvE + Healing + PvP/Bots + Traffic + Animals
 world.setAbilityHitHandler((zone: AbilityHitZone) => {
@@ -3845,12 +3977,14 @@ const perfSnapshot: PerfSnapshot = {
     aimRevealTimer = 0.25;
     vfxHud.setSelectedAbility(id);
     vfxHud.setArmed(abilitySystem.getArmedAbility() === id);
+    syncHudState();
     return abilitySystem.getArmedAbility() === id;
   },
   disarm() {
     abilitySystem.disarm();
     world.hideAimPreview();
     vfxHud.setArmed(false);
+    syncHudState();
   },
   startRelic() {
     if (!relicManager.isActive()) {
@@ -3877,6 +4011,8 @@ const perfSnapshot: PerfSnapshot = {
   setSkillMode(enabled: boolean) {
     skillModeEnabled = enabled;
     vfxHud.setSkillModeEnabled(enabled);
+    hud.setBuildHotbarSkillFocus(onFoot.state.active && enabled);
+    syncHudState();
   },
   getState() {
     return {
@@ -3889,6 +4025,40 @@ const perfSnapshot: PerfSnapshot = {
       subsystems: world.getVfxSubsystemStatus(),
       vfxStats: world.getVfxStats(abilitySystem.getActiveCount()),
       relic: relicManager.getSnapshot(),
+    };
+  },
+};
+
+// Read-only HUD Layout & Contextual State Inspection Hook (Spec §5)
+(
+  window as unknown as {
+    __VIBE_MOTO_HUD__?: {
+      getState: () => {
+        tier: LayoutTier;
+        pointer: PointerMode;
+        mode: HudMode;
+        combat: HudCombatState;
+        drawer: HudDrawerState;
+        skillTray: HudSkillTrayState;
+        modal: HudModalId;
+        viewport: { width: number; height: number };
+      };
+    };
+  }
+).__VIBE_MOTO_HUD__ = {
+  getState: () => {
+    const ls = layoutManager.refresh();
+    syncHudState();
+    const st = computeHudState();
+    return {
+      tier: ls.tier,
+      pointer: ls.pointer,
+      mode: st.mode,
+      combat: st.combat,
+      drawer: st.drawer,
+      skillTray: st.skillTray,
+      modal: st.modal,
+      viewport: { width: ls.width, height: ls.height },
     };
   },
 };
@@ -4604,6 +4774,7 @@ function frame(nowPerfMs: number): void {
     onFoot.state.distToBike,
     Boolean(onFoot.state.aimHit)
   );
+  syncHudState();
   hud.update(player.state, allRiders, pressedKeys, dt);
 
   // 6. Lightweight 1Hz read-only perf snapshot for diagnostics

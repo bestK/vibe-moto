@@ -16,8 +16,41 @@
   --vm-green: #46d97c;
   --vm-sky: #60b4ff;
 
-  --vm-joy-size: clamp(114px, 29vmin, 136px);
-  --vm-joy-knob: clamp(44px, 11.2vmin, 52px);
+  /* Safe-area insets */
+  --vm-safe-top: env(safe-area-inset-top, 0px);
+  --vm-safe-right: env(safe-area-inset-right, 0px);
+  --vm-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --vm-safe-left: env(safe-area-inset-left, 0px);
+
+  /* Layout metrics (single source of truth updated per html[data-layout-tier]) */
+  --vm-edge-gap: 12px;
+  --vm-hud-scale: 1;
+  --vm-top-bar-h: 38px;
+  --vm-bottom-dock-h: 80px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+  --vm-joy-size: 112px;
+  --vm-joy-knob: 44px;
+  --vm-relic-hud-h: 0px;
+
+  /* Modal sizing tokens */
+  --vm-modal-pad: 14px;
+  --vm-modal-max-w-sm: min(440px, calc(100vw - 20px));
+  --vm-modal-max-w-md: min(680px, calc(100vw - 20px));
+  --vm-modal-max-w-lg: min(880px, calc(100vw - 20px));
+  --vm-modal-max-h: calc(100dvh - max(20px, var(--vm-safe-top) + var(--vm-safe-bottom) + 16px));
+
+  /* Unified Z-Index Scale (CRITICAL: #hud uses z-index: auto!) */
+  --vm-z-canvas: 0;
+  --vm-z-weather: 4;
+  --vm-z-damage: 5;
+  --vm-z-hud-base: 15;
+  --vm-z-touch: 18;
+  --vm-z-dock: 25;
+  --vm-z-top-stack: 30;
+  --vm-z-drawer: 45;
+  --vm-z-announce: 65;
+  --vm-z-modal: 85;
+  --vm-z-modal-critical: 95;
 
   --vm-font-display: 'Press Start 2P', monospace;
   --vm-font-ui: 'Silkscreen', monospace;
@@ -25,6 +58,62 @@
   --vm-shadow: 3px 3px 0 var(--vm-ink);
   --vm-shadow-sm: 2px 2px 0 var(--vm-ink);
   --vm-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 -2px 0 rgba(0, 0, 0, 0.42);
+}
+
+html[data-layout-tier='wide'] {
+  --vm-edge-gap: 14px;
+  --vm-hud-scale: 1;
+  --vm-top-bar-h: 40px;
+  --vm-bottom-dock-h: 84px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='desktop'] {
+  --vm-edge-gap: 12px;
+  --vm-hud-scale: 1;
+  --vm-top-bar-h: 38px;
+  --vm-bottom-dock-h: 80px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='compact'] {
+  --vm-edge-gap: 10px;
+  --vm-hud-scale: 0.92;
+  --vm-top-bar-h: 34px;
+  --vm-bottom-dock-h: 72px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='tablet'] {
+  --vm-edge-gap: 12px;
+  --vm-hud-scale: 0.95;
+  --vm-top-bar-h: 38px;
+  --vm-bottom-dock-h: 124px;
+  --vm-joy-size: 112px;
+  --vm-joy-knob: 44px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='mobile-landscape'] {
+  --vm-edge-gap: 5px;
+  --vm-hud-scale: 0.86;
+  --vm-top-bar-h: 36px;
+  --vm-bottom-dock-h: 66px;
+  --vm-joy-size: 82px;
+  --vm-joy-knob: 32px;
+  --vm-modal-pad: 10px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
+}
+
+html[data-layout-tier='mobile-portrait'] {
+  --vm-edge-gap: 8px;
+  --vm-hud-scale: 0.9;
+  --vm-top-bar-h: 36px;
+  --vm-bottom-dock-h: 128px;
+  --vm-joy-size: clamp(82px, 22.8vw, 92px);
+  --vm-joy-knob: clamp(32px, 9.2vw, 38px);
+  --vm-modal-pad: 10px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
 }
 
 *,
@@ -41,6 +130,7 @@ body {
   height: 100%;
   height: 100dvh;
   overflow: hidden;
+  overflow-x: hidden;
   background: var(--vm-bg);
   color: var(--vm-text);
   font-family: var(--vm-font-ui);
@@ -59,7 +149,7 @@ body {
   display: block;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-  z-index: 0;
+  z-index: var(--vm-z-canvas);
 }
 
 #hud {
@@ -67,7 +157,7 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: 10;
+  z-index: auto;
   pointer-events: none;
   overflow: hidden;
 }
@@ -77,6 +167,19 @@ body {
   width: 100%;
   height: 100%;
   pointer-events: none;
+  z-index: auto;
+}
+
+/* Modal cleanliness: suppress interactive gameplay HUD when ANY modal is open */
+html[data-modal]:not([data-modal='none']) .vm-build-dock,
+html[data-modal]:not([data-modal='none']) .vm-touch-layer,
+html[data-modal]:not([data-modal='none']) .vm-foot-touch-actions,
+html[data-modal]:not([data-modal='none']) .vm-interact-pill,
+html[data-modal]:not([data-modal='none']) .vm-keycaps,
+html[data-modal]:not([data-modal='none']) .vm-utility-drawer,
+html[data-modal]:not([data-modal='none']) .vm-top-center-stack {
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 /* Base pixel chrome */
@@ -132,27 +235,187 @@ body {
 }
 
 /* ==========================================================================
-   TOP-LEFT CLUSTER: Nameplate, Live Status, Compact Actions + Live Feed
+   TOP-LEFT CLUSTER: Single Non-Wrapping Row + Collapsible Utility Drawer + Feed
    ========================================================================== */
 .vm-top-left-col {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  left: max(12px, env(safe-area-inset-left));
+  top: max(var(--vm-edge-gap), var(--vm-safe-top));
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
-  max-width: calc(100vw - 284px);
+  gap: 6px;
+  max-width: calc(100vw - 268px);
   pointer-events: none;
-  contain: layout style;
+  z-index: var(--vm-z-hud-base);
+}
+
+html[data-drawer='open'] .vm-top-left-col,
+.vm-top-left-col:has(.vm-avatar-popover.is-open) {
+  z-index: var(--vm-z-drawer);
 }
 
 .vm-top-left {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  height: var(--vm-top-bar-h);
+  max-width: 100%;
+  pointer-events: none;
+}
+
+.vm-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.vm-quick-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* Utility Drawer Toggle Button [☰] */
+.vm-btn-drawer {
+  position: relative;
+  min-width: 34px;
+  padding: 0 8px;
+  border-color: var(--vm-steel-hi);
+  color: var(--vm-text);
+  flex-shrink: 0;
+}
+
+.vm-btn-drawer:hover,
+.vm-btn-drawer.is-active {
+  border-color: var(--vm-cyan);
+  color: var(--vm-cyan);
+  background: rgba(16, 30, 46, 0.96);
+}
+
+.vm-btn-drawer.has-alert {
+  border-color: var(--vm-crimson);
+}
+
+.vm-drawer-burger {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.vm-drawer-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+}
+
+/* Collapsible Utility Drawer (Closed by default: data-drawer="closed") */
+.vm-utility-drawer {
+  position: absolute;
+  top: calc(var(--vm-top-bar-h) + 6px);
+  left: 0;
+  z-index: var(--vm-z-drawer);
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  width: min(320px, calc(100vw - 20px));
+  max-width: min(320px, calc(100vw - 20px));
+  max-height: calc(100dvh - var(--vm-top-bar-h) - max(var(--vm-edge-gap), var(--vm-safe-top)) - 18px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px;
+  background: rgba(11, 15, 26, 0.96);
+  border: 2px solid var(--vm-cyan);
+  box-shadow: 5px 5px 0 var(--vm-ink), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  pointer-events: auto;
+}
+
+.vm-utility-drawer.is-open {
+  display: flex;
+  animation: vm-pop-in 90ms steps(3, end);
+}
+
+.vm-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vm-drawer-section-title {
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--vm-dim);
+  text-transform: uppercase;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(95, 116, 158, 0.35);
+}
+
+.vm-drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.vm-drawer-grid .vm-drawer-item {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  justify-content: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.vm-drawer-grid .vm-drawer-label,
+.vm-drawer-grid .vm-map-label,
+.vm-drawer-grid .vm-shop-label,
+.vm-drawer-grid .vm-avatar-studio-label,
+.vm-drawer-grid .vm-ai-label,
+.vm-drawer-grid .vm-server-btn-label {
+  display: inline !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vm-drawer-grid .vm-btn-key-tag {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.vm-drawer-settings {
+  display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  pointer-events: none;
+}
+
+.vm-drawer-settings .vm-btn {
+  height: 34px;
+  min-width: 38px;
+  padding: 0 8px;
+  font-size: 10px;
+}
+
+.vm-drawer-settings .vm-weather-label {
+  display: inline !important;
+}
+
+.vm-drawer-display-btn {
+  display: none;
+}
+
+.vm-btn-keycaps-toggle.is-active,
+.vm-btn-perf-toggle.is-active {
+  border-color: var(--vm-cyan);
+  color: var(--vm-cyan);
+  background: rgba(56, 226, 212, 0.14);
 }
 
 .vm-rider-pill {
@@ -213,7 +476,7 @@ body {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 35;
+  z-index: var(--vm-z-drawer);
   display: none;
   flex-direction: column;
   gap: 6px;
@@ -596,12 +859,6 @@ body {
   white-space: nowrap;
 }
 
-@media (max-width: 1023px) {
-  .vm-weather-label {
-    display: none;
-  }
-}
-
 .vm-btn-gyro {
   min-width: 32px;
   padding: 0 7px;
@@ -632,18 +889,23 @@ body {
 }
 
 /* ==========================================================================
-   HOME / ROOM LOBBY MODAL (Password-Protected & Public Rooms)
+   HOME / ROOM LOBBY & SHARED RESPONSIVE MODALS
    ========================================================================== */
 .vm-home-overlay {
   position: fixed;
   inset: 0;
-  z-index: 45;
+  z-index: var(--vm-z-modal);
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 12px;
+  padding:
+    max(10px, var(--vm-safe-top))
+    max(10px, var(--vm-safe-right))
+    max(10px, var(--vm-safe-bottom))
+    max(10px, var(--vm-safe-left));
   background: rgba(8, 10, 18, 0.68);
   pointer-events: auto;
+  overflow: hidden;
 }
 
 .vm-home-overlay.is-open {
@@ -651,16 +913,36 @@ body {
 }
 
 .vm-home-card {
-  width: min(416px, calc(100vw - 24px));
-  max-height: calc(100dvh - 20px);
+  width: var(--vm-modal-max-w-sm);
+  max-width: calc(100vw - 20px);
+  max-height: var(--vm-modal-max-h);
   overflow-y: auto;
-  padding: 14px;
+  overflow-x: hidden;
+  padding: var(--vm-modal-pad);
   display: flex;
   flex-direction: column;
   gap: 10px;
   background: rgba(15, 19, 30, 0.96);
   border: 3px solid var(--vm-gold);
   box-shadow: 6px 6px 0 var(--vm-ink), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.vm-home-card.vm-modal-card--sm {
+  width: var(--vm-modal-max-w-sm);
+  max-width: var(--vm-modal-max-w-sm);
+  max-height: var(--vm-modal-max-h);
+}
+
+.vm-home-card.vm-modal-card--md {
+  width: var(--vm-modal-max-w-md);
+  max-width: var(--vm-modal-max-w-md);
+  max-height: var(--vm-modal-max-h);
+}
+
+.vm-home-card.vm-modal-card--lg {
+  width: var(--vm-modal-max-w-lg);
+  max-width: var(--vm-modal-max-w-lg);
+  max-height: var(--vm-modal-max-h);
 }
 
 .vm-home-head {
@@ -1142,55 +1424,52 @@ body {
   color: var(--vm-cyan);
 }
 
-@media (max-height: 480px) {
-  .vm-home-card {
-    width: min(468px, calc(100vw - 20px));
-    padding: 10px 12px;
-    gap: 7px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-card {
+  padding: 10px 12px;
+  gap: 7px;
+}
 
-  .vm-home-title {
-    font-size: 11px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-title {
+  font-size: 11px;
+}
 
-  .vm-home-inputs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
 
-  .vm-home-room-row {
-    grid-column: 1 / -1;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-room-row {
+  grid-column: 1 / -1;
+}
 
-  .vm-home-input,
-  .vm-home-dice-btn,
-  .vm-home-btn {
-    height: 30px;
-    font-size: 11px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-input,
+html[data-layout-tier='mobile-landscape'] .vm-home-dice-btn,
+html[data-layout-tier='mobile-landscape'] .vm-home-btn {
+  height: 30px;
+  font-size: 11px;
+}
 
-  .vm-home-dice-btn {
-    width: 30px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-dice-btn {
+  width: 30px;
+}
 
-  .vm-home-error {
-    padding: 4px 8px;
-    font-size: 10px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-error {
+  padding: 4px 8px;
+  font-size: 10px;
+}
 
-  .vm-home-lobby {
-    padding: 6px;
-    gap: 4px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-lobby {
+  padding: 6px;
+  gap: 4px;
+}
 
-  .vm-home-lobby-list {
-    max-height: 98px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-lobby-list {
+  max-height: 98px;
+}
 
-  .vm-home-lobby-item {
-    padding: 4px 7px;
-  }
+html[data-layout-tier='mobile-landscape'] .vm-home-lobby-item {
+  padding: 4px 7px;
 }
 
 .vm-btn-gyro.is-active {
@@ -1339,19 +1618,46 @@ body {
   display: none;
 }
 
-/* Top-Center Danger Alert Stack (Sniper Lock + Enraged Delivery Hunter) */
-.vm-alert-stack {
+/* ==========================================================================
+   TOP-CENTER UNIFIED STACK (Nav Pill, Alerts, Sniper Picker, Toast)
+   Never collides with Top-Left, Top-Right, or .vfx-relic-hud (--vm-relic-hud-h)
+   ========================================================================== */
+.vm-top-center-stack {
   position: absolute;
-  top: max(92px, calc(env(safe-area-inset-top) + 80px));
+  top: calc(var(--vm-top-center-y) + var(--vm-relic-hud-h, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
+  max-width: calc(100vw - 24px);
   pointer-events: none;
-  z-index: 26;
-  contain: layout style;
+  z-index: var(--vm-z-top-stack);
+}
+
+/* On wide (>=1600px) during Relic, .vfx-relic-hud sits at top edge-gap, so stack directly below it */
+html[data-layout-tier='wide'][data-combat='relic'] .vm-top-center-stack {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-relic-hud-h, 0px));
+}
+
+/* Suppress redundant transient toast during Relic combat (Relic has its own Wave HUD + Announcements) */
+html[data-combat='relic'] .vm-toast {
+  display: none !important;
+}
+
+/* Top-Center Danger Alert Stack (Sniper Lock + Enraged Delivery Hunter) */
+.vm-alert-stack {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.vm-alert-stack:not(:has(> :not(.is-hidden))) {
+  display: none;
 }
 
 .vm-danger-lock {
@@ -1400,20 +1706,11 @@ body {
   display: none;
 }
 
-@media (min-width: 1024px) {
-  .vm-alert-stack {
-    top: max(56px, calc(env(safe-area-inset-top) + 44px));
-  }
-}
-
 /* ==========================================================================
    SNIPER TARGET SELECTOR & PIXEL CROSSHAIR SCOPE OVERLAY
    ========================================================================== */
 .vm-sniper-picker {
-  position: absolute;
-  top: max(56px, calc(env(safe-area-inset-top) + 44px));
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1421,9 +1718,7 @@ body {
   gap: 6px;
   padding: 6px;
   max-width: calc(100vw - 24px);
-  z-index: 29;
   pointer-events: auto;
-  contain: layout style;
 }
 
 .vm-sniper-picker.is-hidden {
@@ -1703,31 +1998,30 @@ body {
 }
 
 /* ==========================================================================
-   TOP-CENTER TRANSIENT ARCADE TOAST
+   TOP-CENTER TRANSIENT ARCADE TOAST (inside .vm-top-center-stack)
    ========================================================================== */
 .vm-toast {
-  position: absolute;
-  top: max(54px, calc(env(safe-area-inset-top) + 42px));
-  left: 50%;
-  transform: translate(-50%, -10px);
-  display: inline-flex;
+  position: relative;
+  display: none;
   align-items: center;
   gap: 7px;
-  padding: 8px 16px;
+  max-width: min(420px, calc(100vw - 24px));
+  padding: 7px 14px;
   background: rgba(15, 19, 30, 0.94);
   border: 3px solid var(--vm-gold);
   box-shadow: 4px 4px 0 var(--vm-ink), inset 0 1px 0 rgba(255, 255, 255, 0.14);
   font-family: var(--vm-font-display), 'Microsoft YaHei', monospace;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.25;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--vm-gold);
   text-shadow: 2px 2px 0 var(--vm-ink);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   opacity: 0;
-  visibility: hidden;
+  transform: translateY(-6px);
   pointer-events: none;
-  z-index: 25;
 }
 
 .vm-toast[data-accent='cyan'] {
@@ -1743,37 +2037,28 @@ body {
 }
 
 .vm-toast.is-visible {
-  visibility: visible;
+  display: inline-flex;
   opacity: 1;
-  transform: translate(-50%, 0);
+  transform: translateY(0);
   transition: transform 110ms steps(3, end), opacity 110ms steps(3, end);
 }
 
 .vm-toast.is-hiding {
-  visibility: visible;
+  display: inline-flex;
   opacity: 0;
-  transform: translate(-50%, -6px);
+  transform: translateY(-4px);
   transition: transform 220ms steps(4, end), opacity 220ms steps(4, end);
 }
 
-@media (min-width: 1024px) {
-  .vm-toast {
-    top: max(14px, env(safe-area-inset-top));
-  }
-}
-
 /* ==========================================================================
-   TOP-CENTER LIVE NAVIGATION COMPASS PILL
+   TOP-CENTER LIVE NAVIGATION COMPASS PILL (inside .vm-top-center-stack)
    ========================================================================== */
 .vm-nav-pill {
-  position: absolute;
-  top: max(94px, calc(env(safe-area-inset-top) + 86px));
-  left: 50%;
-  transform: translate(-50%, 0);
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  max-width: min(300px, calc(100vw - 260px));
+  max-width: min(320px, calc(100vw - 24px));
   padding: 5px 7px 5px 8px;
   background: rgba(9, 18, 30, 0.94);
   border: 2px solid var(--vm-cyan);
@@ -1788,23 +2073,11 @@ body {
   line-height: 1.15;
   pointer-events: auto;
   opacity: 1;
-  visibility: visible;
-  z-index: 24;
-  transition:
-    opacity 140ms ease,
-    transform 140ms ease,
-    visibility 0s;
 }
 
 .vm-nav-pill.is-hidden {
-  opacity: 0;
-  visibility: hidden;
+  display: none;
   pointer-events: none;
-  transform: translate(-50%, -8px);
-  transition:
-    opacity 140ms ease,
-    transform 140ms ease,
-    visibility 0s linear 140ms;
 }
 
 .vm-nav-arrow {
@@ -1882,35 +2155,49 @@ body {
   transform: translate(1px, 1px);
 }
 
-@media (min-width: 1024px) {
-  .vm-nav-pill {
-    top: max(56px, calc(env(safe-area-inset-top) + 52px));
-    max-width: min(320px, calc(100vw - 520px));
-  }
-}
-
 /* ==========================================================================
-   TOP-RIGHT CLUSTER: Pack Standings + Vertical Highway Radar Strip
+   TOP-RIGHT CLUSTER: Contextual Pack Standings + Unified Minimap
    ========================================================================== */
 .vm-top-right {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
+  top: max(var(--vm-edge-gap), var(--vm-safe-top));
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
+  gap: 8px;
   pointer-events: none;
-  contain: layout style;
+  z-index: var(--vm-z-hud-base);
 }
 
 .vm-standings {
-  width: 248px;
+  width: 236px;
   padding: 5px 6px;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  contain: layout style;
+}
+
+/* Contextual visibility: Standings shown ONLY while on-track riding & NOT in Relic */
+html[data-mode='on-foot'] .vm-standings,
+html[data-mode='free-roam'] .vm-standings,
+html[data-combat='relic'] .vm-standings {
+  display: none !important;
+}
+
+/* Compact 1-row local rank pill for mobile tiers (hidden on desktop/tablet) */
+.vm-standings-mini {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-family: var(--vm-font-ui);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--vm-gold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1.2;
 }
 
 .vm-row {
@@ -2184,14 +2471,14 @@ body {
    ========================================================================== */
 .vm-bottom-right {
   position: absolute;
-  right: max(14px, env(safe-area-inset-right));
-  bottom: max(14px, env(safe-area-inset-bottom));
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
   pointer-events: none;
-  contain: layout style;
+  z-index: var(--vm-z-hud-base);
 }
 
 .vm-telemetry-cluster,
@@ -2204,22 +2491,18 @@ body {
   pointer-events: none;
 }
 
-/* Wheelie Charge & Over-Flip Danger Bar (zero layout shift via visibility/opacity) */
+/* Wheelie Charge & Over-Flip Danger Bar (hidden completely when idle: zero wasted bbox) */
 .vm-wheelie-wrap {
   width: 238px;
   padding: 5px 8px;
-  display: grid;
+  display: none;
   grid-template-columns: 62px 1fr;
   align-items: center;
   gap: 7px;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 80ms steps(2);
 }
 
 .vm-wheelie-wrap.is-active {
-  opacity: 1;
-  visibility: visible;
+  display: grid;
 }
 
 .vm-wheelie-wrap[data-tier='slam'] {
@@ -2452,7 +2735,7 @@ body {
   animation: vm-pulse-fast 0.45s steps(2, end) infinite;
 }
 
-/* Multi-Item Powerup Tray (up to 4 pooled slots, 30s TTL when >=2) */
+/* Multi-Item Powerup Tray (hidden completely when 0 items held!) */
 .vm-item-tray {
   display: flex;
   align-items: center;
@@ -2460,6 +2743,10 @@ body {
   flex-wrap: wrap;
   gap: 5px;
   pointer-events: none;
+}
+
+.vm-item-tray.is-empty-tray {
+  display: none !important;
 }
 
 .vm-item-slot {
@@ -2653,24 +2940,61 @@ body {
   color: #ffffff;
 }
 
+/* Single active-weapon cycle button (hidden on pointer:fine, >=40px tap on pointer:coarse) */
+.vm-weapon-cycle-btn {
+  display: none;
+  pointer-events: auto;
+  appearance: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 44px;
+  height: 40px;
+  padding: 0 9px;
+  background: rgba(20, 22, 24, 0.92);
+  border: 2px solid var(--vm-gold);
+  box-shadow: var(--vm-shadow-sm), var(--vm-bevel);
+  color: var(--vm-gold);
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.vm-weapon-cycle-btn:active {
+  transform: scale(0.95);
+}
+
+.vm-weapon-cycle-btn.is-swinging {
+  border-color: var(--vm-crimson);
+  color: #ffffff;
+}
+
 /* ==========================================================================
-   BOTTOM-LEFT DIEGETIC KEYCAP HINTS
+   BOTTOM-LEFT DIEGETIC KEYCAP HINTS (auto-hides after 7s; toggleable via Drawer)
    ========================================================================== */
 .vm-keycaps {
   position: absolute;
-  left: max(14px, env(safe-area-inset-left));
-  bottom: max(14px, env(safe-area-inset-bottom));
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
   display: flex;
   align-items: flex-end;
   gap: 10px;
   opacity: 0.92;
-  transition: opacity 700ms ease;
   pointer-events: none;
-  contain: layout style;
+  z-index: var(--vm-z-hud-base);
 }
 
 .vm-keycaps.is-faded {
-  opacity: 0.24;
+  display: none;
+}
+
+.vm-keycaps.is-pinned {
+  display: flex;
+  opacity: 0.92;
 }
 
 .vm-key-wasd {
@@ -2747,103 +3071,6 @@ body {
 }
 
 /* ==========================================================================
-   RESPONSIVE COMPACT BREAKPOINT (Narrow Desktop / Small Viewports)
-   Placed BEFORE @media (pointer: coarse) so touch rules always take priority.
-   ========================================================================== */
-@media (max-width: 720px) {
-  .vm-top-left-col {
-    max-width: calc(100vw - 180px);
-    gap: 5px;
-  }
-
-  .vm-top-left {
-    gap: 4px;
-  }
-
-  .vm-feed-line {
-    max-width: 210px;
-    font-size: 10px;
-    padding: 3px 6px;
-  }
-
-  .vm-name-text {
-    max-width: 92px;
-    font-size: 11px;
-  }
-
-  .vm-name-input {
-    width: 92px;
-    font-size: 11px;
-  }
-
-  .vm-standings {
-    width: 194px;
-    padding: 4px;
-  }
-
-  .vm-row {
-    grid-template-columns: 20px 18px 1fr auto auto;
-    height: 22px;
-    font-size: 10px;
-    gap: 4px;
-  }
-
-  .vm-row-avatar {
-    width: 16px;
-    height: 16px;
-  }
-
-  .vm-avatar-popover {
-    padding: 5px;
-  }
-
-  .vm-avatar-grid {
-    grid-template-columns: repeat(3, 38px);
-    gap: 5px;
-  }
-
-  .vm-avatar-opt {
-    width: 38px;
-    height: 38px;
-  }
-
-  .vm-avatar-opt-img {
-    width: 32px;
-    height: 32px;
-  }
-
-  .vm-radar {
-    height: 124px;
-  }
-
-  .vm-speed-val {
-    font-size: 28px;
-  }
-
-  .vm-gauges,
-  .vm-wheelie-wrap {
-    width: 196px;
-    padding: 5px 6px;
-  }
-
-  .vm-gauge-row {
-    grid-template-columns: 42px 1fr;
-  }
-
-  .vm-weapon-chip,
-  .vm-item-slot {
-    height: 25px;
-    padding: 0 6px 0 4px;
-    font-size: 10px;
-  }
-
-  .vm-toast {
-    font-size: 11px;
-    padding: 6px 11px;
-  }
-}
-
-/* ==========================================================================
    DUAL VIRTUAL JOYSTICKS (ONLY ON TOUCH-CAPABLE COARSE POINTER DEVICES)
    - Fluid thumb-ergonomic sizing via --vm-joy-size & --vm-joy-knob
    - Pure CSS crosshair + inner deadzone ring; ::before expands touch hit slop
@@ -2854,7 +3081,7 @@ body {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 17;
+  z-index: var(--vm-z-touch);
 }
 
 .vm-joy {
@@ -2907,8 +3134,8 @@ body {
 }
 
 .vm-joy-left {
-  left: max(14px, env(safe-area-inset-left));
-  bottom: max(14px, env(safe-area-inset-bottom));
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
   border-color: rgba(255, 190, 59, 0.48);
 }
 
@@ -2922,8 +3149,8 @@ body {
 }
 
 .vm-joy-right {
-  right: max(14px, env(safe-area-inset-right));
-  bottom: max(14px, env(safe-area-inset-bottom));
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
   border-color: rgba(56, 226, 212, 0.48);
 }
 
@@ -3068,736 +3295,6 @@ body {
 }
 
 /* ==========================================================================
-   MOBILE TOUCH REDESIGN (@media (pointer: coarse))
-   - Upper sky zone: translucent single-line HP + NITRO + KM/H strip
-   - Bottom band: Dual semi-transparent joysticks (L/R) + single slim bottom-center row
-   - Desktop (pointer: fine) remains 100% untouched above!
-   ========================================================================== */
-@media (pointer: coarse) {
-  .vm-keycaps {
-    display: none;
-  }
-
-  .vm-touch-layer {
-    display: block;
-  }
-
-  /* Detach telemetry and bottom-dock independently on touch devices */
-  .vm-bottom-right {
-    position: static;
-    display: contents;
-    contain: none;
-  }
-
-  /* Ultra-slim translucent single-line sky telemetry strip (pointer-events: none!) */
-  .vm-telemetry-cluster {
-    position: absolute;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-    pointer-events: none;
-    z-index: 14;
-    contain: layout style;
-  }
-
-  .vm-telemetry-bar {
-    order: 0;
-    display: inline-flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 6px;
-    background: rgba(14, 18, 28, 0.62);
-    border: 2px solid rgba(95, 116, 158, 0.72);
-    box-shadow: 2px 2px 0 rgba(5, 7, 13, 0.68);
-    pointer-events: none;
-  }
-
-  .vm-weather-label {
-    display: none;
-  }
-
-  .vm-gauges {
-    order: 0;
-    width: auto;
-    padding: 0;
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .vm-gauge-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-  }
-
-  .vm-gauge-row-hp {
-    order: -1;
-  }
-
-  .vm-gauge-tag {
-    font-size: 8px;
-    letter-spacing: 0.03em;
-  }
-
-  .vm-seg-track {
-    width: 53px;
-    gap: 1px;
-    padding: 2px;
-    border-width: 1px;
-  }
-
-  .vm-seg {
-    height: 7px;
-  }
-
-  .vm-speed-header {
-    order: 1;
-    align-items: baseline;
-    gap: 4px;
-    padding-left: 5px;
-    border-left: 1px solid rgba(85, 100, 153, 0.65);
-  }
-
-  /* KO count stays visible in top-right standings; keep sky bar width predictable */
-  .vm-ko-pill {
-    display: none;
-  }
-
-  .vm-speed-readout {
-    gap: 3px;
-  }
-
-  .vm-speed-val {
-    font-size: 13px;
-    min-width: 3ch;
-    text-shadow: 2px 2px 0 var(--vm-ink);
-  }
-
-  .vm-speed-val[data-tier='nitro'] {
-    text-shadow: 2px 2px 0 #042529;
-  }
-
-  .vm-speed-unit {
-    font-size: 8px;
-    text-shadow: 1px 1px 0 var(--vm-ink);
-  }
-
-  /* Wheelie SLAM / FLIP bar tucked directly beneath sky telemetry ONLY when wheelieing */
-  .vm-wheelie-wrap {
-    order: 1;
-    display: none;
-    width: 176px;
-    height: 16px;
-    padding: 2px 6px;
-    grid-template-columns: 50px 1fr;
-    gap: 5px;
-    background: rgba(11, 14, 24, 0.72);
-  }
-
-  .vm-wheelie-wrap.is-active {
-    display: grid;
-    opacity: 1;
-    visibility: visible;
-  }
-
-  .vm-wheelie-tag {
-    font-size: 8px;
-  }
-
-  .vm-wheelie-track {
-    height: 6px;
-    border-width: 1px;
-  }
-
-  /* Ultra-slim translucent live feed lines */
-  .vm-feed-line {
-    background: rgba(11, 14, 24, 0.48);
-    border-color: rgba(46, 55, 89, 0.55);
-  }
-
-  .vm-feed-line:nth-child(n + 3) {
-    display: none;
-  }
-
-  /* Compact powerup item chips */
-  .vm-item-slot {
-    height: 24px;
-    min-width: 36px;
-    padding: 0 5px 2px 4px;
-    gap: 3px;
-    font-size: 9px;
-  }
-
-  .vm-item-key {
-    width: 14px;
-    height: 14px;
-    font-size: 9px;
-  }
-
-  .vm-item-icon {
-    font-size: 11px;
-  }
-
-  .vm-item-name {
-    max-width: 44px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .vm-item-ttl {
-    font-size: 8px;
-    padding: 1px 2px;
-  }
-}
-
-/* ==========================================================================
-   MOBILE PORTRAIT (360x740, 375x667, 390x844, 430x932)
-   - Top-Left (26px controls) | Top-Right (148px standings, max 3-4 rows + radar)
-   - Upper Sky: Single-line HP+N2O+KM/H bar (+ wheelie) & 1-4 item tray right beneath
-   - Bottom: Dual 86x86 joysticks + strictly 1 slim [1][2][3] center row (28px tall)
-   ========================================================================== */
-@media (pointer: coarse) and (orientation: portrait) {
-  .vm-top-left-col {
-    top: max(8px, env(safe-area-inset-top));
-    left: max(8px, env(safe-area-inset-left));
-    max-width: calc(100vw - 158px);
-    gap: 4px;
-  }
-
-  .vm-top-left {
-    gap: 3px;
-  }
-
-  .vm-avatar-btn {
-    width: 24px;
-    height: 24px;
-  }
-
-  .vm-avatar-btn .hud-avatar-img {
-    width: 20px;
-    height: 20px;
-  }
-
-  .vm-nameplate,
-  .vm-net-badge,
-  .vm-btn {
-    height: 24px;
-  }
-
-  .vm-nameplate {
-    padding: 0 5px 0 4px;
-    gap: 3px;
-  }
-
-  .vm-name-text {
-    max-width: 66px;
-    font-size: 10px;
-  }
-
-  .vm-name-input {
-    width: 66px;
-    font-size: 10px;
-  }
-
-  .vm-net-badge {
-    padding: 0 4px;
-    gap: 3px;
-  }
-
-  .vm-net-count {
-    font-size: 10px;
-  }
-
-  .vm-actions {
-    gap: 2px;
-    flex-wrap: nowrap;
-  }
-
-  .vm-btn {
-    min-width: 21px;
-    padding: 0 3px;
-    font-size: 8px;
-  }
-
-  .vm-btn .vm-px-icon {
-    width: 12px;
-    height: 12px;
-  }
-
-  .vm-btn-cam {
-    padding: 0 3px;
-    gap: 2px;
-  }
-
-  .vm-btn-home,
-  .vm-btn-weather,
-  .vm-btn-regroup,
-  .vm-btn-gyro,
-  .vm-btn-lang {
-    min-width: 21px;
-    padding: 0 3px;
-  }
-
-  /* Position feed cleanly beneath upper-sky telemetry & item tray */
-  .vm-feed {
-    position: absolute;
-    top: 162px;
-    left: 0;
-    width: calc(100vw - 116px);
-    max-width: 236px;
-    gap: 3px;
-  }
-
-  .vm-feed-line {
-    max-width: 100%;
-    font-size: 9px;
-    padding: 2px 5px;
-  }
-
-  .vm-top-right {
-    top: max(8px, env(safe-area-inset-top));
-    right: max(8px, env(safe-area-inset-right));
-    gap: 6px;
-  }
-
-  .vm-standings {
-    width: 142px;
-    padding: 3px 4px;
-    gap: 2px;
-  }
-
-  .vm-row {
-    grid-template-columns: 18px 16px 1fr auto auto;
-    height: 16px;
-    padding: 0 3px;
-    gap: 3px;
-    font-size: 9px;
-  }
-
-  .vm-row-avatar {
-    width: 14px;
-    height: 14px;
-  }
-
-  .vm-row-dist {
-    font-size: 8px;
-  }
-
-  .vm-row:nth-child(n + 4):not(.is-local) {
-    display: none;
-  }
-
-  .vm-radar-wrap {
-    margin-top: 8px;
-    margin-bottom: 8px;
-  }
-
-  .vm-radar {
-    height: 104px;
-  }
-
-  /* Upper sky telemetry strip cleanly below standings (b <= 88) & clear of right radar */
-  .vm-telemetry-cluster {
-    top: max(92px, calc(env(safe-area-inset-top) + 84px));
-    left: max(8px, env(safe-area-inset-left));
-    max-width: calc(100vw - 98px);
-    align-items: flex-start;
-  }
-
-  /* Detach item tray to upper sky right beneath telemetry/wheelie; keep bottom strictly [1][2][3] */
-  .vm-bottom-dock {
-    position: static;
-    display: contents;
-    contain: none;
-  }
-
-  .vm-item-tray {
-    position: absolute;
-    top: max(140px, calc(env(safe-area-inset-top) + 132px));
-    left: max(8px, env(safe-area-inset-left));
-    max-width: calc(100vw - 98px);
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    flex-wrap: nowrap;
-    gap: 4px;
-    z-index: 16;
-    contain: layout style;
-  }
-
-  .vm-item-name {
-    max-width: 38px;
-  }
-
-  .vm-toast {
-    top: max(214px, calc(env(safe-area-inset-top) + 206px));
-  }
-
-  .vm-alert-stack {
-    top: max(244px, calc(env(safe-area-inset-top) + 236px));
-  }
-
-  .vm-sniper-picker {
-    top: max(214px, calc(env(safe-area-inset-top) + 206px));
-  }
-
-  /* Dual ergonomic portrait joysticks + 1 slim bottom-center [1][2][3] row */
-  .vm-hud-root {
-    --vm-joy-size: clamp(106px, 29vw, 128px);
-    --vm-joy-knob: clamp(42px, 11.4vw, 50px);
-  }
-
-  .vm-joy::before {
-    inset: -6px;
-  }
-
-  .vm-joy-left {
-    left: max(10px, env(safe-area-inset-left));
-    bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
-  }
-
-  .vm-joy-right {
-    right: max(10px, env(safe-area-inset-right));
-    bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
-  }
-
-  .vm-weapons {
-    position: absolute;
-    bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
-    left: calc(max(10px, env(safe-area-inset-left)) + var(--vm-joy-size) + 6px);
-    right: calc(max(10px, env(safe-area-inset-right)) + var(--vm-joy-size) + 6px);
-    height: 28px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    z-index: 16;
-    contain: layout style;
-  }
-
-  .vm-weapon-chip {
-    width: 34px;
-    height: 28px;
-    padding: 0 2px;
-    gap: 2px;
-    justify-content: center;
-  }
-
-  @media (min-width: 400px) {
-    .vm-weapons {
-      gap: 5px;
-    }
-
-    .vm-weapon-chip {
-      width: 38px;
-      padding: 0 3px;
-      gap: 3px;
-    }
-  }
-
-  .vm-weapon-label {
-    display: none;
-  }
-
-  .vm-weapon-key {
-    width: 15px;
-    height: 15px;
-    font-size: 9px;
-  }
-}
-
-/* ==========================================================================
-   MOBILE LANDSCAPE (667x375, 844x390, 915x412, etc.)
-   - Top-Left (26px + 2-line feed) | Sky Telemetry (HP+N2O+KM/H) | Top-Right (3-row standings + 80px radar)
-   - Bottom: Dual 94x94 joysticks + strictly 1 slim bottom-center row ([1][2][3] + 1..4 items)
-   ========================================================================== */
-@media (pointer: coarse) and (orientation: landscape),
-  (pointer: coarse) and (max-height: 540px) and (min-width: 560px) {
-  .vm-top-left-col {
-    top: max(6px, env(safe-area-inset-top));
-    left: max(8px, env(safe-area-inset-left));
-    gap: 4px;
-    max-width: 328px;
-  }
-
-  .vm-top-left {
-    gap: 3px;
-    flex-wrap: nowrap;
-  }
-
-  .vm-avatar-btn {
-    width: 24px;
-    height: 24px;
-  }
-
-  .vm-avatar-btn .hud-avatar-img {
-    width: 20px;
-    height: 20px;
-  }
-
-  .vm-nameplate,
-  .vm-net-badge,
-  .vm-btn {
-    height: 24px;
-  }
-
-  .vm-nameplate {
-    padding: 0 4px 0 4px;
-    gap: 3px;
-  }
-
-  .vm-name-text {
-    max-width: 44px;
-    font-size: 9px;
-  }
-
-  .vm-name-input {
-    width: 44px;
-    font-size: 9px;
-  }
-
-  .vm-net-badge {
-    padding: 0 4px;
-    gap: 3px;
-  }
-
-  .vm-net-count {
-    font-size: 9px;
-  }
-
-  .vm-actions {
-    gap: 2px;
-  }
-
-  .vm-btn {
-    min-width: 22px;
-    padding: 0 3px;
-    font-size: 9px;
-  }
-
-  .vm-btn-home,
-  .vm-btn-weather,
-  .vm-btn-regroup,
-  .vm-btn-gyro,
-  .vm-btn-lang {
-    min-width: 22px;
-    padding: 0 3px;
-  }
-
-  .vm-btn .vm-px-icon {
-    width: 12px;
-    height: 12px;
-  }
-
-  .vm-feed-line {
-    max-width: 196px;
-    font-size: 9px;
-    padding: 2px 6px;
-  }
-
-  .vm-top-right {
-    top: max(6px, env(safe-area-inset-top));
-    right: max(6px, env(safe-area-inset-right));
-    align-items: flex-end;
-    gap: 6px;
-  }
-
-  .vm-standings {
-    width: auto;
-    min-width: 186px;
-    max-width: 222px;
-    padding: 3px 5px;
-    gap: 2px;
-  }
-
-  .vm-row {
-    grid-template-columns: 18px 16px minmax(0, 1fr) auto auto;
-    height: 16px;
-    padding: 0 4px;
-    gap: 4px;
-    font-size: 9px;
-  }
-
-  .vm-row-avatar {
-    width: 14px;
-    height: 14px;
-  }
-
-  .vm-row-dist {
-    font-size: 8px;
-    white-space: nowrap;
-  }
-
-  .vm-row:nth-child(n + 4):not(.is-local) {
-    display: none;
-  }
-
-  .vm-radar-wrap {
-    margin-top: 6px;
-    margin-bottom: 6px;
-  }
-
-  .vm-radar {
-    height: 80px;
-  }
-
-  /* Wide landscape (>= 820px, e.g. 844x390, 915x412):
-     Sky telemetry centered cleanly between topLeft (<= 328) and standings (<= 222) */
-  .vm-telemetry-cluster {
-    top: max(6px, env(safe-area-inset-top));
-    left: calc(max(8px, env(safe-area-inset-left)) + 328px);
-    right: calc(max(6px, env(safe-area-inset-right)) + 228px);
-    align-items: center;
-  }
-
-  .vm-toast {
-    top: max(56px, calc(env(safe-area-inset-top) + 50px));
-    font-size: 10px;
-    padding: 5px 10px;
-  }
-
-  .vm-alert-stack {
-    top: max(84px, calc(env(safe-area-inset-top) + 78px));
-  }
-
-  .vm-sniper-picker {
-    top: max(56px, calc(env(safe-area-inset-top) + 50px));
-  }
-
-  .vm-danger-lock,
-  .vm-enraged-warn {
-    font-size: 10px;
-    padding: 4px 10px;
-  }
-
-  /* Dual ergonomic landscape joysticks + ONE slim bottom-center row (weapons + 1..4 items) */
-  .vm-hud-root {
-    --vm-joy-size: clamp(114px, 29vmin, 136px);
-    --vm-joy-knob: clamp(44px, 11.2vmin, 52px);
-  }
-
-  .vm-joy::before {
-    inset: -10px;
-  }
-
-  .vm-joy-left {
-    left: max(14px, env(safe-area-inset-left));
-    bottom: max(14px, env(safe-area-inset-bottom));
-  }
-
-  .vm-joy-right {
-    right: max(14px, env(safe-area-inset-right));
-    bottom: max(14px, env(safe-area-inset-bottom));
-  }
-
-  .vm-bottom-dock {
-    position: absolute;
-    bottom: max(14px, env(safe-area-inset-bottom));
-    left: calc(max(14px, env(safe-area-inset-left)) + var(--vm-joy-size) + 12px);
-    right: calc(max(14px, env(safe-area-inset-right)) + var(--vm-joy-size) + 12px);
-    height: 28px;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    z-index: 16;
-    contain: layout style;
-  }
-
-  .vm-weapons {
-    order: 0;
-    position: static;
-    height: auto;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
-  .vm-weapon-chip {
-    width: auto;
-    height: 24px;
-    padding: 0 6px 0 4px;
-    gap: 3px;
-    font-size: 9px;
-  }
-
-  .vm-weapon-label {
-    display: inline;
-  }
-
-  .vm-weapon-key {
-    width: 14px;
-    height: 14px;
-    font-size: 9px;
-  }
-
-  .vm-item-tray {
-    order: 1;
-    position: static;
-    flex-wrap: nowrap;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-}
-
-/* Compact landscape (< 820px wide, e.g. 667x375, 780x390):
-   Sky telemetry sits cleanly left-aligned under topLeft so expanded right standings get full breathing room */
-@media (pointer: coarse) and (orientation: landscape) and (max-width: 819px),
-  (pointer: coarse) and (max-height: 540px) and (min-width: 560px) and (max-width: 819px) {
-  .vm-standings {
-    min-width: 178px;
-    max-width: 212px;
-  }
-
-  .vm-feed {
-    margin-top: 52px;
-  }
-
-  .vm-feed-line {
-    max-width: 192px;
-  }
-
-  .vm-telemetry-cluster {
-    top: max(36px, calc(env(safe-area-inset-top) + 30px));
-    left: max(8px, env(safe-area-inset-left));
-    right: auto;
-    transform: none;
-    align-items: flex-start;
-  }
-
-  .vm-toast {
-    top: max(66px, calc(env(safe-area-inset-top) + 60px));
-  }
-
-  .vm-alert-stack {
-    top: max(94px, calc(env(safe-area-inset-top) + 88px));
-  }
-
-  .vm-sniper-picker {
-    top: max(66px, calc(env(safe-area-inset-top) + 60px));
-  }
-
-  .vm-bottom-dock {
-    gap: 6px;
-  }
-
-  .vm-item-tray {
-    gap: 3px;
-  }
-
-  .vm-item-name {
-    display: none;
-  }
-}
-
-/* ==========================================================================
    OPEN WORLD & MINECRAFT-STYLE VOXEL BUILDING HUD
    ========================================================================== */
 .vm-btn-dismount,
@@ -3896,23 +3393,66 @@ body {
   background: var(--vm-cyan);
 }
 
-/* Minecraft 9-Slot Block Hotbar */
+/* Minecraft 10-Slot Block Hotbar (Mutually Exclusive with Expanded Skill Bar) */
 .vm-build-dock {
   position: fixed;
   left: 50%;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   pointer-events: none;
-  z-index: 30;
-  max-width: calc(100vw - 16px);
+  z-index: var(--vm-z-dock);
+  max-width: min(620px, calc(100vw - 320px));
 }
 
 .vm-build-dock.is-hidden {
   display: none;
+}
+
+.vm-build-switch-pill {
+  display: none;
+  pointer-events: auto;
+  appearance: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 12px;
+  border-color: var(--vm-gold);
+  background: rgba(20, 18, 10, 0.92);
+  color: var(--vm-gold);
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.vm-build-switch-pill:hover {
+  background: rgba(42, 34, 14, 0.96);
+  color: #ffffff;
+}
+
+/* When on-foot skill mode owns Bottom-Center, collapse build dock to compact [Z 切建造] pill */
+.vm-build-dock.is-skill-focus {
+  left: auto;
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
+  transform: none;
+}
+
+.vm-build-dock.is-skill-focus .vm-build-block-label,
+.vm-build-dock.is-skill-focus .vm-hotbar,
+.vm-build-dock.is-skill-focus .vm-build-hint {
+  display: none;
+}
+
+.vm-build-dock.is-skill-focus .vm-build-switch-pill {
+  display: inline-flex;
 }
 
 .vm-build-block-label {
@@ -4010,33 +3550,29 @@ body {
   font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
   font-size: 10px;
   white-space: nowrap;
-  max-width: calc(100vw - 24px);
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Mobile On-Foot Action Cluster (Right Side: Place / Break / Jump) */
+/* Mobile On-Foot Action Cluster (Right Side: Place / Break / Jump; coarse only) */
 .vm-foot-touch-actions {
   position: fixed;
-  right: max(14px, env(safe-area-inset-right));
-  bottom: max(92px, calc(env(safe-area-inset-bottom) + 84px));
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
   display: none;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
-  z-index: 32;
+  gap: 8px;
+  z-index: var(--vm-z-touch);
   pointer-events: none;
 }
 
-.vm-hud-root.is-on-foot .vm-foot-touch-actions {
+html[data-pointer='coarse'][data-mode='on-foot'] .vm-foot-touch-actions,
+html[data-pointer='coarse'] .vm-hud-root.is-on-foot .vm-foot-touch-actions {
   display: flex;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .vm-foot-touch-actions {
-    display: none !important;
-  }
-}
 
 .vm-foot-touch-row {
   display: flex;
@@ -4080,28 +3616,6 @@ body {
 .vm-foot-act-jump {
   border-color: var(--vm-gold);
   color: var(--vm-gold);
-}
-
-@media (max-width: 680px) {
-  .vm-hotbar-slot {
-    width: 34px;
-    height: 34px;
-    padding: 3px;
-  }
-  .vm-hotbar-swatch {
-    width: 22px;
-    height: 22px;
-  }
-  .vm-hotbar-clear {
-    width: 30px;
-    height: 34px;
-  }
-  .vm-build-hint {
-    display: none;
-  }
-  .vm-btn-key-tag {
-    display: none;
-  }
 }
 
 /* Server & Game Account Button + Modal */
@@ -4533,9 +4047,9 @@ body {
 .vm-interact-pill {
   position: fixed;
   left: 50%;
-  bottom: max(108px, calc(env(safe-area-inset-bottom) + 102px));
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + var(--vm-bottom-dock-h) + 10px);
   transform: translateX(-50%);
-  z-index: 34;
+  z-index: var(--vm-z-dock);
   pointer-events: auto;
   appearance: none;
   display: inline-flex;
@@ -4606,8 +4120,21 @@ body {
    ========================================================================== */
 .vm-home-card.vm-modal-wide,
 .vm-modal-wide .vm-home-card {
-  width: min(680px, calc(100vw - 20px));
-  max-height: calc(100dvh - 18px);
+  width: var(--vm-modal-max-w-md);
+  max-width: var(--vm-modal-max-w-md);
+  max-height: var(--vm-modal-max-h);
+}
+
+.vm-home-card.vm-modal-wide.vm-modal-card--lg,
+.vm-modal-wide .vm-home-card.vm-modal-card--lg {
+  width: var(--vm-modal-max-w-lg);
+  max-width: var(--vm-modal-max-w-lg);
+}
+
+.vm-home-card.vm-modal-wide.vm-modal-card--sm,
+.vm-modal-wide .vm-home-card.vm-modal-card--sm {
+  width: var(--vm-modal-max-w-sm);
+  max-width: var(--vm-modal-max-w-sm);
 }
 
 /* Explicit optional local-storage consent row */
@@ -4967,23 +4494,6 @@ body {
   text-align: center;
 }
 
-@media (max-width: 640px) {
-  .vm-shop-slot-grid,
-  .vm-shop-slot-grid.is-gear {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px;
-  }
-
-  .vm-shop-slot {
-    min-height: 82px;
-    padding: 16px 4px 5px;
-  }
-
-  .vm-shop-block-img {
-    width: 28px;
-    height: 28px;
-  }
-}
 
 /* AI Natural-Language Builder Box */
 .vm-ai-box {
@@ -5325,901 +4835,6 @@ body {
   display: none;
 }
 
-/* --- NARROW PORTRAIT (<= 520px, e.g. 390x844, 375x667) --- */
-@media (max-width: 520px) {
-  .vm-top-left-col {
-    top: max(8px, env(safe-area-inset-top));
-    left: max(8px, env(safe-area-inset-left));
-    width: calc(100vw - 154px);
-    max-width: calc(100vw - 154px);
-    gap: 4px;
-  }
-
-  .vm-keycaps {
-    display: none !important;
-  }
-
-  .vm-top-left {
-    width: 100%;
-    max-width: 100%;
-    flex-wrap: wrap;
-    gap: 3px;
-  }
-
-  .vm-avatar-btn {
-    width: 24px;
-    height: 24px;
-  }
-
-  .vm-avatar-btn .hud-avatar-img {
-    width: 20px;
-    height: 20px;
-  }
-
-  .vm-nameplate,
-  .vm-net-badge,
-  .vm-coin-pill,
-  .vm-shield-pill {
-    height: 24px;
-    padding: 0 5px;
-    gap: 3px;
-    font-size: 10px;
-  }
-
-  .vm-name-text {
-    max-width: 56px;
-    font-size: 10px;
-  }
-
-  .vm-name-input {
-    width: 56px;
-    font-size: 10px;
-  }
-
-  /* Constrained single-row horizontally scrollable action pill strip so it NEVER touches top-right! */
-  .vm-actions {
-    width: 100%;
-    max-width: 100%;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    pointer-events: auto;
-    gap: 3px;
-    padding-bottom: 1px;
-  }
-
-  .vm-actions .vm-btn,
-  .vm-btn-dismount,
-  .vm-btn-track,
-  .vm-btn-server,
-  .vm-btn-shop,
-  .vm-btn-ai,
-  .vm-btn-map,
-  .vm-btn-avatar-studio {
-    height: 28px;
-    min-width: 28px;
-    padding: 0 5px;
-    gap: 3px;
-    font-size: 9px;
-    flex-shrink: 0;
-  }
-
-  .vm-btn .vm-px-icon {
-    width: 12px;
-    height: 12px;
-  }
-
-  /* Icon-first secondary & verbose labels on narrow portrait */
-  .vm-btn-key-tag,
-  .vm-weather-label,
-  .vm-server-btn-label,
-  .vm-ai-label,
-  .vm-shop-label,
-  .vm-map-label,
-  .vm-avatar-studio-label {
-    display: none;
-  }
-
-  .vm-btn-cam {
-    padding: 0 4px;
-    gap: 2px;
-  }
-
-  .vm-top-right {
-    top: max(8px, env(safe-area-inset-top));
-    right: max(8px, env(safe-area-inset-right));
-    gap: 5px;
-  }
-
-  .vm-standings {
-    width: 134px;
-    padding: 3px;
-    gap: 2px;
-  }
-
-  .vm-row {
-    grid-template-columns: 17px 14px 1fr auto auto;
-    height: 16px;
-    padding: 0 3px;
-    gap: 2px;
-    font-size: 9px;
-  }
-
-  .vm-row-avatar {
-    width: 14px;
-    height: 14px;
-  }
-
-  .vm-row:nth-child(n + 4):not(.is-local) {
-    display: none;
-  }
-
-  .vm-radar {
-    height: 94px;
-  }
-
-  /* Keep toast safely inside viewport and below top bar */
-  .vm-toast {
-    top: max(96px, calc(env(safe-area-inset-top) + 88px));
-    max-width: calc(100vw - 24px);
-    white-space: normal;
-    text-align: center;
-    font-size: 10px;
-    padding: 6px 10px;
-  }
-
-  .vm-alert-stack {
-    top: max(136px, calc(env(safe-area-inset-top) + 128px));
-    max-width: calc(100vw - 20px);
-  }
-
-  .vm-nav-pill {
-    top: max(172px, calc(env(safe-area-inset-top) + 166px));
-    max-width: calc(100vw - 24px);
-    padding: 4px 6px;
-    gap: 5px;
-    font-size: 10px;
-  }
-
-  .vm-nav-arrow {
-    width: 18px;
-    height: 18px;
-  }
-
-  .vm-nav-arrow-svg {
-    width: 12px;
-    height: 12px;
-  }
-
-  .vm-nav-dist {
-    padding: 1px 4px;
-    font-size: 10px;
-  }
-
-  .vm-nav-close {
-    width: 18px;
-    height: 18px;
-    font-size: 10px;
-  }
-
-  .vm-danger-lock,
-  .vm-enraged-warn {
-    font-size: 10px;
-    padding: 4px 10px;
-    white-space: normal;
-    text-align: center;
-  }
-
-  .vm-bag-stash-btn {
-    height: 24px;
-    padding: 0 5px;
-    font-size: 9px;
-  }
-
-  .vm-interact-pill {
-    bottom: max(144px, calc(env(safe-area-inset-bottom) + 138px));
-    padding: 6px 11px;
-    font-size: 11px;
-    gap: 5px;
-  }
-
-  /* --- ON-FOOT BUILD MODE & OFF-TRACK QUIET MODE ON NARROW PORTRAIT --- */
-  /* Hide race standings & legacy radar; keep unified minimap cleanly positioned */
-  .vm-hud-root.is-on-foot .vm-radar-wrap,
-  .vm-hud-root.is-on-foot .vm-standings,
-  .vm-hud-root.is-offtrack-quiet .vm-radar-wrap,
-  .vm-hud-root.is-offtrack-quiet .vm-standings {
-    display: none !important;
-  }
-
-  .vm-hud-root.is-on-foot .vm-top-right,
-  .vm-hud-root.is-offtrack-quiet .vm-top-right {
-    top: max(76px, calc(env(safe-area-inset-top) + 70px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-top-left-col,
-  .vm-hud-root.is-offtrack-quiet .vm-top-left-col {
-    width: calc(100vw - 16px);
-    max-width: calc(100vw - 16px);
-  }
-
-  .vm-hud-root.is-on-foot .vm-feed {
-    position: static;
-    top: auto;
-    width: 100%;
-    max-width: calc(100vw - 16px);
-    margin-top: 2px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-toast {
-    top: max(104px, calc(env(safe-area-inset-top) + 96px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-nav-pill,
-  .vm-hud-root.is-offtrack-quiet .vm-nav-pill {
-    top: max(68px, calc(env(safe-area-inset-top) + 62px));
-    max-width: calc(100vw - 20px);
-  }
-
-  .vm-hud-root.is-on-foot .vm-build-dock {
-    bottom: max(6px, env(safe-area-inset-bottom));
-    max-width: calc(100vw - 10px);
-    gap: 3px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-build-block-label {
-    padding: 2px 8px;
-    font-size: 10px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar {
-    padding: 3px;
-    gap: 2px;
-    max-width: calc(100vw - 10px);
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-slot {
-    width: 30px;
-    height: 30px;
-    padding: 2px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-swatch {
-    width: 20px;
-    height: 20px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-qty {
-    font-size: 8px;
-    padding: 0 2px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-clear {
-    width: 24px;
-    height: 30px;
-    font-size: 9px;
-  }
-
-  /* Raise left joystick & touch action buttons cleanly ABOVE the 10-slot hotbar! */
-  .vm-hud-root.is-on-foot {
-    --vm-joy-size: clamp(94px, 25vw, 112px);
-    --vm-joy-knob: clamp(38px, 10.2vw, 46px);
-  }
-
-  .vm-hud-root.is-on-foot .vm-joy-left {
-    left: max(10px, env(safe-area-inset-left));
-    bottom: max(86px, calc(env(safe-area-inset-bottom) + 86px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-touch-actions {
-    right: max(10px, env(safe-area-inset-right));
-    bottom: max(86px, calc(env(safe-area-inset-bottom) + 86px));
-    gap: 7px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-touch-row {
-    gap: 7px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-act-btn {
-    min-width: 48px;
-    height: 44px;
-    padding: 0 7px;
-    font-size: 11px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-cam-label {
-    display: none;
-  }
-
-  .vm-hud-root.is-on-foot .vm-interact-pill {
-    bottom: max(198px, calc(env(safe-area-inset-bottom) + 194px));
-  }
-
-  /* Responsive modals on narrow portrait */
-  .vm-home-card.vm-modal-wide,
-  .vm-modal-wide .vm-home-card {
-    width: calc(100vw - 14px);
-    padding: 10px;
-    gap: 8px;
-  }
-
-  .vm-eco-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
-
-  .vm-eco-card {
-    padding: 6px;
-    font-size: 10px;
-  }
-
-  .vm-ssh-out {
-    min-height: 150px;
-    max-height: 38dvh;
-    font-size: 11px;
-  }
-
-  .vm-map-layout {
-    grid-template-columns: 1fr;
-    gap: 8px;
-  }
-
-  .vm-map-canvas {
-    max-height: 34dvh;
-  }
-
-  .vm-map-coord-bar {
-    padding: 4px 5px;
-    gap: 4px;
-  }
-
-  .vm-map-coord-bar input {
-    flex: 1 1 calc(50% - 4px);
-    height: 26px;
-    padding: 0 5px;
-    font-size: 11px;
-  }
-
-  .vm-map-coord-bar button {
-    flex: 1 1 0;
-    height: 26px;
-    padding: 0 5px;
-    font-size: 10px;
-  }
-
-  .vm-map-coord-inputs,
-  .vm-map-coord-actions {
-    flex: 1 1 100%;
-    gap: 4px;
-  }
-
-  .vm-map-panel {
-    max-height: 38dvh;
-    padding: 6px;
-  }
-
-  .vm-map-list {
-    max-height: 26dvh;
-  }
-
-  .vm-avatar-studio-grid {
-    grid-template-columns: 1fr;
-    gap: 8px;
-  }
-
-  .vm-avatar-preview-box {
-    min-height: 120px;
-    padding: 8px;
-  }
-
-  .vm-color-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px;
-  }
-
-  .vm-saved-avatars-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    max-height: 180px;
-  }
-}
-
-/* Portrait touch-specific sky telemetry & feed alignment (prevents overlap with 2-row top-left) */
-@media (pointer: coarse) and (orientation: portrait) {
-  .vm-telemetry-cluster {
-    top: max(92px, calc(env(safe-area-inset-top) + 84px));
-    left: max(8px, env(safe-area-inset-left));
-    max-width: calc(100vw - 92px);
-  }
-
-  .vm-item-tray {
-    top: max(124px, calc(env(safe-area-inset-top) + 116px));
-    left: max(8px, env(safe-area-inset-left));
-    max-width: calc(100vw - 92px);
-    overflow-x: auto;
-    scrollbar-width: none;
-    pointer-events: auto;
-  }
-
-  .vm-feed {
-    position: absolute;
-    top: 156px;
-    left: 0;
-    width: calc(100vw - 102px);
-    max-width: 236px;
-  }
-
-  .vm-toast {
-    top: max(206px, calc(env(safe-area-inset-top) + 198px));
-  }
-
-  .vm-nav-pill {
-    top: max(172px, calc(env(safe-area-inset-top) + 166px));
-    max-width: calc(100vw - 24px);
-  }
-
-  .vm-alert-stack {
-    top: max(246px, calc(env(safe-area-inset-top) + 238px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-toast {
-    top: max(104px, calc(env(safe-area-inset-top) + 96px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-nav-pill,
-  .vm-hud-root.is-offtrack-quiet .vm-nav-pill {
-    top: max(68px, calc(env(safe-area-inset-top) + 62px));
-    max-width: calc(100vw - 20px);
-  }
-
-  .vm-hud-root.is-on-foot .vm-joy-left {
-    bottom: max(86px, calc(env(safe-area-inset-bottom) + 86px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-touch-actions {
-    bottom: max(86px, calc(env(safe-area-inset-bottom) + 86px));
-  }
-
-  .vm-hud-root.is-offtrack-quiet .vm-telemetry-cluster,
-  .vm-hud-root.is-offtrack-quiet .vm-item-tray {
-    max-width: calc(100vw - 16px);
-  }
-}
-
-/* --- MOBILE LANDSCAPE (max-height: 500px, e.g. 844x390 & 667x375) --- */
-@media (max-height: 500px) {
-  .vm-top-left-col {
-    top: max(6px, env(safe-area-inset-top));
-    left: max(8px, env(safe-area-inset-left));
-    max-width: calc(100vw - 204px);
-    gap: 3px;
-  }
-
-  .vm-top-left {
-    width: 100%;
-    max-width: 100%;
-    flex-wrap: nowrap;
-    gap: 3px;
-  }
-
-  .vm-avatar-btn {
-    width: 26px;
-    height: 26px;
-    flex-shrink: 0;
-  }
-
-  .vm-avatar-btn .hud-avatar-img {
-    width: 22px;
-    height: 22px;
-  }
-
-  .vm-nameplate,
-  .vm-net-badge,
-  .vm-coin-pill,
-  .vm-shield-pill {
-    height: 26px;
-    padding: 0 5px;
-    gap: 3px;
-    font-size: 10px;
-    flex-shrink: 0;
-  }
-
-  .vm-name-text {
-    max-width: 52px;
-    font-size: 10px;
-  }
-
-  .vm-name-input {
-    width: 52px;
-    font-size: 10px;
-  }
-
-  .vm-actions {
-    flex: 0 1 auto;
-    min-width: 0;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    pointer-events: auto;
-    gap: 2px;
-  }
-
-  .vm-actions .vm-btn,
-  .vm-btn-dismount,
-  .vm-btn-track,
-  .vm-btn-server,
-  .vm-btn-shop,
-  .vm-btn-ai,
-  .vm-btn-map,
-  .vm-btn-avatar-studio {
-    height: 26px;
-    min-width: 24px;
-    padding: 0 5px;
-    gap: 3px;
-    font-size: 9px;
-    flex-shrink: 0;
-  }
-
-  .vm-btn .vm-px-icon {
-    width: 12px;
-    height: 12px;
-  }
-
-  .vm-btn-key-tag,
-  .vm-weather-label,
-  .vm-server-btn-label,
-  .vm-ai-label,
-  .vm-shop-label,
-  .vm-map-label,
-  .vm-avatar-studio-label {
-    display: none;
-  }
-
-  .vm-top-right {
-    top: max(6px, env(safe-area-inset-top));
-    right: max(6px, env(safe-area-inset-right));
-    gap: 4px;
-  }
-
-  .vm-standings {
-    width: auto;
-    min-width: 164px;
-    max-width: 190px;
-    padding: 3px 4px;
-    gap: 2px;
-  }
-
-  .vm-row {
-    height: 16px;
-    font-size: 9px;
-    gap: 3px;
-  }
-
-  .vm-row:nth-child(n + 4):not(.is-local) {
-    display: none;
-  }
-
-  .vm-radar-wrap {
-    margin-top: 4px;
-    margin-bottom: 4px;
-  }
-
-  .vm-radar {
-    height: 70px;
-  }
-
-  /* Tuck telemetry bar cleanly left-aligned directly below single-row top bar so it NEVER covers feed, toast, or standings */
-  .vm-telemetry-cluster {
-    top: max(36px, calc(env(safe-area-inset-top) + 32px));
-    left: max(8px, env(safe-area-inset-left));
-    right: auto;
-    align-items: flex-start;
-  }
-
-  .vm-feed {
-    gap: 2px;
-  }
-
-  .vm-feed-line {
-    max-width: 190px;
-    font-size: 9px;
-    padding: 2px 5px;
-  }
-
-  .vm-toast {
-    top: max(38px, calc(env(safe-area-inset-top) + 34px));
-    font-size: 10px;
-    padding: 4px 10px;
-    max-width: min(360px, calc(100vw - 240px));
-  }
-
-  .vm-nav-pill {
-    top: max(68px, calc(env(safe-area-inset-top) + 64px));
-    max-width: min(290px, calc(100vw - 410px));
-    padding: 3px 6px;
-    gap: 5px;
-    font-size: 10px;
-  }
-
-  .vm-nav-arrow {
-    width: 17px;
-    height: 17px;
-  }
-
-  .vm-nav-arrow-svg {
-    width: 11px;
-    height: 11px;
-  }
-
-  .vm-nav-dist {
-    padding: 1px 4px;
-    font-size: 10px;
-  }
-
-  .vm-nav-close {
-    width: 17px;
-    height: 17px;
-    font-size: 10px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-nav-pill,
-  .vm-hud-root.is-offtrack-quiet .vm-nav-pill {
-    max-width: min(320px, calc(100vw - 36px));
-  }
-
-  .vm-alert-stack {
-    top: max(98px, calc(env(safe-area-inset-top) + 94px));
-  }
-
-  .vm-bag-stash-btn {
-    height: 24px;
-    padding: 0 5px;
-    font-size: 9px;
-  }
-
-  .vm-bag-stash-label {
-    display: none;
-  }
-
-  .vm-interact-pill {
-    bottom: max(46px, calc(env(safe-area-inset-bottom) + 42px));
-    padding: 5px 11px;
-    font-size: 11px;
-  }
-
-  /* --- ON-FOOT BUILD MODE & OFF-TRACK QUIET MODE ON MOBILE LANDSCAPE --- */
-  .vm-hud-root.is-on-foot .vm-radar-wrap,
-  .vm-hud-root.is-offtrack-quiet .vm-standings {
-    display: none !important;
-  }
-
-  .vm-hud-root.is-offtrack-quiet .vm-top-left-col {
-    max-width: calc(100vw - 16px);
-  }
-
-  .vm-hud-root.is-on-foot .vm-feed {
-    margin-top: 4px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-build-dock {
-    bottom: max(6px, env(safe-area-inset-bottom));
-    gap: 2px;
-    max-width: calc(100vw - 16px);
-  }
-
-  .vm-hud-root.is-on-foot .vm-build-block-label {
-    padding: 1px 7px;
-    font-size: 9px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-build-hint {
-    display: none;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar {
-    padding: 3px;
-    gap: 3px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-slot {
-    width: 32px;
-    height: 32px;
-    padding: 2px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-swatch {
-    width: 21px;
-    height: 21px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-qty {
-    font-size: 8px;
-    padding: 0 2px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-hotbar-clear {
-    width: 28px;
-    height: 32px;
-    font-size: 9px;
-  }
-
-  /* Raise left joystick & touch action buttons cleanly ABOVE the 10-slot hotbar on landscape! */
-  .vm-hud-root.is-on-foot {
-    --vm-joy-size: clamp(86px, 23vmin, 102px);
-    --vm-joy-knob: clamp(34px, 9.4vmin, 42px);
-  }
-
-  .vm-hud-root.is-on-foot .vm-joy-left {
-    left: max(10px, env(safe-area-inset-left));
-    bottom: max(68px, calc(env(safe-area-inset-bottom) + 68px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-touch-actions {
-    right: max(10px, env(safe-area-inset-right));
-    bottom: max(68px, calc(env(safe-area-inset-bottom) + 68px));
-    gap: 6px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-touch-row {
-    gap: 6px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-act-btn {
-    min-width: 46px;
-    height: 38px;
-    padding: 0 7px;
-    font-size: 10px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-foot-cam-label {
-    display: none;
-  }
-
-  .vm-hud-root.is-on-foot .vm-interact-pill {
-    bottom: max(68px, calc(env(safe-area-inset-bottom) + 68px));
-  }
-
-  /* Responsive modals on mobile landscape */
-  .vm-home-card.vm-modal-wide,
-  .vm-modal-wide .vm-home-card {
-    width: min(680px, calc(100vw - 16px));
-    padding: 9px 11px;
-    gap: 6px;
-  }
-
-  .vm-ssh-out {
-    min-height: 108px;
-    max-height: 36dvh;
-    font-size: 11px;
-  }
-
-  .vm-eco-grid {
-    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
-    max-height: 48dvh;
-    gap: 6px;
-  }
-
-  .vm-ai-box textarea {
-    min-height: 50px;
-  }
-
-  .vm-map-layout {
-    grid-template-columns: minmax(0, 1fr) minmax(216px, 1.05fr);
-    gap: 8px;
-  }
-
-  .vm-map-canvas {
-    max-height: 46dvh;
-  }
-
-  .vm-map-coord-bar {
-    padding: 4px 5px;
-    gap: 4px;
-  }
-
-  .vm-map-coord-bar input {
-    flex: 1 1 60px;
-    height: 24px;
-    padding: 0 5px;
-    font-size: 10px;
-  }
-
-  .vm-map-coord-bar button {
-    flex: 1 1 0;
-    height: 24px;
-    padding: 0 5px;
-    font-size: 10px;
-  }
-
-  .vm-map-coord-inputs,
-  .vm-map-coord-actions {
-    flex: 1 1 100%;
-    gap: 4px;
-  }
-
-  .vm-map-panel {
-    max-height: 60dvh;
-    padding: 6px;
-    gap: 5px;
-  }
-
-  .vm-map-list {
-    max-height: 38dvh;
-  }
-
-  .vm-avatar-studio-grid {
-    grid-template-columns: 168px minmax(0, 1fr);
-    gap: 8px;
-  }
-
-  .vm-avatar-preview-box {
-    min-height: 124px;
-    padding: 7px;
-  }
-
-  .vm-color-grid {
-    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-    gap: 4px;
-  }
-
-  .vm-saved-avatars-grid {
-    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-    max-height: 128px;
-  }
-}
-
-/* Compact landscape (e.g. 667x375): push toast below telemetry strip so it never collides */
-@media (max-height: 500px) and (max-width: 799px) {
-  .vm-toast {
-    top: max(66px, calc(env(safe-area-inset-top) + 62px));
-    max-width: calc(100vw - 40px);
-  }
-
-  .vm-nav-pill {
-    top: max(96px, calc(env(safe-area-inset-top) + 92px));
-    max-width: min(260px, calc(100vw - 36px));
-  }
-
-  .vm-alert-stack {
-    top: max(126px, calc(env(safe-area-inset-top) + 122px));
-  }
-
-  .vm-hud-root.is-on-foot .vm-standings {
-    display: none !important;
-  }
-
-  .vm-hud-root.is-on-foot .vm-top-left-col {
-    width: calc(100vw - 16px);
-    max-width: calc(100vw - 16px);
-  }
-}
-
-/* Touch landscape: push feed directly below the left-tucked sky telemetry bar */
-@media (pointer: coarse) and (max-height: 500px),
-  (pointer: coarse) and (orientation: landscape) {
-  .vm-telemetry-cluster {
-    top: max(36px, calc(env(safe-area-inset-top) + 32px));
-    left: max(8px, env(safe-area-inset-left));
-    right: auto;
-    align-items: flex-start;
-  }
-
-  .vm-feed {
-    margin-top: 30px;
-  }
-
-  .vm-hud-root.is-on-foot .vm-feed {
-    margin-top: 4px;
-  }
-}
-
 /* ==========================================================================
    KEYFRAMES (Stepped Retro Arcade Motion)
    ========================================================================== */
@@ -6322,7 +4937,7 @@ body {
 
 .vm-minimap {
   position: relative;
-  width: 146px;
+  width: 140px;
   align-self: flex-end;
   background: rgba(9, 13, 24, 0.9);
   border: 2px solid var(--vm-steel-hi);
@@ -6348,15 +4963,19 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 2px;
   height: 22px;
+  min-width: 0;
   padding: 0 4px 0 6px;
   background: rgba(15, 21, 36, 0.96);
   border-bottom: 1px solid rgba(95, 116, 158, 0.45);
+  overflow: hidden;
 }
 
 .vm-minimap-title {
   pointer-events: auto;
+  flex: 1 1 auto;
+  min-width: 0;
   background: none;
   border: none;
   padding: 0;
@@ -6365,8 +4984,11 @@ body {
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.04em;
+  text-align: left;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .vm-minimap-title:hover {
@@ -6415,6 +5037,7 @@ body {
 
 .vm-minimap-toggle {
   pointer-events: auto;
+  flex-shrink: 0;
   width: 18px;
   height: 16px;
   padding: 0;
@@ -6438,7 +5061,7 @@ body {
 .vm-minimap-body {
   position: relative;
   width: 100%;
-  height: 132px;
+  height: 102px;
   cursor: pointer;
 }
 
@@ -6476,42 +5099,1092 @@ body {
   text-overflow: ellipsis;
 }
 
-/* Mobile Portrait (<= 520px, e.g. 390x844) */
-@media (max-width: 520px) {
-  .vm-minimap {
-    width: 104px;
-  }
 
-  .vm-minimap-body {
-    height: 92px;
-  }
 
-  .vm-minimap-head {
-    height: 20px;
-    padding: 0 3px 0 4px;
-  }
+/* ==========================================================================
+   SINGLE-SOURCE-OF-TRUTH RESPONSIVE TIER & POINTER SYSTEM
+   Driven exclusively by LayoutManager (`html[data-layout-tier]` & `html[data-pointer]`)
+   ========================================================================== */
 
-  .vm-minimap-title {
-    font-size: 9px;
-  }
-
-  .vm-minimap-coords {
-    font-size: 8px;
-    padding: 1px 2px;
-  }
+/* Quick Display Pair (CAM / PX) moves into Utility Drawer on compact/touch tiers */
+html[data-layout-tier='compact'] .vm-quick-pair,
+html[data-layout-tier='tablet'] .vm-quick-pair,
+html[data-layout-tier='mobile-landscape'] .vm-quick-pair,
+html[data-layout-tier='mobile-portrait'] .vm-quick-pair,
+html[data-pointer='coarse'] .vm-quick-pair {
+  display: none;
 }
 
-/* Mobile Landscape (max-height: 500px, e.g. 844x390) */
-@media (max-height: 500px) {
-  .vm-minimap {
-    width: 108px;
-  }
+html[data-layout-tier='compact'] .vm-drawer-display-btn,
+html[data-layout-tier='tablet'] .vm-drawer-display-btn,
+html[data-layout-tier='mobile-landscape'] .vm-drawer-display-btn,
+html[data-layout-tier='mobile-portrait'] .vm-drawer-display-btn,
+html[data-pointer='coarse'] .vm-drawer-display-btn {
+  display: inline-flex;
+}
 
-  .vm-minimap-body {
-    height: 88px;
-  }
+/* Always hide bike-only widgets cleanly when on foot */
+html[data-mode='on-foot'] .vm-bottom-right,
+html[data-mode='on-foot'] .vm-telemetry-cluster,
+html[data-mode='on-foot'] .vm-item-tray,
+html[data-mode='on-foot'] .vm-weapons,
+html[data-mode='on-foot'] .vm-bottom-dock,
+html[data-mode='on-foot'] .vm-keycaps,
+html[data-mode='on-foot'] .vm-joy-right {
+  display: none !important;
+}
 
-  .vm-minimap-head {
-    height: 20px;
-  }
+/* Auto-collapse minimap to compact header pill on mobile Relic combat */
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-minimap,
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vm-minimap {
+  width: auto;
+  min-width: 78px;
+}
+
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-minimap .vm-minimap-body,
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vm-minimap .vm-minimap-body {
+  display: none;
+}
+
+/* --- COMPACT DESKTOP TIER (fine pointer, narrow/short window) --- */
+html[data-layout-tier='compact'] .vm-top-left-col {
+  max-width: calc(100vw - 224px);
+}
+
+html[data-layout-tier='compact'] .vm-standings {
+  width: 204px;
+  padding: 4px 5px;
+}
+
+html[data-layout-tier='compact'] .vm-row {
+  grid-template-columns: 20px 18px 1fr auto auto;
+  height: 21px;
+  font-size: 10px;
+  gap: 4px;
+}
+
+html[data-layout-tier='compact'] .vm-minimap {
+  width: 116px;
+}
+
+html[data-layout-tier='compact'] .vm-minimap-body {
+  height: 82px;
+}
+
+html[data-layout-tier='compact'] .vm-speed-val {
+  font-size: 30px;
+}
+
+html[data-layout-tier='compact'] .vm-gauges,
+html[data-layout-tier='compact'] .vm-wheelie-wrap {
+  width: 204px;
+  padding: 5px 6px;
+}
+
+html[data-layout-tier='compact'] .vm-hotbar-slot {
+  width: 36px;
+  height: 36px;
+  padding: 3px;
+}
+
+html[data-layout-tier='compact'] .vm-hotbar-swatch {
+  width: 24px;
+  height: 24px;
+}
+
+html[data-layout-tier='compact'] .vm-hotbar-clear {
+  width: 32px;
+  height: 36px;
+}
+
+/* --- SHARED COARSE-POINTER & MOBILE-TIER LAYOUT (tablet, mobile-landscape, mobile-portrait) --- */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-keycaps,
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-btn-key-tag {
+  display: none !important;
+}
+
+html[data-pointer='coarse'] .vm-touch-layer {
+  display: block;
+}
+
+html[data-pointer='coarse'] .vm-home-icon-btn[data-hud-action='close-modal'] {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+html[data-pointer='coarse'] .vm-btn-drawer {
+  min-width: 40px;
+  min-height: 36px;
+}
+
+html[data-pointer='coarse'] .vm-avatar-btn {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+html[data-pointer='coarse'] .vm-btn-dismount,
+html[data-pointer='coarse'] .vm-btn-track {
+  min-height: 36px;
+}
+
+/* Detach telemetry, item-tray & weapons independently on touch and mobile tiers (fine OR coarse) */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-bottom-right,
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-bottom-dock {
+  position: static;
+  display: contents;
+  contain: none;
+}
+
+/* Slim single-line translucent Sky Telemetry Strip below 1-row Top-Left bar */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-telemetry-cluster {
+  position: absolute;
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  pointer-events: none;
+  z-index: var(--vm-z-hud-base);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-telemetry-bar {
+  order: 0;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px;
+  background: rgba(14, 18, 28, 0.68);
+  border: 2px solid rgba(95, 116, 158, 0.72);
+  box-shadow: 2px 2px 0 rgba(5, 7, 13, 0.68);
+  pointer-events: none;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauges {
+  order: 0;
+  width: auto;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauge-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauge-row-hp {
+  order: -1;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauge-tag {
+  font-size: 8px;
+  letter-spacing: 0.02em;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-seg-track {
+  width: 44px;
+  gap: 1px;
+  padding: 2px;
+  border-width: 1px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-seg {
+  height: 7px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-header {
+  order: 1;
+  align-items: baseline;
+  gap: 3px;
+  padding-left: 5px;
+  border-left: 1px solid rgba(85, 100, 153, 0.65);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-ko-pill {
+  display: none;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-readout {
+  gap: 2px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-val {
+  font-size: 12px;
+  min-width: 3ch;
+  text-shadow: 2px 2px 0 var(--vm-ink);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-unit {
+  font-size: 8px;
+  text-shadow: 1px 1px 0 var(--vm-ink);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-wheelie-wrap {
+  order: 1;
+  width: 164px;
+  height: 16px;
+  padding: 2px 5px;
+  grid-template-columns: 46px 1fr;
+  gap: 4px;
+  background: rgba(11, 14, 24, 0.78);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-wheelie-tag {
+  font-size: 8px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-wheelie-track {
+  height: 6px;
+  border-width: 1px;
+}
+
+/* Contextual held item tray tucked below sky telemetry on touch/mobile riding */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-item-tray {
+  position: absolute;
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 34px);
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  max-width: calc(100vw - 130px);
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 4px;
+  z-index: var(--vm-z-dock);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-item-slot {
+  height: 26px;
+  min-width: 36px;
+  padding: 0 5px 2px 4px;
+  gap: 3px;
+  font-size: 9px;
+}
+
+/* Collapse 3 melee chips into 1 compact active-weapon cycle button (>=40px) */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-weapon-chip {
+  display: none;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-weapon-cycle-btn {
+  display: inline-flex;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed {
+  margin-top: 32px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape'])[data-mode='on-foot'] .vm-feed {
+  margin-top: 4px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed-line {
+  background: rgba(11, 14, 24, 0.56);
+  max-width: 210px;
+  font-size: 9px;
+  padding: 2px 6px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed-line:nth-child(n + 3) {
+  display: none;
+}
+
+/* --- TABLET TIER (1024x768, 768x1024, coarse) --- */
+html[data-layout-tier='tablet'] .vm-nameplate {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vm-top-left-col {
+  max-width: calc(100vw - 236px);
+}
+
+html[data-layout-tier='tablet'] .vm-avatar-btn {
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='tablet'] .vm-net-badge,
+html[data-layout-tier='tablet'] .vm-coin-pill,
+html[data-layout-tier='tablet'] .vm-shield-pill,
+html[data-layout-tier='tablet'] .vm-btn-dismount,
+html[data-layout-tier='tablet'] .vm-btn-track,
+html[data-layout-tier='tablet'] .vm-btn-drawer {
+  height: 38px;
+}
+
+html[data-layout-tier='tablet'] .vm-standings {
+  width: 202px;
+  padding: 4px 5px;
+}
+
+html[data-layout-tier='tablet'] .vm-row {
+  grid-template-columns: 20px 18px 1fr auto auto;
+  height: 20px;
+  font-size: 10px;
+  gap: 4px;
+}
+
+html[data-layout-tier='tablet'] .vm-minimap {
+  width: 116px;
+}
+
+html[data-layout-tier='tablet'] .vm-minimap-body {
+  height: 82px;
+}
+
+/* Tablet Riding: weapon cycle button sits cleanly above right joystick */
+html[data-layout-tier='tablet'] .vm-weapons {
+  position: absolute;
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + var(--vm-joy-size) + 8px);
+  z-index: var(--vm-z-dock);
+}
+
+/* Tablet On-Foot: build dock centered between left joystick & compact right foot actions */
+html[data-layout-tier='tablet'] .vm-foot-touch-actions {
+  gap: 6px;
+}
+
+html[data-layout-tier='tablet'] .vm-foot-touch-row {
+  gap: 6px;
+}
+
+html[data-layout-tier='tablet'] .vm-foot-act-btn {
+  min-width: 50px;
+  height: 44px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+html[data-layout-tier='tablet'] .vm-foot-cam-label {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vm-build-dock {
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
+  max-width: calc(100vw - 296px);
+  gap: 3px;
+}
+
+html[data-layout-tier='tablet'] .vm-build-hint {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar {
+  max-width: 100%;
+  padding: 4px;
+  gap: 3px;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar-slot {
+  width: 38px;
+  height: 38px;
+  padding: 3px;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar-swatch {
+  width: 24px;
+  height: 24px;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar-clear {
+  width: 34px;
+  height: 38px;
+}
+
+html[data-layout-tier='tablet'] .vm-build-dock.is-skill-focus {
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  right: auto;
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + var(--vm-joy-size) + 8px);
+  transform: none;
+}
+
+html[data-layout-tier='tablet'] .vm-interact-pill {
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + 74px);
+}
+
+/* --- MOBILE LANDSCAPE TIER (844x390, 667x375) --- */
+html[data-layout-tier='mobile-landscape'] .vm-nameplate {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-top-left-col {
+  max-width: calc(100vw - 122px);
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-top-left {
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-btn {
+  width: 36px;
+  height: 36px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-btn .hud-avatar-img {
+  width: 28px;
+  height: 28px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-net-badge,
+html[data-layout-tier='mobile-landscape'] .vm-coin-pill,
+html[data-layout-tier='mobile-landscape'] .vm-shield-pill,
+html[data-layout-tier='mobile-landscape'] .vm-btn-dismount,
+html[data-layout-tier='mobile-landscape'] .vm-btn-track,
+html[data-layout-tier='mobile-landscape'] .vm-btn-drawer {
+  height: 36px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-btn-drawer {
+  min-width: 40px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-btn-dismount {
+  padding: 0 7px;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-btn-track {
+  min-width: 36px;
+  padding: 0 7px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-track-label {
+  display: none;
+}
+
+/* Ultra-compact Sky Telemetry (<=164px wide -> clears centered Relic HUD on 667x375!) */
+html[data-layout-tier='mobile-landscape'] .vm-telemetry-cluster {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 4px);
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-telemetry-bar {
+  height: 22px;
+  padding: 0 5px;
+  gap: 4px;
+  max-width: 164px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-seg-track {
+  width: 34px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-speed-unit {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-speed-val {
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-top-right {
+  gap: 4px;
+}
+
+/* 1-row compact local rank pill on mobile landscape */
+html[data-layout-tier='mobile-landscape'] .vm-standings {
+  width: auto;
+  min-width: 0;
+  padding: 3px 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-standings .vm-row {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-standings-mini {
+  display: inline-flex;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap {
+  width: 92px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-head {
+  height: 20px;
+  padding: 0 3px 0 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-title {
+  font-size: 9px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-gap {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-body {
+  height: 58px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-coords {
+  font-size: 8px;
+  padding: 1px 2px;
+}
+
+/* Mobile Landscape Riding: weapon cycle button cleanly above right joystick */
+html[data-layout-tier='mobile-landscape'] .vm-weapons {
+  position: absolute;
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + var(--vm-joy-size) + 8px);
+  z-index: var(--vm-z-dock);
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-weapon-cycle-btn {
+  min-width: 44px;
+  height: 40px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-weapon-cycle-label {
+  display: none;
+}
+
+/* Mobile Landscape On-Foot: compact foot actions + centered 1-row build hotbar */
+html[data-layout-tier='mobile-landscape'] .vm-foot-touch-actions {
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-foot-touch-row {
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-foot-act-btn {
+  min-width: 44px;
+  height: 38px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-foot-cam-label {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-build-dock {
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
+  max-width: calc(100vw - 232px);
+  gap: 2px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-build-block-label,
+html[data-layout-tier='mobile-landscape'] .vm-build-hint {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar {
+  max-width: 100%;
+  padding: 3px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-slot {
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-swatch {
+  width: 22px;
+  height: 22px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-clear {
+  width: 32px;
+  height: 36px;
+  font-size: 9px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-build-dock.is-skill-focus {
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  right: auto;
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + var(--vm-joy-size) + 8px);
+  transform: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-interact-pill {
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + 56px);
+  padding: 4px 10px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-landscape']:not([data-combat='relic']) .vm-top-center-stack {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 2px);
+  gap: 2px;
+  max-width: min(260px, calc(100vw - 360px));
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-danger-lock,
+html[data-layout-tier='mobile-landscape'] .vm-enraged-warn {
+  font-size: 9px;
+  line-height: 1.1;
+  padding: 2px 8px;
+  border-width: 2px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-toast {
+  font-size: 9px;
+  line-height: 1.1;
+  padding: 3px 8px;
+  border-width: 2px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+/* Mobile Landscape Modal Ergonomics (fits 667x375 cleanly with internal scrolling) */
+html[data-layout-tier='mobile-landscape'] .vm-home-card.vm-modal-wide,
+html[data-layout-tier='mobile-landscape'] .vm-modal-wide .vm-home-card {
+  padding: 9px 11px;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-ssh-out {
+  min-height: 100px;
+  max-height: 34dvh;
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-eco-grid {
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  max-height: 46dvh;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-ai-box textarea {
+  min-height: 48px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(206px, 1.05fr);
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-canvas {
+  max-height: 44dvh;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-panel {
+  max-height: 58dvh;
+  padding: 6px;
+  gap: 5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-list {
+  max-height: 36dvh;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-studio-grid {
+  grid-template-columns: 164px minmax(0, 1fr);
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-preview-box {
+  min-height: 120px;
+  padding: 7px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-saved-avatars-grid {
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  max-height: 124px;
+}
+
+/* --- MOBILE PORTRAIT TIER (390x844, 375x667) --- */
+html[data-layout-tier='mobile-portrait'] .vm-nameplate {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-top-left-col {
+  max-width: calc(100vw - 108px);
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-top-left {
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-status-group,
+html[data-layout-tier='mobile-portrait'] .vm-actions {
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-avatar-btn {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-net-badge,
+html[data-layout-tier='mobile-portrait'] .vm-coin-pill,
+html[data-layout-tier='mobile-portrait'] .vm-shield-pill {
+  height: 32px;
+  padding: 0 5px;
+  gap: 3px;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-dismount,
+html[data-layout-tier='mobile-portrait'] .vm-btn-track,
+html[data-layout-tier='mobile-portrait'] .vm-btn-drawer {
+  height: 36px;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-dismount {
+  min-width: 40px;
+  padding: 0 6px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-dismount-label,
+html[data-layout-tier='mobile-portrait'] .vm-track-label {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-track {
+  min-width: 36px;
+  padding: 0 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-drawer {
+  min-width: 40px;
+  padding: 0 6px;
+}
+
+/* Sky Telemetry on Mobile Portrait (clears 94px Top-Right Minimap with >= 50px margin) */
+html[data-layout-tier='mobile-portrait'] .vm-telemetry-cluster {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
+  max-width: calc(100vw - 114px);
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-telemetry-bar {
+  height: 22px;
+  padding: 0 5px;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-seg-track {
+  width: 34px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-speed-unit {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-speed-val {
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-top-right {
+  gap: 4px;
+}
+
+/* 1-row compact local rank pill on mobile portrait */
+html[data-layout-tier='mobile-portrait'] .vm-standings {
+  width: auto;
+  min-width: 0;
+  padding: 3px 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-standings .vm-row {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-standings-mini {
+  display: inline-flex;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap {
+  width: 94px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-head {
+  height: 20px;
+  padding: 0 3px 0 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-title {
+  font-size: 9px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-gap {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-body {
+  height: 58px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-coords {
+  font-size: 8px;
+  padding: 1px 2px;
+}
+
+/* Limit mobile portrait broadcast feed to 1 crisp line above top-center stack (zero feed x toast overlap) */
+html[data-layout-tier='mobile-portrait'] .vm-feed {
+  margin-top: 28px;
+}
+
+html[data-layout-tier='mobile-portrait'][data-mode='on-foot'] .vm-feed {
+  margin-top: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-feed-line {
+  max-width: 170px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-feed-line:nth-child(n + 2) {
+  display: none;
+}
+
+/* Hide transient feed during Relic combat on mobile portrait */
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-feed {
+  display: none;
+}
+
+/* Top-Center stack clears Sky Telemetry, 1-line Feed & Minimap on mobile portrait (still strictly above 26% safe zone!) */
+html[data-layout-tier='mobile-portrait'] .vm-top-center-stack {
+  top: calc(var(--vm-top-center-y) + 68px);
+  max-width: calc(100vw - 16px);
+}
+
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-top-center-stack {
+  top: calc(var(--vm-top-center-y) + 34px + var(--vm-relic-hud-h, 0px));
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-toast {
+  font-size: 10px;
+  padding: 5px 10px;
+  max-width: calc(100vw - 20px);
+}
+
+/* Mobile Portrait Joysticks (left/right corners at bottom: 10px) */
+html[data-layout-tier='mobile-portrait'] .vm-joy::before {
+  inset: -6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-joy-left {
+  left: max(8px, var(--vm-safe-left));
+  bottom: max(10px, var(--vm-safe-bottom));
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-joy-right {
+  right: max(8px, var(--vm-safe-right));
+  bottom: max(10px, var(--vm-safe-bottom));
+}
+
+/* Mobile Portrait Riding: compact weapon cycle button centered in gap between joysticks */
+html[data-layout-tier='mobile-portrait'] .vm-weapons {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(max(10px, var(--vm-safe-bottom)) + 48px);
+  z-index: var(--vm-z-dock);
+}
+
+html[data-layout-tier='mobile-portrait'][data-skill-tray='expanded'] .vm-weapons {
+  bottom: max(10px, var(--vm-safe-bottom));
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-weapon-cycle-btn {
+  min-width: 48px;
+  height: 40px;
+  padding: 0 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-weapon-cycle-label {
+  display: none;
+}
+
+/* Mobile Portrait On-Foot: foot actions in bottom-right corner, build dock above joysticks */
+html[data-layout-tier='mobile-portrait'] .vm-foot-touch-actions {
+  right: max(8px, var(--vm-safe-right));
+  bottom: max(10px, var(--vm-safe-bottom));
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-foot-touch-row {
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-foot-act-btn {
+  min-width: 42px;
+  height: 40px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-foot-cam-label {
+  display: none;
+}
+
+/* Compact build hotbar sits at bottom: 10px + joy + 8px (top >= 510px > 74% of 667px!) */
+html[data-layout-tier='mobile-portrait'] .vm-build-dock {
+  bottom: calc(max(10px, var(--vm-safe-bottom)) + var(--vm-joy-size) + 8px);
+  max-width: calc(100vw - 16px);
+  gap: 2px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-build-block-label,
+html[data-layout-tier='mobile-portrait'] .vm-build-hint {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar {
+  max-width: calc(100vw - 16px);
+  padding: 3px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-slot {
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-swatch {
+  width: 22px;
+  height: 22px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-clear {
+  width: 32px;
+  height: 36px;
+  font-size: 9px;
+}
+
+/* When skill mode active on mobile portrait, [Z 切建造] sits in bottom-center gap */
+html[data-layout-tier='mobile-portrait'] .vm-build-dock.is-skill-focus {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  bottom: max(10px, var(--vm-safe-bottom));
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-interact-pill {
+  bottom: calc(max(10px, var(--vm-safe-bottom)) + var(--vm-joy-size) + 64px);
+  padding: 5px 10px;
+  font-size: 10px;
+}
+
+/* Mobile Portrait Modal Ergonomics (zero horizontal overflow at 375x667!) */
+html[data-layout-tier='mobile-portrait'] .vm-home-card,
+html[data-layout-tier='mobile-portrait'] .vm-home-card.vm-modal-wide,
+html[data-layout-tier='mobile-portrait'] .vm-modal-wide .vm-home-card {
+  width: calc(100vw - 16px);
+  max-width: calc(100vw - 16px);
+  padding: 10px;
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-srv-row {
+  flex-wrap: wrap;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-srv-row .vm-home-input {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot-grid,
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot-grid.is-gear {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot {
+  min-height: 78px;
+  padding: 14px 4px 5px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-shop-block-img {
+  width: 26px;
+  height: 26px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-eco-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-eco-card {
+  padding: 6px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-ssh-out {
+  min-height: 140px;
+  max-height: 36dvh;
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-layout {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-canvas {
+  max-height: 34dvh;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-bar {
+  padding: 4px 5px;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-inputs,
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-actions {
+  flex: 1 1 100%;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-bar input {
+  flex: 1 1 calc(50% - 4px);
+  height: 28px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-bar button {
+  flex: 1 1 0;
+  height: 28px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-panel {
+  max-height: 36dvh;
+  padding: 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-list {
+  max-height: 24dvh;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-avatar-studio-grid {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-avatar-preview-box {
+  min-height: 116px;
+  padding: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-color-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-saved-avatars-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-height: 170px;
 }

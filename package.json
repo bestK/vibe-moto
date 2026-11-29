@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test:e2e": "node scripts/e2e_verify.mjs"
+    "test:e2e": "node scripts/e2e_verify.mjs",
+    "test:layout": "node scripts/e2e_layout_verify.mjs"
   },
   "dependencies": {
     "three": "^0.174.0"

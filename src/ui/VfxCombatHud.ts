@@ -10,6 +10,8 @@ import type {
 } from '../gameplay/relic/RelicLastStandManager';
 import type { RelicUpgradeCard } from '../gameplay/relic/RelicUpgradeSystem';
 
+export type VfxCombatModalState = 'none' | 'upgrade' | 'gameover';
+
 export interface VfxCombatHudCallbacks {
   onSelectAbility?: (id: AbilityId) => void;
   onToggleSkillMode?: () => void;
@@ -21,6 +23,7 @@ export interface VfxCombatHudCallbacks {
   onPickUpgrade?: (id: string) => void;
   onRetryRelic?: () => void;
   onCycleQuality?: (nextQuality: QualityLevel) => void;
+  onModalStateChange?: (modal: VfxCombatModalState) => void;
 }
 
 interface SlotDomRefs {
@@ -58,13 +61,15 @@ function rarityLabelZh(rarity: RelicUpgradeCard['rarity']): string {
 }
 
 /**
- * Unified Glassmorphic Combat HUD Suite:
- * - Bottom 10-Skill Bar (1-4 Q E R F V X) + Z Skill-Mode toggle + F Quick-Cast
- * - Relic: Last Stand toggle & Top-Center Live Wave HUD
+ * Contextual Glassmorphic Combat HUD Suite:
+ * - Progressive-disclosure 10-Skill Dock: collapsed standby pill while cruising,
+ *   auto-expanding on armed skill, Relic mode, or on-foot skill mode
+ * - Mutually exclusive with on-foot Build Dock (zero crosshair/dock collisions)
+ * - Relic: Last Stand toggle & Top-Center Live Wave HUD (publishes --vm-relic-hud-h)
  * - 3-Card Roguelike Upgrade Picker Modal (1/2/3 or click)
  * - Game Over / Summary Overlay (Retry / Return)
  * - Center-Top Punch Announcement Banner (Wave / Elite / PvP KO / Multi-kill)
- * - Compact VFX Perf Pill (FPS / Particles / Draw Calls / Quality toggle)
+ * - Opt-in VFX Perf Pill (hidden by default; toggled via Utility Drawer)
  */
 export class VfxCombatHud {
   private readonly callbacks: VfxCombatHudCallbacks;
@@ -74,7 +79,11 @@ export class VfxCombatHud {
   private readonly skillDock: HTMLDivElement;
   private readonly skillBar: HTMLDivElement;
   private readonly slots = new Map<AbilityId, SlotDomRefs>();
+  private readonly trayToggleBtn: HTMLButtonElement;
+  private readonly trayToggleLabel: HTMLElement;
   private readonly relicToggleBtn: HTMLButtonElement;
+  private readonly relicToggleFull: HTMLElement;
+  private readonly relicToggleShort: HTMLElement;
   private readonly skillModeBtn: HTMLButtonElement;
   private readonly skillModeLabel: HTMLElement;
   private readonly quickCastBtn: HTMLButtonElement;
@@ -95,6 +104,8 @@ export class VfxCombatHud {
   private readonly relicHpFillEl: HTMLElement;
   private readonly relicExitBtn: HTMLButtonElement;
   private readonly relicCoopBadgeEl: HTMLElement;
+  private relicResizeObserver: ResizeObserver | null = null;
+  private relicMeasureRafId: number | null = null;
 
   // Co-op invite banner refs
   private readonly coopInviteEl: HTMLDivElement;
@@ -134,6 +145,20 @@ export class VfxCombatHud {
   private upgradeOpen = false;
   private gameoverOpen = false;
   private relicActive = false;
+  private expanded = false;
+  private userPinnedExpanded = false;
+  private perfVisible = false;
+  private lastEmittedModal: VfxCombatModalState = 'none';
+
+  private readonly handleWindowResize = (): void => {
+    this.syncOrientationAttr();
+    this.syncRelicHudHeight();
+  };
+
+  private syncOrientationAttr(): void {
+    this.root.dataset.orientation =
+      window.innerHeight >= window.innerWidth ? 'portrait' : 'landscape';
+  }
 
   constructor(
     callbacks: VfxCombatHudCallbacks = {},
@@ -148,7 +173,11 @@ export class VfxCombatHud {
 
     this.skillDock = this.q<HTMLDivElement>('[data-vfx-skill-dock]');
     this.skillBar = this.q<HTMLDivElement>('[data-vfx-skill-bar]');
+    this.trayToggleBtn = this.q<HTMLButtonElement>('[data-vfx-tray-toggle]');
+    this.trayToggleLabel = this.q<HTMLElement>('[data-vfx-tray-label]');
     this.relicToggleBtn = this.q<HTMLButtonElement>('[data-vfx-relic-toggle]');
+    this.relicToggleFull = this.q<HTMLElement>('[data-vfx-relic-full]');
+    this.relicToggleShort = this.q<HTMLElement>('[data-vfx-relic-short]');
     this.skillModeBtn = this.q<HTMLButtonElement>('[data-vfx-skill-mode]');
     this.skillModeLabel = this.q<HTMLElement>('[data-vfx-skill-mode-label]');
     this.quickCastBtn = this.q<HTMLButtonElement>('[data-vfx-quick-cast]');
@@ -194,6 +223,20 @@ export class VfxCombatHud {
     this.goReturnBtn = this.q<HTMLButtonElement>('[data-go-return]');
 
     this.bindEvents();
+
+    // Initialize default progressive-disclosure state on boot
+    this.syncOrientationAttr();
+    this.syncPerfDom();
+    this.syncTrayDom();
+    this.syncRelicHudHeight();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.relicResizeObserver = new ResizeObserver(() => {
+        this.syncRelicHudHeight();
+      });
+      this.relicResizeObserver.observe(this.relicHud);
+    }
+    window.addEventListener('resize', this.handleWindowResize);
   }
 
   private q<T extends HTMLElement>(selector: string): T {
@@ -226,7 +269,7 @@ export class VfxCombatHud {
 
     return `
       <!-- Top-Center Relic: Last Stand Live Wave HUD -->
-      <section class="vfx-relic-hud" data-vfx-relic-hud aria-live="polite">
+      <section class="vfx-relic-hud" data-vfx-relic-hud data-hud-panel="relic-hud" aria-live="polite">
         <div class="vfx-relic-hud__top">
           <div class="vfx-relic-wave-badge">
             🏛️ WAVE <span data-vfx-wave>1</span>
@@ -240,7 +283,7 @@ export class VfxCombatHud {
           <button type="button" class="vfx-relic-exit-btn" data-vfx-relic-exit>退出</button>
         </div>
         <div class="vfx-relic-bar-header">
-          <span>古代遗迹核心 · RELIC CORE</span>
+          <span class="vfx-relic-core-title">古代遗迹核心 · RELIC CORE</span>
           <span data-vfx-relic-hp-text>1000 / 1000</span>
         </div>
         <div class="vfx-relic-bar-track">
@@ -255,7 +298,7 @@ export class VfxCombatHud {
       </section>
 
       <!-- Co-op Relic Join Invite Banner -->
-      <div class="vfx-coop-invite" data-vfx-coop-invite>
+      <div class="vfx-coop-invite" data-vfx-coop-invite data-hud-panel="coop-invite">
         <span class="vfx-coop-invite__text" data-vfx-coop-invite-text>🏛️ 队友开启了联机遗迹守卫</span>
         <button type="button" class="vfx-coop-invite__join" data-vfx-coop-join>⚡ 传送协防</button>
         <button type="button" class="vfx-coop-invite__dismiss" data-vfx-coop-dismiss aria-label="关闭">✕</button>
@@ -268,19 +311,54 @@ export class VfxCombatHud {
         <div class="vfx-announcement__zh" data-vfx-ann-zh></div>
       </div>
 
-      <!-- Bottom Glassmorphic 10-Skill Bar + Utility Strip -->
-      <div class="vfx-skill-dock" data-vfx-skill-dock>
+      <!-- Bottom Contextual 10-Skill Dock (Standby Pill <-> Expanded 10-Skill Bar) -->
+      <div class="vfx-skill-dock is-collapsed" data-vfx-skill-dock data-hud-panel="skill-dock" data-skill-tray="collapsed">
         <div class="vfx-utility-strip">
-          <button type="button" class="vfx-pill-btn vfx-pill-btn--relic" data-vfx-relic-toggle title="开启/退出 遗迹守卫肉鸽波次模式">
-            🏛️ 遗迹守卫
+          <button
+            type="button"
+            class="vfx-pill-btn vfx-pill-btn--tray"
+            data-vfx-tray-toggle
+            data-hud-action="toggle-skill-tray"
+            aria-expanded="false"
+            title="展开/收起 10 技能栏"
+          >
+            <span class="vfx-pill-icon" aria-hidden="true">⚡</span>
+            <span class="vfx-pill-label" data-vfx-tray-label>技能</span>
           </button>
-          <button type="button" class="vfx-pill-btn vfx-pill-btn--mode" data-vfx-skill-mode title="徒步时按 Z 切换 1-9/0 为技能栏或建造栏（骑车时 1-9/0 始终直接释放技能）">
+          <button
+            type="button"
+            class="vfx-pill-btn vfx-pill-btn--relic"
+            data-vfx-relic-toggle
+            data-hud-action="toggle-relic"
+            title="开启/退出 遗迹守卫肉鸽波次模式"
+          >
+            <span class="vfx-label-full" data-vfx-relic-full>🏛️ 遗迹守卫</span>
+            <span class="vfx-label-short" data-vfx-relic-short>🏛️ 遗迹</span>
+          </button>
+          <button
+            type="button"
+            class="vfx-pill-btn vfx-pill-btn--mode"
+            data-vfx-skill-mode
+            data-hud-action="toggle-skill-mode"
+            title="徒步时按 Z 切换 1-9/0 为技能栏或建造栏（骑车时 1-9/0 始终直接释放技能）"
+          >
             <kbd>Z</kbd> <span data-vfx-skill-mode-label>1-0 技能就绪</span>
           </button>
-          <button type="button" class="vfx-pill-btn vfx-pill-btn--quick" data-vfx-quick-cast title="按 F 或鼠标右键朝准星/光标瞬间施放当前技能 · 滚轮可快速切换技能">
-            <kbd>F / 右键</kbd> 快捷施放
+          <button
+            type="button"
+            class="vfx-pill-btn vfx-pill-btn--quick"
+            data-vfx-quick-cast
+            data-hud-action="quick-cast"
+            title="按 F 或鼠标右键朝准星/光标瞬间施放当前技能 · 滚轮可快速切换技能"
+          >
+            <kbd>F</kbd> <span class="vfx-label-full">快捷施放</span><span class="vfx-label-short">施放</span>
           </button>
-          <button type="button" class="vfx-pill-btn vfx-pill-btn--perf" data-vfx-perf-btn title="点击切换特效画质档位 (HIGH / MED / LOW)">
+          <button
+            type="button"
+            class="vfx-pill-btn vfx-pill-btn--perf"
+            data-vfx-perf-btn
+            title="点击切换特效画质档位 (HIGH / MED / LOW)"
+          >
             <span data-vfx-perf-text>60 FPS · 0P · 0DC</span>
             <span class="vfx-perf-tier" data-vfx-perf-tier data-quality="high">HIGH</span>
           </button>
@@ -345,6 +423,16 @@ export class VfxCombatHud {
         blurActiveElement();
         this.callbacks.onSelectAbility?.(id);
       });
+    });
+
+    this.trayToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      if (this.onFootElevated && this.callbacks.onToggleSkillMode) {
+        this.callbacks.onToggleSkillMode();
+      } else {
+        this.setExpanded(!this.expanded);
+      }
     });
 
     this.relicToggleBtn.addEventListener('click', (e) => {
@@ -456,6 +544,79 @@ export class VfxCombatHud {
     }
   };
 
+  private emitModalState(): void {
+    const next: VfxCombatModalState = this.gameoverOpen
+      ? 'gameover'
+      : this.upgradeOpen
+        ? 'upgrade'
+        : 'none';
+    if (next !== this.lastEmittedModal) {
+      this.lastEmittedModal = next;
+      this.callbacks.onModalStateChange?.(next);
+    }
+  }
+
+  private syncTrayDom(): void {
+    const trayState = this.expanded ? 'expanded' : 'collapsed';
+    document.documentElement.dataset.skillTray = trayState;
+    const hudRoot = document.querySelector<HTMLElement>('.vm-hud-root');
+    if (hudRoot) {
+      hudRoot.dataset.skillTray = trayState;
+    }
+    this.skillDock.dataset.skillTray = trayState;
+    this.skillDock.classList.toggle('is-expanded', this.expanded);
+    this.skillDock.classList.toggle('is-collapsed', !this.expanded);
+    this.trayToggleBtn.setAttribute('aria-expanded', String(this.expanded));
+    this.trayToggleBtn.classList.toggle('is-active', this.expanded);
+    this.trayToggleLabel.textContent = this.expanded ? '收起' : '技能';
+  }
+
+  private syncPerfDom(): void {
+    this.perfBtn.classList.toggle('is-perf-visible', this.perfVisible);
+    this.skillDock.classList.toggle('has-perf-visible', this.perfVisible);
+  }
+
+  private syncRelicHudHeight(): void {
+    const visible = this.relicHud.classList.contains('is-visible');
+    if (!visible) {
+      document.documentElement.style.setProperty('--vm-relic-hud-h', '0px');
+      return;
+    }
+    const rect = this.relicHud.getBoundingClientRect();
+    const h = rect.height > 0 ? Math.ceil(rect.height + 6) : 0;
+    document.documentElement.style.setProperty('--vm-relic-hud-h', `${h}px`);
+  }
+
+  private scheduleRelicHudMeasure(): void {
+    if (this.relicMeasureRafId !== null) {
+      window.cancelAnimationFrame(this.relicMeasureRafId);
+    }
+    this.relicMeasureRafId = window.requestAnimationFrame(() => {
+      this.relicMeasureRafId = null;
+      this.syncRelicHudHeight();
+    });
+  }
+
+  public setExpanded(expanded: boolean): void {
+    this.userPinnedExpanded = expanded;
+    this.expanded = expanded;
+    this.syncTrayDom();
+  }
+
+  public isExpanded(): boolean {
+    return this.expanded;
+  }
+
+  public setPerfVisible(visible: boolean): void {
+    if (this.perfVisible === visible) return;
+    this.perfVisible = visible;
+    this.syncPerfDom();
+  }
+
+  public isPerfVisible(): boolean {
+    return this.perfVisible;
+  }
+
   public isModalOpen(): boolean {
     return this.upgradeOpen || this.gameoverOpen;
   }
@@ -465,9 +626,19 @@ export class VfxCombatHud {
   }
 
   public setBuildDockOffset(elevated: boolean): void {
+    const changed = this.onFootElevated !== elevated;
     this.onFootElevated = elevated;
-    this.skillDock.classList.toggle('is-elevated', elevated);
+    this.skillDock.classList.toggle('is-on-foot', elevated);
     this.refreshSkillKeyBadgeState();
+    if (changed) {
+      if (elevated) {
+        // On-foot build & skill docks are strictly mutually exclusive
+        this.expanded = this.skillModeEnabled;
+      } else {
+        this.expanded = this.userPinnedExpanded || this.isArmed || this.relicActive;
+      }
+      this.syncTrayDom();
+    }
   }
 
   public setSelectedAbility(id: AbilityId | null): void {
@@ -482,11 +653,28 @@ export class VfxCombatHud {
     if (this.isArmed === armed) return;
     this.isArmed = armed;
     this.skillBar.classList.toggle('is-armed', armed);
+    if (armed) {
+      if (!this.onFootElevated || this.skillModeEnabled) {
+        this.expanded = true;
+        this.syncTrayDom();
+      }
+    } else if (
+      !this.userPinnedExpanded &&
+      !this.relicActive &&
+      !(this.onFootElevated && this.skillModeEnabled)
+    ) {
+      this.expanded = false;
+      this.syncTrayDom();
+    }
   }
 
   public setSkillModeEnabled(enabled: boolean): void {
     this.skillModeEnabled = enabled;
     this.refreshSkillKeyBadgeState();
+    if (this.onFootElevated) {
+      this.expanded = enabled;
+      this.syncTrayDom();
+    }
   }
 
   private refreshSkillKeyBadgeState(): void {
@@ -571,18 +759,41 @@ export class VfxCombatHud {
   }
 
   public syncRelicState(snapshot: RelicStateSnapshot): void {
+    const prevRelicActive = this.relicActive;
     this.relicActive = snapshot.active;
+    this.syncOrientationAttr();
+    this.skillDock.classList.toggle('is-relic-active', snapshot.active);
     this.relicToggleBtn.classList.toggle('is-active', snapshot.active);
-    this.relicToggleBtn.textContent = snapshot.active
+    this.relicToggleFull.textContent = snapshot.active
       ? snapshot.coopPlayerCount > 1
         ? `🤝 遗迹 W${snapshot.wave} (${snapshot.coopPlayerCount}人)`
         : `🏛️ 遗迹 W${snapshot.wave}`
       : '🏛️ 遗迹守卫';
+    this.relicToggleShort.textContent = snapshot.active
+      ? `🏛️ W${snapshot.wave}`
+      : '🏛️ 遗迹';
+
     if (snapshot.active) {
       this.hideCoopInvite();
     }
 
+    if (!prevRelicActive && snapshot.active) {
+      this.expanded = true;
+      this.syncTrayDom();
+    } else if (prevRelicActive && !snapshot.active) {
+      this.clearAnnouncements();
+      if (
+        !this.userPinnedExpanded &&
+        !this.isArmed &&
+        !(this.onFootElevated && this.skillModeEnabled)
+      ) {
+        this.expanded = false;
+        this.syncTrayDom();
+      }
+    }
+
     const showTopHud = snapshot.active && snapshot.phase !== 'gameover';
+    const wasTopHudVisible = this.relicHud.classList.contains('is-visible');
     this.relicHud.classList.toggle('is-visible', showTopHud);
     this.relicHud.classList.toggle('is-elite', snapshot.isEliteWave);
     this.relicHud.classList.toggle(
@@ -614,6 +825,13 @@ export class VfxCombatHud {
       } else {
         this.relicCoopBadgeEl.textContent = '单人守卫';
         this.relicCoopBadgeEl.classList.remove('is-coop');
+      }
+    }
+
+    if (showTopHud !== wasTopHudVisible) {
+      this.syncRelicHudHeight();
+      if (showTopHud) {
+        this.scheduleRelicHudMeasure();
       }
     }
 
@@ -674,13 +892,18 @@ export class VfxCombatHud {
 
     this.upgradeOpen = true;
     this.upgradeModal.classList.add('is-visible');
+    this.emitModalState();
   }
 
   public hideUpgradeModal(): void {
+    if (!this.upgradeOpen && !this.upgradeModal.classList.contains('is-visible')) {
+      return;
+    }
     this.upgradeOpen = false;
     this.upgradeOffers = [];
     this.upgradeModal.classList.remove('is-visible');
     blurActiveElement();
+    this.emitModalState();
   }
 
   public showGameOverModal(snapshot: RelicStateSnapshot): void {
@@ -693,12 +916,17 @@ export class VfxCombatHud {
     this.gameoverCard.classList.toggle('is-new-record', snapshot.newRecord);
     this.gameoverOpen = true;
     this.gameoverModal.classList.add('is-visible');
+    this.emitModalState();
   }
 
   public hideGameOverModal(): void {
+    if (!this.gameoverOpen && !this.gameoverModal.classList.contains('is-visible')) {
+      return;
+    }
     this.gameoverOpen = false;
     this.gameoverModal.classList.remove('is-visible');
     blurActiveElement();
+    this.emitModalState();
   }
 
   public closeModals(): void {
@@ -749,6 +977,16 @@ export class VfxCombatHud {
 
   public dispose(): void {
     window.removeEventListener('keydown', this.handleModalKeyDown);
+    window.removeEventListener('resize', this.handleWindowResize);
+    if (this.relicResizeObserver) {
+      this.relicResizeObserver.disconnect();
+      this.relicResizeObserver = null;
+    }
+    if (this.relicMeasureRafId !== null) {
+      window.cancelAnimationFrame(this.relicMeasureRafId);
+      this.relicMeasureRafId = null;
+    }
+    document.documentElement.style.setProperty('--vm-relic-hud-h', '0px');
     this.clearAnnouncements();
     this.closeModals();
     this.slots.clear();

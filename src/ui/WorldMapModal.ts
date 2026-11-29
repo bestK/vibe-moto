@@ -273,13 +273,17 @@ export class WorldMapModal {
     });
 
     const card = document.createElement('div');
-    card.className = 'vm-slab vm-home-card';
-    card.style.width = 'min(880px, calc(100vw - 18px))';
+    card.className = 'vm-slab vm-home-card vm-modal-card--lg';
+    card.style.maxHeight = 'var(--vm-modal-max-h, calc(100dvh - 20px))';
+    card.style.overflowY = 'auto';
+    card.style.overflowX = 'hidden';
     card.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     // Header
     const head = document.createElement('div');
     head.className = 'vm-home-head';
+    head.style.flexWrap = 'wrap';
+    head.style.gap = '6px';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'vm-home-title';
@@ -292,6 +296,7 @@ export class WorldMapModal {
 
     const statusWrap = document.createElement('div');
     statusWrap.className = 'vm-home-status';
+    statusWrap.style.flexWrap = 'wrap';
 
     this.cancelNavBtn = document.createElement('button');
     this.cancelNavBtn.type = 'button';
@@ -314,7 +319,11 @@ export class WorldMapModal {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'vm-home-btn vm-home-btn-resume';
-    closeBtn.style.height = '28px';
+    closeBtn.dataset.hudAction = 'close-modal';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.style.minWidth = '36px';
+    closeBtn.style.minHeight = '36px';
+    closeBtn.style.height = '36px';
     closeBtn.style.padding = '0 10px';
     closeBtn.textContent = '✕';
     closeBtn.addEventListener('click', () => this.close());
@@ -325,38 +334,38 @@ export class WorldMapModal {
     // Main split layout: Canvas left + Tabbed panel right (responsive CSS in style.css)
     const layout = document.createElement('div');
     layout.className = 'vm-map-layout';
+    layout.style.minWidth = '0';
 
-    // Left: Canvas + Controls
+    // Left: Dedicated Toolbar (zero canvas label overlap) + Canvas + Controls
     const mapCol = document.createElement('div');
     mapCol.className = 'vm-map-canvas-wrap';
 
-    const canvasWrap = document.createElement('div');
-    canvasWrap.style.position = 'relative';
+    const mapToolbar = document.createElement('div');
+    mapToolbar.className = 'vm-map-toolbar';
 
-    this.canvasEl = document.createElement('canvas');
-    this.canvasEl.className = 'vm-map-canvas';
-    this.canvasEl.style.imageRendering = 'auto';
-    this.canvasEl.width = 440;
-    this.canvasEl.height = 400;
-    this.ctx = this.canvasEl.getContext('2d')!;
+    this.coordBadgeEl = document.createElement('span');
+    this.coordBadgeEl.className = 'vm-map-coords';
+    this.coordBadgeEl.style.flex = '1 1 130px';
+    this.coordBadgeEl.style.minWidth = '0';
+    this.coordBadgeEl.style.overflow = 'hidden';
+    this.coordBadgeEl.style.textOverflow = 'ellipsis';
+    this.coordBadgeEl.style.whiteSpace = 'nowrap';
+    this.coordBadgeEl.style.padding = '4px 7px';
+    this.coordBadgeEl.style.background = 'rgba(9, 12, 20, 0.88)';
+    this.coordBadgeEl.style.border = '1px solid var(--vm-steel)';
+    this.coordBadgeEl.textContent = '点击地图选点 · 拖动平移';
 
-    this.bindCanvasEvents();
-
-    // Zoom toolbar floating top-right inside canvas wrap
     const zoomBar = document.createElement('div');
-    zoomBar.style.position = 'absolute';
-    zoomBar.style.top = '6px';
-    zoomBar.style.right = '6px';
-    zoomBar.style.display = 'flex';
-    zoomBar.style.gap = '4px';
+    zoomBar.className = 'vm-map-controls';
 
     const makeZoomBtn = (label: string, title: string, onClick: () => void): HTMLButtonElement => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'vm-home-recent-chip';
-      b.style.minWidth = '26px';
-      b.style.height = '24px';
-      b.style.padding = '0 6px';
+      b.style.minWidth = '32px';
+      b.style.minHeight = '32px';
+      b.style.height = '32px';
+      b.style.padding = '0 8px';
       b.style.background = 'rgba(9, 12, 20, 0.9)';
       b.textContent = label;
       b.title = title;
@@ -378,21 +387,22 @@ export class WorldMapModal {
       })
     );
 
-    // Coord badge bottom-left inside canvas wrap
-    this.coordBadgeEl = document.createElement('span');
-    this.coordBadgeEl.style.position = 'absolute';
-    this.coordBadgeEl.style.left = '6px';
-    this.coordBadgeEl.style.bottom = '6px';
-    this.coordBadgeEl.style.padding = '2px 6px';
-    this.coordBadgeEl.style.fontSize = '10px';
-    this.coordBadgeEl.style.fontWeight = '700';
-    this.coordBadgeEl.style.background = 'rgba(9, 12, 20, 0.88)';
-    this.coordBadgeEl.style.border = '1px solid var(--vm-steel)';
-    this.coordBadgeEl.style.color = 'var(--vm-cyan)';
-    this.coordBadgeEl.style.pointerEvents = 'none';
-    this.coordBadgeEl.textContent = '点击地图选点 · 拖动平移';
+    mapToolbar.append(this.coordBadgeEl, zoomBar);
 
-    canvasWrap.append(this.canvasEl, zoomBar, this.coordBadgeEl);
+    const canvasWrap = document.createElement('div');
+    canvasWrap.style.position = 'relative';
+    canvasWrap.style.minWidth = '0';
+
+    this.canvasEl = document.createElement('canvas');
+    this.canvasEl.className = 'vm-map-canvas';
+    this.canvasEl.style.imageRendering = 'auto';
+    this.canvasEl.style.maxHeight = 'min(340px, 40dvh)';
+    this.canvasEl.width = 440;
+    this.canvasEl.height = 400;
+    this.ctx = this.canvasEl.getContext('2d')!;
+
+    this.bindCanvasEvents();
+    canvasWrap.append(this.canvasEl);
 
     // Coordinate input bar right below map canvas
     const coordBar = document.createElement('div');
@@ -471,15 +481,16 @@ export class WorldMapModal {
     // Quick buttons under map
     const quickBar = document.createElement('div');
     quickBar.style.display = 'grid';
-    quickBar.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
+    quickBar.style.gridTemplateColumns = 'repeat(auto-fit, minmax(112px, 1fr))';
     quickBar.style.gap = '6px';
 
     this.quickSelMarkBtn = document.createElement('button');
     this.quickSelMarkBtn.type = 'button';
     this.quickSelMarkBtn.className = 'vm-home-btn vm-home-btn-public';
-    this.quickSelMarkBtn.style.height = '30px';
+    this.quickSelMarkBtn.style.minHeight = '32px';
     this.quickSelMarkBtn.style.fontSize = '11px';
-    this.quickSelMarkBtn.style.padding = '0 4px';
+    this.quickSelMarkBtn.style.padding = '0 6px';
+    this.quickSelMarkBtn.style.whiteSpace = 'nowrap';
     this.quickSelMarkBtn.textContent = '标记选点';
     this.quickSelMarkBtn.addEventListener('click', () => {
       const wx = this.selectedWx ?? this.snapshot.playerWx;
@@ -493,9 +504,10 @@ export class WorldMapModal {
     const quickHereBtn = document.createElement('button');
     quickHereBtn.type = 'button';
     quickHereBtn.className = 'vm-home-btn';
-    quickHereBtn.style.height = '30px';
+    quickHereBtn.style.minHeight = '32px';
     quickHereBtn.style.fontSize = '11px';
-    quickHereBtn.style.padding = '0 4px';
+    quickHereBtn.style.padding = '0 6px';
+    quickHereBtn.style.whiteSpace = 'nowrap';
     quickHereBtn.textContent = '标记当前';
     quickHereBtn.addEventListener('click', () => {
       const wx = this.snapshot.playerWx;
@@ -509,9 +521,10 @@ export class WorldMapModal {
     this.quickSelNavBtn = document.createElement('button');
     this.quickSelNavBtn.type = 'button';
     this.quickSelNavBtn.className = 'vm-home-btn vm-home-btn-public';
-    this.quickSelNavBtn.style.height = '30px';
+    this.quickSelNavBtn.style.minHeight = '32px';
     this.quickSelNavBtn.style.fontSize = '11px';
-    this.quickSelNavBtn.style.padding = '0 4px';
+    this.quickSelNavBtn.style.padding = '0 6px';
+    this.quickSelNavBtn.style.whiteSpace = 'nowrap';
     this.quickSelNavBtn.textContent = '导航到选点';
     this.quickSelNavBtn.addEventListener('click', () => {
       if (this.selectedWx === null || this.selectedWs === null) {
@@ -526,9 +539,10 @@ export class WorldMapModal {
     this.quickSelTpBtn = document.createElement('button');
     this.quickSelTpBtn.type = 'button';
     this.quickSelTpBtn.className = 'vm-home-btn vm-home-btn-primary';
-    this.quickSelTpBtn.style.height = '30px';
+    this.quickSelTpBtn.style.minHeight = '32px';
     this.quickSelTpBtn.style.fontSize = '11px';
-    this.quickSelTpBtn.style.padding = '0 4px';
+    this.quickSelTpBtn.style.padding = '0 6px';
+    this.quickSelTpBtn.style.whiteSpace = 'nowrap';
     this.quickSelTpBtn.textContent = '传送到选点';
     this.quickSelTpBtn.addEventListener('click', () => {
       if (this.selectedWx === null || this.selectedWs === null) {
@@ -556,7 +570,7 @@ export class WorldMapModal {
       '<span style="color:#60b4ff">■ 建筑</span>' +
       '<span style="color:#ff3b5c">⚠ 入侵追踪</span>';
 
-    mapCol.append(canvasWrap, coordBar, quickBar, legend);
+    mapCol.append(mapToolbar, canvasWrap, coordBar, quickBar, legend);
 
     // Right: Tabs + List panel (styled by .vm-map-panel & .vm-map-list in style.css)
     const panel = document.createElement('div');
@@ -574,6 +588,10 @@ export class WorldMapModal {
       btn.className = 'vm-home-btn';
       btn.style.fontSize = '10px';
       btn.style.padding = '0 3px';
+      btn.style.minWidth = '0';
+      btn.style.overflow = 'hidden';
+      btn.style.textOverflow = 'ellipsis';
+      btn.style.whiteSpace = 'nowrap';
       btn.textContent = label;
       btn.addEventListener('click', () => this.switchTab(id));
       tabBar.appendChild(btn);

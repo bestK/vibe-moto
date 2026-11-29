@@ -253,13 +253,17 @@ export class AvatarStudioModal {
     });
 
     const card = document.createElement('div');
-    card.className = 'vm-slab vm-home-card';
-    card.style.width = 'min(820px, calc(100vw - 18px))';
+    card.className = 'vm-slab vm-home-card vm-modal-card--lg';
+    card.style.maxHeight = 'var(--vm-modal-max-h, calc(100dvh - 20px))';
+    card.style.overflowY = 'auto';
+    card.style.overflowX = 'hidden';
     card.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     // Header
     const head = document.createElement('div');
     head.className = 'vm-home-head';
+    head.style.flexWrap = 'wrap';
+    head.style.gap = '6px';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'vm-home-title';
@@ -272,6 +276,7 @@ export class AvatarStudioModal {
 
     const headRight = document.createElement('div');
     headRight.className = 'vm-home-status';
+    headRight.style.flexWrap = 'wrap';
 
     const resetBuiltinBtn = document.createElement('button');
     resetBuiltinBtn.type = 'button';
@@ -284,7 +289,11 @@ export class AvatarStudioModal {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'vm-home-btn vm-home-btn-resume';
-    closeBtn.style.height = '28px';
+    closeBtn.dataset.hudAction = 'close-modal';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.style.minWidth = '36px';
+    closeBtn.style.minHeight = '36px';
+    closeBtn.style.height = '36px';
     closeBtn.style.padding = '0 10px';
     closeBtn.textContent = '✕';
     closeBtn.addEventListener('click', () => this.close());
@@ -312,7 +321,7 @@ export class AvatarStudioModal {
 
     const apiRow1 = document.createElement('div');
     apiRow1.style.display = 'grid';
-    apiRow1.style.gridTemplateColumns = 'minmax(0, 1.5fr) minmax(0, 1fr)';
+    apiRow1.style.gridTemplateColumns = 'repeat(auto-fit, minmax(140px, 1fr))';
     apiRow1.style.gap = '6px';
 
     this.baseUrlInputEl = document.createElement('input');
@@ -495,18 +504,19 @@ export class AvatarStudioModal {
     // Generate buttons
     const genRow = document.createElement('div');
     genRow.className = 'vm-home-actions';
+    genRow.style.flexWrap = 'wrap';
 
     this.localGenBtnEl = document.createElement('button');
     this.localGenBtnEl.type = 'button';
     this.localGenBtnEl.className = 'vm-home-btn vm-home-btn-public';
-    this.localGenBtnEl.style.flex = '1';
+    this.localGenBtnEl.style.flex = '1 1 120px';
     this.localGenBtnEl.textContent = 'AI 免费本地生成';
     this.localGenBtnEl.addEventListener('click', () => this.runLocalGenerate());
 
     this.aiGenBtnEl = document.createElement('button');
     this.aiGenBtnEl.type = 'button';
     this.aiGenBtnEl.className = 'vm-home-btn vm-home-btn-primary';
-    this.aiGenBtnEl.style.flex = '1';
+    this.aiGenBtnEl.style.flex = '1 1 120px';
     this.aiGenBtnEl.textContent = '调用 AI API 生成';
     this.aiGenBtnEl.addEventListener('click', () => {
       void this.runAiApiGenerate();

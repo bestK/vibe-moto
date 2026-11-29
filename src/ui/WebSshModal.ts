@@ -116,13 +116,17 @@ export class WebSshModal {
     });
 
     const card = document.createElement('div');
-    card.className = 'vm-slab vm-home-card';
-    card.style.width = 'min(760px, calc(100vw - 20px))';
+    card.className = 'vm-slab vm-home-card vm-modal-card--md';
+    card.style.maxHeight = 'var(--vm-modal-max-h, calc(100dvh - 20px))';
+    card.style.overflowY = 'auto';
+    card.style.overflowX = 'hidden';
     card.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     // Header
     const head = document.createElement('div');
     head.className = 'vm-home-head';
+    head.style.flexWrap = 'wrap';
+    head.style.gap = '6px';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'vm-home-title';
@@ -136,6 +140,7 @@ export class WebSshModal {
 
     const headRight = document.createElement('div');
     headRight.className = 'vm-home-status';
+    headRight.style.flexWrap = 'wrap';
 
     this.statusPillEl = document.createElement('span');
     this.statusPillEl.className = 'vm-home-room-pill';
@@ -144,7 +149,11 @@ export class WebSshModal {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'vm-home-btn vm-home-btn-resume';
-    closeBtn.style.height = '28px';
+    closeBtn.dataset.hudAction = 'close-modal';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.style.minWidth = '36px';
+    closeBtn.style.minHeight = '36px';
+    closeBtn.style.height = '36px';
     closeBtn.style.padding = '0 10px';
     closeBtn.textContent = '✕';
     closeBtn.title = 'Close (ESC)';
@@ -159,15 +168,21 @@ export class WebSshModal {
     connBar.style.display = 'flex';
     connBar.style.flexDirection = 'column';
     connBar.style.gap = '6px';
+    connBar.style.minWidth = '0';
 
     const connRow1 = document.createElement('div');
-    connRow1.style.display = 'grid';
-    connRow1.style.gridTemplateColumns = 'minmax(0, 2fr) 74px minmax(0, 1.2fr) auto';
+    connRow1.className = 'vm-ssh-conn-row';
+    connRow1.style.display = 'flex';
+    connRow1.style.flexWrap = 'wrap';
     connRow1.style.gap = '6px';
+    connRow1.style.width = '100%';
+    connRow1.style.minWidth = '0';
 
     this.hostInputEl = document.createElement('input');
     this.hostInputEl.type = 'text';
     this.hostInputEl.className = 'vm-home-input';
+    this.hostInputEl.style.flex = '2 1 136px';
+    this.hostInputEl.style.minWidth = '0';
     this.hostInputEl.placeholder = 'Host (e.g. 127.0.0.1)';
     this.hostInputEl.autocomplete = 'off';
     this.hostInputEl.spellcheck = false;
@@ -175,6 +190,8 @@ export class WebSshModal {
     this.portInputEl = document.createElement('input');
     this.portInputEl.type = 'number';
     this.portInputEl.className = 'vm-home-input';
+    this.portInputEl.style.flex = '0 1 68px';
+    this.portInputEl.style.minWidth = '56px';
     this.portInputEl.value = '22';
     this.portInputEl.min = '1';
     this.portInputEl.max = '65535';
@@ -183,6 +200,8 @@ export class WebSshModal {
     this.userInputEl = document.createElement('input');
     this.userInputEl.type = 'text';
     this.userInputEl.className = 'vm-home-input';
+    this.userInputEl.style.flex = '1 1 110px';
+    this.userInputEl.style.minWidth = '0';
     this.userInputEl.placeholder = 'Username (e.g. root)';
     this.userInputEl.autocomplete = 'off';
     this.userInputEl.spellcheck = false;
@@ -190,6 +209,8 @@ export class WebSshModal {
     this.authModeBtnEl = document.createElement('button');
     this.authModeBtnEl.type = 'button';
     this.authModeBtnEl.className = 'vm-home-btn';
+    this.authModeBtnEl.style.flex = '0 0 auto';
+    this.authModeBtnEl.style.minHeight = '36px';
     this.authModeBtnEl.textContent = '密码认证';
     this.authModeBtnEl.addEventListener('click', () => {
       this.setAuthMode(this.authMode === 'password' ? 'key' : 'password');
@@ -199,12 +220,17 @@ export class WebSshModal {
 
     const connRow2 = document.createElement('div');
     connRow2.style.display = 'flex';
+    connRow2.style.flexWrap = 'wrap';
     connRow2.style.gap = '6px';
     connRow2.style.alignItems = 'stretch';
+    connRow2.style.width = '100%';
+    connRow2.style.minWidth = '0';
 
     this.passInputEl = document.createElement('input');
     this.passInputEl.type = 'password';
     this.passInputEl.className = 'vm-home-input';
+    this.passInputEl.style.flex = '1 1 160px';
+    this.passInputEl.style.minWidth = '0';
     this.passInputEl.placeholder = 'SSH 密码 / Password';
     this.passInputEl.autocomplete = 'off';
     this.passInputEl.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -217,6 +243,8 @@ export class WebSshModal {
     this.keyInputEl = document.createElement('textarea');
     this.keyInputEl.className = 'vm-home-input';
     this.keyInputEl.rows = 3;
+    this.keyInputEl.style.flex = '1 1 200px';
+    this.keyInputEl.style.minWidth = '0';
     this.keyInputEl.style.height = '64px';
     this.keyInputEl.style.padding = '6px 8px';
     this.keyInputEl.style.resize = 'vertical';
@@ -228,6 +256,7 @@ export class WebSshModal {
     this.connectBtnEl.type = 'button';
     this.connectBtnEl.className = 'vm-home-btn vm-home-btn-primary';
     this.connectBtnEl.style.flex = '0 0 auto';
+    this.connectBtnEl.style.minHeight = '36px';
     this.connectBtnEl.textContent = '连接 SSH';
     this.connectBtnEl.addEventListener('click', () => {
       if (this.ws) {
@@ -301,8 +330,8 @@ export class WebSshModal {
     this.termOutEl = document.createElement('pre');
     this.termOutEl.className = 'vm-ssh-out';
     this.termOutEl.style.margin = '0';
-    this.termOutEl.style.minHeight = '190px';
-    this.termOutEl.style.maxHeight = '38vh';
+    this.termOutEl.style.minHeight = '110px';
+    this.termOutEl.style.maxHeight = 'clamp(110px, 30dvh, 320px)';
     this.termOutEl.style.overflowY = 'auto';
     this.termOutEl.style.padding = '10px';
     this.termOutEl.style.background = '#050b0a';
@@ -343,10 +372,13 @@ export class WebSshModal {
     const cmdRow = document.createElement('div');
     cmdRow.style.display = 'flex';
     cmdRow.style.gap = '6px';
+    cmdRow.style.minWidth = '0';
 
     this.cmdInputEl = document.createElement('input');
     this.cmdInputEl.type = 'text';
     this.cmdInputEl.className = 'vm-home-input';
+    this.cmdInputEl.style.flex = '1 1 0';
+    this.cmdInputEl.style.minWidth = '0';
     this.cmdInputEl.placeholder = '$ 输入命令并回车 (支持 ↑/↓ 历史记录)...';
     this.cmdInputEl.autocomplete = 'off';
     this.cmdInputEl.spellcheck = false;
@@ -381,6 +413,8 @@ export class WebSshModal {
     this.sendBtnEl = document.createElement('button');
     this.sendBtnEl.type = 'button';
     this.sendBtnEl.className = 'vm-home-btn vm-home-btn-public';
+    this.sendBtnEl.style.flex = '0 0 auto';
+    this.sendBtnEl.style.minHeight = '36px';
     this.sendBtnEl.textContent = '发送 ↵';
     this.sendBtnEl.addEventListener('click', () => {
       const cmd = this.cmdInputEl.value;
