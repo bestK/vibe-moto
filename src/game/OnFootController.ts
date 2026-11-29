@@ -47,7 +47,7 @@ export interface OnFootState {
 
 const WALK_SPEED = 6.4;
 const SPRINT_SPEED = 9.8;
-const JUMP_VEL = 8.75; // clears 1m voxel blocks effortlessly (~1.59m peak)
+const JUMP_VEL = 9.2; // clears ground-aligned 1m voxel blocks + sloped road plinths (~1.76m peak)
 const GRAVITY = 24.0;
 const PLAYER_HALF_W = 0.34;
 const PLAYER_HEIGHT = 1.72;

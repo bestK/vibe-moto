@@ -41,7 +41,30 @@ type SfxKey =
   | 'animal_boar'
   | 'animal_goose'
   | 'engine_idle'
-  | 'engine_high';
+  | 'engine_high'
+  | 'attack_grunt_1'
+  | 'attack_grunt_2'
+  | 'hurt_grunt_1'
+  | 'hurt_grunt_2'
+  | 'hurt_ko'
+  | 'voice_atk_0'
+  | 'voice_atk_1'
+  | 'voice_atk_2'
+  | 'voice_atk_3'
+  | 'voice_atk_4'
+  | 'voice_atk_5'
+  | 'voice_atk_6'
+  | 'voice_atk_7'
+  | 'voice_atk_8'
+  | 'voice_hurt_0'
+  | 'voice_hurt_1'
+  | 'voice_hurt_2'
+  | 'voice_hurt_3'
+  | 'voice_hurt_4'
+  | 'voice_hurt_5'
+  | 'voice_hurt_6'
+  | 'voice_hurt_7'
+  | 'voice_hurt_8';
 
 const SFX_MANIFEST: Record<SfxKey, string> = {
   swing: 'swing.mp3',
@@ -82,6 +105,29 @@ const SFX_MANIFEST: Record<SfxKey, string> = {
   animal_goose: 'animal_goose.mp3',
   engine_idle: 'engine_idle.mp3',
   engine_high: 'engine_high.mp3',
+  attack_grunt_1: 'attack_grunt_1.mp3',
+  attack_grunt_2: 'attack_grunt_2.mp3',
+  hurt_grunt_1: 'hurt_grunt_1.mp3',
+  hurt_grunt_2: 'hurt_grunt_2.mp3',
+  hurt_ko: 'hurt_ko.mp3',
+  voice_atk_0: 'voice_atk_0.mp3',
+  voice_atk_1: 'voice_atk_1.mp3',
+  voice_atk_2: 'voice_atk_2.mp3',
+  voice_atk_3: 'voice_atk_3.mp3',
+  voice_atk_4: 'voice_atk_4.mp3',
+  voice_atk_5: 'voice_atk_5.mp3',
+  voice_atk_6: 'voice_atk_6.mp3',
+  voice_atk_7: 'voice_atk_7.mp3',
+  voice_atk_8: 'voice_atk_8.mp3',
+  voice_hurt_0: 'voice_hurt_0.mp3',
+  voice_hurt_1: 'voice_hurt_1.mp3',
+  voice_hurt_2: 'voice_hurt_2.mp3',
+  voice_hurt_3: 'voice_hurt_3.mp3',
+  voice_hurt_4: 'voice_hurt_4.mp3',
+  voice_hurt_5: 'voice_hurt_5.mp3',
+  voice_hurt_6: 'voice_hurt_6.mp3',
+  voice_hurt_7: 'voice_hurt_7.mp3',
+  voice_hurt_8: 'voice_hurt_8.mp3',
 };
 
 const SFX_KEYS = Object.keys(SFX_MANIFEST) as SfxKey[];
@@ -169,6 +215,8 @@ export class RetroAudio {
   private samples = new Map<SfxKey, AudioBuffer>();
   private preloadStarted = false;
   private lastPlayedMs = new Map<SfxKey, number>();
+  private lastAttackVoiceMs = -1e9;
+  private lastHurtVoiceMs = -1e9;
 
   private muted = false;
   private bgPaused = false;
@@ -882,6 +930,164 @@ export class RetroAudio {
       osc.stop(t + 0.18);
       over.stop(t + 0.18);
     }
+  }
+
+  playAttackVoice(heavy = false, avatarIdx?: number): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastAttackVoiceMs < 320) return;
+    this.lastAttackVoiceMs = nowMs;
+
+    const validAvatar =
+      avatarIdx !== undefined && Number.isFinite(avatarIdx) && avatarIdx >= 0 && avatarIdx <= 8
+        ? Math.floor(avatarIdx)
+        : -1;
+
+    const key: SfxKey =
+      validAvatar >= 0
+        ? (`voice_atk_${validAvatar}` as SfxKey)
+        : heavy
+          ? Math.random() < 0.72
+            ? 'attack_grunt_2'
+            : 'attack_grunt_1'
+          : Math.random() < 0.65
+            ? 'attack_grunt_1'
+            : 'attack_grunt_2';
+
+    if (
+      this.playSample(key, {
+        volume: heavy ? 0.8 : 0.72,
+        rate: heavy ? 0.96 : 1.02,
+        rateJitter: 0.055,
+        pan: (Math.random() * 2 - 1) * 0.14,
+        delay: 0.012,
+        cooldownMs: 260,
+      })
+    ) {
+      return;
+    }
+
+    // Fallback to generic grunt if avatar-specific clip is still loading
+    if (
+      validAvatar >= 0 &&
+      this.playSample(heavy ? 'attack_grunt_2' : 'attack_grunt_1', {
+        volume: heavy ? 0.76 : 0.68,
+        rate: heavy ? 0.98 : 1.02,
+        rateJitter: 0.06,
+        pan: (Math.random() * 2 - 1) * 0.14,
+        delay: 0.012,
+        cooldownMs: 260,
+      })
+    ) {
+      return;
+    }
+
+    // Subtle procedural breath-exertion fallback
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(heavy ? 210 : 250, now);
+    osc.frequency.exponentialRampToValueAtTime(115, now + 0.12);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(740, now);
+    bp.Q.value = 2.2;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  playHurtVoice(ko = false, isEnemy = false, avatarIdx?: number): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const nowMs = performance.now();
+    const minGap = ko ? 240 : isEnemy ? 220 : 260;
+    if (nowMs - this.lastHurtVoiceMs < minGap) return;
+    this.lastHurtVoiceMs = nowMs;
+
+    const validAvatar =
+      avatarIdx !== undefined && Number.isFinite(avatarIdx) && avatarIdx >= 0 && avatarIdx <= 8
+        ? Math.floor(avatarIdx)
+        : -1;
+
+    const key: SfxKey =
+      validAvatar >= 0
+        ? (`voice_hurt_${validAvatar}` as SfxKey)
+        : ko
+          ? 'hurt_ko'
+          : Math.random() < 0.52
+            ? 'hurt_grunt_1'
+            : 'hurt_grunt_2';
+
+    const volume = ko ? (isEnemy ? 0.62 : 0.88) : isEnemy ? 0.54 : 0.8;
+    // Slightly lower pitch on KO so the same character's voice sounds knocked-out/dramatic
+    const baseRate =
+      validAvatar >= 0
+        ? ko
+          ? isEnemy
+            ? 0.92
+            : 0.86
+          : isEnemy
+            ? 1.06
+            : 1.0
+        : isEnemy
+          ? 1.07
+          : 1.0;
+
+    if (
+      this.playSample(key, {
+        volume,
+        rate: baseRate,
+        rateJitter: 0.055,
+        pan: isEnemy ? (Math.random() * 2 - 1) * 0.34 : 0,
+        delay: 0.025,
+        cooldownMs: 200,
+      })
+    ) {
+      return;
+    }
+
+    // Fallback to generic hurt clip if avatar-specific clip is still loading
+    if (
+      validAvatar >= 0 &&
+      this.playSample(ko ? 'hurt_ko' : 'hurt_grunt_1', {
+        volume,
+        rate: isEnemy ? 1.07 : 1.0,
+        rateJitter: 0.06,
+        pan: isEnemy ? (Math.random() * 2 - 1) * 0.34 : 0,
+        delay: 0.025,
+        cooldownMs: 200,
+      })
+    ) {
+      return;
+    }
+
+    // Subtle procedural hurt grunt fallback
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(ko ? 235 : 195, now);
+    osc.frequency.exponentialRampToValueAtTime(ko ? 82 : 108, now + (ko ? 0.34 : 0.16));
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(560, now);
+    bp.Q.value = 2.0;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(isEnemy ? 0.14 : 0.22, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (ko ? 0.36 : 0.18));
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + (ko ? 0.38 : 0.19));
   }
 
   playSwing(): void {

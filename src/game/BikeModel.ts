@@ -22,6 +22,7 @@ import {
   cloneHqHumanCharacter,
   cloneHqSuperbike,
   poseHqHumanRiding,
+  setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
   type HqAssetBank,
   type HqCharacterPalette,
@@ -422,6 +423,7 @@ export class BikeVisual {
   private readonly hqOwnedMats = new Set<THREE.Material>();
   private hqHumanRig: HqHumanRig | null = null;
   private hqAvatarKey = '';
+  private hqBikeKey = '';
   private hqDeliveryPod: {
     group: THREE.Group;
     bodyMat: THREE.MeshStandardMaterial;
@@ -679,47 +681,75 @@ export class BikeVisual {
     for (const m of this.hqHumanRig.mats.all) {
       this.hqOwnedMats.add(m);
     }
-    // Natural seated human proportions straddling Kenney motorcycle saddle
-    this.hqHumanRig.root.scale.setScalar(0.84);
-    this.hqHumanRig.root.position.set(0, -0.68, 0.22);
+    // Seated cleanly forward on saddle so sculpted hands reach right onto the handlebar grips!
+    this.hqHumanRig.root.scale.setScalar(0.88);
+    this.hqHumanRig.root.position.set(0, -0.78, -0.05);
     this.hqHumanRig.root.visible = true;
     this.riderGroup.add(this.hqHumanRig.root);
     this.hqAvatarKey = desiredKey;
   }
 
-  setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
-    if (bank !== undefined) {
-      this.hqBank = bank;
-    }
-    this.hqEnabled = enabled;
-    const active = this.hqEnabled && this.hqBank !== null;
+  private ensureHqBikeMesh(): void {
+    if (!this.hqBank) return;
+    const desiredBikeKey =
+      this.deliveryRole === 'meituan'
+        ? 'meituan'
+        : this.deliveryRole === 'eleme'
+          ? 'eleme'
+          : 'superbike';
+    if (this.hqBikeGroup && this.hqBikeKey === desiredBikeKey) return;
 
-    if (active && !this.hqBikeGroup && this.hqBank) {
-      const sharedMats = new Set<THREE.Material>();
-      this.hqBank.superbikeScene.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          const m = (obj as THREE.Mesh).material;
-          if (Array.isArray(m)) {
-            for (const sm of m) sharedMats.add(sm);
-          } else if (m) {
-            sharedMats.add(m);
-          }
-        }
-      });
-
-      this.hqBikeGroup = cloneHqSuperbike(
-        this.hqBank,
-        this.currentPrimaryHex,
-        this.currentAccentHex
-      );
-      this.hqForkNode = (this.hqBikeGroup.userData.forkNode as THREE.Object3D | null) ?? null;
-      this.hqFrontWheelNode = (this.hqBikeGroup.userData.frontWheelNode as THREE.Object3D | null) ?? null;
-      this.hqRearWheelNode = (this.hqBikeGroup.userData.rearWheelNode as THREE.Object3D | null) ?? null;
+    if (this.hqBikeGroup) {
+      this.bikePivot.remove(this.hqBikeGroup);
+      for (const m of this.hqPrimaryMats) {
+        if (this.hqOwnedMats.delete(m)) m.dispose();
+      }
+      for (const m of this.hqAccentMats) {
+        if (this.hqOwnedMats.delete(m)) m.dispose();
+      }
+      this.hqBikeGroup = null;
+      this.hqForkNode = null;
+      this.hqFrontWheelNode = null;
+      this.hqRearWheelNode = null;
       this.hqPrimaryMats = [];
       this.hqAccentMats = [];
-      const seenPrimary = new Set<THREE.Material>();
-      const seenAccent = new Set<THREE.Material>();
+    }
 
+    const masterScene =
+      desiredBikeKey === 'meituan' && this.hqBank.deliveryMeituanScene
+        ? this.hqBank.deliveryMeituanScene
+        : desiredBikeKey === 'eleme' && this.hqBank.deliveryElemeScene
+          ? this.hqBank.deliveryElemeScene
+          : this.hqBank.superbikeScene;
+
+    const sharedMats = new Set<THREE.Material>();
+    masterScene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = (obj as THREE.Mesh).material;
+        if (Array.isArray(m)) {
+          for (const sm of m) sharedMats.add(sm);
+        } else if (m) {
+          sharedMats.add(m);
+        }
+      }
+    });
+
+    this.hqBikeGroup = cloneHqSuperbike(
+      this.hqBank,
+      this.currentPrimaryHex,
+      this.currentAccentHex,
+      this.deliveryRole
+    );
+    this.hqForkNode = (this.hqBikeGroup.userData.forkNode as THREE.Object3D | null) ?? null;
+    this.hqFrontWheelNode = (this.hqBikeGroup.userData.frontWheelNode as THREE.Object3D | null) ?? null;
+    this.hqRearWheelNode = (this.hqBikeGroup.userData.rearWheelNode as THREE.Object3D | null) ?? null;
+    this.hqPrimaryMats = [];
+    this.hqAccentMats = [];
+    const seenPrimary = new Set<THREE.Material>();
+    const seenAccent = new Set<THREE.Material>();
+
+    const isDedicated = Boolean(this.hqBikeGroup.userData.isDedicatedDeliveryScooter);
+    if (!isDedicated) {
       const udPrimary = this.hqBikeGroup.userData.primaryMat as
         | THREE.MeshToonMaterial
         | THREE.MeshStandardMaterial
@@ -764,11 +794,24 @@ export class BikeVisual {
           }
         }
       });
-
-      this.bikePivot.add(this.hqBikeGroup);
     }
 
-    // Lazily mount or swap real rigged per-avatar 3D human rider & thermal delivery pod
+    this.bikePivot.add(this.hqBikeGroup);
+    this.hqBikeKey = desiredBikeKey;
+  }
+
+  setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
+    if (bank !== undefined) {
+      this.hqBank = bank;
+    }
+    this.hqEnabled = enabled;
+    const active = this.hqEnabled && this.hqBank !== null;
+
+    if (active && this.hqBank) {
+      this.ensureHqBikeMesh();
+    }
+
+    // Lazily mount or swap real rigged per-avatar 3D human rider & fallback thermal delivery pod
     if (active && this.hqBank) {
       this.ensureHqHumanRig();
       if (!this.hqDeliveryPod) {
@@ -799,8 +842,9 @@ export class BikeVisual {
     this.shadowMesh.material = active ? getHqBikeShadowMat() : _shadowMat;
 
     const isDelivery = this.deliveryRole === 'meituan' || this.deliveryRole === 'eleme';
+    const hasDedicatedScooter = Boolean(this.hqBikeGroup?.userData.isDedicatedDeliveryScooter);
     if (this.hqDeliveryPod) {
-      this.hqDeliveryPod.group.visible = active && isDelivery;
+      this.hqDeliveryPod.group.visible = active && isDelivery && !hasDedicatedScooter;
     }
 
     // Hide classic blocky bike & voxel rider meshes when Zelda Cel-Shaded HQ mode is active
@@ -986,7 +1030,16 @@ export class BikeVisual {
     }
 
     if (this.isHqActive()) {
+      this.ensureHqBikeMesh();
       this.ensureHqHumanRig();
+      if (this.hqBikeGroup) {
+        this.hqBikeGroup.visible = true;
+      }
+      const isDeliveryNow = this.deliveryRole === 'meituan' || this.deliveryRole === 'eleme';
+      const hasDedicated = Boolean(this.hqBikeGroup?.userData.isDedicatedDeliveryScooter);
+      if (this.hqDeliveryPod) {
+        this.hqDeliveryPod.group.visible = isDeliveryNow && !hasDedicated;
+      }
     }
     this.syncHqBikeColors();
 
@@ -1188,16 +1241,20 @@ export class BikeVisual {
     this.leftLegPivot.rotation.set(0, 0, 0);
     this.rightLegPivot.rotation.set(0, 0, 0);
 
-    const showBat = weapon === 1;
-    const showChain = weapon === 2;
+    const hqOn = this.isHqActive();
+    const showBat = !hqOn && weapon === 1;
+    const showChain = !hqOn && weapon === 2;
     this.leftBat.visible = showBat && attackSide === 1;
     this.rightBat.visible = showBat && attackSide !== 1;
     this.leftChain.visible = showChain && attackSide === 1;
     this.rightChain.visible = showChain && attackSide !== 1;
 
+    if (hqOn && this.hqHumanRig) {
+      setHqHumanWeaponVisual(this.hqHumanRig, weapon, attackSide, true);
+    }
+
     const isSwinging = attackSide !== 0 && phase > 0;
     const isKicking = isSwinging && weapon === 0;
-    const hqOn = this.isHqActive();
 
     // Fast path: 1 draw call for entire upper body (with baked idle arms) + 1 draw call for merged idle legs!
     if (!hqOn) {

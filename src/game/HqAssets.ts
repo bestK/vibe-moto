@@ -17,6 +17,11 @@ export interface HqInstancedMeshSpec {
 
 export interface HqAssetBank {
   superbikeScene: THREE.Group;
+  deliveryMeituanScene: THREE.Group | null;
+  deliveryElemeScene: THREE.Group | null;
+  weaponFistScene: THREE.Group | null;
+  weaponBatScene: THREE.Group | null;
+  weaponChainScene: THREE.Group | null;
   pine: HqInstancedMeshSpec;
   palm: HqInstancedMeshSpec;
   boulder: HqInstancedMeshSpec;
@@ -67,6 +72,15 @@ export interface HqCharacterMatSet {
   preserveModelColors?: boolean;
 }
 
+export interface HqWeaponSlots {
+  leftFist: THREE.Object3D | null;
+  rightFist: THREE.Object3D | null;
+  leftBat: THREE.Object3D | null;
+  rightBat: THREE.Object3D | null;
+  leftChain: THREE.Object3D | null;
+  rightChain: THREE.Object3D | null;
+}
+
 export interface HqHumanRig {
   root: THREE.Group;
   model: THREE.Group;
@@ -76,6 +90,7 @@ export interface HqHumanRig {
   restHipsY: number;
   avatarIdx: number;
   preserveModelColors: boolean;
+  weapons: HqWeaponSlots;
 }
 
 interface InstancedToonProfile {
@@ -462,6 +477,11 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
     loadOptionalGlbScene(loader, 'animal_dog.glb'),
     loadOptionalGlbScene(loader, 'animal_boar.glb'),
     loadOptionalGlbScene(loader, 'animal_goose.glb'),
+    loadOptionalGlbScene(loader, 'delivery_meituan.glb'),
+    loadOptionalGlbScene(loader, 'delivery_eleme.glb'),
+    loadOptionalGlbScene(loader, 'weapon_fist.glb'),
+    loadOptionalGlbScene(loader, 'weapon_bat.glb'),
+    loadOptionalGlbScene(loader, 'weapon_chain.glb'),
   ]);
 
   _loadPromise = Promise.all([corePromise, avatarPromises, extraPromise])
@@ -490,7 +510,19 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           archComputerRaw,
         ],
         avatarRaws,
-        [raceCarRaw, cowRaw, sheepRaw, dogRaw, boarRaw, gooseRaw],
+        [
+          raceCarRaw,
+          cowRaw,
+          sheepRaw,
+          dogRaw,
+          boarRaw,
+          gooseRaw,
+          deliveryMeituanRaw,
+          deliveryElemeRaw,
+          weaponFistRaw,
+          weaponBatRaw,
+          weaponChainRaw,
+        ],
       ]) => {
         const sedanSpec = extractInstancedSpec(sedanRaw, {
           rimColor: 0xfff7df,
@@ -559,6 +591,11 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
 
         const bank: HqAssetBank = {
           superbikeScene: prepareSuperbikeMaster(superbikeRaw),
+          deliveryMeituanScene: deliveryMeituanRaw ? prepareSuperbikeMaster(deliveryMeituanRaw) : null,
+          deliveryElemeScene: deliveryElemeRaw ? prepareSuperbikeMaster(deliveryElemeRaw) : null,
+          weaponFistScene: weaponFistRaw ? prepareSuperbikeMaster(weaponFistRaw) : null,
+          weaponBatScene: weaponBatRaw ? prepareSuperbikeMaster(weaponBatRaw) : null,
+          weaponChainScene: weaponChainRaw ? prepareSuperbikeMaster(weaponChainRaw) : null,
           pine: extractInstancedSpec(pineRaw, {
             rimColor: 0xfff3b8,
             rimStrength: 0.34,
@@ -692,29 +729,41 @@ function zeldaToneHex(hex: number, satScale = 1.04, lumClampMax = 0.84): THREE.C
 export function cloneHqSuperbike(
   bank: HqAssetBank,
   primaryHex: number,
-  accentHex: number
+  accentHex: number,
+  deliveryRole: 'meituan' | 'eleme' | null = null
 ): THREE.Group {
-  const clone = bank.superbikeScene.clone(true);
+  const dedicatedScene =
+    deliveryRole === 'meituan'
+      ? bank.deliveryMeituanScene
+      : deliveryRole === 'eleme'
+        ? bank.deliveryElemeScene
+        : null;
+  const isDedicatedDelivery = dedicatedScene !== null;
+  const clone = (dedicatedScene ?? bank.superbikeScene).clone(true);
 
-  const primaryMat = createZeldaToonMaterial({
-    name: 'bike_primary',
-    color: zeldaToneHex(primaryHex, 1.06, 0.82),
-    rimColor: 0xfff6d8,
-    rimStrength: 0.46,
-    rimPower: 2.3,
-    shadowTint: 0x7294dc,
-  });
-  primaryMat.userData.hqOwned = true;
+  const primaryMat = isDedicatedDelivery
+    ? null
+    : createZeldaToonMaterial({
+        name: 'bike_primary',
+        color: zeldaToneHex(primaryHex, 1.06, 0.82),
+        rimColor: 0xfff6d8,
+        rimStrength: 0.46,
+        rimPower: 2.3,
+        shadowTint: 0x7294dc,
+      });
+  if (primaryMat) primaryMat.userData.hqOwned = true;
 
-  const accentMat = createZeldaToonMaterial({
-    name: 'bike_accent',
-    color: zeldaToneHex(accentHex, 1.04, 0.84),
-    rimColor: 0xfff8e2,
-    rimStrength: 0.4,
-    rimPower: 2.4,
-    shadowTint: 0x7596dc,
-  });
-  accentMat.userData.hqOwned = true;
+  const accentMat = isDedicatedDelivery
+    ? null
+    : createZeldaToonMaterial({
+        name: 'bike_accent',
+        color: zeldaToneHex(accentHex, 1.04, 0.84),
+        rimColor: 0xfff8e2,
+        rimStrength: 0.4,
+        rimPower: 2.4,
+        shadowTint: 0x7596dc,
+      });
+  if (accentMat) accentMat.userData.hqOwned = true;
 
   let forkNode: THREE.Object3D | null = null;
   let frontWheelNode: THREE.Object3D | null = null;
@@ -730,19 +779,22 @@ export function cloneHqSuperbike(
     if (!mesh.isMesh) return;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    const mat = mesh.material;
-    if (Array.isArray(mat)) {
-      mesh.material = mat.map((m) =>
-        m.name === 'bike_primary' ? primaryMat : m.name === 'bike_accent' ? accentMat : m
-      );
-    } else if (mat) {
-      if (mat.name === 'bike_primary') mesh.material = primaryMat;
-      else if (mat.name === 'bike_accent') mesh.material = accentMat;
+    if (primaryMat && accentMat) {
+      const mat = mesh.material;
+      if (Array.isArray(mat)) {
+        mesh.material = mat.map((m) =>
+          m.name === 'bike_primary' ? primaryMat : m.name === 'bike_accent' ? accentMat : m
+        );
+      } else if (mat) {
+        if (mat.name === 'bike_primary') mesh.material = primaryMat;
+        else if (mat.name === 'bike_accent') mesh.material = accentMat;
+      }
     }
   });
 
-  clone.userData.primaryMat = primaryMat;
-  clone.userData.accentMat = accentMat;
+  if (primaryMat) clone.userData.primaryMat = primaryMat;
+  if (accentMat) clone.userData.accentMat = accentMat;
+  clone.userData.isDedicatedDeliveryScooter = isDedicatedDelivery;
   clone.userData.forkNode = forkNode;
   clone.userData.frontWheelNode = frontWheelNode;
   clone.userData.rearWheelNode = rearWheelNode;
@@ -917,6 +969,45 @@ export function cloneHqHumanCharacter(
     }
   });
 
+  // Mount high-poly Blender sculpted riding combat weapons (Knuckles / Spiked Bat / Iron Chain)
+  // directly onto the real Hand.L / Hand.R bones (inverse-scaled against ~95.86x CharacterArmature)!
+  root.updateMatrixWorld(true);
+  const attachHandWeapon = (
+    bone: THREE.Bone | undefined,
+    src: THREE.Group | null,
+    sideSign: 1 | -1,
+    kind: 'fist' | 'bat' | 'chain'
+  ): THREE.Object3D | null => {
+    if (!bone || !src) return null;
+    const wScale = new THREE.Vector3();
+    bone.getWorldScale(wScale);
+    const invS = 1 / Math.max(0.01, wScale.x);
+    const holder = new THREE.Group();
+    const wMesh = src.clone(true);
+    holder.scale.setScalar(invS);
+    if (kind === 'fist') {
+      holder.position.set(sideSign * 0.082 * invS, 0.012 * invS, 0.0);
+      holder.rotation.set(0, Math.PI * 0.5, -sideSign * Math.PI * 0.5);
+    } else {
+      holder.position.set(sideSign * 0.072 * invS, 0.022 * invS, -0.01 * invS);
+      // Shaft (+Y in glTF) points forward along thumb side (-Z of Hand bone) for natural Road-Rash swing!
+      holder.rotation.set(-Math.PI * 0.5, 0, sideSign * 0.14);
+    }
+    holder.add(wMesh);
+    holder.visible = false;
+    bone.add(holder);
+    return holder;
+  };
+
+  const weapons: HqWeaponSlots = {
+    leftFist: attachHandWeapon(bones['handl'], bank.weaponFistScene, 1, 'fist'),
+    rightFist: attachHandWeapon(bones['handr'], bank.weaponFistScene, -1, 'fist'),
+    leftBat: attachHandWeapon(bones['handl'], bank.weaponBatScene, 1, 'bat'),
+    rightBat: attachHandWeapon(bones['handr'], bank.weaponBatScene, -1, 'bat'),
+    leftChain: attachHandWeapon(bones['handl'], bank.weaponChainScene, 1, 'chain'),
+    rightChain: attachHandWeapon(bones['handr'], bank.weaponChainScene, -1, 'chain'),
+  };
+
   const restHipsY = bones['hips'] ? bones['hips'].position.y : 0;
   const rig: HqHumanRig = {
     root,
@@ -927,10 +1018,29 @@ export function cloneHqHumanCharacter(
     restHipsY,
     avatarIdx: clampedAvatar,
     preserveModelColors: shouldPreserve,
+    weapons,
   };
   // Apply relaxed natural standing pose immediately so character never T-poses!
   poseHqHumanWalking(rig, 0, 0, 0);
   return rig;
+}
+
+export function setHqHumanWeaponVisual(
+  rig: HqHumanRig,
+  weapon: number,
+  attackSide: 0 | 1 | 2,
+  visible = true
+): void {
+  const w = rig.weapons;
+  const isFist = visible && weapon === 0;
+  const isBat = visible && weapon === 1;
+  const isChain = visible && weapon === 2;
+  if (w.leftFist) w.leftFist.visible = isFist && (attackSide === 1 || attackSide === 0);
+  if (w.rightFist) w.rightFist.visible = isFist && (attackSide === 2 || attackSide === 0);
+  if (w.leftBat) w.leftBat.visible = isBat && attackSide === 1;
+  if (w.rightBat) w.rightBat.visible = isBat && attackSide !== 1;
+  if (w.leftChain) w.leftChain.visible = isChain && attackSide === 1;
+  if (w.rightChain) w.rightChain.visible = isChain && attackSide !== 1;
 }
 
 const _tmpDeltaQ = new THREE.Quaternion();
@@ -1019,54 +1129,60 @@ export function poseHqHumanRiding(
     clampedLean * 0.14
   );
 
-  // Legs straddling the saddle cleanly with knees gripping tank and boots resting on pegs
-  applyBoneEulerDelta(rig, 'UpperLeg.L', -0.28 - legSwingL * 0.62, 0, -0.78 - legSwingL * 0.18);
-  applyBoneEulerDelta(rig, 'LowerLeg.L', 1.28 - legSwingL * 0.72, 0, 0);
-  applyBoneEulerDelta(rig, 'UpperLeg.R', 0.28 + legSwingR * 0.62, 0, 0.78 + legSwingR * 0.18);
-  applyBoneEulerDelta(rig, 'LowerLeg.R', 1.28 - legSwingR * 0.72, 0, 0);
+  // Legs straddling the tank symmetrically with knees gripping sides and boots resting down on footpegs.
+  // Note: UpperLeg.L/R have mirrored local Z (+X vs -X), so +rz swings L forward and -rz swings R forward;
+  // local X is +Z on L and -Z on R, so negative rx splays BOTH knees outward symmetrically!
+  applyBoneEulerDelta(rig, 'UpperLeg.L', -0.34 - legSwingL * 0.65, 0, 0.76 - legSwingL * 0.22);
+  applyBoneEulerDelta(rig, 'LowerLeg.L', 1.18 - legSwingL * 0.85, 0, 0);
+  applyBoneEulerDelta(rig, 'UpperLeg.R', -0.34 - legSwingR * 0.65, 0, -0.76 + legSwingR * 0.22);
+  applyBoneEulerDelta(rig, 'LowerLeg.R', 1.18 - legSwingR * 0.85, 0, 0);
 
-  // BOTH hands squarely gripping the handlebars (UpperArm.L & UpperArm.R both rz: 0.72 base!)
-  const weaponPitchLift = weapon === 2 ? 0.38 : weapon === 1 ? 0.24 : 0.0;
+  // BOTH hands symmetrically gripping the handlebars (-rz swings L forward, +rz swings R forward)
+  const weaponPitchLift = weapon === 2 ? 0.28 : weapon === 1 ? 0.18 : 0.0;
+  const strikeL = Math.max(0, armAttackL);
+  const strikeR = Math.max(0, armAttackR);
   applyBoneEulerDelta(
     rig,
     'UpperArm.L',
-    -0.98 - armAttackL * (0.28 + weaponPitchLift),
-    0.16 + clampedLean * 0.08 + armAttackL * 0.22,
-    0.72 - armAttackL * 0.78
+    -0.96 + strikeL * (0.72 + weaponPitchLift),
+    -0.14 + clampedLean * 0.08 - armAttackL * 0.18,
+    -0.78 + armAttackL * 0.35
   );
   applyBoneEulerDelta(
     rig,
     'LowerArm.L',
     0,
     0,
-    0.26 - Math.abs(armAttackL) * 0.2
+    -0.28 + strikeL * 0.22
   );
 
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -0.98 - armAttackR * (0.28 + weaponPitchLift),
-    -0.16 + clampedLean * 0.08 - armAttackR * 0.22,
-    0.72 - armAttackR * 0.78
+    -0.96 + strikeR * (0.72 + weaponPitchLift),
+    0.14 + clampedLean * 0.08 + armAttackR * 0.18,
+    0.78 - armAttackR * 0.35
   );
   applyBoneEulerDelta(
     rig,
     'LowerArm.R',
     0,
     0,
-    0.26 - Math.abs(armAttackR) * 0.2
+    0.28 - strikeR * 0.22
   );
 
-  // Keep hips settled cleanly on the saddle
+  // Keep hips settled cleanly on the saddle (apply meter-scale offset on model, NOT hips bone which inherits ~95x armature scale!)
   const hips = rig.bones['hips'];
   if (hips) {
-    hips.position.y = rig.restHipsY - tuck * 0.02;
+    hips.position.y = rig.restHipsY;
   }
+  rig.model.position.y = -tuck * 0.02;
 }
 
 /**
  * Poses & animates the sculpted rigged character standing / walking / sprinting / building on foot.
- * Smooth counter-swinging arms, natural knee bend, subtle hip bounce, and lively right-hand build punch!
+ * Smooth counter-swinging arms, anatomically forward-bending elbows, natural knee bend,
+ * grounded stride dip, and forward right-hand build punch!
  */
 export function poseHqHumanWalking(
   rig: HqHumanRig,
@@ -1075,42 +1191,45 @@ export function poseHqHumanWalking(
   swingTimer: number
 ): void {
   const moveBlend = Math.min(1, moveSpeed / 4.2);
-  const stride = Math.sin(walkPhase) * 0.66 * moveBlend;
-  const kneeL = Math.max(0, -Math.cos(walkPhase)) * 0.74 * moveBlend;
-  const kneeR = Math.max(0, Math.cos(walkPhase)) * 0.74 * moveBlend;
+  const stride = Math.sin(walkPhase) * 0.62 * moveBlend;
+  const kneeL = Math.max(0, -Math.cos(walkPhase)) * 0.72 * moveBlend;
+  const kneeR = Math.max(0, Math.cos(walkPhase)) * 0.72 * moveBlend;
   const punch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
 
-  // Lively forward lean, natural shoulder counter-twist, and subtle side sway while striding
-  const sway = Math.cos(walkPhase) * 0.045 * moveBlend;
-  applyBoneEulerDelta(rig, 'Torso', 0.04 + moveBlend * 0.1, stride * 0.16 - punch * 0.18, sway);
-  applyBoneEulerDelta(rig, 'Chest', 0.02 + moveBlend * 0.04, stride * 0.12 - punch * 0.14, -sway * 0.5);
-  applyBoneEulerDelta(rig, 'Head', -0.04 - moveBlend * 0.04, -stride * 0.14 + punch * 0.1, -sway * 0.4);
+  // Lively forward lean, natural shoulder counter-twist (follows swinging arm), and subtle side sway
+  const sway = Math.cos(walkPhase) * 0.04 * moveBlend;
+  applyBoneEulerDelta(rig, 'Torso', 0.04 + moveBlend * 0.08, -stride * 0.14 + punch * 0.16, sway);
+  applyBoneEulerDelta(rig, 'Chest', 0.02 + moveBlend * 0.04, -stride * 0.1 + punch * 0.12, -sway * 0.5);
+  applyBoneEulerDelta(rig, 'Head', -0.04 - moveBlend * 0.04, stride * 0.18 - punch * 0.12, -sway * 0.4);
 
-  // Natural relaxed arms hanging down from T-pose + lively walking swing + crisp build punch
-  applyBoneEulerDelta(rig, 'UpperArm.L', -1.28, 0, -stride * 0.72 + punch * 0.18);
-  applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, 0.2 + Math.max(0, -stride) * 0.48);
+  // Relaxed arms hanging from T-pose + counter-swing + anatomically forward elbow bend + forward punch
+  // Note: when hanging down (rx ~ -1.28), UpperArm.L/LowerArm.L local +Z points Left (-X), so rz < 0 swings/bends FORWARD (-Z);
+  // UpperArm.R/LowerArm.R local +Z points Right (+X), so rz > 0 swings/bends FORWARD (-Z).
+  applyBoneEulerDelta(rig, 'UpperArm.L', -1.28, 0, -stride * 0.72 + punch * 0.16);
+  applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, -0.18 - Math.max(0, stride) * 0.45);
 
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -1.24 + punch * 0.72,
-    -punch * 0.14,
-    -stride * 0.72 - 0.18 - punch * 1.02
+    -1.26 + punch * 0.28,
+    punch * 0.14,
+    -stride * 0.72 + 0.12 + punch * 1.15
   );
-  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, -0.24 - Math.max(0, stride) * 0.44 - punch * 0.5);
+  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, 0.22 + Math.max(0, -stride) * 0.45 + punch * 0.42);
 
-  // Natural striding thighs + bending knees
+  // Natural striding thighs + backward-bending knees on forward swing pass
   applyBoneEulerDelta(rig, 'UpperLeg.L', 0, 0, -stride);
   applyBoneEulerDelta(rig, 'LowerLeg.L', kneeL, 0, 0);
 
   applyBoneEulerDelta(rig, 'UpperLeg.R', 0, 0, -stride);
   applyBoneEulerDelta(rig, 'LowerLeg.R', kneeR, 0, 0);
 
-  // Crisp vertical hip bounce matching footfalls
+  // Subtle meter-scale stride dip on model (NOT hips.position.y, which is under ~95x CharacterArmature scale!)
   const hips = rig.bones['hips'];
   if (hips) {
-    hips.position.y = rig.restHipsY + Math.abs(Math.sin(walkPhase)) * 0.055 * moveBlend;
+    hips.position.y = rig.restHipsY;
   }
+  rig.model.position.y = -Math.abs(Math.sin(walkPhase)) * 0.06 * moveBlend;
 }
 
 export function cloneHqDeliveryBox(

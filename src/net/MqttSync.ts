@@ -13,7 +13,7 @@ import { ROAD_HALF_WIDTH, dsForMeters, signedTrackDelta, wrapTrackS } from '../g
 import { AVATAR_COUNT, isValidCustomAvatarDataUrl } from '../game/PixelAvatars';
 import { sanitizeCustomSkin, type CustomAvatarSkin } from '../game/CustomAvatarSystem';
 import { ABILITY_BY_ID } from '../vfx/abilities/AbilitySpecs';
-import type { AbilityId, SkillNetEvent } from '../vfx/types';
+import type { AbilityId, RelicEnemySyncTuple, RelicNetEvent, SkillNetEvent } from '../vfx/types';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -56,6 +56,7 @@ export interface MqttCallbacks {
   onPeerEvent?(msg: string): void;
   onItemEvent?(ev: ItemNetEvent): void;
   onSkillEvent?(ev: SkillNetEvent): void;
+  onRelicEvent?(ev: RelicNetEvent): void;
   onVoxelEvent?(ev: VoxelNetEvent): void;
   onRemoteCustomAvatar?(peerId: string, dataUrl: string | null): void;
   onRemoteCustomSkin?(peerId: string, skin: CustomAvatarSkin | null): void;
@@ -1320,6 +1321,18 @@ export class MqttSync {
   publishSkillEvent(ev: Omit<SkillNetEvent, 'from' | 'fromName' | 'ts'>): void {
     if (this.disposed || !this.isRoomActive()) return;
     const packet: SkillNetEvent = {
+      ...ev,
+      from: this.clientId,
+      fromName: this.name,
+      ts: Date.now(),
+    };
+    const payload = textEncoder.encode(JSON.stringify(packet));
+    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+  }
+
+  publishRelicEvent(ev: Omit<RelicNetEvent, 'from' | 'fromName' | 'ts'>): void {
+    if (this.disposed || !this.isRoomActive()) return;
+    const packet: RelicNetEvent = {
       ...ev,
       from: this.clientId,
       fromName: this.name,
@@ -3050,6 +3063,78 @@ export class MqttSync {
       if (typeof obj.seed === 'number' && Number.isFinite(obj.seed)) ev.seed = obj.seed;
 
       this.callbacks.onSkillEvent?.(ev);
+      return;
+    }
+
+    if (
+      obj.t === 'relic_start' ||
+      obj.t === 'relic_state' ||
+      obj.t === 'relic_join' ||
+      obj.t === 'relic_dmg' ||
+      obj.t === 'relic_heal' ||
+      obj.t === 'relic_wave_clear' ||
+      obj.t === 'relic_stop'
+    ) {
+      if (typeof obj.from !== 'string' || obj.from === this.clientId) return;
+      if (typeof obj.runId !== 'string' || obj.runId.length === 0) return;
+
+      const fromName =
+        typeof obj.fromName === 'string' && obj.fromName.trim().length > 0
+          ? sanitizeName(obj.fromName, fallbackPeerName(obj.from))
+          : this.profiles.get(obj.from)?.name ?? fallbackPeerName(obj.from);
+      const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : Date.now();
+      const ev: RelicNetEvent = {
+        t: obj.t,
+        from: obj.from,
+        fromName,
+        runId: obj.runId.slice(0, 48),
+        ts,
+      };
+      if (typeof obj.hostId === 'string') ev.hostId = obj.hostId.slice(0, 48);
+      if (typeof obj.hostName === 'string') ev.hostName = sanitizeName(obj.hostName, fromName);
+      if (typeof obj.wx === 'number' && Number.isFinite(obj.wx)) ev.wx = obj.wx;
+      if (typeof obj.wy === 'number' && Number.isFinite(obj.wy)) ev.wy = obj.wy;
+      if (typeof obj.ws === 'number' && Number.isFinite(obj.ws)) ev.ws = obj.ws;
+      if (
+        obj.phase === 'idle' ||
+        obj.phase === 'countdown' ||
+        obj.phase === 'fighting' ||
+        obj.phase === 'upgrading' ||
+        obj.phase === 'gameover'
+      ) {
+        ev.phase = obj.phase;
+      }
+      if (typeof obj.wave === 'number' && Number.isFinite(obj.wave)) ev.wave = Math.max(0, Math.floor(obj.wave));
+      if (typeof obj.relicHp === 'number' && Number.isFinite(obj.relicHp)) ev.relicHp = Math.max(0, obj.relicHp);
+      if (typeof obj.relicMaxHp === 'number' && Number.isFinite(obj.relicMaxHp)) ev.relicMaxHp = Math.max(1, obj.relicMaxHp);
+      if (typeof obj.score === 'number' && Number.isFinite(obj.score)) ev.score = Math.max(0, Math.floor(obj.score));
+      if (typeof obj.kills === 'number' && Number.isFinite(obj.kills)) ev.kills = Math.max(0, Math.floor(obj.kills));
+      if (typeof obj.pending === 'number' && Number.isFinite(obj.pending)) ev.pending = Math.max(0, Math.floor(obj.pending));
+      if (typeof obj.coopCount === 'number' && Number.isFinite(obj.coopCount)) ev.coopCount = clamp(Math.floor(obj.coopCount), 1, 16);
+      if (typeof obj.enemyId === 'number' && Number.isFinite(obj.enemyId)) ev.enemyId = Math.floor(obj.enemyId);
+      if (typeof obj.dmg === 'number' && Number.isFinite(obj.dmg)) ev.dmg = clamp(obj.dmg, 0, 1500);
+      if (typeof obj.isCrit === 'boolean') ev.isCrit = obj.isCrit;
+      if (typeof obj.slowFactor === 'number' && Number.isFinite(obj.slowFactor)) ev.slowFactor = clamp(obj.slowFactor, 0.15, 1);
+      if (typeof obj.slowDur === 'number' && Number.isFinite(obj.slowDur)) ev.slowDur = clamp(obj.slowDur, 0, 8);
+      if (typeof obj.pullX === 'number' && Number.isFinite(obj.pullX)) ev.pullX = obj.pullX;
+      if (typeof obj.pullZ === 'number' && Number.isFinite(obj.pullZ)) ev.pullZ = obj.pullZ;
+      if (typeof obj.pullStrength === 'number' && Number.isFinite(obj.pullStrength)) ev.pullStrength = clamp(obj.pullStrength, -40, 40);
+      if (typeof obj.knockback === 'number' && Number.isFinite(obj.knockback)) ev.knockback = clamp(obj.knockback, 0, 40);
+      if (typeof obj.amount === 'number' && Number.isFinite(obj.amount)) ev.amount = clamp(obj.amount, 0, 1000);
+      if (typeof obj.bonusCoins === 'number' && Number.isFinite(obj.bonusCoins)) ev.bonusCoins = clamp(Math.floor(obj.bonusCoins), 0, 5000);
+      if (Array.isArray(obj.enemies)) {
+        const list: RelicEnemySyncTuple[] = [];
+        for (let i = 0; i < obj.enemies.length && i < 48; i++) {
+          const item = obj.enemies[i];
+          if (Array.isArray(item) && item.length >= 7) {
+            const nums = item.slice(0, 7).map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
+            list.push([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5], nums[6]]);
+          }
+        }
+        ev.enemies = list;
+      }
+
+      this.callbacks.onRelicEvent?.(ev);
     }
   }
 

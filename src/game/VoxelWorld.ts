@@ -6,7 +6,6 @@ import {
   TRACK_LENGTH,
   openWorldGroundY,
   roadX,
-  roadY,
   signedTrackDelta,
   wrapTrackS,
 } from './RoadMath';
@@ -79,10 +78,19 @@ export interface VoxelRaycastHit {
 }
 
 const MAX_INSTANCES_PER_TYPE = 1024;
+const MAX_PLINTH_INSTANCES = 2048;
 const RENDER_RANGE_S = 156;
 const MIN_GY = -64;
 const MAX_GY = 256;
 const STORAGE_PREFIX = 'vibemoto_voxels_v1_';
+
+/**
+ * Computes the ground-aligned integer Y layer for placing a 1m voxel on continuous terrain/road:
+ * prevents blocks from sinking deeply (>28cm) into sloped asphalt while keeping single-block steps jumpable.
+ */
+export function groundPlaceGy(wx: number, ws: number): number {
+  return Math.floor(openWorldGroundY(wx, ws) + 0.72);
+}
 
 export function wrapGridZ(gz: number): number {
   const m = Math.floor(gz) % TRACK_LENGTH;
@@ -605,7 +613,7 @@ export class VoxelWorld {
   private seedStarterOutpost(): void {
     const baseS = 44;
     const baseX = Math.floor(roadX(baseS) + 19);
-    const baseY = Math.floor(roadY(baseS));
+    const baseY = groundPlaceGy(baseX + 2.5, baseS + 2.5);
 
     // Stone foundation (5x5)
     for (let dx = 0; dx < 5; dx++) {
@@ -747,9 +755,9 @@ export class VoxelWorld {
         const ps = os + rds * t;
         const gY = openWorldGroundY(px, ps);
         if (py <= gY + 0.04) {
-          const placeGy = Math.floor(gY + 0.05);
           const wPlaceZ = wrapGridZ(Math.floor(ps));
           const placeGx = Math.floor(px);
+          const placeGy = groundPlaceGy(placeGx + 0.5, wPlaceZ + 0.5);
           if (!this.hasBlock(placeGx, placeGy, wPlaceZ)) {
             return {
               hitType: 'ground',
@@ -800,24 +808,25 @@ export class VoxelWorld {
       if (tHit > 0.3 && tHit <= maxDist) {
         const px = ox + rdx * tHit;
         const ps = os + rds * tHit;
-        const gY = openWorldGroundY(px, ps);
         const placeGx = Math.floor(px);
-        const placeGy = Math.floor(gY + 0.05);
         const wPlaceZ = wrapGridZ(Math.floor(ps));
-        return {
-          hitType: 'ground',
-          gx: placeGx,
-          gy: placeGy - 1,
-          gz: wPlaceZ,
-          placeX: placeGx,
-          placeY: placeGy,
-          placeZ: wPlaceZ,
-          nx: 0,
-          ny: 1,
-          ns: 0,
-          blockType: null,
-          distance: tHit,
-        };
+        const placeGy = groundPlaceGy(placeGx + 0.5, wPlaceZ + 0.5);
+        if (!this.hasBlock(placeGx, placeGy, wPlaceZ)) {
+          return {
+            hitType: 'ground',
+            gx: placeGx,
+            gy: placeGy - 1,
+            gz: wPlaceZ,
+            placeX: placeGx,
+            placeY: placeGy,
+            placeZ: wPlaceZ,
+            nx: 0,
+            ny: 1,
+            ns: 0,
+            blockType: null,
+            distance: tHit,
+          };
+        }
       }
     }
 
@@ -899,8 +908,12 @@ export class VoxelWorldVisual {
   private readonly pixelBoxGeo: THREE.BoxGeometry;
   private readonly pixelMats: Map<BlockType, THREE.Material | THREE.Material[]>;
   private hqBlockMats: Map<BlockType, THREE.Material> | null = null;
+  private readonly plinthInst: THREE.InstancedMesh;
+  private readonly pixelPlinthMat: THREE.MeshLambertMaterial;
+  private hqPlinthMat: THREE.Material | null = null;
   private readonly counts = new Map<BlockType, number>();
   private readonly targetWire: THREE.LineSegments;
+  private readonly placeWire: THREE.LineSegments;
   private readonly placeGhost: THREE.Mesh;
   private readonly placeGhostMat: THREE.MeshBasicMaterial;
   private readonly _dummy = new THREE.Object3D();
@@ -924,6 +937,18 @@ export class VoxelWorldVisual {
       this.group.add(inst);
     }
 
+    // Grounded architectural footing under blocks placed on sloped roads/terrain so they never float or sink
+    this.pixelPlinthMat = new THREE.MeshLambertMaterial({ color: 0x6f7889 });
+    this.plinthInst = new THREE.InstancedMesh(
+      this.pixelBoxGeo,
+      this.pixelPlinthMat,
+      MAX_PLINTH_INSTANCES
+    );
+    this.plinthInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.plinthInst.frustumCulled = false;
+    this.plinthInst.count = 0;
+    this.group.add(this.plinthInst);
+
     // Crisp black/cyan Minecraft selection wireframe
     const wireGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.02, 1.02, 1.02));
     this.targetWire = new THREE.LineSegments(
@@ -933,16 +958,23 @@ export class VoxelWorldVisual {
     this.targetWire.visible = false;
     this.group.add(this.targetWire);
 
-    // Subtle translucent ghost box showing where the next block will be placed
+    // Subtle translucent ghost box + crisp golden wireframe showing exact placement slot (clear in 1P & 3P!)
     this.placeGhostMat = new THREE.MeshBasicMaterial({
       color: 0xffd166,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.32,
       depthWrite: false,
     });
     this.placeGhost = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.98, 0.98), this.placeGhostMat);
     this.placeGhost.visible = false;
     this.group.add(this.placeGhost);
+
+    this.placeWire = new THREE.LineSegments(
+      wireGeo,
+      new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.92 })
+    );
+    this.placeWire.visible = false;
+    this.group.add(this.placeWire);
   }
 
   private getHqBlockMaterials(): Map<BlockType, THREE.Material> {
@@ -1018,10 +1050,26 @@ export class VoxelWorldVisual {
         inst.castShadow = false;
         inst.receiveShadow = false;
       }
+      this.plinthInst.material = this.pixelPlinthMat;
+      this.plinthInst.castShadow = false;
+      this.plinthInst.receiveShadow = false;
       return;
     }
 
     const hqMats = this.getHqBlockMaterials();
+    if (!this.hqPlinthMat) {
+      this.hqPlinthMat = createZeldaToonMaterial({
+        map: getHqAtlas().archBlockMaps.stone,
+        color: 0xb8c0ce,
+        rimColor: 0xfff6e0,
+        rimStrength: 0.16,
+        rimPower: 3.2,
+        shadowTint: 0x7290d0,
+      });
+    }
+    this.plinthInst.material = this.hqPlinthMat;
+    this.plinthInst.castShadow = true;
+    this.plinthInst.receiveShadow = true;
     for (const spec of BLOCK_SPECS) {
       const inst = this.meshes.get(spec.id)!;
       inst.castShadow = true;
@@ -1083,6 +1131,7 @@ export class VoxelWorldVisual {
 
       const d = this._dummy;
       const wrappedOriginS = wrapTrackS(originS);
+      let plinthCount = 0;
 
       for (const b of world.values()) {
         const ds = signedTrackDelta(b.gz + 0.5, wrappedOriginS);
@@ -1100,6 +1149,31 @@ export class VoxelWorldVisual {
         d.updateMatrix();
         inst.setMatrixAt(c, d.matrix);
         this.counts.set(b.type, c + 1);
+
+        // Add grounded footing plinth beneath ground-layer blocks on sloped road/terrain
+        // so blocks sit 100% above the road without sinking or leaving floating slope corners.
+        if (plinthCount < MAX_PLINTH_INSTANCES && !world.hasBlock(b.gx, b.gy - 1, b.gz)) {
+          const centerGround = openWorldGroundY(b.gx + 0.5, b.gz + 0.5);
+          const gap = b.gy - centerGround;
+          if (gap > -0.14 && gap < 1.05) {
+            const lowGround = Math.min(
+              centerGround,
+              openWorldGroundY(b.gx + 0.05, b.gz + 0.05),
+              openWorldGroundY(b.gx + 0.95, b.gz + 0.05),
+              openWorldGroundY(b.gx + 0.05, b.gz + 0.95),
+              openWorldGroundY(b.gx + 0.95, b.gz + 0.95)
+            );
+            if (b.gy > lowGround + 0.01) {
+              const bottomY = lowGround - 0.14;
+              const topY = b.gy + 0.01;
+              d.position.set(dx, (bottomY + topY) * 0.5 - originY, -ds);
+              d.rotation.set(0, 0, 0);
+              d.scale.set(0.96, topY - bottomY, 0.96);
+              d.updateMatrix();
+              this.plinthInst.setMatrixAt(plinthCount++, d.matrix);
+            }
+          }
+        }
       }
 
       for (const spec of BLOCK_SPECS) {
@@ -1110,6 +1184,11 @@ export class VoxelWorldVisual {
         if (c > 0 || prev > 0) {
           inst.instanceMatrix.needsUpdate = true;
         }
+      }
+      const prevPlinth = this.plinthInst.count;
+      this.plinthInst.count = plinthCount;
+      if (plinthCount > 0 || prevPlinth > 0) {
+        this.plinthInst.instanceMatrix.needsUpdate = true;
       }
     }
 
@@ -1128,16 +1207,17 @@ export class VoxelWorldVisual {
       }
 
       const dsPlace = signedTrackDelta(aimHit.placeZ + 0.5, wrappedOriginS);
-      this.placeGhost.position.set(
-        aimHit.placeX + 0.5 - originX,
-        aimHit.placeY + 0.5 - originY,
-        -dsPlace
-      );
+      const px = aimHit.placeX + 0.5 - originX;
+      const py = aimHit.placeY + 0.5 - originY;
+      this.placeGhost.position.set(px, py, -dsPlace);
       this.placeGhostMat.color.setHex(BLOCK_SPEC_BY_ID[selectedBlock].particleHex);
       this.placeGhost.visible = true;
+      this.placeWire.position.set(px, py, -dsPlace);
+      this.placeWire.visible = true;
     } else {
       this.targetWire.visible = false;
       this.placeGhost.visible = false;
+      this.placeWire.visible = false;
     }
   }
 }

@@ -90,6 +90,49 @@ export interface SkillNetEvent {
   ts: number;
 }
 
+/** Compact host->client enemy tuple: [slotId, archIdx(0=runner,1=tank,2=elite), relX, relZ, hp, maxHp, traitsMask] */
+export type RelicEnemySyncTuple = [number, number, number, number, number, number, number];
+
+export interface RelicNetEvent {
+  t:
+    | 'relic_start'
+    | 'relic_state'
+    | 'relic_join'
+    | 'relic_dmg'
+    | 'relic_heal'
+    | 'relic_wave_clear'
+    | 'relic_stop';
+  from: string;
+  fromName: string;
+  runId: string;
+  hostId?: string;
+  hostName?: string;
+  wx?: number;
+  wy?: number;
+  ws?: number;
+  phase?: 'idle' | 'countdown' | 'fighting' | 'upgrading' | 'gameover';
+  wave?: number;
+  relicHp?: number;
+  relicMaxHp?: number;
+  score?: number;
+  kills?: number;
+  pending?: number;
+  coopCount?: number;
+  enemies?: RelicEnemySyncTuple[];
+  enemyId?: number;
+  dmg?: number;
+  isCrit?: boolean;
+  slowFactor?: number;
+  slowDur?: number;
+  pullX?: number;
+  pullZ?: number;
+  pullStrength?: number;
+  knockback?: number;
+  amount?: number;
+  bonusCoins?: number;
+  ts: number;
+}
+
 export interface VfxCameraFeedback {
   onShake(intensity: number, duration?: number): void;
   onFlash(colorHex: number, strength: number): void;

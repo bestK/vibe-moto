@@ -1051,6 +1051,199 @@ export class RelicEnemySystem {
     }
   }
 
+  public getEnemyById(id: number): RelicEnemy | undefined {
+    if (id >= 0 && id < this.pool.length) {
+      const e = this.pool[id];
+      if (e && e.id === id) return e;
+    }
+    return this.pool.find((e) => e.id === id);
+  }
+
+  public exportSyncTuples(
+    anchorX: number,
+    anchorZ: number
+  ): Array<[number, number, number, number, number, number, number]> {
+    const out: Array<[number, number, number, number, number, number, number]> = [];
+    for (let i = 0; i < this.activeList.length; i++) {
+      const e = this.activeList[i];
+      if (!e.isAlive) continue;
+      const archIdx = e.archetype === 'tank' ? 1 : e.archetype === 'elite' ? 2 : 0;
+      let mask = 0;
+      if (e.traits.includes('haste')) mask |= 1;
+      if (e.traits.includes('armored')) mask |= 2;
+      if (e.traits.includes('volatile')) mask |= 4;
+      if (e.traits.includes('siphon')) mask |= 8;
+      out.push([
+        e.id,
+        archIdx,
+        Math.round((e.position.x - anchorX) * 20) / 20,
+        Math.round((e.position.z - anchorZ) * 20) / 20,
+        Math.ceil(e.hp),
+        Math.ceil(e.maxHp),
+        mask,
+      ]);
+    }
+    return out;
+  }
+
+  public syncFromHostSnapshot(
+    tuples: readonly [number, number, number, number, number, number, number][],
+    anchorX: number,
+    anchorZ: number,
+    wave: number,
+    getGroundY: (x: number, z: number) => number
+  ): void {
+    const seen = new Set<number>();
+    const archList: EnemyArchetype[] = ['runner', 'tank', 'elite'];
+
+    for (let i = 0; i < tuples.length; i++) {
+      const [id, archIdx, relX, relZ, hp, maxHp, mask] = tuples[i];
+      if (id < 0 || id >= this.pool.length) continue;
+      seen.add(id);
+
+      const slot = this.pool[id];
+      const wx = anchorX + relX;
+      const wz = anchorZ + relZ;
+      const wy = getGroundY(wx, wz);
+      const archetype = archList[archIdx] ?? 'runner';
+
+      if (!slot.isAlive) {
+        const traits: EnemyTrait[] = [];
+        if (mask & 1) traits.push('haste');
+        if (mask & 2) traits.push('armored');
+        if (mask & 4) traits.push('volatile');
+        if (mask & 8) traits.push('siphon');
+        // Activate exact pool slot matching host id
+        const cfg = ENEMY_ARCHETYPES[archetype];
+        slot.archetype = archetype;
+        slot.traits = traits;
+        slot.maxHp = Math.max(1, maxHp);
+        slot.hp = Math.max(1, hp);
+        slot.moveSpeed = cfg.baseSpeed * (1 + Math.min(0.4, (wave - 1) * 0.03));
+        slot.radius = cfg.hitRadius;
+        slot.scoreValue = cfg.scoreValue;
+        slot.coinReward = cfg.coinReward;
+        slot.isAlive = true;
+        slot.isDying = false;
+        slot.deathTimer = 0;
+        slot.slowFactor = 1;
+        slot.slowTimer = 0;
+        slot.hitFlashTimer = 0;
+        slot.position.set(wx, wy, wz);
+        slot.root.scale.setScalar(1);
+        slot.root.visible = true;
+        slot.baseColor.setHex(cfg.baseColor);
+        slot.bodyMat.color.copy(slot.baseColor);
+        slot.bodyMat.emissive.copy(COLOR_BLACK);
+        slot.bodyMat.emissiveIntensity = 0;
+        slot.rig.runnerGroup.visible = archetype === 'runner';
+        slot.rig.tankGroup.visible = archetype === 'tank';
+        slot.rig.eliteGroup.visible = archetype === 'elite';
+        slot.rig.hpBarGroup.position.set(0, cfg.hpBarHeight, 0);
+        slot.rig.traitRing.visible = traits.length > 0;
+        if (!this.activeList.includes(slot)) this.activeList.push(slot);
+      } else {
+        // Smooth glide toward authoritative host position
+        const dx = wx - slot.position.x;
+        const dz = wz - slot.position.z;
+        if (dx * dx + dz * dz > 0.04) {
+          slot.facingYaw = Math.atan2(dx, dz);
+          slot.root.rotation.y = slot.facingYaw;
+        }
+        slot.position.x += dx * 0.42;
+        slot.position.z += dz * 0.42;
+        slot.position.y = wy;
+        if (hp < slot.hp) {
+          slot.hitFlashTimer = HIT_FLASH_DURATION;
+        }
+        slot.hp = Math.max(0, hp);
+        slot.maxHp = Math.max(1, maxHp);
+      }
+
+      const ratio = slot.maxHp > 0 ? slot.hp / slot.maxHp : 0;
+      slot.rig.hpBarGroup.visible = slot.hp > 0 && ratio < 0.999;
+      slot.rig.hpBarFill.scale.x = Math.max(0.001, ratio);
+      slot.rig.hpBarFill.position.x = -(1 - ratio) * 0.71;
+      slot.rig.hpBarFillMat.color.copy(
+        ratio > 0.55 ? COLOR_HP_HIGH : ratio > 0.25 ? COLOR_HP_MID : COLOR_HP_LOW
+      );
+    }
+
+    // Trigger clean death dissolve for any enemies removed on host
+    for (let i = 0; i < this.activeList.length; i++) {
+      const e = this.activeList[i];
+      if (e.isAlive && !seen.has(e.id)) {
+        e.isAlive = false;
+        e.isDying = true;
+        e.deathTimer = DEATH_DURATION;
+        e.rig.hpBarGroup.visible = false;
+        e.rig.traitRing.visible = false;
+        this.callbacks.onEnemyDeath?.(e);
+      }
+    }
+
+    this.grid.rebuild(this.activeList);
+  }
+
+  public updateClientVisuals(
+    dt: number,
+    elapsed: number,
+    cameraPos?: THREE.Vector3
+  ): void {
+    const clampedDt = Math.min(dt, 0.08);
+    const lookTarget = cameraPos ?? _tmpVec.set(0, 4, 8);
+    for (let i = this.activeList.length - 1; i >= 0; i--) {
+      const enemy = this.activeList[i];
+      if (enemy.isDying) {
+        enemy.deathTimer -= clampedDt;
+        const p = Math.max(0, enemy.deathTimer / DEATH_DURATION);
+        enemy.root.scale.setScalar(Math.max(0.01, p));
+        enemy.root.rotation.y += clampedDt * 8;
+        if (enemy.deathTimer <= 0) {
+          enemy.isDying = false;
+          enemy.root.visible = false;
+          this.activeList.splice(i, 1);
+        }
+        continue;
+      }
+      if (!enemy.isAlive) continue;
+
+      if (enemy.hitFlashTimer > 0) {
+        enemy.hitFlashTimer = Math.max(0, enemy.hitFlashTimer - clampedDt);
+        const f = enemy.hitFlashTimer / HIT_FLASH_DURATION;
+        enemy.bodyMat.emissive.copy(COLOR_WHITE);
+        enemy.bodyMat.emissiveIntensity = f * 0.85;
+      } else {
+        enemy.bodyMat.emissive.copy(COLOR_BLACK);
+        enemy.bodyMat.emissiveIntensity = 0;
+      }
+
+      const strideRate = enemy.archetype === 'runner' ? 11 : enemy.archetype === 'tank' ? 5 : 3.6;
+      enemy.animPhase += clampedDt * strideRate;
+      const swing = Math.sin(enemy.animPhase);
+      if (enemy.archetype === 'runner') {
+        enemy.rig.runnerLeftLeg.rotation.x = swing * 0.72;
+        enemy.rig.runnerRightLeg.rotation.x = -swing * 0.72;
+        enemy.rig.runnerLeftArm.rotation.x = -swing * 0.65;
+        enemy.rig.runnerRightArm.rotation.x = swing * 0.65;
+        enemy.rig.runnerGroup.position.y = Math.abs(swing) * 0.14;
+      } else if (enemy.archetype === 'tank') {
+        enemy.rig.tankLeftArm.rotation.x = -swing * 0.45;
+        enemy.rig.tankRightArm.rotation.x = swing * 0.45;
+        enemy.rig.tankCore.rotation.y = elapsed * 2.4 + enemy.id;
+      } else {
+        enemy.rig.eliteGroup.position.y = 0.24 + Math.sin(elapsed * 3.1 + enemy.id) * 0.16;
+        enemy.rig.eliteRuneOrbit.rotation.y = elapsed * 2.2 + enemy.id;
+        enemy.rig.eliteAuraRing.rotation.z = elapsed * 1.2;
+      }
+      if (enemy.rig.hpBarGroup.visible) {
+        _tmpVec.set(lookTarget.x, enemy.position.y + enemy.rig.hpBarGroup.position.y, lookTarget.z);
+        enemy.rig.hpBarGroup.lookAt(_tmpVec);
+      }
+    }
+    this.grid.rebuild(this.activeList);
+  }
+
   public clearAll(): void {
     for (let i = 0; i < this.pool.length; i++) {
       const enemy = this.pool[i];

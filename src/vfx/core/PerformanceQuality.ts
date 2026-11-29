@@ -13,26 +13,26 @@ export const QUALITY_PROFILES: Readonly<Record<QualityLevel, QualityProfileConfi
   high: Object.freeze({
     particleDensity: 1.0,
     dustDensity: 1.0,
-    bloomResolutionScale: 1.0,
+    bloomResolutionScale: 0.5,
     enableComposer: true,
     enableGrain: true,
-    maxPixelRatio: 1.5,
+    maxPixelRatio: 1.25,
   }),
   medium: Object.freeze({
     particleDensity: 0.65,
     dustDensity: 0.65,
-    bloomResolutionScale: 0.5,
+    bloomResolutionScale: 0.35,
     enableComposer: true,
     enableGrain: false,
-    maxPixelRatio: 1.25,
+    maxPixelRatio: 1.1,
   }),
   low: Object.freeze({
-    particleDensity: 0.35,
-    dustDensity: 0.35,
-    bloomResolutionScale: 0.5,
+    particleDensity: 0.4,
+    dustDensity: 0.4,
+    bloomResolutionScale: 0.35,
     enableComposer: false,
     enableGrain: false,
-    maxPixelRatio: 1.0,
+    maxPixelRatio: 0.95,
   }),
 });
 
@@ -51,10 +51,16 @@ const NEXT_QUALITY: Readonly<Record<QualityLevel, QualityLevel>> = {
   low: 'low',
 };
 
+const PREV_QUALITY: Readonly<Record<QualityLevel, QualityLevel>> = {
+  high: 'high',
+  medium: 'high',
+  low: 'medium',
+};
+
 /**
  * Tracks rolling frame rate and automatically steps quality down
- * (high -> medium -> low) if sustained FPS drops below threshold.
- * Supports manual overrides and exposes smoothed FPS for HUD diagnostics.
+ * (high -> medium -> low) if sustained FPS drops below threshold,
+ * and smoothly recovers back up when sustained FPS returns near 60.
  */
 export class PerformanceQualityController {
   private quality: QualityLevel;
@@ -67,6 +73,7 @@ export class PerformanceQualityController {
   private frames = 0;
   private windowTime = 0;
   private lowTime = 0;
+  private highTime = 0;
   private cooldown = 0;
   private fps = 60;
   private smoothFps = 60;
@@ -74,8 +81,8 @@ export class PerformanceQualityController {
   constructor(options: PerformanceQualityOptions = {}) {
     this.quality = options.initialQuality ?? 'high';
     this.autoQuality = options.autoQuality ?? true;
-    this.lowFpsThreshold = options.lowFpsThreshold ?? 42;
-    this.lowFpsDuration = options.lowFpsDuration ?? 3.5;
+    this.lowFpsThreshold = options.lowFpsThreshold ?? 36;
+    this.lowFpsDuration = options.lowFpsDuration ?? 4.0;
     this.changeCooldown = options.changeCooldown ?? 8.0;
     this.onChange = options.onChange;
   }
@@ -138,32 +145,50 @@ export class PerformanceQualityController {
     if (this.autoQuality) {
       if (this.fps < this.lowFpsThreshold) {
         this.lowTime += this.windowTime;
+        this.highTime = 0;
       } else {
         this.lowTime = Math.max(0, this.lowTime - this.windowTime * 1.5);
+        if (this.fps >= 55 && this.quality !== 'high') {
+          this.highTime += this.windowTime;
+        } else {
+          this.highTime = Math.max(0, this.highTime - this.windowTime);
+        }
       }
     } else {
       this.lowTime = 0;
+      this.highTime = 0;
     }
 
     this.frames = 0;
     this.windowTime = 0;
 
-    if (!this.autoQuality || this.lowTime < this.lowFpsDuration || this.cooldown > 0) {
+    if (!this.autoQuality || this.cooldown > 0) {
       return;
     }
 
-    const next = NEXT_QUALITY[this.quality];
-    this.lowTime = 0;
-    this.cooldown = this.changeCooldown;
-    if (next === this.quality) return;
-
-    this.quality = next;
-    this.onChange?.(next, this.fps);
+    if (this.lowTime >= this.lowFpsDuration) {
+      const next = NEXT_QUALITY[this.quality];
+      this.lowTime = 0;
+      this.highTime = 0;
+      this.cooldown = this.changeCooldown;
+      if (next === this.quality) return;
+      this.quality = next;
+      this.onChange?.(next, this.fps);
+    } else if (this.highTime >= 6.0) {
+      const prev = PREV_QUALITY[this.quality];
+      this.highTime = 0;
+      this.lowTime = 0;
+      this.cooldown = this.changeCooldown * 1.25;
+      if (prev === this.quality) return;
+      this.quality = prev;
+      this.onChange?.(prev, this.fps);
+    }
   }
 
   resetWindow(): void {
     this.frames = 0;
     this.windowTime = 0;
     this.lowTime = 0;
+    this.highTime = 0;
   }
 }

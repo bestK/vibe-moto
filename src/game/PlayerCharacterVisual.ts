@@ -19,6 +19,9 @@ import { getHqAtlas } from './HqTextures';
 import { getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas } from './PixelTextures';
 import { BLOCK_SPEC_BY_ID, BlockType } from './VoxelWorld';
+import { createZeldaToonMaterial } from './ZeldaToon';
+
+const _tmpHandScale = new THREE.Vector3();
 
 function parseHex(hex: string): number {
   return Number.parseInt(hex.startsWith('#') ? hex.slice(1) : hex, 16) || 0xffffff;
@@ -112,12 +115,13 @@ export class PlayerCharacterVisual {
   private readonly bootMat: THREE.MeshLambertMaterial;
   private readonly heldBlockMesh: THREE.Mesh;
   private readonly heldBlockMat: THREE.MeshLambertMaterial;
-  private readonly hqHeldBlockMat: THREE.MeshStandardMaterial;
+  private readonly hqHeldBlockMat: THREE.MeshToonMaterial;
+  private hqHeldBlockMesh: THREE.Mesh | null = null;
 
   // First-person held block & forearm attached to camera
   private readonly fpBlockMesh: THREE.Mesh;
   private readonly fpBlockMat: THREE.MeshLambertMaterial;
-  private readonly hqFpBlockMat: THREE.MeshStandardMaterial;
+  private readonly hqFpBlockMat: THREE.MeshToonMaterial;
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
 
@@ -193,11 +197,13 @@ export class PlayerCharacterVisual {
     this.bodyPivot.add(this.rightArmPivot);
 
     this.heldBlockMat = new THREE.MeshLambertMaterial({ color: BLOCK_SPEC_BY_ID[3].particleHex });
-    this.hqHeldBlockMat = new THREE.MeshStandardMaterial({
-      color: BLOCK_SPEC_BY_ID[3].particleHex,
-      roughness: 0.42,
-      metalness: 0.12,
-      envMapIntensity: 1.1,
+    this.hqHeldBlockMat = createZeldaToonMaterial({
+      color: 0xffffff,
+      map: getHqAtlas().archBlockMaps.wood,
+      rimColor: 0xfff4d4,
+      rimStrength: 0.34,
+      rimPower: 2.6,
+      shadowTint: 0x7b98d8,
     });
     this.heldBlockMesh = new THREE.Mesh(geos.heldBlock, this.heldBlockMat);
     this.heldBlockMesh.position.set(0.02, -0.48, -0.18);
@@ -225,11 +231,13 @@ export class PlayerCharacterVisual {
     this.fpHandGroup.add(this.fpArmMesh);
 
     this.fpBlockMat = new THREE.MeshLambertMaterial({ color: BLOCK_SPEC_BY_ID[3].particleHex });
-    this.hqFpBlockMat = new THREE.MeshStandardMaterial({
-      color: BLOCK_SPEC_BY_ID[3].particleHex,
-      roughness: 0.42,
-      metalness: 0.12,
-      envMapIntensity: 1.1,
+    this.hqFpBlockMat = createZeldaToonMaterial({
+      color: 0xffffff,
+      map: getHqAtlas().archBlockMaps.wood,
+      rimColor: 0xfff4d4,
+      rimStrength: 0.34,
+      rimPower: 2.6,
+      shadowTint: 0x7b98d8,
     });
     this.fpBlockMesh = new THREE.Mesh(geos.fpBlock, this.fpBlockMat);
     this.fpBlockMesh.position.set(0.36, -0.26, -0.68);
@@ -252,6 +260,9 @@ export class PlayerCharacterVisual {
     }
 
     if (this.hqHumanRig) {
+      if (this.hqHeldBlockMesh && this.hqHeldBlockMesh.parent) {
+        this.hqHeldBlockMesh.parent.remove(this.hqHeldBlockMesh);
+      }
       this.root.remove(this.hqHumanRig.root);
       for (const m of this.hqHumanRig.mats.all) m.dispose();
       this.hqHumanRig = null;
@@ -268,6 +279,35 @@ export class PlayerCharacterVisual {
     this.hqHumanRig.root.visible = true;
     this.root.add(this.hqHumanRig.root);
     this.hqAvatarKey = desiredKey;
+    this.attachHqHeldBlock();
+  }
+
+  private attachHqHeldBlock(): void {
+    if (!this.hqHumanRig || !this.hqBank) return;
+    if (this.hqHeldBlockMesh && this.hqHeldBlockMesh.parent) {
+      this.hqHeldBlockMesh.parent.remove(this.hqHeldBlockMesh);
+    }
+    const handBone = this.hqHumanRig.bones['handr'] ?? this.hqHumanRig.bones['lowerarmr'];
+    if (!handBone) return;
+
+    if (!this.hqHeldBlockMesh) {
+      this.hqHeldBlockMesh = new THREE.Mesh(this.hqBank.archBlockGeo, this.hqHeldBlockMat);
+      this.hqHeldBlockMesh.castShadow = true;
+      this.hqHeldBlockMesh.receiveShadow = true;
+    } else {
+      this.hqHeldBlockMesh.geometry = this.hqBank.archBlockGeo;
+    }
+
+    // Divide by actual armature world scale (~90..96x) so the held block is exact 0.28m in world space!
+    this.hqHumanRig.root.updateMatrixWorld(true);
+    handBone.getWorldScale(_tmpHandScale);
+    const invScale = _tmpHandScale.x > 0.001 ? 1 / _tmpHandScale.x : 1;
+
+    this.hqHeldBlockMesh.scale.setScalar(0.28 * invScale);
+    this.hqHeldBlockMesh.position.set(-0.08 * invScale, 0.11 * invScale, -0.04 * invScale);
+    this.hqHeldBlockMesh.rotation.set(0.18, 0.35, 0.12);
+    this.hqHeldBlockMesh.visible = true;
+    handBone.add(this.hqHeldBlockMesh);
   }
 
   setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
@@ -438,8 +478,34 @@ export class PlayerCharacterVisual {
     const hex = spec.particleHex;
     this.heldBlockMat.color.setHex(hex);
     this.fpBlockMat.color.setHex(hex);
-    this.hqHeldBlockMat.color.setHex(hex);
-    this.hqFpBlockMat.color.setHex(hex);
+
+    const maps = getHqAtlas().archBlockMaps;
+    const texMap: THREE.Texture | null =
+      resolved === 1
+        ? maps.grass
+        : resolved === 2
+          ? maps.stone
+          : resolved === 3
+            ? maps.wood
+            : resolved === 4
+              ? maps.brick
+              : resolved === 9
+                ? maps.road
+                : null;
+
+    const applyHqMat = (mat: THREE.MeshToonMaterial) => {
+      const hadMap = mat.map !== null;
+      const hasMap = texMap !== null;
+      mat.map = texMap;
+      mat.color.setHex(hasMap ? 0xffffff : hex);
+      mat.transparent = Boolean(spec.transparent);
+      mat.opacity = spec.transparent ? 0.78 : 1.0;
+      if (hadMap !== hasMap) {
+        mat.needsUpdate = true;
+      }
+    };
+    applyHqMat(this.hqHeldBlockMat);
+    applyHqMat(this.hqFpBlockMat);
   }
 
   updateAnimation(
@@ -502,6 +568,12 @@ export class PlayerCharacterVisual {
     this.fpArmMat.dispose();
     this.fpBlockMat.dispose();
     this.hqFpBlockMat.dispose();
+    if (this.hqHeldBlockMesh) {
+      if (this.hqHeldBlockMesh.parent) {
+        this.hqHeldBlockMesh.parent.remove(this.hqHeldBlockMesh);
+      }
+      this.hqHeldBlockMesh = null;
+    }
     if (this.hqHumanRig) {
       for (const m of this.hqHumanRig.mats.all) m.dispose();
       this.hqHumanRig = null;

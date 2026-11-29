@@ -3,6 +3,7 @@ import { createZeldaToonMaterial } from '../../game/ZeldaToon';
 import type {
   AbilityHitZone,
   AbilityUpgradeModifiers,
+  RelicNetEvent,
 } from '../../vfx/types';
 import type { DamageNumbers } from '../../ui/DamageNumbers';
 import {
@@ -76,6 +77,10 @@ export interface RelicStateSnapshot {
   upgradeChoices: RelicUpgradeCard[];
   appliedUpgrades: AppliedUpgradeEntry[];
   modifiers: AbilityUpgradeModifiers;
+  coopRole: 'solo' | 'host' | 'client';
+  coopRunId: string;
+  coopHostName: string;
+  coopPlayerCount: number;
 }
 
 export interface RelicLastStandCallbacks {
@@ -95,6 +100,7 @@ export interface RelicLastStandCallbacks {
     critical: boolean
   ) => void;
   onStateChange?: (snapshot: RelicStateSnapshot) => void;
+  onCoopEmit?: (ev: Omit<RelicNetEvent, 'from' | 'fromName' | 'ts'>) => void;
 }
 
 interface PendingSpawn {
@@ -363,6 +369,18 @@ export class RelicLastStandManager {
   private multiKillCount = 0;
   private multiKillTimer = 0;
 
+  // Multiplayer Co-op state
+  private coopRole: 'solo' | 'host' | 'client' = 'solo';
+  private coopRunId = '';
+  private coopHostId = '';
+  private coopHostName = '';
+  private coopPeers = new Map<string, { name: string; lastSeenMs: number }>();
+  private coopPlayerCount = 1;
+  private coopBroadcastTimer = 0;
+  private coopClientPending = 0;
+  private coopLastHostPacketMs = 0;
+  private coopAnchorAbs: { wx: number; wy: number; ws: number } | null = null;
+
   constructor(
     scene: THREE.Scene,
     callbacks: RelicLastStandCallbacks = {},
@@ -427,7 +445,8 @@ export class RelicLastStandManager {
   public start(
     anchorX: number,
     anchorZ: number,
-    getGroundY: (x: number, z: number) => number
+    getGroundY: (x: number, z: number) => number,
+    coopInfo?: { hostId: string; hostName: string; absPos: { wx: number; wy: number; ws: number } }
   ): void {
     this.anchorX = anchorX;
     this.anchorZ = anchorZ;
@@ -459,28 +478,346 @@ export class RelicLastStandManager {
     this.multiKillCount = 0;
     this.multiKillTimer = 0;
 
+    // Configure co-op host metadata
+    this.coopPeers.clear();
+    this.coopBroadcastTimer = 0;
+    this.coopClientPending = 0;
+    if (coopInfo) {
+      this.coopRole = 'host';
+      this.coopRunId = `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      this.coopHostId = coopInfo.hostId;
+      this.coopHostName = coopInfo.hostName;
+      this.coopAnchorAbs = { ...coopInfo.absPos };
+      this.coopPlayerCount = 1;
+    } else {
+      this.coopRole = 'solo';
+      this.coopRunId = '';
+      this.coopHostId = '';
+      this.coopHostName = '';
+      this.coopAnchorAbs = null;
+      this.coopPlayerCount = 1;
+    }
+
     this.beginNextWave();
 
     this.callbacks.onAnnouncement?.({
       key: 'relic-start',
-      eyebrow: 'RELIC: LAST STAND',
+      eyebrow: this.coopRole === 'host' ? 'CO-OP RELIC: LAST STAND' : 'RELIC: LAST STAND',
       main: 'DEFEND THE RELIC',
-      zh: '遗迹守卫已开启 · 守住古代圣物水晶！',
+      zh:
+        this.coopRole === 'host'
+          ? '联机遗迹守卫已开启 · 房间队友可一键传送协防！'
+          : '遗迹守卫已开启 · 守住古代圣物水晶！',
       tone: 'wave',
       duration: 1700,
       priority: 5,
     });
 
+    if (this.coopRole === 'host' && this.coopAnchorAbs) {
+      this.callbacks.onCoopEmit?.({
+        t: 'relic_start',
+        runId: this.coopRunId,
+        hostId: this.coopHostId,
+        hostName: this.coopHostName,
+        wx: this.coopAnchorAbs.wx,
+        wy: this.coopAnchorAbs.wy,
+        ws: this.coopAnchorAbs.ws,
+        wave: this.wave,
+        relicHp: Math.ceil(this.relicHp),
+        relicMaxHp: this.relicMaxHp,
+        coopCount: this.coopPlayerCount,
+      });
+    }
+
     this.emitStateChange();
   }
 
+  public joinCoop(
+    runId: string,
+    hostId: string,
+    hostName: string,
+    anchorX: number,
+    anchorZ: number,
+    getGroundY: (x: number, z: number) => number,
+    initialWave = 1,
+    relicHp = BASE_RELIC_MAX_HP,
+    relicMaxHp = BASE_RELIC_MAX_HP
+  ): void {
+    this.anchorX = anchorX;
+    this.anchorZ = anchorZ;
+    this.lastGroundFn = getGroundY;
+
+    const groundY = getGroundY(anchorX, anchorZ);
+    this.pedestal.root.position.set(anchorX, groundY, anchorZ);
+    this.pedestal.root.visible = true;
+    this.pedestal.crystal.scale.setScalar(1);
+
+    this.enemies.clearAll();
+    this.upgrades.reset();
+    this.callbacks.onModifiersChanged?.(this.upgrades.getModifiers());
+
+    this.coopRole = 'client';
+    this.coopRunId = runId;
+    this.coopHostId = hostId;
+    this.coopHostName = hostName;
+    this.coopPeers.clear();
+    this.coopPlayerCount = 2;
+    this.coopLastHostPacketMs = performance.now();
+    this.coopClientPending = 0;
+
+    this.wave = Math.max(1, initialWave);
+    this.isEliteWave = this.wave % 3 === 0;
+    this.relicMaxHp = Math.max(1, relicMaxHp);
+    this.relicHp = Math.max(0, Math.min(this.relicMaxHp, relicHp));
+    this.kills = 0;
+    this.score = 0;
+    this.coinsEarned = 0;
+    this.runElapsed = 0;
+    this.phase = 'fighting';
+    this.upgradeChoices = [];
+    this.pendingSpawns.length = 0;
+
+    this.callbacks.onCoopEmit?.({
+      t: 'relic_join',
+      runId: this.coopRunId,
+      hostId: this.coopHostId,
+    });
+
+    this.callbacks.onAnnouncement?.({
+      key: `coop-join-${runId}`,
+      eyebrow: 'CO-OP JOINED',
+      main: 'ALLY DEPLOYED',
+      zh: `已加入 ${hostName} 的联机遗迹协防 (WAVE ${this.wave})！`,
+      tone: 'wave',
+      duration: 1700,
+      priority: 6,
+    });
+
+    this.emitStateChange();
+  }
+
+  public isCoopClient(): boolean {
+    return this.coopRole === 'client';
+  }
+
+  public isCoopHost(): boolean {
+    return this.coopRole === 'host';
+  }
+
+  public getCoopRunId(): string {
+    return this.coopRunId;
+  }
+
+  public handleIncomingCoopEvent(
+    ev: RelicNetEvent,
+    getGroundY: (x: number, z: number) => number
+  ): void {
+    if (this.phase === 'idle' || !this.coopRunId || ev.runId !== this.coopRunId) {
+      return;
+    }
+
+    if (this.coopRole === 'host') {
+      if (ev.t === 'relic_join') {
+        const isNew = !this.coopPeers.has(ev.from);
+        this.coopPeers.set(ev.from, { name: ev.fromName, lastSeenMs: performance.now() });
+        this.coopPlayerCount = 1 + this.coopPeers.size;
+        if (isNew) {
+          this.callbacks.onAnnouncement?.({
+            key: `ally-join-${ev.from}`,
+            eyebrow: 'CO-OP SQUAD',
+            main: `${ev.fromName} JOINED!`,
+            zh: `队友 ${ev.fromName} 已传送前来协防遗迹！`,
+            tone: 'clear',
+            duration: 1500,
+            priority: 5,
+          });
+        }
+        this.broadcastHostState();
+        this.emitStateChange();
+        return;
+      }
+
+      if (ev.t === 'relic_dmg' && typeof ev.enemyId === 'number' && typeof ev.dmg === 'number') {
+        this.coopPeers.set(ev.from, { name: ev.fromName, lastSeenMs: performance.now() });
+        this.coopPlayerCount = 1 + this.coopPeers.size;
+        const enemy = this.enemies.getEnemyById(ev.enemyId);
+        if (!enemy || !enemy.isAlive) return;
+        const res = this.enemies.damageEnemy(enemy, ev.dmg, { isCrit: Boolean(ev.isCrit) });
+        if (res.applied > 0) {
+          this.damageNumbers?.spawnDamage(enemy.position, res.applied, {
+            targetId: enemy.id,
+            color: '#67e8f9',
+            isCrit: res.isCrit,
+            isKill: res.killed,
+          });
+        }
+        if (enemy.isAlive) {
+          if (ev.slowFactor !== undefined && ev.slowDur) {
+            this.enemies.applySlow(enemy, ev.slowFactor, ev.slowDur);
+          }
+          if ((ev.pullStrength || ev.knockback) && ev.pullX !== undefined && ev.pullZ !== undefined) {
+            this.enemies.applyPullOrKnockback(
+              enemy,
+              this.anchorX + ev.pullX,
+              this.anchorZ + ev.pullZ,
+              ev.pullStrength ?? 0,
+              ev.knockback ?? 0
+            );
+          }
+        }
+        return;
+      }
+
+      if (ev.t === 'relic_heal' && typeof ev.amount === 'number' && ev.amount > 0) {
+        this.healRelic(ev.amount);
+        return;
+      }
+      return;
+    }
+
+    if (this.coopRole === 'client') {
+      if (ev.t === 'relic_stop') {
+        this.callbacks.onAnnouncement?.({
+          key: 'coop-host-stopped',
+          eyebrow: 'CO-OP ENDED',
+          main: 'SESSION ENDED',
+          zh: `房主 ${this.coopHostName} 结束了本场遗迹守卫`,
+          tone: 'danger',
+          duration: 1600,
+          priority: 6,
+        });
+        this.stop();
+        return;
+      }
+
+      if (ev.t === 'relic_wave_clear') {
+        this.coopLastHostPacketMs = performance.now();
+        const clearedWave = ev.wave ?? this.wave;
+        const bonus = Math.round((ev.bonusCoins ?? 45 + clearedWave * 20) * this.upgrades.getModifiers().coinMul);
+        this.awardCoins(bonus, `联机第 ${clearedWave} 波肃清奖励`);
+        if (typeof ev.score === 'number') this.score = ev.score;
+        if (typeof ev.kills === 'number') this.kills = ev.kills;
+        this.phase = 'upgrading';
+        this.upgradeChoices = this.upgrades.rollChoices(3, clearedWave);
+        this.callbacks.onAnnouncement?.({
+          key: `coop-clear-${clearedWave}`,
+          eyebrow: `+${bonus} 🪙 CO-OP BONUS`,
+          main: 'WAVE CLEARED',
+          zh: `联机第 ${clearedWave} 波肃清 · 请选择你的强化卡牌！`,
+          tone: 'clear',
+          duration: 1500,
+          priority: 6,
+        });
+        this.emitStateChange();
+        return;
+      }
+
+      if (ev.t === 'relic_state') {
+        this.coopLastHostPacketMs = performance.now();
+        const prevWave = this.wave;
+        if (typeof ev.wave === 'number' && ev.wave > 0) {
+          this.wave = ev.wave;
+          this.isEliteWave = this.wave % 3 === 0;
+        }
+        if (typeof ev.relicMaxHp === 'number' && ev.relicMaxHp > 0) this.relicMaxHp = ev.relicMaxHp;
+        if (typeof ev.relicHp === 'number') {
+          if (ev.relicHp < this.relicHp) this.relicFlashTimer = 0.2;
+          else if (ev.relicHp > this.relicHp) this.relicHealFlashTimer = 0.35;
+          this.relicHp = ev.relicHp;
+        }
+        if (typeof ev.score === 'number') this.score = ev.score;
+        if (typeof ev.kills === 'number') this.kills = ev.kills;
+        if (typeof ev.pending === 'number') this.coopClientPending = ev.pending;
+        if (typeof ev.coopCount === 'number') this.coopPlayerCount = Math.max(2, ev.coopCount);
+
+        if (ev.phase === 'gameover') {
+          this.phase = 'gameover';
+          this.enemies.clearAll();
+          this.emitStateChange();
+          return;
+        }
+        // Let client finish picking their upgrade card undisturbed, otherwise follow host phase
+        if (this.phase !== 'upgrading' && ev.phase && ev.phase !== 'idle') {
+          this.phase = ev.phase === 'upgrading' ? 'countdown' : ev.phase;
+        }
+        if (this.wave > prevWave && this.phase !== 'upgrading') {
+          this.callbacks.onAnnouncement?.({
+            key: `coop-wave-${this.wave}`,
+            eyebrow: this.isEliteWave ? 'CO-OP ELITE WAVE' : 'CO-OP WAVE',
+            main: `WAVE ${this.wave}`,
+            zh: `联机第 ${this.wave} 波来袭！`,
+            tone: this.isEliteWave ? 'elite' : 'wave',
+            duration: 1400,
+            priority: 5,
+          });
+        }
+        if (ev.enemies) {
+          this.enemies.syncFromHostSnapshot(
+            ev.enemies,
+            this.anchorX,
+            this.anchorZ,
+            this.wave,
+            getGroundY
+          );
+        }
+        this.emitStateChange();
+      }
+    }
+  }
+
+  private broadcastHostState(): void {
+    if (this.coopRole !== 'host' || !this.coopAnchorAbs || this.phase === 'idle') return;
+    const now = performance.now();
+    for (const [peerId, info] of this.coopPeers) {
+      if (now - info.lastSeenMs > 12_000) {
+        this.coopPeers.delete(peerId);
+      }
+    }
+    this.coopPlayerCount = 1 + this.coopPeers.size;
+    this.callbacks.onCoopEmit?.({
+      t: 'relic_state',
+      runId: this.coopRunId,
+      hostId: this.coopHostId,
+      hostName: this.coopHostName,
+      wx: this.coopAnchorAbs.wx,
+      wy: this.coopAnchorAbs.wy,
+      ws: this.coopAnchorAbs.ws,
+      phase: this.phase,
+      wave: this.wave,
+      relicHp: Math.ceil(this.relicHp),
+      relicMaxHp: this.relicMaxHp,
+      score: this.score,
+      kills: this.kills,
+      pending: this.pendingSpawns.length,
+      coopCount: this.coopPlayerCount,
+      enemies: this.enemies.exportSyncTuples(this.anchorX, this.anchorZ),
+    });
+  }
+
   public retry(): void {
-    this.start(this.anchorX, this.anchorZ, this.lastGroundFn);
+    const coopInfo =
+      this.coopRole === 'host' && this.coopAnchorAbs
+        ? { hostId: this.coopHostId, hostName: this.coopHostName, absPos: this.coopAnchorAbs }
+        : undefined;
+    this.start(this.anchorX, this.anchorZ, this.lastGroundFn, coopInfo);
   }
 
   public stop(): void {
     if (this.phase === 'idle') return;
+    if (this.coopRole === 'host' && this.coopRunId) {
+      this.callbacks.onCoopEmit?.({
+        t: 'relic_stop',
+        runId: this.coopRunId,
+      });
+    }
     this.phase = 'idle';
+    this.coopRole = 'solo';
+    this.coopRunId = '';
+    this.coopHostId = '';
+    this.coopHostName = '';
+    this.coopPeers.clear();
+    this.coopPlayerCount = 1;
+    this.coopAnchorAbs = null;
     this.pendingSpawns.length = 0;
     this.upgradeChoices = [];
     this.enemies.clearAll();
@@ -535,7 +872,21 @@ export class RelicLastStandManager {
       priority: 4,
     });
 
+    if (this.coopRole === 'client') {
+      this.phase = 'fighting';
+      if (result.instantRelicHealRatio > 0) {
+        this.callbacks.onCoopEmit?.({
+          t: 'relic_heal',
+          runId: this.coopRunId,
+          amount: Math.round(this.relicMaxHp * result.instantRelicHealRatio),
+        });
+      }
+      this.emitStateChange();
+      return result;
+    }
+
     this.beginNextWave();
+    this.broadcastHostState();
     this.emitStateChange();
     return result;
   }
@@ -559,11 +910,27 @@ export class RelicLastStandManager {
       const healRadius = zone.radius * mods.radiusMul + 3.2;
       if (dxR * dxR + dzR * dzR <= healRadius * healRadius) {
         const relicHeal = Math.round(zone.healAmount * 2.2);
-        report.relicHealed = this.healRelic(relicHeal);
+        if (this.coopRole === 'client') {
+          if (zone.isLocal) {
+            this.callbacks.onCoopEmit?.({
+              t: 'relic_heal',
+              runId: this.coopRunId,
+              amount: relicHeal,
+            });
+            report.relicHealed = relicHeal;
+          }
+        } else {
+          report.relicHealed = this.healRelic(relicHeal);
+        }
       }
     }
 
     if (this.phase !== 'fighting' && this.enemies.getAliveCount() === 0) {
+      return report;
+    }
+
+    // In Co-op Client mode, only local player's casts emit damage to Host (host already processes remote casts or receives their relic_dmg)
+    if (this.coopRole === 'client' && !zone.isLocal) {
       return report;
     }
 
@@ -591,6 +958,34 @@ export class RelicLastStandManager {
 
       const isCrit = !zone.isDot && Math.random() < critChance;
       const dmg = zone.damage * mods.damageMul * (isCrit ? critMul : 1);
+
+      if (this.coopRole === 'client') {
+        const applied = Math.max(1, Math.round(dmg));
+        enemy.hitFlashTimer = 0.14;
+        report.hitCount++;
+        report.totalDamage += applied;
+        if (isCrit) report.critCount++;
+        this.damageNumbers?.spawnDamage(enemy.position, applied, {
+          targetId: enemy.id,
+          color: zone.color,
+          isCrit,
+          isDot: zone.isDot,
+        });
+        this.callbacks.onCoopEmit?.({
+          t: 'relic_dmg',
+          runId: this.coopRunId,
+          enemyId: enemy.id,
+          dmg: applied,
+          isCrit,
+          slowFactor: zone.slowFactor,
+          slowDur: zone.slowDuration ? zone.slowDuration * controlMul : undefined,
+          pullX: Math.round((zone.center.x - this.anchorX) * 20) / 20,
+          pullZ: Math.round((zone.center.z - this.anchorZ) * 20) / 20,
+          pullStrength: zone.pullStrength,
+          knockback: zone.knockback,
+        });
+        continue;
+      }
 
       const res = this.enemies.damageEnemy(enemy, dmg, {
         isCrit,
@@ -667,6 +1062,31 @@ export class RelicLastStandManager {
 
       const isCrit = Math.random() < critChance * 0.75;
       const finalDmg = dmg * (1 + (mods.damageMul - 1) * 0.5) * (isCrit ? critMul : 1);
+
+      if (this.coopRole === 'client') {
+        const applied = Math.max(1, Math.round(finalDmg));
+        enemy.hitFlashTimer = 0.14;
+        report.hitCount++;
+        report.totalDamage += applied;
+        if (isCrit) report.critCount++;
+        this.damageNumbers?.spawnDamage(enemy.position, applied, {
+          targetId: enemy.id,
+          color,
+          isCrit,
+        });
+        this.callbacks.onCoopEmit?.({
+          t: 'relic_dmg',
+          runId: this.coopRunId,
+          enemyId: enemy.id,
+          dmg: applied,
+          isCrit,
+          pullX: Math.round((pos.x - this.anchorX) * 20) / 20,
+          pullZ: Math.round((pos.z - this.anchorZ) * 20) / 20,
+          knockback: 7.5,
+        });
+        continue;
+      }
+
       const res = this.enemies.damageEnemy(enemy, finalDmg, { isCrit });
       if (res.applied > 0) {
         report.hitCount++;
@@ -714,10 +1134,44 @@ export class RelicLastStandManager {
     }
 
     if (this.phase === 'upgrading' || this.phase === 'gameover') {
+      if (this.coopRole === 'host') {
+        this.coopBroadcastTimer += clampedDt;
+        if (this.coopBroadcastTimer >= 0.9) {
+          this.coopBroadcastTimer = 0;
+          this.broadcastHostState();
+        }
+      }
       return;
     }
 
     this.runElapsed += clampedDt;
+
+    // Co-op Client mode: animate synced monsters, send periodic squad keepalive, watch host timeout
+    if (this.coopRole === 'client') {
+      this.enemies.updateClientVisuals(clampedDt, elapsed, cameraPos);
+      this.coopBroadcastTimer += clampedDt;
+      if (this.coopBroadcastTimer >= 3.5) {
+        this.coopBroadcastTimer = 0;
+        this.callbacks.onCoopEmit?.({
+          t: 'relic_join',
+          runId: this.coopRunId,
+          hostId: this.coopHostId,
+        });
+      }
+      if (performance.now() - this.coopLastHostPacketMs > 9500) {
+        this.callbacks.onAnnouncement?.({
+          key: 'coop-timeout',
+          eyebrow: 'CO-OP DISCONNECTED',
+          main: 'HOST OFFLINE',
+          zh: '房主已离开，联机遗迹守卫已结束',
+          tone: 'danger',
+          duration: 1600,
+          priority: 6,
+        });
+        this.stop();
+      }
+      return;
+    }
 
     // Passive Relic HP regeneration from roguelike upgrades
     const mods = this.upgrades.getModifiers();
@@ -779,6 +1233,15 @@ export class RelicLastStandManager {
       cameraPos
     );
 
+    // Host periodically broadcasts authoritative Relic & enemy snapshots (~4.5 Hz) to all co-op teammates
+    if (this.coopRole === 'host') {
+      this.coopBroadcastTimer += clampedDt;
+      if (this.coopBroadcastTimer >= 0.22) {
+        this.coopBroadcastTimer = 0;
+        this.broadcastHostState();
+      }
+    }
+
     // Check wave completion
     if (
       this.phase === 'fighting' &&
@@ -800,7 +1263,8 @@ export class RelicLastStandManager {
       relicHpRatio: this.relicMaxHp > 0 ? Math.max(0, this.relicHp / this.relicMaxHp) : 0,
       relicPosition: this.pedestal.root.position.clone(),
       enemiesAlive: this.enemies.getAliveCount(),
-      enemiesPending: this.pendingSpawns.length,
+      enemiesPending:
+        this.coopRole === 'client' ? this.coopClientPending : this.pendingSpawns.length,
       enemiesTotalInWave: this.waveTotalEnemies,
       kills: this.kills,
       score: this.score,
@@ -813,6 +1277,10 @@ export class RelicLastStandManager {
       upgradeChoices: [...this.upgradeChoices],
       appliedUpgrades: this.upgrades.getAppliedList(),
       modifiers: this.upgrades.getModifiers(),
+      coopRole: this.coopRole,
+      coopRunId: this.coopRunId,
+      coopHostName: this.coopHostName,
+      coopPlayerCount: this.coopPlayerCount,
     };
   }
 
@@ -849,8 +1317,10 @@ export class RelicLastStandManager {
 
   private buildWaveComposition(wave: number): PendingSpawn[] {
     const list: PendingSpawn[] = [];
-    const runnerCount = Math.min(36, 7 + wave * 3);
-    const tankCount = wave === 1 ? 1 : Math.min(14, 1 + Math.floor(wave * 1.15));
+    const squadScale = 1 + Math.max(0, this.coopPlayerCount - 1) * 0.25;
+    const runnerCount = Math.min(36, Math.round((7 + wave * 3) * squadScale));
+    const tankCount =
+      wave === 1 ? Math.round(1 * squadScale) : Math.min(14, Math.round((1 + Math.floor(wave * 1.15)) * squadScale));
     const eliteCount =
       wave % 3 === 0 ? Math.min(6, Math.floor(wave / 3)) : wave >= 7 ? 1 : 0;
 
@@ -1026,6 +1496,18 @@ export class RelicLastStandManager {
       duration: 1400,
       priority: 6,
     });
+
+    if (this.coopRole === 'host' && this.coopRunId) {
+      this.callbacks.onCoopEmit?.({
+        t: 'relic_wave_clear',
+        runId: this.coopRunId,
+        wave: this.wave,
+        bonusCoins: clearBonusCoins,
+        score: this.score,
+        kills: this.kills,
+      });
+      this.broadcastHostState();
+    }
 
     this.emitStateChange();
   }

@@ -149,17 +149,31 @@ export class VfxPostProcessing {
     this.height = Math.max(1, size.y);
     this.dpr = renderer.getPixelRatio();
 
-    this.composer = new EffectComposer(renderer);
+    // Explicit non-MSAA HalfFloat render target avoids expensive WebGL2 4x MSAA full-screen resolves
+    const rt = new THREE.WebGLRenderTarget(
+      Math.max(2, Math.floor(this.width * this.dpr)),
+      Math.max(2, Math.floor(this.height * this.dpr)),
+      {
+        type: THREE.HalfFloatType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        samples: 0,
+      }
+    );
+    this.composer = new EffectComposer(renderer, rt);
     this.composer.setPixelRatio(this.dpr);
     this.composer.setSize(this.width, this.height);
 
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
 
-    // Tuned for bright Zelda BOTW daytime (threshold 1.15, strength 0.22, radius 0.28)
-    // so sunlit clouds/sky/sun stay crisp while HDR VFX (>1.15) bloom cleanly without whiteout.
+    // Half-res bloom (Gaussian blur looks identical/silkier while cutting bloom fill-rate by 75%!)
+    const initBloomScale = this.quality === 'high' ? 0.5 : 0.35;
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(this.width, this.height),
+      new THREE.Vector2(
+        Math.max(2, Math.floor(this.width * initBloomScale)),
+        Math.max(2, Math.floor(this.height * initBloomScale))
+      ),
       0.22,
       0.28,
       1.15
@@ -217,7 +231,7 @@ export class VfxPostProcessing {
     this.composer.setPixelRatio(this.dpr);
     this.composer.setSize(this.width, this.height);
 
-    const bloomScale = this.quality === 'medium' ? 0.5 : 1.0;
+    const bloomScale = this.quality === 'high' ? 0.5 : 0.35;
     this.bloomPass.setSize(
       Math.max(2, Math.floor(this.width * bloomScale)),
       Math.max(2, Math.floor(this.height * bloomScale))

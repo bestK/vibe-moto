@@ -274,7 +274,7 @@ func (rw *RoomWorld) Flush() error {
 func (rw *RoomWorld) seedStarterOutpost() {
 	baseS := 44
 	baseX := int(math.Floor(roadXApprox(float64(baseS)) + 19))
-	baseY := int(math.Floor(roadYApprox(float64(baseS))))
+	baseY := int(math.Floor(roadYApprox(float64(baseS)+2.5) + 0.72))
 
 	put := func(gx, gy, gz, bt int) {
 		rw.blocks[BlockKey{GX: gx, GY: gy, GZ: WrapGZ(gz)}] = BlockData{Type: bt}

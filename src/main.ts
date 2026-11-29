@@ -75,6 +75,7 @@ import type {
   AbilityHitZone,
   AbilityId,
   QualityLevel,
+  RelicNetEvent,
   SkillNetEvent,
 } from './vfx/types';
 import {
@@ -297,6 +298,7 @@ let abilitySystem!: AbilitySystem;
 let relicManager!: RelicLastStandManager;
 let vfxHud!: VfxCombatHud;
 let handleIncomingSkillEventRef: ((ev: SkillNetEvent) => void) | null = null;
+let handleIncomingRelicEventRef: ((ev: RelicNetEvent) => void) | null = null;
 
 function spawnPackWarpFx(target: PackSpawnTarget): void {
   if (onFoot.state.active) {
@@ -378,6 +380,9 @@ const mqtt = new MqttSync(
     },
     onSkillEvent(ev: SkillNetEvent) {
       handleIncomingSkillEventRef?.(ev);
+    },
+    onRelicEvent(ev: RelicNetEvent) {
+      handleIncomingRelicEventRef?.(ev);
     },
     onVoxelEvent(ev: VoxelNetEvent) {
       if (ev.op === 'set' && ev.b && ev.b >= 1 && ev.b <= 10) {
@@ -2544,6 +2549,9 @@ relicManager = new RelicLastStandManager(
         exitPointerLockSafe();
       }
     },
+    onCoopEmit(ev) {
+      mqtt.publishRelicEvent(ev);
+    },
   },
   damageNumbers
 );
@@ -2671,8 +2679,77 @@ function armAbilitySlot(id: AbilityId): void {
   }
 }
 
+interface PendingCoopRelicInvite {
+  runId: string;
+  hostId: string;
+  hostName: string;
+  wx: number;
+  wy: number;
+  ws: number;
+  wave: number;
+  relicHp: number;
+  relicMaxHp: number;
+  coopCount: number;
+  seenAtMs: number;
+}
+
+let pendingCoopInvite: PendingCoopRelicInvite | null = null;
+let dismissedCoopRunId = '';
+
+function joinPendingCoopRelic(): boolean {
+  if (!pendingCoopInvite) return false;
+  audio.unlock();
+  const inv = pendingCoopInvite;
+
+  // Warp player smoothly right beside the shared Relic crystal (10m away facing it!)
+  const spawnWx = inv.wx - 10;
+  const spawnWs = inv.ws;
+  const spawnWy = openWorldGroundY(spawnWx, spawnWs);
+  if (onFoot.state.active) {
+    onFoot.state.wx = spawnWx;
+    onFoot.state.wy = spawnWy;
+    onFoot.state.ws = spawnWs;
+    onFoot.state.vy = 0;
+    onFoot.state.yaw = -Math.PI * 0.5;
+  } else {
+    player.remountAt(spawnWx, spawnWy, spawnWs, -Math.PI * 0.5);
+  }
+
+  // Anchor VFX floating-origin right on the shared Relic absolute world position!
+  world.recenterVfxAnchor(inv.wx, inv.wy, inv.ws);
+  damageNumbers.clear();
+  relicManager.joinCoop(
+    inv.runId,
+    inv.hostId,
+    inv.hostName,
+    0,
+    0,
+    (vx, vz) => world.getVfxGroundY(vx, vz),
+    inv.wave,
+    inv.relicHp,
+    inv.relicMaxHp
+  );
+  if (onFoot.state.active && !skillModeEnabled) {
+    skillModeEnabled = true;
+    vfxHud.setSkillModeEnabled(true);
+    hud.setBuildHotbarSkillFocus(true);
+  }
+  vfxHud.hideCoopInvite();
+  if (!audio.playSkillSfx('relic_start')) {
+    audio.playSpawnChime();
+  }
+  hud.showToast(`🤝 已传送至 ${inv.hostName} 的联机遗迹 (W${inv.wave}) · 按 1-0 协同作战！`, 'cyan', 'bolt');
+  return true;
+}
+
 function startRelicMode(): void {
   audio.unlock();
+  // If a room teammate already has an active Co-op Relic run, pressing Relic/L joins them directly!
+  if (pendingCoopInvite && performance.now() - pendingCoopInvite.seenAtMs < 10_000) {
+    joinPendingCoopRelic();
+    return;
+  }
+
   const pose = getLocalPoseForVfx();
   // Step cleanly into open-world free-roam beside the highway if currently locked on track
   if (!player.state.freeRoam && !onFoot.state.active) {
@@ -2686,7 +2763,19 @@ function startRelicMode(): void {
 
   const relicX = activePose.fwdX * 14;
   const relicZ = activePose.fwdZ * 14;
-  relicManager.start(relicX, relicZ, (vx, vz) => world.getVfxGroundY(vx, vz));
+  const relicAbs = world.vfxLocalToWorldAbs(new THREE.Vector3(relicX, 0, relicZ));
+  relicAbs.wy = openWorldGroundY(relicAbs.wx, relicAbs.ws);
+
+  relicManager.start(
+    relicX,
+    relicZ,
+    (vx, vz) => world.getVfxGroundY(vx, vz),
+    {
+      hostId: mqtt.clientId,
+      hostName: player.state.name,
+      absPos: relicAbs,
+    }
+  );
   if (onFoot.state.active && !skillModeEnabled) {
     skillModeEnabled = true;
     vfxHud.setSkillModeEnabled(true);
@@ -2695,7 +2784,7 @@ function startRelicMode(): void {
   if (!audio.playSkillSfx('relic_start')) {
     audio.playSpawnChime();
   }
-  hud.showToast('🏛️ 遗迹守卫已开启 · 按 1-0 放技能 · L 退出', 'cyan', 'bolt');
+  hud.showToast('🏛️ 联机遗迹守卫已开启 · 队友可一键协防 · L 退出', 'cyan', 'bolt');
 }
 
 function stopRelicMode(): void {
@@ -2741,6 +2830,14 @@ vfxHud = new VfxCombatHud({
   },
   onExitRelicMode() {
     stopRelicMode();
+  },
+  onJoinCoopRelic() {
+    joinPendingCoopRelic();
+  },
+  onDismissCoopInvite() {
+    if (pendingCoopInvite) {
+      dismissedCoopRunId = pendingCoopInvite.runId;
+    }
   },
   onPickUpgrade(id: string) {
     const res = relicManager.selectUpgrade(id);
@@ -2925,6 +3022,50 @@ world.setVfxSfxHandler((kind: string) => {
       break;
   }
 });
+
+// Wire Multiplayer Incoming Co-op Relic Events
+handleIncomingRelicEventRef = (ev: RelicNetEvent) => {
+  if (ev.t === 'relic_stop') {
+    if (pendingCoopInvite && pendingCoopInvite.runId === ev.runId) {
+      pendingCoopInvite = null;
+      vfxHud.hideCoopInvite();
+    }
+    relicManager.handleIncomingCoopEvent(ev, (vx, vz) => world.getVfxGroundY(vx, vz));
+    return;
+  }
+
+  // Track active room Co-op Relic sessions so idle teammates see the one-click Join Banner!
+  if (
+    (ev.t === 'relic_start' || ev.t === 'relic_state') &&
+    typeof ev.wx === 'number' &&
+    typeof ev.ws === 'number' &&
+    ev.phase !== 'gameover' &&
+    ev.phase !== 'idle'
+  ) {
+    pendingCoopInvite = {
+      runId: ev.runId,
+      hostId: ev.hostId ?? ev.from,
+      hostName: ev.hostName ?? ev.fromName,
+      wx: ev.wx,
+      wy: ev.wy ?? openWorldGroundY(ev.wx, ev.ws),
+      ws: ev.ws,
+      wave: ev.wave ?? 1,
+      relicHp: ev.relicHp ?? 1000,
+      relicMaxHp: ev.relicMaxHp ?? 1000,
+      coopCount: ev.coopCount ?? 1,
+      seenAtMs: performance.now(),
+    };
+    if (!relicManager.isActive() && dismissedCoopRunId !== ev.runId) {
+      vfxHud.showCoopInvite(
+        pendingCoopInvite.hostName,
+        pendingCoopInvite.wave,
+        pendingCoopInvite.coopCount
+      );
+    }
+  }
+
+  relicManager.handleIncomingCoopEvent(ev, (vx, vz) => world.getVfxGroundY(vx, vz));
+};
 
 // Wire Multiplayer Incoming GLSL Skill Casts & PvP Hits
 handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
@@ -4131,6 +4272,10 @@ function frame(nowPerfMs: number): void {
   if (relicManager.isActive() && timeSec - lastRelicHudSyncSec >= 0.066) {
     lastRelicHudSyncSec = timeSec;
     vfxHud.syncRelicState(relicManager.getSnapshot());
+  }
+  if (pendingCoopInvite && nowPerfMs - pendingCoopInvite.seenAtMs > 10_000) {
+    pendingCoopInvite = null;
+    vfxHud.hideCoopInvite();
   }
   if (timeSec - lastVfxStatsSyncSec >= 0.35) {
     lastVfxStatsSyncSec = timeSec;

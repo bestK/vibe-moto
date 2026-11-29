@@ -92,8 +92,8 @@ const MAX_NAMED_BUILDINGS = 24;
 const MAX_SIREN_RENDER = 12;
 const MAX_POPUPS = 14;
 const MAX_WEATHER_DROPS = 220;
-const INF_TERRAIN_N = 96; // 96x96 cells @ 7.5m = 720m x 720m (±360m radius, exceeds max fog!)
-const INF_TERRAIN_CELL = 7.5;
+const INF_TERRAIN_N = 64; // 64x64 cells @ 11.25m = 720m x 720m (±360m radius, 2.25x fewer verts + incremental scroll!)
+const INF_TERRAIN_CELL = 11.25;
 const WILD_CELL = 36.0;
 const MAX_WILD_PROPS = 144;
 
@@ -490,6 +490,8 @@ export class WorldRenderer {
   private readonly particles: Particle[] = [];
   private readonly particleInst: THREE.InstancedMesh;
   private lastParticleCount = 0;
+  private shadowFrameCounter = 0;
+  private terrBaseColScratch: Float32Array | null = null;
 
   // 3D comic hit popups
   private readonly popups: HitPopup[] = [];
@@ -642,6 +644,8 @@ export class WorldRenderer {
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
     this.fog = new THREE.Fog('#b8e0f5', 112, QUALITY_PROFILES[this.qualityTier].maxFogFar);
@@ -697,7 +701,7 @@ export class WorldRenderer {
     this.sunLight.position.set(-48, 38, 28);
     this.sunLight.target.position.set(0, 0, -18);
     this.sunLight.castShadow = true;
-    const shadowRes = this.isCoarsePointer ? 1024 : 2048;
+    const shadowRes = this.isCoarsePointer ? 1024 : 1536;
     this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 165;
@@ -1587,8 +1591,8 @@ export class WorldRenderer {
     const vfxScene = this.vfxWorldRoot as unknown as THREE.Scene;
 
     this.vfxPost = new VfxPostProcessing(this.renderer, this.scene, this.camera, initialVfxQuality);
-    this.lightPool = new LightPool(vfxScene, 6);
-    this.dustMotes = new DustMotes(this.scene, 1600);
+    this.lightPool = new LightPool(vfxScene, 4);
+    this.dustMotes = new DustMotes(this.scene, 1000);
     this.particleEngine = new ParticleEngine(vfxScene);
     this.groundDecals = new GroundDecals(vfxScene);
     this.aimIndicator = new AimIndicator(vfxScene);
@@ -1942,6 +1946,9 @@ export class WorldRenderer {
     if (snapX === this.lastTerrSnapX && snapS === this.lastTerrSnapS) {
       return;
     }
+
+    const prevSnapX = this.lastTerrSnapX;
+    const prevSnapS = this.lastTerrSnapS;
     this.lastTerrSnapX = snapX;
     this.lastTerrSnapS = snapS;
 
@@ -1959,91 +1966,185 @@ export class WorldRenderer {
     const side = cells + 1;
     const half = (cells * INF_TERRAIN_CELL) * 0.5;
     const roadClearOuter = ROAD_HALF_WIDTH + CURB_WIDTH + 3.0;
-
-    // 1. Sample exact heightfield + elevation vertex colors
-    let vi = 0;
-    let ui = 0;
-    for (let iz = 0; iz <= cells; iz++) {
-      const ws = snapS + iz * INF_TERRAIN_CELL - half;
-      const rX = roadX(ws);
-      const rY = roadY(ws);
-      const uvV = ws * 0.1;
-      for (let ix = 0; ix <= cells; ix++) {
-        const wx = snapX + ix * INF_TERRAIN_CELL - half;
-        let wy = openWorldGroundY(wx, ws);
-
-        // Tuck terrain slightly under highway asphalt & curbs to guarantee zero z-fighting
-        const absLat = Math.abs(wx - rX);
-        if (absLat < roadClearOuter) {
-          const dip = absLat < ROAD_HALF_WIDTH + CURB_WIDTH ? 1.0 : (roadClearOuter - absLat) / 3.0;
-          wy -= 0.28 * dip;
-        }
-
-        posArr[vi + 1] = wy;
-
-        // Elevation-based shading (meadow -> alpine slope -> rocky ridge -> sunlit summit)
-        const relH = wy - rY;
-        let cr = 1.0;
-        let cg = 1.0;
-        let cb = 1.0;
-        if (relH > 26) {
-          const t = Math.min(1, (relH - 26) / 10);
-          cr = 0.86 + 0.34 * t;
-          cg = 0.86 + 0.36 * t;
-          cb = 0.84 + 0.42 * t;
-        } else if (relH > 14) {
-          const t = (relH - 14) / 12;
-          cr = 0.94 - 0.08 * t;
-          cg = 0.96 - 0.10 * t;
-          cb = 0.90 - 0.06 * t;
-        } else if (relH < -4) {
-          const t = Math.min(1, (-4 - relH) / 12);
-          cr = 1.0 - 0.16 * t;
-          cg = 1.0 - 0.10 * t;
-          cb = 1.0 - 0.08 * t;
-        }
-        colArr[vi] = cr;
-        colArr[vi + 1] = cg;
-        colArr[vi + 2] = cb;
-
-        uvArr[ui] = wx * 0.1;
-        uvArr[ui + 1] = uvV;
-
-        vi += 3;
-        ui += 2;
-      }
-    }
-
-    // 2. Smooth finite-difference normals + painterly Art-of-Rally slope cliff rock shading!
     const twoCell = INF_TERRAIN_CELL * 2.0;
-    for (let iz = 0; iz <= cells; iz++) {
+
+    if (!this.terrBaseColScratch || this.terrBaseColScratch.length !== colArr.length) {
+      this.terrBaseColScratch = new Float32Array(colArr.length);
+    }
+    const baseCol = this.terrBaseColScratch;
+
+    const dCellsX = Number.isFinite(prevSnapX) ? Math.round((snapX - prevSnapX) / INF_TERRAIN_CELL) : 9999;
+    const dCellsS = Number.isFinite(prevSnapS) ? Math.round((snapS - prevSnapS) / INF_TERRAIN_CELL) : 9999;
+    const canIncremental =
+      Math.abs(dCellsX) <= 3 &&
+      Math.abs(dCellsS) <= 3 &&
+      (dCellsX !== 0 || dCellsS !== 0);
+
+    const sampleVertex = (iz: number, ix: number, ws: number, rX: number, rY: number, uvV: number) => {
+      const wx = snapX + ix * INF_TERRAIN_CELL - half;
+      let wy = openWorldGroundY(wx, ws);
+
+      const absLat = Math.abs(wx - rX);
+      if (absLat < roadClearOuter) {
+        const dip = absLat < ROAD_HALF_WIDTH + CURB_WIDTH ? 1.0 : (roadClearOuter - absLat) / 3.0;
+        wy -= 0.28 * dip;
+      }
+
+      const vi = (iz * side + ix) * 3;
+      const ui = (iz * side + ix) * 2;
+      posArr[vi + 1] = wy;
+
+      const relH = wy - rY;
+      let cr = 1.0;
+      let cg = 1.0;
+      let cb = 1.0;
+      if (relH > 26) {
+        const t = Math.min(1, (relH - 26) / 10);
+        cr = 0.86 + 0.34 * t;
+        cg = 0.86 + 0.36 * t;
+        cb = 0.84 + 0.42 * t;
+      } else if (relH > 14) {
+        const t = (relH - 14) / 12;
+        cr = 0.94 - 0.08 * t;
+        cg = 0.96 - 0.10 * t;
+        cb = 0.90 - 0.06 * t;
+      } else if (relH < -4) {
+        const t = Math.min(1, (-4 - relH) / 12);
+        cr = 1.0 - 0.16 * t;
+        cg = 1.0 - 0.10 * t;
+        cb = 1.0 - 0.08 * t;
+      }
+      baseCol[vi] = cr;
+      baseCol[vi + 1] = cg;
+      baseCol[vi + 2] = cb;
+      colArr[vi] = cr;
+      colArr[vi + 1] = cg;
+      colArr[vi + 2] = cb;
+
+      uvArr[ui] = wx * 0.1;
+      uvArr[ui + 1] = uvV;
+    };
+
+    const computeNormalAndCliff = (iz: number, ix: number) => {
       const izPrev = iz > 0 ? iz - 1 : 0;
       const izNext = iz < cells ? iz + 1 : cells;
-      for (let ix = 0; ix <= cells; ix++) {
-        const ixPrev = ix > 0 ? ix - 1 : 0;
-        const ixNext = ix < cells ? ix + 1 : cells;
+      const ixPrev = ix > 0 ? ix - 1 : 0;
+      const ixNext = ix < cells ? ix + 1 : cells;
 
-        const hL = posArr[(iz * side + ixPrev) * 3 + 1];
-        const hR = posArr[(iz * side + ixNext) * 3 + 1];
-        const hB = posArr[(izPrev * side + ix) * 3 + 1]; // smaller ws => +Z
-        const hF = posArr[(izNext * side + ix) * 3 + 1]; // larger ws => -Z
+      const hL = posArr[(iz * side + ixPrev) * 3 + 1];
+      const hR = posArr[(iz * side + ixNext) * 3 + 1];
+      const hB = posArr[(izPrev * side + ix) * 3 + 1];
+      const hF = posArr[(izNext * side + ix) * 3 + 1];
 
-        const nx = hL - hR;
-        const ny = twoCell;
-        const nz = hF - hB;
-        const inv = 1.0 / Math.hypot(nx, ny, nz);
-        const nNormY = ny * inv;
-        const idx = (iz * side + ix) * 3;
-        normArr[idx] = nx * inv;
-        normArr[idx + 1] = nNormY;
-        normArr[idx + 2] = nz * inv;
+      const nx = hL - hR;
+      const ny = twoCell;
+      const nz = hF - hB;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      const nNormY = ny * inv;
+      const idx = (iz * side + ix) * 3;
+      normArr[idx] = nx * inv;
+      normArr[idx + 1] = nNormY;
+      normArr[idx + 2] = nz * inv;
 
-        // Steep slopes naturally reveal warm sunlit Hyrule sandstone/limestone cliff rock!
-        if (nNormY < 0.945) {
-          const rockT = Math.min(1, (0.945 - nNormY) / 0.16);
-          colArr[idx] = colArr[idx] * (1 - rockT) + 1.18 * rockT;
-          colArr[idx + 1] = colArr[idx + 1] * (1 - rockT) + 1.0 * rockT;
-          colArr[idx + 2] = colArr[idx + 2] * (1 - rockT) + 0.78 * rockT;
+      let cr = baseCol[idx];
+      let cg = baseCol[idx + 1];
+      let cb = baseCol[idx + 2];
+      if (nNormY < 0.945) {
+        const rockT = Math.min(1, (0.945 - nNormY) / 0.16);
+        cr = cr * (1 - rockT) + 1.18 * rockT;
+        cg = cg * (1 - rockT) + 1.0 * rockT;
+        cb = cb * (1 - rockT) + 0.78 * rockT;
+      }
+      colArr[idx] = cr;
+      colArr[idx + 1] = cg;
+      colArr[idx + 2] = cb;
+    };
+
+    if (canIncremental) {
+      // Shift overlapping interior vertices in-place (cuts high-speed riding CPU spikes by ~30x!)
+      const zStart = dCellsS >= 0 ? 0 : cells;
+      const zEnd = dCellsS >= 0 ? side : -1;
+      const zStep = dCellsS >= 0 ? 1 : -1;
+      const xStart = dCellsX >= 0 ? 0 : cells;
+      const xEnd = dCellsX >= 0 ? side : -1;
+      const xStep = dCellsX >= 0 ? 1 : -1;
+
+      for (let iz = zStart; iz !== zEnd; iz += zStep) {
+        const srcZ = iz + dCellsS;
+        if (srcZ < 0 || srcZ > cells) continue;
+        for (let ix = xStart; ix !== xEnd; ix += xStep) {
+          const srcX = ix + dCellsX;
+          if (srcX < 0 || srcX > cells) continue;
+          const dstI = iz * side + ix;
+          const srcI = srcZ * side + srcX;
+          const d3 = dstI * 3;
+          const s3 = srcI * 3;
+          posArr[d3 + 1] = posArr[s3 + 1];
+          normArr[d3] = normArr[s3];
+          normArr[d3 + 1] = normArr[s3 + 1];
+          normArr[d3 + 2] = normArr[s3 + 2];
+          baseCol[d3] = baseCol[s3];
+          baseCol[d3 + 1] = baseCol[s3 + 1];
+          baseCol[d3 + 2] = baseCol[s3 + 2];
+          colArr[d3] = colArr[s3];
+          colArr[d3 + 1] = colArr[s3 + 1];
+          colArr[d3 + 2] = colArr[s3 + 2];
+          const d2 = dstI * 2;
+          const s2 = srcI * 2;
+          uvArr[d2] = uvArr[s2];
+          uvArr[d2 + 1] = uvArr[s2 + 1];
+        }
+      }
+
+      // Sample ONLY newly uncovered border rows/columns
+      for (let iz = 0; iz <= cells; iz++) {
+        const newRow = iz + dCellsS < 0 || iz + dCellsS > cells;
+        if (!newRow && dCellsX === 0) continue;
+        const ws = snapS + iz * INF_TERRAIN_CELL - half;
+        const rX = roadX(ws);
+        const rY = roadY(ws);
+        const uvV = ws * 0.1;
+        if (newRow) {
+          for (let ix = 0; ix <= cells; ix++) {
+            sampleVertex(iz, ix, ws, rX, rY, uvV);
+          }
+        } else {
+          for (let ix = 0; ix <= cells; ix++) {
+            if (ix + dCellsX < 0 || ix + dCellsX > cells) {
+              sampleVertex(iz, ix, ws, rX, rY, uvV);
+            }
+          }
+        }
+      }
+
+      // Recompute normals only on newly sampled border + 1-cell neighbor seam
+      const zMinBand = dCellsS < 0 ? 0 : Math.max(0, cells - dCellsS - 1);
+      const zMaxBand = dCellsS < 0 ? Math.min(cells, -dCellsS + 1) : cells;
+      const xMinBand = dCellsX < 0 ? 0 : Math.max(0, cells - dCellsX - 1);
+      const xMaxBand = dCellsX < 0 ? Math.min(cells, -dCellsX + 1) : cells;
+
+      for (let iz = 0; iz <= cells; iz++) {
+        const inZBand = dCellsS !== 0 && iz >= zMinBand && iz <= zMaxBand;
+        if (inZBand) {
+          for (let ix = 0; ix <= cells; ix++) computeNormalAndCliff(iz, ix);
+        } else if (dCellsX !== 0) {
+          for (let ix = xMinBand; ix <= xMaxBand; ix++) computeNormalAndCliff(iz, ix);
+        }
+      }
+    } else {
+      // Full rebuild on boot or long teleport
+      for (let iz = 0; iz <= cells; iz++) {
+        const ws = snapS + iz * INF_TERRAIN_CELL - half;
+        const rX = roadX(ws);
+        const rY = roadY(ws);
+        const uvV = ws * 0.1;
+        for (let ix = 0; ix <= cells; ix++) {
+          sampleVertex(iz, ix, ws, rX, rY, uvV);
+        }
+      }
+      for (let iz = 0; iz <= cells; iz++) {
+        for (let ix = 0; ix <= cells; ix++) {
+          computeNormalAndCliff(iz, ix);
         }
       }
     }
@@ -3200,6 +3301,15 @@ export class WorldRenderer {
     this.lightPool.update(dt);
     this.groundDecals.update(dt, timeSec);
     this.perfQuality.update(dt, true);
+
+    // Refresh shadow map every 2nd frame while cruising at speed to halve shadow-pass GPU cost
+    this.shadowFrameCounter++;
+    if (this.renderer.shadowMap.enabled) {
+      const fastCruise = !onFoot?.active && Math.abs(local.speed) > 6.0;
+      if (!fastCruise || (this.shadowFrameCounter & 1) === 0) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
 
     this.vfxPost.render(dt);
   }

@@ -16,6 +16,8 @@ export interface VfxCombatHudCallbacks {
   onQuickCast?: () => void;
   onToggleRelicMode?: () => void;
   onExitRelicMode?: () => void;
+  onJoinCoopRelic?: () => void;
+  onDismissCoopInvite?: () => void;
   onPickUpgrade?: (id: string) => void;
   onRetryRelic?: () => void;
   onCycleQuality?: (nextQuality: QualityLevel) => void;
@@ -92,6 +94,13 @@ export class VfxCombatHud {
   private readonly relicHpTextEl: HTMLElement;
   private readonly relicHpFillEl: HTMLElement;
   private readonly relicExitBtn: HTMLButtonElement;
+  private readonly relicCoopBadgeEl: HTMLElement;
+
+  // Co-op invite banner refs
+  private readonly coopInviteEl: HTMLDivElement;
+  private readonly coopInviteTextEl: HTMLElement;
+  private readonly coopJoinBtn: HTMLButtonElement;
+  private readonly coopDismissBtn: HTMLButtonElement;
 
   // Announcement refs
   private readonly announceRoot: HTMLDivElement;
@@ -158,6 +167,12 @@ export class VfxCombatHud {
     this.relicHpTextEl = this.q<HTMLElement>('[data-vfx-relic-hp-text]');
     this.relicHpFillEl = this.q<HTMLElement>('[data-vfx-relic-hp-fill]');
     this.relicExitBtn = this.q<HTMLButtonElement>('[data-vfx-relic-exit]');
+    this.relicCoopBadgeEl = this.q<HTMLElement>('[data-vfx-coop-badge]');
+
+    this.coopInviteEl = this.q<HTMLDivElement>('[data-vfx-coop-invite]');
+    this.coopInviteTextEl = this.q<HTMLElement>('[data-vfx-coop-invite-text]');
+    this.coopJoinBtn = this.q<HTMLButtonElement>('[data-vfx-coop-join]');
+    this.coopDismissBtn = this.q<HTMLButtonElement>('[data-vfx-coop-dismiss]');
 
     this.announceRoot = this.q<HTMLDivElement>('[data-vfx-announcement]');
     this.announceEyebrow = this.q<HTMLElement>('[data-vfx-ann-eyebrow]');
@@ -235,8 +250,16 @@ export class VfxCombatHud {
           <span>金币 <b class="vfx-coin-val" data-vfx-coins>+0</b></span>
           <span>强化 <b data-vfx-upgrades-count>0</b></span>
           <span>最高波次 <b data-vfx-best>0</b></span>
+          <span class="vfx-coop-pill" data-vfx-coop-badge>🤝 联机 · 1人</span>
         </div>
       </section>
+
+      <!-- Co-op Relic Join Invite Banner -->
+      <div class="vfx-coop-invite" data-vfx-coop-invite>
+        <span class="vfx-coop-invite__text" data-vfx-coop-invite-text>🏛️ 队友开启了联机遗迹守卫</span>
+        <button type="button" class="vfx-coop-invite__join" data-vfx-coop-join>⚡ 传送协防</button>
+        <button type="button" class="vfx-coop-invite__dismiss" data-vfx-coop-dismiss aria-label="关闭">✕</button>
+      </div>
 
       <!-- Center-Top Event Announcement Banner -->
       <div class="vfx-announcement" data-vfx-announcement aria-live="assertive">
@@ -334,6 +357,20 @@ export class VfxCombatHud {
       e.stopPropagation();
       blurActiveElement();
       this.callbacks.onExitRelicMode?.();
+    });
+
+    this.coopJoinBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      this.hideCoopInvite();
+      this.callbacks.onJoinCoopRelic?.();
+    });
+
+    this.coopDismissBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      this.hideCoopInvite();
+      this.callbacks.onDismissCoopInvite?.();
     });
 
     this.skillModeBtn.addEventListener('click', (e) => {
@@ -524,12 +561,26 @@ export class VfxCombatHud {
     }
   }
 
+  public showCoopInvite(hostName: string, wave: number, playerCount: number): void {
+    this.coopInviteTextEl.textContent = `🏛️ ${hostName} 开启了联机遗迹守卫 (W${wave} · ${playerCount}人协防)`;
+    this.coopInviteEl.classList.add('is-visible');
+  }
+
+  public hideCoopInvite(): void {
+    this.coopInviteEl.classList.remove('is-visible');
+  }
+
   public syncRelicState(snapshot: RelicStateSnapshot): void {
     this.relicActive = snapshot.active;
     this.relicToggleBtn.classList.toggle('is-active', snapshot.active);
     this.relicToggleBtn.textContent = snapshot.active
-      ? `🏛️ 遗迹 W${snapshot.wave}`
+      ? snapshot.coopPlayerCount > 1
+        ? `🤝 遗迹 W${snapshot.wave} (${snapshot.coopPlayerCount}人)`
+        : `🏛️ 遗迹 W${snapshot.wave}`
       : '🏛️ 遗迹守卫';
+    if (snapshot.active) {
+      this.hideCoopInvite();
+    }
 
     const showTopHud = snapshot.active && snapshot.phase !== 'gameover';
     this.relicHud.classList.toggle('is-visible', showTopHud);
@@ -554,6 +605,16 @@ export class VfxCombatHud {
       this.relicUpgradesEl.textContent = String(totalStacks);
       this.relicHpTextEl.textContent = `${snapshot.relicHp} / ${snapshot.relicMaxHp}`;
       this.relicHpFillEl.style.width = `${Math.max(0, Math.min(100, snapshot.relicHpRatio * 100)).toFixed(1)}%`;
+      if (snapshot.coopRole === 'client') {
+        this.relicCoopBadgeEl.textContent = `🤝 协防 ${snapshot.coopHostName} · ${snapshot.coopPlayerCount}人`;
+        this.relicCoopBadgeEl.classList.add('is-coop');
+      } else if (snapshot.coopRole === 'host') {
+        this.relicCoopBadgeEl.textContent = `🤝 联机房主 · ${snapshot.coopPlayerCount}人`;
+        this.relicCoopBadgeEl.classList.toggle('is-coop', snapshot.coopPlayerCount > 1);
+      } else {
+        this.relicCoopBadgeEl.textContent = '单人守卫';
+        this.relicCoopBadgeEl.classList.remove('is-coop');
+      }
     }
 
     if (snapshot.phase === 'upgrading' && snapshot.upgradeChoices.length > 0) {
