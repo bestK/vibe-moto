@@ -121,10 +121,11 @@ export class PlayerCharacterVisual {
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
 
-  // High-Quality CC0 Quaternius rigged stylized human character
+  // High-Quality Zelda Cel-Shaded rigged per-avatar 3D human character
   private hqEnabled = false;
   private hqBank: HqAssetBank | null = null;
   private hqHumanRig: HqHumanRig | null = null;
+  private hqAvatarKey = '';
   private currentCharPalette: HqCharacterPalette = {
     jacket: 0x232838,
     accent: 0x38e2d4,
@@ -237,6 +238,38 @@ export class PlayerCharacterVisual {
     this.fpHandGroup.visible = false;
   }
 
+  private ensureHqHumanRig(): void {
+    if (!this.hqEnabled || !this.hqBank) return;
+
+    const rawIdx = this.lastAvatarIdx >= 0 ? this.lastAvatarIdx : 0;
+    const normIdx = ((Math.floor(rawIdx) % 9) + 9) % 9;
+    const isCustom = this.lastCustomSkinKey !== '';
+    const desiredKey = `${normIdx}|${isCustom}`;
+
+    if (this.hqHumanRig && this.hqAvatarKey === desiredKey) {
+      this.hqHumanRig.root.visible = true;
+      return;
+    }
+
+    if (this.hqHumanRig) {
+      this.root.remove(this.hqHumanRig.root);
+      for (const m of this.hqHumanRig.mats.all) m.dispose();
+      this.hqHumanRig = null;
+    }
+
+    const targetIdx = isCustom ? undefined : normIdx;
+    this.hqHumanRig = cloneHqHumanCharacter(
+      this.hqBank,
+      this.currentCharPalette,
+      targetIdx,
+      isCustom,
+      !isCustom
+    );
+    this.hqHumanRig.root.visible = true;
+    this.root.add(this.hqHumanRig.root);
+    this.hqAvatarKey = desiredKey;
+  }
+
   setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
     if (bank !== undefined) {
       this.hqBank = bank;
@@ -244,9 +277,8 @@ export class PlayerCharacterVisual {
     this.hqEnabled = enabled;
     const active = this.hqEnabled && this.hqBank !== null;
 
-    if (active && !this.hqHumanRig && this.hqBank) {
-      this.hqHumanRig = cloneHqHumanCharacter(this.hqBank, this.currentCharPalette);
-      this.root.add(this.hqHumanRig.root);
+    if (active && this.hqBank) {
+      this.ensureHqHumanRig();
     }
 
     if (this.hqHumanRig) {
@@ -323,6 +355,9 @@ export class PlayerCharacterVisual {
       pants: pantsHex,
       boots: bootsHex,
     };
+    if (hqOn) {
+      this.ensureHqHumanRig();
+    }
     if (this.hqHumanRig) {
       updateHqCharacterMaterials(this.hqHumanRig.mats, this.currentCharPalette);
     }
@@ -471,6 +506,7 @@ export class PlayerCharacterVisual {
       for (const m of this.hqHumanRig.mats.all) m.dispose();
       this.hqHumanRig = null;
     }
+    this.hqAvatarKey = '';
     if (this.plateTex) {
       this.plateTex.dispose();
       this.plateTex = null;

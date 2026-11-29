@@ -1213,8 +1213,14 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     const safeIdx = ((Math.trunc(avatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
     writeStorage(STORAGE_AVATAR_KEY, String(safeIdx));
     removeStorage(STORAGE_CUSTOM_AVATAR_KEY);
-    setCustomAvatar(mqtt.clientId, null);
-    mqtt.setCustomAvatar(null);
+    if (activeCustomAvatarId) {
+      void serverClient?.setActiveCustomAvatar('');
+      applyActiveCustomAvatar(null, true);
+      avatarStudioModal?.refreshSaved(savedCustomAvatars, '');
+    } else {
+      setCustomAvatar(mqtt.clientId, null);
+      mqtt.setCustomAvatar(null);
+    }
     player.state.avatarIdx = safeIdx;
     mqtt.setAvatar(safeIdx);
     void serverClient?.syncProfile({ avatarIdx: safeIdx });

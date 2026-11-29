@@ -93,6 +93,7 @@ export class WebSshModal {
 
     // Swallow all keyboard events bubbling inside the modal so gameplay hotkeys never trigger
     const stopKey = (e: KeyboardEvent): void => {
+      if (!this.modalOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -102,8 +103,12 @@ export class WebSshModal {
       e.stopPropagation();
     };
     this.overlayEl.addEventListener('keydown', stopKey);
-    this.overlayEl.addEventListener('keyup', (e: KeyboardEvent) => e.stopPropagation());
-    this.overlayEl.addEventListener('keypress', (e: KeyboardEvent) => e.stopPropagation());
+    this.overlayEl.addEventListener('keyup', (e: KeyboardEvent) => {
+      if (this.modalOpen) e.stopPropagation();
+    });
+    this.overlayEl.addEventListener('keypress', (e: KeyboardEvent) => {
+      if (this.modalOpen) e.stopPropagation();
+    });
     this.overlayEl.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.target === this.overlayEl) {
         this.close();

@@ -410,17 +410,18 @@ export class BikeVisual {
   private activeAccentColor = '#ffbe3b';
   private shadowEnabled = true;
 
-  // High-Quality CC0 Kenney motorcycle + real rigged Quaternius human rider
+  // High-Quality CC0 Kenney motorcycle + real rigged per-avatar 3D rider (Zelda cel-shaded)
   private hqEnabled = false;
   private hqBank: HqAssetBank | null = null;
   private hqBikeGroup: THREE.Group | null = null;
   private hqForkNode: THREE.Object3D | null = null;
   private hqFrontWheelNode: THREE.Object3D | null = null;
   private hqRearWheelNode: THREE.Object3D | null = null;
-  private hqPrimaryMats: THREE.MeshStandardMaterial[] = [];
-  private hqAccentMats: THREE.MeshStandardMaterial[] = [];
+  private hqPrimaryMats: (THREE.MeshToonMaterial | THREE.MeshStandardMaterial)[] = [];
+  private hqAccentMats: (THREE.MeshToonMaterial | THREE.MeshStandardMaterial)[] = [];
   private readonly hqOwnedMats = new Set<THREE.Material>();
   private hqHumanRig: HqHumanRig | null = null;
+  private hqAvatarKey = '';
   private hqDeliveryPod: {
     group: THREE.Group;
     bodyMat: THREE.MeshStandardMaterial;
@@ -636,6 +637,56 @@ export class BikeVisual {
     return this.hqEnabled && this.hqBank !== null;
   }
 
+  private ensureHqHumanRig(): void {
+    if (!this.isHqActive() || !this.hqBank) return;
+
+    const isDelivery = this.deliveryRole === 'meituan' || this.deliveryRole === 'eleme';
+    const isCustomSkin = !this.isBot && !isDelivery && this.lastCustomSkinKey !== '';
+    const rawAvatar = this.lastAvatarIdx >= 0 ? this.lastAvatarIdx : 0;
+    const normAvatar = ((Math.floor(rawAvatar) % 9) + 9) % 9;
+    const desiredKey = `${normAvatar}|${isCustomSkin ? 1 : 0}|${this.deliveryRole ?? ''}`;
+
+    if (this.hqHumanRig && this.hqAvatarKey === desiredKey) {
+      this.hqHumanRig.root.visible = true;
+      return;
+    }
+
+    if (this.hqHumanRig) {
+      this.riderGroup.remove(this.hqHumanRig.root);
+      for (const m of this.hqHumanRig.mats.all) {
+        this.hqOwnedMats.delete(m);
+        m.dispose();
+      }
+      this.hqHumanRig = null;
+    }
+
+    const targetAvatarIdx = isDelivery
+      ? this.deliveryRole === 'meituan'
+        ? 3
+        : 2
+      : isCustomSkin
+        ? undefined
+        : normAvatar;
+    const preserveModelColors = !isDelivery && !isCustomSkin;
+
+    this.hqHumanRig = cloneHqHumanCharacter(
+      this.hqBank,
+      this.currentCharPalette,
+      targetAvatarIdx,
+      isCustomSkin,
+      preserveModelColors
+    );
+    for (const m of this.hqHumanRig.mats.all) {
+      this.hqOwnedMats.add(m);
+    }
+    // Natural seated human proportions straddling Kenney motorcycle saddle
+    this.hqHumanRig.root.scale.setScalar(0.84);
+    this.hqHumanRig.root.position.set(0, -0.68, 0.22);
+    this.hqHumanRig.root.visible = true;
+    this.riderGroup.add(this.hqHumanRig.root);
+    this.hqAvatarKey = desiredKey;
+  }
+
   setHqMode(enabled: boolean, bank?: HqAssetBank | null): void {
     if (bank !== undefined) {
       this.hqBank = bank;
@@ -669,6 +720,25 @@ export class BikeVisual {
       const seenPrimary = new Set<THREE.Material>();
       const seenAccent = new Set<THREE.Material>();
 
+      const udPrimary = this.hqBikeGroup.userData.primaryMat as
+        | THREE.MeshToonMaterial
+        | THREE.MeshStandardMaterial
+        | undefined;
+      if (udPrimary) {
+        seenPrimary.add(udPrimary);
+        this.hqPrimaryMats.push(udPrimary);
+        this.hqOwnedMats.add(udPrimary);
+      }
+      const udAccent = this.hqBikeGroup.userData.accentMat as
+        | THREE.MeshToonMaterial
+        | THREE.MeshStandardMaterial
+        | undefined;
+      if (udAccent) {
+        seenAccent.add(udAccent);
+        this.hqAccentMats.push(udAccent);
+        this.hqOwnedMats.add(udAccent);
+      }
+
       this.hqBikeGroup.traverse((obj) => {
         if (!(obj as THREE.Mesh).isMesh) return;
         const mesh = obj as THREE.Mesh;
@@ -678,15 +748,18 @@ export class BikeVisual {
           if (!sharedMats.has(mat)) {
             this.hqOwnedMats.add(mat);
           }
-          const std = mat as THREE.MeshStandardMaterial;
-          if (std.isMeshStandardMaterial) {
-            const lower = (std.name || '').toLowerCase();
-            if (lower.includes('primary') && !seenPrimary.has(std)) {
-              seenPrimary.add(std);
-              this.hqPrimaryMats.push(std);
-            } else if (lower.includes('accent') && !seenAccent.has(std)) {
-              seenAccent.add(std);
-              this.hqAccentMats.push(std);
+          const isTintable =
+            (mat as THREE.MeshToonMaterial).isMeshToonMaterial ||
+            (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial;
+          if (isTintable) {
+            const tintMat = mat as THREE.MeshToonMaterial | THREE.MeshStandardMaterial;
+            const lower = (tintMat.name || '').toLowerCase();
+            if (lower.includes('primary') && !seenPrimary.has(tintMat)) {
+              seenPrimary.add(tintMat);
+              this.hqPrimaryMats.push(tintMat);
+            } else if (lower.includes('accent') && !seenAccent.has(tintMat)) {
+              seenAccent.add(tintMat);
+              this.hqAccentMats.push(tintMat);
             }
           }
         }
@@ -695,27 +768,21 @@ export class BikeVisual {
       this.bikePivot.add(this.hqBikeGroup);
     }
 
-    // Lazily mount real rigged Quaternius stylized human rider & thermal delivery pod
-    if (active && !this.hqHumanRig && this.hqBank) {
-      this.hqHumanRig = cloneHqHumanCharacter(this.hqBank, this.currentCharPalette);
-      for (const m of this.hqHumanRig.mats.all) {
-        this.hqOwnedMats.add(m);
+    // Lazily mount or swap real rigged per-avatar 3D human rider & thermal delivery pod
+    if (active && this.hqBank) {
+      this.ensureHqHumanRig();
+      if (!this.hqDeliveryPod) {
+        this.hqDeliveryPod = cloneHqDeliveryBox(
+          this.hqBank,
+          this.currentPrimaryHex,
+          this.currentAccentHex
+        );
+        this.hqDeliveryPod.group.position.set(0, 1.12, 0.86);
+        this.hqDeliveryPod.group.visible = false;
+        this.hqOwnedMats.add(this.hqDeliveryPod.bodyMat);
+        this.hqOwnedMats.add(this.hqDeliveryPod.accentMat);
+        this.bikePivot.add(this.hqDeliveryPod.group);
       }
-      // Natural seated human proportions straddling Kenney motorcycle saddle
-      this.hqHumanRig.root.scale.setScalar(0.84);
-      this.hqHumanRig.root.position.set(0, -0.68, 0.22);
-      this.riderGroup.add(this.hqHumanRig.root);
-
-      this.hqDeliveryPod = cloneHqDeliveryBox(
-        this.hqBank,
-        this.currentPrimaryHex,
-        this.currentAccentHex
-      );
-      this.hqDeliveryPod.group.position.set(0, 1.12, 0.86);
-      this.hqDeliveryPod.group.visible = false;
-      this.hqOwnedMats.add(this.hqDeliveryPod.bodyMat);
-      this.hqOwnedMats.add(this.hqDeliveryPod.accentMat);
-      this.bikePivot.add(this.hqDeliveryPod.group);
     }
 
     if (this.hqBikeGroup) {
@@ -736,7 +803,7 @@ export class BikeVisual {
       this.hqDeliveryPod.group.visible = active && isDelivery;
     }
 
-    // Hide classic blocky bike & voxel rider meshes when CC0 PBR mode is active
+    // Hide classic blocky bike & voxel rider meshes when Zelda Cel-Shaded HQ mode is active
     this.bikeBodyMesh.visible = !active;
     this.frontForkGroup.visible = !active;
     this.rearWheel.visible = !active;
@@ -764,13 +831,13 @@ export class BikeVisual {
   private syncHqBikeColors(): void {
     const tmp = new THREE.Color();
     const hsl = { h: 0, s: 0, l: 0 };
-    const filmic = (hex: number, satScale: number, maxL: number) => {
+    const zeldaTone = (hex: number, satScale: number, maxL: number) => {
       tmp.setHex(hex).getHSL(hsl);
-      tmp.setHSL(hsl.h, Math.min(0.72, hsl.s * satScale), Math.max(0.14, Math.min(maxL, hsl.l * 0.94)));
+      tmp.setHSL(hsl.h, Math.min(0.92, hsl.s * satScale), Math.max(0.14, Math.min(maxL, hsl.l * 0.98)));
       return tmp;
     };
-    const pCol = filmic(this.currentPrimaryHex, 0.82, 0.74).clone();
-    const aCol = filmic(this.currentAccentHex, 0.78, 0.72).clone();
+    const pCol = zeldaTone(this.currentPrimaryHex, 1.06, 0.82).clone();
+    const aCol = zeldaTone(this.currentAccentHex, 1.04, 0.84).clone();
     for (let i = 0; i < this.hqPrimaryMats.length; i++) {
       this.hqPrimaryMats[i].color.copy(pCol);
     }
@@ -918,6 +985,9 @@ export class BikeVisual {
       };
     }
 
+    if (this.isHqActive()) {
+      this.ensureHqHumanRig();
+    }
     this.syncHqBikeColors();
 
     // Force nameplate refresh
@@ -1057,7 +1127,14 @@ export class BikeVisual {
       this.torsoGroup.rotation.x = -speedTuck * 0.22;
 
       if (hqOn && this.hqHumanRig) {
-        poseHqHumanRiding(this.hqHumanRig, speedTuck, state.weapon, state.attackSide, state.attackPhase);
+        poseHqHumanRiding(
+          this.hqHumanRig,
+          speedTuck,
+          state.weapon,
+          state.attackSide,
+          state.attackPhase,
+          state.lean
+        );
       }
 
       this.updateCombatLimbs(state.weapon, state.attackSide, state.attackPhase);
@@ -1181,6 +1258,8 @@ export class BikeVisual {
       mat.dispose();
     }
     this.hqOwnedMats.clear();
+    this.hqHumanRig = null;
+    this.hqAvatarKey = '';
     this.hqPrimaryMats = [];
     this.hqAccentMats = [];
     if (this.plateTex) {

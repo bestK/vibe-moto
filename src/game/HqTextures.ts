@@ -113,9 +113,9 @@ function clampByte(v: number): number {
 }
 
 /**
- * 512x512 sleek satin-dark Neo-Arcadia highway asphalt albedo + matching roughness map.
- * Crisp painted double-yellow centerline, dashed white lane dividers, bright shoulder lines,
- * smooth aggregate micro-grain, and glossy worn tire tracks.
+ * 512x512 stylized cel-friendly Hyrule highway tarmac albedo + smooth matte roughness map.
+ * Crisp warm-gold double centerline, soft ivory lane dashes, clean ivory shoulder lines,
+ * gentle painterly aggregate variation, and zero harsh specular washout!
  */
 function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap: THREE.CanvasTexture } {
   const W = 512;
@@ -136,37 +136,37 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
     for (let x = 0; x < W; x++) {
       const u = x / W;
 
-      // Subtle layered asphalt aggregate grain (smooth & tileable along V)
-      const macro = tileFbm(u, v, 8, 3, 17);
-      const fine = tileNoise2D(u, v, 64, 64, 73);
-      const micro = tileNoise2D(u, v, 128, 128, 139);
+      // Soft painterly stylized tarmac variation (clean cel-friendly micro-grain)
+      const macro = tileFbm(u, v, 6, 3, 17);
+      const fine = tileNoise2D(u, v, 48, 48, 73);
+      const micro = tileNoise2D(u, v, 112, 112, 139);
 
-      // Compute smooth worn tire tracks in each lane (two wheel tracks per lane)
+      // Gentle smooth tire tracks in each lane
       let tireWear = 0;
       for (let i = 0; i < laneCenters.length; i++) {
         const lc = laneCenters[i];
-        const dL = (u - (lc - 0.044)) / 0.028;
-        const dR = (u - (lc + 0.044)) / 0.028;
+        const dL = (u - (lc - 0.044)) / 0.032;
+        const dR = (u - (lc + 0.044)) / 0.032;
         tireWear += Math.exp(-dL * dL) + Math.exp(-dR * dR);
       }
       if (tireWear > 1) tireWear = 1;
 
-      // Subtle shoulder darkening near outer edges
+      // Subtle cool slate edge shading along shoulders
       const edgeDist = Math.min(u, 1 - u);
-      const shoulderShade = edgeDist < 0.06 ? (0.06 - edgeDist) / 0.06 : 0;
+      const shoulderShade = edgeDist < 0.065 ? (0.065 - edgeDist) / 0.065 : 0;
 
-      // Base warm satin-matte tarmac asphalt (Art-of-Rally coastal highway look — zero plastic glare!)
-      const grain = (macro - 0.5) * 14 + (fine - 0.5) * 10 + (micro - 0.5) * 9;
-      const wearDark = tireWear * 10 + shoulderShade * 8;
+      // Clean Hyrule slate-blue-charcoal tarmac that reads crisply against sunlit emerald grass
+      const grain = (macro - 0.5) * 11 + (fine - 0.5) * 6 + (micro - 0.5) * 5;
+      const wearTint = tireWear * 6 + shoulderShade * 9;
 
-      const r = clampByte(56 + grain - wearDark);
-      const g = clampByte(57 + grain - wearDark);
-      const b = clampByte(63 + grain * 0.96 - wearDark * 0.92);
+      const r = clampByte(66 + grain - wearTint);
+      const g = clampByte(71 + grain - wearTint);
+      const b = clampByte(84 + grain * 0.96 - wearTint * 0.85);
 
-      // Roughness: tactile dry tarmac ~0.88, subtly worn tire tracks ~0.72 (eliminates harsh plastic sheen!)
+      // Smooth matte cel finish (0.86..0.97) — zero plastic glare or harsh specular washout!
       const roughNorm = Math.max(
-        0.68,
-        Math.min(0.96, 0.88 - tireWear * 0.14 + (fine - 0.5) * 0.08 + (micro - 0.5) * 0.06 + shoulderShade * 0.05)
+        0.84,
+        Math.min(0.98, 0.92 - tireWear * 0.06 + (fine - 0.5) * 0.05 + shoulderShade * 0.04)
       );
       const roughByte = clampByte(roughNorm * 255);
 
@@ -186,7 +186,7 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
   aCtx.putImageData(albedoImg, 0, 0);
   rCtx.putImageData(roughImg, 0, 0);
 
-  // Crisp anti-aliased painted highway markings (both albedo & semi-gloss paint roughness)
+  // Crisp anti-aliased anime highway markings (matte-satin paint roughness so it never washes out)
   const paintLine = (
     x: number,
     y: number,
@@ -202,42 +202,44 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
     rCtx.fillRect(x, y, w, h);
   };
 
-  // Subtle soft glow under center yellow lines for studio cinema polish
+  // Subtle sunlit warm glow halo under center double-gold lines
   const centerGlow = aCtx.createLinearGradient(236, 0, 276, 0);
-  centerGlow.addColorStop(0, 'rgba(255, 196, 61, 0)');
-  centerGlow.addColorStop(0.5, 'rgba(255, 196, 61, 0.08)');
-  centerGlow.addColorStop(1, 'rgba(255, 196, 61, 0)');
+  centerGlow.addColorStop(0, 'rgba(255, 212, 76, 0)');
+  centerGlow.addColorStop(0.5, 'rgba(255, 212, 76, 0.11)');
+  centerGlow.addColorStop(1, 'rgba(255, 212, 76, 0)');
   aCtx.fillStyle = centerGlow;
   aCtx.fillRect(236, 0, 40, H);
 
-  // Outer crisp white shoulder lines
-  paintLine(14, 0, 10, H, 'rgba(242, 246, 252, 0.96)', 0.44);
-  paintLine(W - 24, 0, 10, H, 'rgba(242, 246, 252, 0.96)', 0.44);
+  // Clean soft ivory outer shoulder lines
+  paintLine(14, 0, 10, H, 'rgba(252, 248, 236, 0.96)', 0.78);
+  paintLine(W - 24, 0, 10, H, 'rgba(252, 248, 236, 0.96)', 0.78);
 
-  // Warm double-yellow centerlines
-  paintLine(244, 0, 8, H, '#ffc43d', 0.40);
-  paintLine(260, 0, 8, H, '#ffc43d', 0.40);
+  // Crisp warm-gold double centerline
+  paintLine(244, 0, 8, H, '#ffd24c', 0.76);
+  paintLine(260, 0, 8, H, '#ffd24c', 0.76);
 
-  // Crisp rounded dashed white lane dividers at 1/4 and 3/4 road width
-  aCtx.fillStyle = 'rgba(244, 248, 255, 0.94)';
-  rCtx.fillStyle = 'rgb(112,112,112)';
+  // Crisp rounded soft ivory lane dashes at 1/4 and 3/4 road width
+  aCtx.fillStyle = 'rgba(252, 248, 235, 0.95)';
+  rCtx.fillStyle = 'rgb(198,198,198)';
   for (let y = 24; y < H; y += 128) {
     aCtx.beginPath();
-    aCtx.roundRect(124, y, 8, 68, 3);
-    aCtx.roundRect(380, y, 8, 68, 3);
+    aCtx.roundRect(124, y, 8, 68, 4);
+    aCtx.roundRect(380, y, 8, 68, 4);
     aCtx.fill();
 
     rCtx.beginPath();
-    rCtx.roundRect(124, y, 8, 68, 3);
-    rCtx.roundRect(380, y, 8, 68, 3);
+    rCtx.roundRect(124, y, 8, 68, 4);
+    rCtx.roundRect(380, y, 8, 68, 4);
     rCtx.fill();
   }
 
-  // Subtle metallic cat's-eye reflectors along centerline
+  // Warm gold road-stud dots nestled between the double centerline
   for (let y = 64; y < H; y += 128) {
-    aCtx.fillStyle = '#fff5cc';
-    aCtx.fillRect(253, y, 6, 8);
-    rCtx.fillStyle = 'rgb(36,36,36)';
+    aCtx.fillStyle = '#fff6cc';
+    aCtx.beginPath();
+    aCtx.roundRect(253, y, 6, 8, 2);
+    aCtx.fill();
+    rCtx.fillStyle = 'rgb(168,168,168)';
     rCtx.fillRect(253, y, 6, 8);
   }
 
@@ -260,9 +262,9 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
 }
 
 /**
- * 512x512 painterly stylized grass/meadow/coast terrain albedo.
- * High-luminance neutral warm-sage palette so biome & weather material tints stay vivid and luminous.
- * Zero blocky pixel squares!
+ * 512x512 vibrant painterly cel-styled Hyrule grass terrain albedo.
+ * Luminous warm-emerald neutral base so biome & weather tints glow richly,
+ * adorned with soft sunlit botanical grass blade strokes and subtle clover clusters.
  */
 function createTerrainTexture(): THREE.CanvasTexture {
   const W = 512;
@@ -276,20 +278,20 @@ function createTerrainTexture(): THREE.CanvasTexture {
     for (let x = 0; x < W; x++) {
       const u = x / W;
 
-      // Soft painterly rolling organic modulation (tileable across edges)
+      // Rolling sunlit Hyrule wind-wave grass fields (tileable across edges)
       const broad = tileFbm(u, v, 4, 3, 211);
-      const mid = tileFbm(u + 0.17, v + 0.31, 10, 3, 307);
-      const grain = tileNoise2D(u, v, 64, 64, 419);
-      const blades = tileNoise2D(u * 1.0, v * 1.0, 32, 96, 521);
+      const windWave = tileFbm(u + 0.14, v * 0.75 + 0.27, 8, 3, 307);
+      const fine = tileNoise2D(u, v, 48, 48, 419);
+      const blades = tileNoise2D(u, v, 32, 96, 521);
 
-      // Gentle sunlit meadow variation around a luminous neutral sage-cream (~#dce3d3)
-      const warmShift = (broad - 0.5) * 24;
-      const patchShift = (mid - 0.5) * 20;
-      const microShift = (grain - 0.5) * 9 + (blades - 0.5) * 7;
+      // Luminous warm-emerald neutral meadow base (~#d9ecc7) so biome tints stay vibrant!
+      const sunPatch = (broad - 0.5) * 28;
+      const windShift = (windWave - 0.5) * 22;
+      const microShift = (fine - 0.5) * 8 + (blades - 0.5) * 9;
 
-      const r = clampByte(216 + warmShift * 0.95 + patchShift * 0.72 + microShift);
-      const g = clampByte(226 + warmShift * 0.85 + patchShift * 0.95 + microShift * 1.05);
-      const b = clampByte(206 + warmShift * 0.55 + patchShift * 0.60 + microShift * 0.85);
+      const r = clampByte(214 + sunPatch * 1.05 + windShift * 0.8 + microShift * 0.9);
+      const g = clampByte(238 + sunPatch * 0.85 + windShift * 0.95 + microShift * 1.05);
+      const b = clampByte(196 + sunPatch * 0.48 + windShift * 0.58 + microShift * 0.72);
 
       const idx = (y * W + x) * 4;
       data[idx] = r;
@@ -300,15 +302,15 @@ function createTerrainTexture(): THREE.CanvasTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Soft painterly botanical brush accents (wrapped across edges for seamless tiling)
-  for (let i = 0; i < 160; i++) {
+  // Painterly Ghibli/Zelda sunlit grass sweeps (wrapped seamlessly across edges)
+  for (let i = 0; i < 140; i++) {
     const cx = hash2(i, 1, 1024, 1024, 901) * W;
     const cy = hash2(i, 2, 1024, 1024, 907) * H;
-    const rx = 10 + hash2(i, 3, 1024, 1024, 911) * 22;
-    const ry = 6 + hash2(i, 4, 1024, 1024, 919) * 14;
-    const angle = hash2(i, 5, 1024, 1024, 929) * Math.PI;
-    const bright = hash2(i, 6, 1024, 1024, 937) > 0.45;
-    const fill = bright ? 'rgba(246, 250, 236, 0.085)' : 'rgba(154, 174, 146, 0.085)';
+    const rx = 14 + hash2(i, 3, 1024, 1024, 911) * 26;
+    const ry = 5 + hash2(i, 4, 1024, 1024, 919) * 11;
+    const angle = (hash2(i, 5, 1024, 1024, 929) - 0.5) * 0.55 - 0.18;
+    const bright = hash2(i, 6, 1024, 1024, 937) > 0.42;
+    const fill = bright ? 'rgba(248, 255, 212, 0.14)' : 'rgba(130, 184, 128, 0.12)';
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
@@ -327,58 +329,108 @@ function createTerrainTexture(): THREE.CanvasTexture {
     }
   }
 
+  // Crisp botanical grass tuft strokes (3-blade painterly clusters)
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 190; i++) {
+    const cx = hash2(i, 10, 1024, 1024, 1103) * W;
+    const cy = hash2(i, 11, 1024, 1024, 1109) * H;
+    const len = 7 + hash2(i, 12, 1024, 1024, 1117) * 9;
+    const isSunlit = hash2(i, 13, 1024, 1024, 1123) > 0.45;
+    ctx.strokeStyle = isSunlit ? 'rgba(246, 255, 206, 0.28)' : 'rgba(124, 178, 120, 0.24)';
+    ctx.lineWidth = 1.6;
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = cx + ox * W;
+        const py = cy + oy * H;
+        if (px < -18 || px > W + 18 || py < -18 || py > H + 18) continue;
+        for (let b = -1; b <= 1; b++) {
+          const tipX = px + b * 4.5 + 1.5;
+          const tipY = py - len * (b === 0 ? 1.0 : 0.78);
+          ctx.beginPath();
+          ctx.moveTo(px + b * 1.4, py);
+          ctx.quadraticCurveTo(px + b * 2.6, py - len * 0.55, tipX, tipY);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  // Subtle sunlit clover & wildflower accents (light neutral cream/buttercup so biome tint harmonizes)
+  for (let i = 0; i < 42; i++) {
+    const cx = hash2(i, 21, 1024, 1024, 1301) * W;
+    const cy = hash2(i, 22, 1024, 1024, 1307) * H;
+    const r = 2.0 + hash2(i, 23, 1024, 1024, 1319) * 1.8;
+    const isFlower = hash2(i, 24, 1024, 1024, 1327) > 0.62;
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = cx + ox * W;
+        const py = cy + oy * H;
+        if (px < -10 || px > W + 10 || py < -10 || py > H + 10) continue;
+        ctx.fillStyle = isFlower ? 'rgba(255, 250, 214, 0.42)' : 'rgba(164, 214, 148, 0.34)';
+        for (let leaf = 0; leaf < 3; leaf++) {
+          const ang = (leaf * Math.PI * 2) / 3 + i * 0.5;
+          ctx.beginPath();
+          ctx.arc(px + Math.cos(ang) * r * 0.9, py + Math.sin(ang) * r * 0.9, r * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
   return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 8);
 }
 
 /**
- * 256x256 sleek racing red/white beveled curb stripes with brushed concrete micro-grain.
+ * 256x256 crisp cel-styled racing crimson/ivory beveled curb stripes.
  */
 function createCurbTexture(): THREE.CanvasTexture {
   const W = 256;
   const H = 256;
   const [c, ctx] = makeSmoothCanvas(W, H);
 
-  // Top half: vibrant crimson racing paint with soft beveled gradient
+  // Top half: vibrant anime crimson racing paint
   const redGrad = ctx.createLinearGradient(0, 0, W, 0);
-  redGrad.addColorStop(0, '#b51f30');
-  redGrad.addColorStop(0.14, '#e63946');
-  redGrad.addColorStop(0.5, '#f24b59');
-  redGrad.addColorStop(0.86, '#e63946');
-  redGrad.addColorStop(1, '#a81c2c');
+  redGrad.addColorStop(0, '#c82838');
+  redGrad.addColorStop(0.14, '#ef4758');
+  redGrad.addColorStop(0.5, '#ff5c6c');
+  redGrad.addColorStop(0.86, '#ef4758');
+  redGrad.addColorStop(1, '#bd2232');
   ctx.fillStyle = redGrad;
   ctx.fillRect(0, 0, W, 128);
 
-  // Bottom half: warm ceramic-ivory racing paint with soft beveled gradient
+  // Bottom half: bright warm sunlit ivory racing paint
   const whiteGrad = ctx.createLinearGradient(0, 0, W, 0);
-  whiteGrad.addColorStop(0, '#c8c4b8');
-  whiteGrad.addColorStop(0.14, '#f3f1ea');
-  whiteGrad.addColorStop(0.5, '#fcfbf7');
-  whiteGrad.addColorStop(0.86, '#f0ede4');
-  whiteGrad.addColorStop(1, '#c2beb2');
+  whiteGrad.addColorStop(0, '#dbd4c2');
+  whiteGrad.addColorStop(0.14, '#fbf8ee');
+  whiteGrad.addColorStop(0.5, '#fffdf6');
+  whiteGrad.addColorStop(0.86, '#f8f4e8');
+  whiteGrad.addColorStop(1, '#d5cebc');
   ctx.fillStyle = whiteGrad;
   ctx.fillRect(0, 128, W, 128);
 
-  // Beveled mortar expansion joints between curb blocks
+  // Clean cel-shaded seam joints between curb blocks
   const drawJoint = (y: number) => {
-    const g = ctx.createLinearGradient(0, y - 6, 0, y + 6);
-    g.addColorStop(0, 'rgba(18, 20, 28, 0)');
-    g.addColorStop(0.42, 'rgba(18, 20, 28, 0.34)');
-    g.addColorStop(0.58, 'rgba(255, 255, 255, 0.22)');
-    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    const g = ctx.createLinearGradient(0, y - 5, 0, y + 5);
+    g.addColorStop(0, 'rgba(32, 42, 68, 0)');
+    g.addColorStop(0.42, 'rgba(32, 42, 68, 0.30)');
+    g.addColorStop(0.58, 'rgba(255, 255, 245, 0.26)');
+    g.addColorStop(1, 'rgba(255, 255, 245, 0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, y - 6, W, 12);
+    ctx.fillRect(0, y - 5, W, 10);
   };
   drawJoint(128);
   drawJoint(254);
 
-  // Subtle brushed concrete micro-grain
+  // Subtle brushed stone grain
   const img = ctx.getImageData(0, 0, W, H);
   const d = img.data;
   for (let y = 0; y < H; y++) {
     const v = y / H;
     for (let x = 0; x < W; x++) {
       const u = x / W;
-      const n = (tileNoise2D(u, v, 64, 64, 601) - 0.5) * 14;
+      const n = (tileNoise2D(u, v, 56, 56, 601) - 0.5) * 9;
       const idx = (y * W + x) * 4;
       d[idx] = clampByte(d[idx] + n);
       d[idx + 1] = clampByte(d[idx + 1] + n);
@@ -391,9 +443,10 @@ function createCurbTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Draws a horizontally-seamless soft volumetric cloud puff cluster onto a 512x256 sky canvas.
+ * Draws a crisp painterly layered Ghibli / Zelda: Breath of the Wild cumulus cloud cluster
+ * onto a 512x256 sky dome canvas (horizontally seamless with sunlit billow tops & cool periwinkle undersides).
  */
-function drawVolumetricCloud(
+function drawPainterlyZeldaCloud(
   ctx: CanvasRenderingContext2D,
   W: number,
   cx: number,
@@ -403,30 +456,33 @@ function drawVolumetricCloud(
   topColor: string,
   midColor: string,
   bottomColor: string,
+  rimHighlight: string,
   alpha: number
 ): void {
   const puffs = [
-    { dx: -0.34, dy: 0.08, rx: 0.28, ry: 0.42 },
-    { dx: -0.14, dy: -0.14, rx: 0.32, ry: 0.56 },
-    { dx: 0.08, dy: -0.2, rx: 0.34, ry: 0.62 },
-    { dx: 0.28, dy: -0.02, rx: 0.28, ry: 0.46 },
-    { dx: 0.0, dy: 0.14, rx: 0.48, ry: 0.34 },
+    { dx: -0.36, dy: 0.11, rx: 0.25, ry: 0.38 },
+    { dx: -0.17, dy: -0.14, rx: 0.31, ry: 0.56 },
+    { dx: 0.05, dy: -0.24, rx: 0.33, ry: 0.64 },
+    { dx: 0.25, dy: -0.05, rx: 0.27, ry: 0.48 },
+    { dx: 0.40, dy: 0.12, rx: 0.21, ry: 0.34 },
+    { dx: 0.01, dy: 0.16, rx: 0.50, ry: 0.30 },
   ];
 
   ctx.save();
   ctx.globalAlpha = alpha;
   for (const wrapOff of [-W, 0, W]) {
     const baseX = cx + wrapOff;
-    if (baseX + w < -40 || baseX - w > W + 40) continue;
+    if (baseX + w < -50 || baseX - w > W + 50) continue;
 
-    // Soft atmospheric shadow underside
+    // 1. Cool periwinkle / indigo painterly cloud underside
     for (const p of puffs) {
       const px = baseX + p.dx * w;
-      const py = cy + (p.dy + 0.16) * h;
-      const rx = p.rx * w;
-      const ry = p.ry * h;
-      const g = ctx.createRadialGradient(px, py, ry * 0.1, px, py, Math.max(rx, ry));
+      const py = cy + (p.dy + 0.17) * h;
+      const rx = p.rx * w * 1.02;
+      const ry = p.ry * h * 0.92;
+      const g = ctx.createRadialGradient(px, py + ry * 0.1, ry * 0.08, px, py, Math.max(rx, ry));
       g.addColorStop(0, bottomColor);
+      g.addColorStop(0.72, bottomColor);
       g.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -434,15 +490,33 @@ function drawVolumetricCloud(
       ctx.fill();
     }
 
-    // Mid body
+    // 2. Crisp cel-layered cumulus main body
     for (const p of puffs) {
       const px = baseX + p.dx * w;
       const py = cy + p.dy * h;
       const rx = p.rx * w * 0.94;
       const ry = p.ry * h * 0.92;
-      const g = ctx.createRadialGradient(px, py - ry * 0.25, ry * 0.08, px, py, Math.max(rx, ry));
+      const g = ctx.createRadialGradient(px, py - ry * 0.24, ry * 0.06, px, py, Math.max(rx, ry));
       g.addColorStop(0, topColor);
-      g.addColorStop(0.55, midColor);
+      g.addColorStop(0.62, midColor);
+      g.addColorStop(0.90, midColor);
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Sunlit anime cream-white crown rim highlight along upper billows
+    for (let i = 1; i <= 3; i++) {
+      const p = puffs[i];
+      const px = baseX + p.dx * w;
+      const py = cy + (p.dy - 0.14) * h;
+      const rx = p.rx * w * 0.68;
+      const ry = p.ry * h * 0.56;
+      const g = ctx.createRadialGradient(px, py - ry * 0.2, 0, px, py, Math.max(rx, ry));
+      g.addColorStop(0, rimHighlight);
+      g.addColorStop(0.68, rimHighlight);
       g.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -454,7 +528,7 @@ function drawVolumetricCloud(
 }
 
 /**
- * 512x256 smooth Studio Cinema atmospheric sky dome texture for each weather state.
+ * 512x256 radiant Zelda: Breath of the Wild / Hyrule atmospheric sky dome texture for each weather state.
  */
 function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
   const W = 512;
@@ -472,174 +546,185 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
         top: string;
         mid: string;
         bot: string;
+        rim: string;
         alpha: number;
         items: Array<[number, number, number, number]>;
       };
     }
   > = {
     clear: {
+      // Radiant Hyrule cerulean-turquoise zenith -> sky cyan -> warm sunlit cream horizon!
       stops: [
-        [0.0, '#214d82'],
-        [0.18, '#366da6'],
-        [0.38, '#6699c4'],
-        [0.54, '#a6c4d8'],
-        [0.62, '#e2cdb5'],
-        [0.67, '#f5d2a4'],
-        [0.72, '#a79e96'],
-        [1.0, '#464d59'],
+        [0.0, '#1f78d8'],
+        [0.18, '#3896ea'],
+        [0.36, '#52b2f5'],
+        [0.52, '#a8e2ff'],
+        [0.62, '#dcf3f8'],
+        [0.675, '#f5f2dc'],
+        [0.725, '#cde2cc'],
+        [1.0, '#5a8298'],
       ],
-      horizonGlow: 'rgba(248, 206, 152, 0.48)',
+      horizonGlow: 'rgba(255, 246, 206, 0.52)',
       sun: {
         x: 256,
-        y: 112,
-        r: 14,
-        core: '#ffffff',
-        halo: 'rgba(255, 248, 214, 0.72)',
-        outer: 'rgba(255, 232, 176, 0)',
+        y: 108,
+        r: 15,
+        core: '#fffff6',
+        halo: 'rgba(255, 248, 204, 0.76)',
+        outer: 'rgba(255, 240, 178, 0)',
       },
       clouds: {
-        top: 'rgba(255, 255, 255, 0.96)',
-        mid: 'rgba(235, 246, 255, 0.72)',
-        bot: 'rgba(148, 192, 224, 0.42)',
-        alpha: 0.92,
+        top: 'rgba(255, 254, 248, 0.98)',
+        mid: 'rgba(232, 245, 255, 0.86)',
+        bot: 'rgba(130, 162, 224, 0.56)',
+        rim: 'rgba(255, 252, 232, 0.92)',
+        alpha: 0.96,
         items: [
-          [56, 94, 96, 24],
-          [148, 108, 78, 19],
-          [344, 98, 108, 26],
-          [448, 86, 86, 20],
-          [214, 78, 66, 15],
+          [52, 92, 108, 28],
+          [154, 106, 86, 21],
+          [224, 76, 72, 17],
+          [342, 94, 116, 30],
+          [448, 86, 94, 24],
         ],
       },
     },
     sunset: {
+      // Hyrule golden-hour twilight sky with vivid violet zenith & sunlit apricot horizon
       stops: [
-        [0.0, '#0f1636'],
-        [0.16, '#232659'],
-        [0.32, '#4f326e'],
-        [0.46, '#963f6e'],
-        [0.57, '#df6154'],
-        [0.64, '#ff9f4d'],
-        [0.685, '#ffe5a3'],
-        [0.72, '#5a5575'],
-        [1.0, '#1b2236'],
+        [0.0, '#1a2f6e'],
+        [0.16, '#334894'],
+        [0.32, '#6d4b96'],
+        [0.46, '#c25b86'],
+        [0.57, '#f27c5e'],
+        [0.64, '#ffbc59'],
+        [0.685, '#fff0b8'],
+        [0.73, '#88729e'],
+        [1.0, '#2a3456'],
       ],
-      horizonGlow: 'rgba(255, 192, 114, 0.44)',
+      horizonGlow: 'rgba(255, 214, 128, 0.52)',
       stars: true,
       sun: {
         x: 256,
-        y: 132,
-        r: 20,
-        core: '#fffbe0',
-        halo: 'rgba(255, 186, 102, 0.80)',
-        outer: 'rgba(255, 106, 68, 0)',
+        y: 130,
+        r: 21,
+        core: '#fffde6',
+        halo: 'rgba(255, 198, 108, 0.84)',
+        outer: 'rgba(255, 124, 78, 0)',
       },
       clouds: {
-        top: 'rgba(255, 234, 192, 0.94)',
-        mid: 'rgba(247, 158, 122, 0.72)',
-        bot: 'rgba(132, 62, 98, 0.54)',
-        alpha: 0.94,
+        top: 'rgba(255, 242, 204, 0.96)',
+        mid: 'rgba(252, 168, 134, 0.82)',
+        bot: 'rgba(128, 72, 128, 0.62)',
+        rim: 'rgba(255, 248, 214, 0.92)',
+        alpha: 0.96,
         items: [
-          [62, 100, 104, 24],
-          [160, 114, 82, 18],
-          [356, 104, 112, 25],
-          [454, 92, 88, 20],
+          [60, 98, 112, 26],
+          [162, 112, 86, 20],
+          [352, 102, 120, 28],
+          [454, 90, 94, 22],
         ],
       },
     },
     storm: {
+      // Dramatic anime Hyrule thunderhead sky with indigo slate clouds & crisp silver rims
       stops: [
-        [0.0, '#0a101b'],
-        [0.2, '#131d2e'],
-        [0.42, '#1f2e45'],
-        [0.6, '#30435e'],
-        [0.68, '#465d7a'],
-        [0.72, '#29384d'],
-        [1.0, '#101724'],
+        [0.0, '#122038'],
+        [0.2, '#1f3354'],
+        [0.42, '#304c73'],
+        [0.6, '#48688f'],
+        [0.68, '#6687ab'],
+        [0.73, '#3c5372'],
+        [1.0, '#182438'],
       ],
-      horizonGlow: 'rgba(116, 148, 184, 0.22)',
+      horizonGlow: 'rgba(148, 188, 224, 0.28)',
       sun: {
         x: 256,
-        y: 96,
-        r: 9,
-        core: 'rgba(210, 228, 248, 0.52)',
-        halo: 'rgba(148, 178, 214, 0.24)',
-        outer: 'rgba(72, 96, 128, 0)',
+        y: 94,
+        r: 10,
+        core: 'rgba(228, 242, 255, 0.58)',
+        halo: 'rgba(164, 200, 236, 0.28)',
+        outer: 'rgba(84, 118, 156, 0)',
       },
       clouds: {
-        top: 'rgba(104, 128, 158, 0.78)',
-        mid: 'rgba(54, 72, 98, 0.86)',
-        bot: 'rgba(20, 30, 46, 0.82)',
+        top: 'rgba(138, 166, 204, 0.86)',
+        mid: 'rgba(72, 96, 132, 0.90)',
+        bot: 'rgba(30, 46, 74, 0.86)',
+        rim: 'rgba(202, 226, 250, 0.64)',
         alpha: 0.96,
         items: [
-          [40, 82, 138, 36],
-          [156, 94, 148, 38],
-          [282, 84, 156, 40],
-          [408, 92, 144, 36],
-          [492, 86, 120, 32],
+          [38, 80, 142, 38],
+          [156, 92, 150, 40],
+          [282, 82, 158, 42],
+          [408, 90, 146, 38],
+          [492, 84, 124, 34],
         ],
       },
     },
     fog: {
+      // Dreamy Korok Forest / Hyrule morning pastel mist
       stops: [
-        [0.0, '#60768a'],
-        [0.22, '#788fa3'],
-        [0.44, '#95acbE'],
-        [0.6, '#b9ccd9'],
-        [0.68, '#d9e6ef'],
-        [0.72, '#a0b5c4'],
-        [1.0, '#5a6d7d'],
+        [0.0, '#5f8fb5'],
+        [0.22, '#7fb0d1'],
+        [0.44, '#a8d1e8'],
+        [0.6, '#cfe8f2'],
+        [0.68, '#edf6f0'],
+        [0.73, '#b8d3d8'],
+        [1.0, '#6a8796'],
       ],
-      horizonGlow: 'rgba(232, 242, 248, 0.48)',
+      horizonGlow: 'rgba(244, 252, 244, 0.56)',
       sun: {
         x: 256,
-        y: 118,
-        r: 14,
-        core: 'rgba(250, 253, 255, 0.75)',
-        halo: 'rgba(235, 244, 252, 0.42)',
-        outer: 'rgba(215, 230, 242, 0)',
+        y: 116,
+        r: 15,
+        core: 'rgba(255, 255, 248, 0.82)',
+        halo: 'rgba(242, 252, 248, 0.48)',
+        outer: 'rgba(218, 238, 245, 0)',
       },
       clouds: {
-        top: 'rgba(232, 242, 248, 0.76)',
-        mid: 'rgba(196, 212, 224, 0.62)',
-        bot: 'rgba(148, 168, 184, 0.44)',
-        alpha: 0.85,
+        top: 'rgba(246, 252, 255, 0.84)',
+        mid: 'rgba(212, 232, 244, 0.72)',
+        bot: 'rgba(148, 178, 204, 0.48)',
+        rim: 'rgba(255, 255, 250, 0.72)',
+        alpha: 0.88,
         items: [
-          [72, 108, 154, 28],
-          [238, 118, 170, 30],
-          [402, 106, 160, 28],
+          [72, 106, 158, 30],
+          [238, 116, 174, 32],
+          [402, 104, 164, 30],
         ],
       },
     },
     snow: {
+      // Crisp Hebra Peak azure-turquoise alpine anime sky
       stops: [
-        [0.0, '#1f3a61'],
-        [0.2, '#345a8a'],
-        [0.42, '#5a84b5'],
-        [0.58, '#93b9db'],
-        [0.66, '#d3e6f5'],
-        [0.695, '#eef7ff'],
-        [0.73, '#96afc7'],
-        [1.0, '#445a70'],
+        [0.0, '#1d5eb8'],
+        [0.2, '#3b88dc'],
+        [0.42, '#73bcf5'],
+        [0.58, '#b3e0ff'],
+        [0.66, '#e2f4ff'],
+        [0.695, '#f6fbff'],
+        [0.73, '#a4c4de'],
+        [1.0, '#4f6d88'],
       ],
-      horizonGlow: 'rgba(235, 246, 255, 0.42)',
+      horizonGlow: 'rgba(240, 250, 255, 0.48)',
       sun: {
         x: 256,
-        y: 116,
-        r: 13,
-        core: 'rgba(255, 255, 255, 0.90)',
-        halo: 'rgba(224, 242, 255, 0.56)',
-        outer: 'rgba(188, 220, 250, 0)',
+        y: 114,
+        r: 14,
+        core: 'rgba(255, 255, 255, 0.94)',
+        halo: 'rgba(226, 246, 255, 0.62)',
+        outer: 'rgba(186, 224, 255, 0)',
       },
       clouds: {
-        top: 'rgba(248, 252, 255, 0.92)',
-        mid: 'rgba(208, 226, 242, 0.78)',
-        bot: 'rgba(144, 174, 202, 0.50)',
-        alpha: 0.92,
+        top: 'rgba(254, 255, 255, 0.96)',
+        mid: 'rgba(218, 238, 255, 0.84)',
+        bot: 'rgba(136, 172, 218, 0.56)',
+        rim: 'rgba(255, 255, 255, 0.92)',
+        alpha: 0.94,
         items: [
-          [64, 92, 126, 28],
-          [184, 104, 134, 26],
-          [340, 96, 140, 30],
-          [454, 88, 118, 26],
+          [64, 90, 128, 30],
+          [184, 102, 136, 28],
+          [340, 94, 142, 32],
+          [454, 86, 122, 28],
         ],
       },
     },
@@ -657,12 +742,12 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
 
   // 2. Subtle twilight stars for sunset zenith
   if (spec.stars) {
-    for (let i = 0; i < 72; i++) {
+    for (let i = 0; i < 76; i++) {
       const sx = hash2(i, 11, 1024, 1024, 701) * W;
       const sy = 6 + hash2(i, 12, 1024, 1024, 709) * 62;
       const rad = 0.55 + hash2(i, 13, 1024, 1024, 719) * 0.95;
-      const alpha = (0.35 + hash2(i, 14, 1024, 1024, 727) * 0.6) * (1 - sy / 76);
-      ctx.fillStyle = `rgba(255, 248, 228, ${alpha.toFixed(3)})`;
+      const alpha = (0.38 + hash2(i, 14, 1024, 1024, 727) * 0.58) * (1 - sy / 76);
+      ctx.fillStyle = `rgba(255, 250, 232, ${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(sx, sy, rad, 0, Math.PI * 2);
       ctx.fill();
@@ -681,7 +766,6 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
     ctx.arc(x, y, r * 5.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp luminous solar disc
     const discGrad = ctx.createRadialGradient(x, y, 0, x, y, r);
     discGrad.addColorStop(0, core);
     discGrad.addColorStop(0.75, core);
@@ -692,9 +776,9 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  // 4. Layered volumetric clouds
+  // 4. Layered painterly Ghibli/Zelda cumulus clouds
   for (const [cx, cy, cw, ch] of spec.clouds.items) {
-    drawVolumetricCloud(
+    drawPainterlyZeldaCloud(
       ctx,
       W,
       cx,
@@ -704,60 +788,98 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
       spec.clouds.top,
       spec.clouds.mid,
       spec.clouds.bot,
+      spec.clouds.rim,
       spec.clouds.alpha
     );
   }
 
-  // 5. Smooth horizon atmospheric haze ribbon (blends seamlessly into distance fog)
-  const hazeGrad = ctx.createLinearGradient(0, H * 0.56, 0, H * 0.74);
+  // 5. Smooth horizon atmospheric haze ribbon
+  const hazeGrad = ctx.createLinearGradient(0, H * 0.55, 0, H * 0.74);
   hazeGrad.addColorStop(0, 'rgba(255,255,255,0)');
-  hazeGrad.addColorStop(0.68, spec.horizonGlow);
+  hazeGrad.addColorStop(0.66, spec.horizonGlow);
   hazeGrad.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = hazeGrad;
-  ctx.fillRect(0, H * 0.56, W, H * 0.18);
+  ctx.fillRect(0, H * 0.55, W, H * 0.19);
 
   return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
 function createRadialShadowTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(128, 128);
+  // Subtle cool indigo-tinted contact shadow matching Hyrule cel-shaded aesthetic
   const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
-  g.addColorStop(0.0, 'rgba(18, 22, 30, 0.62)');
-  g.addColorStop(0.45, 'rgba(18, 22, 30, 0.36)');
-  g.addColorStop(0.78, 'rgba(18, 22, 30, 0.10)');
-  g.addColorStop(1.0, 'rgba(18, 22, 30, 0.0)');
+  g.addColorStop(0.0, 'rgba(22, 32, 54, 0.58)');
+  g.addColorStop(0.48, 'rgba(26, 38, 64, 0.32)');
+  g.addColorStop(0.80, 'rgba(30, 44, 74, 0.08)');
+  g.addColorStop(1.0, 'rgba(30, 44, 74, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
   return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
+/**
+ * Sheikah-Shrine / Zelda ancient-tech glowing cyan & warm ancient-gold chevron boost pad!
+ */
 function createBoostPadTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(256, 512);
-  // Subtle warm dark tarmac pad with refined amber-gold racing chevrons
+
+  // Dark carved Sheikah stone-slate base
   const bg = ctx.createLinearGradient(0, 0, 256, 0);
-  bg.addColorStop(0, '#252a34');
-  bg.addColorStop(0.5, '#313744');
-  bg.addColorStop(1, '#252a34');
+  bg.addColorStop(0, '#162030');
+  bg.addColorStop(0.5, '#22334a');
+  bg.addColorStop(1, '#162030');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 256, 512);
 
-  ctx.fillStyle = '#e5a94c';
-  ctx.fillRect(10, 0, 8, 512);
-  ctx.fillRect(238, 0, 8, 512);
+  // Carved geometric ancient-tech circuit channels
+  ctx.strokeStyle = 'rgba(56, 240, 255, 0.24)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(26, 14, 204, 484);
+  for (let y = 40; y < 480; y += 64) {
+    ctx.beginPath();
+    ctx.moveTo(26, y);
+    ctx.lineTo(44, y);
+    ctx.moveTo(212, y);
+    ctx.lineTo(230, y);
+    ctx.stroke();
+  }
 
+  // Warm ancient-gold Sheikah trim rails + cyan glow line
+  ctx.fillStyle = '#f2c14e';
+  ctx.fillRect(8, 0, 10, 512);
+  ctx.fillRect(238, 0, 10, 512);
+  ctx.fillStyle = '#38f6ff';
+  ctx.fillRect(20, 0, 4, 512);
+  ctx.fillRect(232, 0, 4, 512);
+
+  // Three glowing Sheikah cyan + ancient-gold speed chevrons
   for (let i = 0; i < 3; i++) {
     const cy = 96 + i * 155;
     ctx.save();
-    ctx.shadowColor = 'rgba(242, 180, 74, 0.45)';
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = i === 0 ? '#f6d27a' : '#e5a94c';
+    ctx.shadowColor = 'rgba(46, 247, 255, 0.85)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = i === 0 ? '#a8ffff' : '#2ef7ff';
     ctx.beginPath();
-    ctx.moveTo(128, cy - 38);
-    ctx.lineTo(208, cy + 26);
-    ctx.lineTo(208, cy + 62);
-    ctx.lineTo(128, cy - 2);
-    ctx.lineTo(48, cy + 62);
-    ctx.lineTo(48, cy + 26);
+    ctx.moveTo(128, cy - 42);
+    ctx.lineTo(210, cy + 26);
+    ctx.lineTo(210, cy + 62);
+    ctx.lineTo(128, cy - 4);
+    ctx.lineTo(46, cy + 62);
+    ctx.lineTo(46, cy + 26);
+    ctx.closePath();
+    ctx.fill();
+
+    // Inner warm-gold ancient rune highlight strip
+    ctx.shadowColor = 'rgba(255, 212, 84, 0.7)';
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = '#ffd55a';
+    ctx.beginPath();
+    ctx.moveTo(128, cy - 26);
+    ctx.lineTo(192, cy + 26);
+    ctx.lineTo(192, cy + 40);
+    ctx.lineTo(128, cy - 12);
+    ctx.lineTo(64, cy + 40);
+    ctx.lineTo(64, cy + 26);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -772,7 +894,8 @@ function createHqBillboardTexture(
   bgTop: string,
   bgBot: string,
   stripe: string,
-  ink: string
+  ink: string,
+  accentDiamond: string
 ): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(512, 256);
   const grad = ctx.createLinearGradient(0, 0, 512, 256);
@@ -781,19 +904,31 @@ function createHqBillboardTexture(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 256);
 
-  // Vintage-modern European rally poster stripe & subtle border frame
+  // Crisp anime grand-prix poster bars & diagonal speed ribbon
   ctx.fillStyle = stripe;
   ctx.fillRect(0, 0, 512, 18);
   ctx.fillRect(0, 238, 512, 18);
-  ctx.globalAlpha = 0.16;
+  ctx.globalAlpha = 0.2;
   ctx.beginPath();
-  ctx.moveTo(340, 0);
-  ctx.lineTo(468, 0);
-  ctx.lineTo(400, 256);
-  ctx.lineTo(272, 256);
+  ctx.moveTo(332, 0);
+  ctx.lineTo(464, 0);
+  ctx.lineTo(392, 256);
+  ctx.lineTo(260, 256);
   ctx.closePath();
   ctx.fill();
   ctx.globalAlpha = 1;
+
+  // Stylized Zelda-inspired geometric emblem diamonds at left & right margins
+  ctx.fillStyle = accentDiamond;
+  for (const dx of [44, 468]) {
+    ctx.beginPath();
+    ctx.moveTo(dx, 108);
+    ctx.lineTo(dx + 16, 128);
+    ctx.lineTo(dx, 148);
+    ctx.lineTo(dx - 16, 128);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -802,7 +937,7 @@ function createHqBillboardTexture(
   ctx.fillText(title, 256, 108);
 
   ctx.fillStyle = stripe;
-  ctx.font = '700 26px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+  ctx.font = '700 25px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
   ctx.fillText(subtitle, 256, 174);
 
   return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
@@ -811,9 +946,9 @@ function createHqBillboardTexture(
 function createHqLapArchTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(1024, 192);
   const bg = ctx.createLinearGradient(0, 0, 1024, 0);
-  bg.addColorStop(0, '#0b1222');
-  bg.addColorStop(0.5, '#172644');
-  bg.addColorStop(1, '#0b1222');
+  bg.addColorStop(0, '#132746');
+  bg.addColorStop(0.5, '#1e4273');
+  bg.addColorStop(1, '#132746');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 1024, 192);
 
@@ -821,20 +956,20 @@ function createHqLapArchTexture(): THREE.CanvasTexture {
   const sq = 24;
   for (let row = 0; row < 8; row++) {
     for (let col = 0; col < 5; col++) {
-      ctx.fillStyle = (row + col) % 2 === 0 ? '#f8fafc' : '#111827';
+      ctx.fillStyle = (row + col) % 2 === 0 ? '#fffdf5' : '#18243b';
       ctx.fillRect(col * sq, row * sq, sq, sq);
       ctx.fillRect(1024 - (col + 1) * sq, row * sq, sq, sq);
     }
   }
 
-  ctx.fillStyle = '#00f5d4';
+  ctx.fillStyle = '#2ef7ff';
   ctx.fillRect(120, 0, 784, 10);
-  ctx.fillStyle = '#ffd166';
+  ctx.fillStyle = '#ffd55a';
   ctx.fillRect(120, 182, 784, 10);
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0, 245, 212, 0.75)';
+  ctx.shadowColor = 'rgba(46, 247, 255, 0.78)';
   ctx.shadowBlur = 18;
   ctx.fillStyle = '#ffffff';
   ctx.font = '900 66px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
@@ -846,19 +981,19 @@ function createHqLapArchTexture(): THREE.CanvasTexture {
 function createHqGasSignTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(1024, 220);
   const grad = ctx.createLinearGradient(0, 0, 0, 220);
-  grad.addColorStop(0, '#dc2626');
-  grad.addColorStop(1, '#991b1b');
+  grad.addColorStop(0, '#e63946');
+  grad.addColorStop(1, '#b51f30');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 220);
 
-  ctx.fillStyle = '#ffd166';
+  ctx.fillStyle = '#ffd55a';
   ctx.fillRect(0, 196, 1024, 24);
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = '#fffdf5';
   ctx.fillRect(0, 0, 1024, 14);
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
   ctx.shadowBlur = 10;
   ctx.fillStyle = '#ffffff';
   ctx.font = '900 84px "PingFang SC", "Microsoft YaHei", sans-serif';
@@ -870,21 +1005,21 @@ function createHqGasSignTexture(): THREE.CanvasTexture {
 function createHqDinerSignTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(1024, 220);
   const grad = ctx.createLinearGradient(0, 0, 1024, 220);
-  grad.addColorStop(0, '#7c2d12');
-  grad.addColorStop(0.5, '#b91c1c');
-  grad.addColorStop(1, '#7c2d12');
+  grad.addColorStop(0, '#963818');
+  grad.addColorStop(0.5, '#cf3028');
+  grad.addColorStop(1, '#963818');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 220);
 
-  ctx.strokeStyle = '#ffd166';
+  ctx.strokeStyle = '#ffd55a';
   ctx.lineWidth = 10;
   ctx.strokeRect(14, 14, 996, 192);
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0,0,0,0.45)';
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
   ctx.shadowBlur = 10;
-  ctx.fillStyle = '#fff7db';
+  ctx.fillStyle = '#fff9e2';
   ctx.font = '900 82px "PingFang SC", "Microsoft YaHei", sans-serif';
   ctx.fillText('国道驿站 · 公路餐厅', 512, 110);
 
@@ -898,36 +1033,35 @@ function createHqArchBlockTextures(): HqArchBlockTextures {
     return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 8);
   };
 
-  // 1. Lush stylized architectural turf & planter block
+  // 1. Vibrant Hyrule stylized turf & earthen block
   const grass = makeTex((ctx, W, H) => {
     const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#58c460');
-    g.addColorStop(0.32, '#41a64b');
-    g.addColorStop(0.35, '#6e4c30');
-    g.addColorStop(1, '#523722');
+    g.addColorStop(0, '#6ed85b');
+    g.addColorStop(0.32, '#4eb848');
+    g.addColorStop(0.36, '#8c623d');
+    g.addColorStop(1, '#6c492d');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
-    // Soft painted turf wave & organic highlight blades
-    ctx.fillStyle = '#389643';
+    // Painterly turf scallops
+    ctx.fillStyle = '#42a63f';
     for (let x = 0; x < W; x += 24) {
       ctx.beginPath();
       ctx.arc(x + 12, 84, 15, 0, Math.PI);
       ctx.fill();
     }
-    ctx.fillStyle = 'rgba(255,255,255,0.09)';
-    ctx.fillRect(0, 0, W, 18);
+    ctx.fillStyle = 'rgba(255, 255, 224, 0.18)';
+    ctx.fillRect(0, 0, W, 20);
   });
 
-  // 2. Smooth dressed architectural stone masonry
+  // 2. Clean dressed Hyrule limestone ashlar masonry
   const stone = makeTex((ctx, W, H) => {
     const g = ctx.createLinearGradient(0, 0, W, H);
-    g.addColorStop(0, '#9aa5b5');
-    g.addColorStop(0.5, '#8692a3');
-    g.addColorStop(1, '#758194');
+    g.addColorStop(0, '#bec8d4');
+    g.addColorStop(0.5, '#a8b4c4');
+    g.addColorStop(1, '#93a0b3');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
-    // Subtle recessed ashlar stone seams + chamfered specular edge
-    ctx.strokeStyle = 'rgba(30, 41, 59, 0.42)';
+    ctx.strokeStyle = 'rgba(46, 58, 84, 0.36)';
     ctx.lineWidth = 4;
     ctx.strokeRect(4, 4, W - 8, H - 8);
     ctx.beginPath();
@@ -940,27 +1074,26 @@ function createHqArchBlockTextures(): HqArchBlockTextures {
     ctx.moveTo(192, 128);
     ctx.lineTo(192, H);
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.strokeStyle = 'rgba(255, 252, 240, 0.30)';
     ctx.lineWidth = 2;
     ctx.strokeRect(8, 8, W - 16, H - 16);
   });
 
-  // 3. Smooth architectural cedar timber planks
+  // 3. Sunlit Hyrule village warm cedar timber planks
   const wood = makeTex((ctx, W, H) => {
     const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#cf995c');
-    g.addColorStop(0.5, '#be864a');
-    g.addColorStop(1, '#ae773e');
+    g.addColorStop(0, '#e0aa67');
+    g.addColorStop(0.5, '#cf9652');
+    g.addColorStop(1, '#bd8342');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
     for (let row = 0; row < 4; row++) {
       const y = row * 64;
-      ctx.fillStyle = row % 2 === 0 ? 'rgba(255, 232, 198, 0.14)' : 'rgba(62, 34, 12, 0.08)';
+      ctx.fillStyle = row % 2 === 0 ? 'rgba(255, 242, 208, 0.16)' : 'rgba(82, 46, 16, 0.08)';
       ctx.fillRect(0, y, W, 60);
-      ctx.fillStyle = 'rgba(72, 42, 16, 0.48)';
+      ctx.fillStyle = 'rgba(86, 50, 20, 0.42)';
       ctx.fillRect(0, y + 60, W, 4);
-      // Subtle wood grain waves
-      ctx.strokeStyle = 'rgba(110, 66, 26, 0.16)';
+      ctx.strokeStyle = 'rgba(122, 74, 30, 0.16)';
       ctx.lineWidth = 2;
       for (let k = 0; k < 3; k++) {
         ctx.beginPath();
@@ -971,9 +1104,9 @@ function createHqArchBlockTextures(): HqArchBlockTextures {
     }
   });
 
-  // 4. Refined modern clay brickwork
+  // 4. Warm sunlit terracotta clay brickwork
   const brick = makeTex((ctx, W, H) => {
-    ctx.fillStyle = '#dcd6cc';
+    ctx.fillStyle = '#ece4d6';
     ctx.fillRect(0, 0, W, H);
     for (let row = 0; row < 4; row++) {
       const y = row * 64;
@@ -981,31 +1114,31 @@ function createHqArchBlockTextures(): HqArchBlockTextures {
       for (let col = -1; col < 3; col++) {
         const x = col * 128 + off;
         const grad = ctx.createLinearGradient(x, y, x, y + 58);
-        grad.addColorStop(0, (row + col) % 2 === 0 ? '#cc5642' : '#bc4936');
-        grad.addColorStop(1, (row + col) % 2 === 0 ? '#a83c2b' : '#9c3424');
+        grad.addColorStop(0, (row + col) % 2 === 0 ? '#de654c' : '#cf5740');
+        grad.addColorStop(1, (row + col) % 2 === 0 ? '#bc4936' : '#ae4130');
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.roundRect(x + 4, y + 4, 120, 56, 5);
         ctx.fill();
-        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillStyle = 'rgba(255, 248, 224, 0.18)';
         ctx.fillRect(x + 8, y + 7, 112, 5);
       }
     }
   });
 
-  // 5. Sleek studio asphalt paving slab
+  // 5. Stylized cel-friendly asphalt paving slab
   const road = makeTex((ctx, W, H) => {
     const g = ctx.createLinearGradient(0, 0, W, H);
-    g.addColorStop(0, '#363f54');
-    g.addColorStop(1, '#272e3f');
+    g.addColorStop(0, '#465066');
+    g.addColorStop(1, '#363f52');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = '#ffc43d';
+    ctx.fillStyle = '#ffd24c';
     ctx.fillRect(118, 0, 20, H);
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.85)';
+    ctx.fillStyle = 'rgba(252, 248, 236, 0.88)';
     ctx.fillRect(16, 24, 10, 80);
     ctx.fillRect(230, 148, 10, 80);
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
     ctx.lineWidth = 4;
     ctx.strokeRect(4, 4, W - 8, H - 8);
   });
@@ -1014,7 +1147,7 @@ function createHqArchBlockTextures(): HqArchBlockTextures {
 }
 
 /**
- * Returns the singleton smooth stylized 512x512 PBR texture atlas for High-Quality mode.
+ * Returns the singleton smooth stylized 512x512 Zelda/Hyrule texture atlas for High-Quality mode.
  */
 export function getHqAtlas(): HqTextureAtlas {
   if (_cachedHqAtlas) return _cachedHqAtlas;
@@ -1025,10 +1158,42 @@ export function getHqAtlas(): HqTextureAtlas {
   const radialShadowMap = createRadialShadowTexture();
   const boostPadMap = createBoostPadTexture();
   const billboardMaps = [
-    createHqBillboardTexture('ROUTE 99', 'COASTAL RALLY STAGE', '#f3ede0', '#e5dbc7', '#c84b31', '#1e2736'),
-    createHqBillboardTexture('VIBE MOTO', 'GRAND PRIX CIRCUIT', '#1f2c3f', '#2b3b52', '#e5a94c', '#f7f3ea'),
-    createHqBillboardTexture('SOLARIS OIL', 'HIGHWAY PERFORMANCE', '#ebe4d5', '#ddd3be', '#2d6a4f', '#1c2430'),
-    createHqBillboardTexture('ALPINE GP', 'GOLDEN HOUR TOUR', '#2b3240', '#1d232e', '#d97742', '#f5efe4'),
+    createHqBillboardTexture(
+      'HYRULE GP',
+      'EMERALD PLAINS CIRCUIT',
+      '#faf6e8',
+      '#e9f2d8',
+      '#2fa85b',
+      '#1d3448',
+      '#f2c14e'
+    ),
+    createHqBillboardTexture(
+      'VIBE MOTO',
+      'SKYWARD GRAND PRIX',
+      '#1e78d6',
+      '#39a7f2',
+      '#ffd55a',
+      '#ffffff',
+      '#fff8d6'
+    ),
+    createHqBillboardTexture(
+      'SHEIKAH BOOST',
+      'ANCIENT TURBO TECH',
+      '#1a2c47',
+      '#233f63',
+      '#2ef7ff',
+      '#f6fbff',
+      '#ffd55a'
+    ),
+    createHqBillboardTexture(
+      'BREEZE CUP',
+      'GOLDEN HORIZON TOUR',
+      '#fff5e0',
+      '#ffe1bd',
+      '#e85d3f',
+      '#263042',
+      '#38b6ff'
+    ),
   ];
   const lapArchMap = createHqLapArchTexture();
   const gasSignMap = createHqGasSignTexture();

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { HqAssetBank } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
+import { createZeldaToonMaterial } from './ZeldaToon';
 import {
   TRACK_LENGTH,
   openWorldGroundY,
@@ -948,11 +949,56 @@ export class VoxelWorldVisual {
     if (this.hqBlockMats) return this.hqBlockMats;
     const maps = getHqAtlas().archBlockMaps;
     const m = new Map<BlockType, THREE.Material>();
-    m.set(1, new THREE.MeshStandardMaterial({ map: maps.grass, roughness: 0.72, metalness: 0.02, envMapIntensity: 0.85 }));
-    m.set(2, new THREE.MeshStandardMaterial({ map: maps.stone, roughness: 0.62, metalness: 0.08, envMapIntensity: 0.95 }));
-    m.set(3, new THREE.MeshStandardMaterial({ map: maps.wood, roughness: 0.54, metalness: 0.06, envMapIntensity: 0.9 }));
-    m.set(4, new THREE.MeshStandardMaterial({ map: maps.brick, roughness: 0.66, metalness: 0.05, envMapIntensity: 0.85 }));
-    m.set(9, new THREE.MeshStandardMaterial({ map: maps.road, roughness: 0.44, metalness: 0.14, envMapIntensity: 1.1 }));
+    m.set(
+      1,
+      createZeldaToonMaterial({
+        map: maps.grass,
+        rimColor: 0xfff5cc,
+        rimStrength: 0.24,
+        rimPower: 3.0,
+        shadowTint: 0x749ae0,
+      })
+    );
+    m.set(
+      2,
+      createZeldaToonMaterial({
+        map: maps.stone,
+        rimColor: 0xfff6e0,
+        rimStrength: 0.22,
+        rimPower: 3.1,
+        shadowTint: 0x7b98d8,
+      })
+    );
+    m.set(
+      3,
+      createZeldaToonMaterial({
+        map: maps.wood,
+        rimColor: 0xfff2cc,
+        rimStrength: 0.24,
+        rimPower: 2.9,
+        shadowTint: 0x7d92cc,
+      })
+    );
+    m.set(
+      4,
+      createZeldaToonMaterial({
+        map: maps.brick,
+        rimColor: 0xffefd0,
+        rimStrength: 0.22,
+        rimPower: 3.0,
+        shadowTint: 0x7b8ec9,
+      })
+    );
+    m.set(
+      9,
+      createZeldaToonMaterial({
+        map: maps.road,
+        rimColor: 0xe6f2ff,
+        rimStrength: 0.16,
+        rimPower: 3.4,
+        shadowTint: 0x6f8cc8,
+      })
+    );
     this.hqBlockMats = m;
     return m;
   }

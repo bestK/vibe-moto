@@ -23,6 +23,7 @@ import { getPixelAtlas } from './PixelTextures';
 import { getChinaAtlas } from './ChinaTextures';
 import { getHqAssetBankSync, loadHqAssetBank, type HqAssetBank } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
+import { createZeldaToonMaterial } from './ZeldaToon';
 import { CrossingAnimal } from './AnimalSystem';
 import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
@@ -59,6 +60,7 @@ const MAX_TRAFFIC_RENDER = 26;
 const MAX_TRUCK_RENDER = 10;
 const MAX_FALLEN_CARGO_RENDER = 20;
 const MAX_ANIMAL_RENDER = 16;
+const MAX_HQ_ANIMAL_PER_SPECIES = 10;
 const MAX_RESOURCE_NODES = 48;
 const MAX_INTRUDER_SITES = 16;
 const MAX_NAMED_BUILDINGS = 24;
@@ -217,9 +219,9 @@ const CAR_COLORS = [
   0xe63946, 0x2a9d8f, 0xf4c44e, 0x3f84c7, 0xf78c4f, 0x8b5cf6, 0x46c97a, 0xe8edf2,
 ];
 
-// Art-of-Rally desaturated vintage-modern automotive lacquer palette for HQ mode
+// Vibrant Breath-of-the-Wild cel-shaded automotive lacquer palette for HQ mode
 const CAR_COLORS_HQ = [
-  0xebe4d6, 0xc7543c, 0x4b7862, 0x456b8e, 0xd89d3e, 0x8a3842, 0x464d59, 0x6c7c4e,
+  0xf5f0e4, 0xe85a44, 0x4ca87a, 0x4b89cf, 0xf2b949, 0xc7475e, 0x738299, 0x7ab855,
 ];
 
 const BIOME_FOG = [
@@ -230,10 +232,10 @@ const BIOME_FOG = [
 ];
 
 const BIOME_FOG_HQ = [
-  new THREE.Color('#e8d1ba'), // 0 Golden-hour coastal warm mist
-  new THREE.Color('#cfd8ce'), // 1 Alpine sunlit highland mist
-  new THREE.Color('#e6bd9a'), // 2 Warm Mediterranean terracotta canyon
-  new THREE.Color('#5a6284'), // 3 Atmospheric twilight ridge
+  new THREE.Color('#b8e0f5'), // 0 Hyrule Field luminous sky-teal mist
+  new THREE.Color('#bce2d8'), // 1 Korok/Faron highland mist
+  new THREE.Color('#ecc5a0'), // 2 Gerudo/Eldin sunlit canyon haze
+  new THREE.Color('#5b6e9e'), // 3 Lanayru twilight ridge mist
 ];
 
 const BIOME_TERRAIN_TINT = [
@@ -244,10 +246,10 @@ const BIOME_TERRAIN_TINT = [
 ];
 
 const BIOME_TERRAIN_HQ = [
-  new THREE.Color('#708c4f'), // Art-of-Rally sunlit Mediterranean olive-meadow
-  new THREE.Color('#4e784b'), // rich alpine spruce valley
-  new THREE.Color('#c48458'), // warm sunlit sandstone mesa
-  new THREE.Color('#4d5c78'), // moody twilight coastal ridge
+  new THREE.Color('#6cb848'), // sunlit Hyrule Field emerald-chartreuse
+  new THREE.Color('#439452'), // Korok/Faron deep spruce
+  new THREE.Color('#d48c52'), // Gerudo/Eldin warm terracotta-gold
+  new THREE.Color('#4d6996'), // Lanayru twilight ridge
 ];
 
 interface WeatherDrop {
@@ -299,15 +301,15 @@ export class WorldRenderer {
   private readonly roadGeo: THREE.BufferGeometry;
   private readonly roadMesh: THREE.Mesh;
   private readonly pixelRoadMat: THREE.MeshLambertMaterial;
-  private readonly hqRoadMat: THREE.MeshStandardMaterial;
+  private readonly hqRoadMat: THREE.MeshToonMaterial;
   private readonly curbLGeo: THREE.BufferGeometry;
   private readonly curbRGeo: THREE.BufferGeometry;
   private readonly curbLMesh: THREE.Mesh;
   private readonly curbRMesh: THREE.Mesh;
   private readonly pixelCurbMat: THREE.MeshLambertMaterial;
-  private readonly hqCurbMat: THREE.MeshStandardMaterial;
+  private readonly hqCurbMat: THREE.MeshToonMaterial;
   private readonly pixelTerrainMat: THREE.MeshLambertMaterial;
-  private readonly hqTerrainMat: THREE.MeshStandardMaterial;
+  private readonly hqTerrainMat: THREE.MeshToonMaterial;
   private readonly infiniteTerrainGeo: THREE.BufferGeometry;
   private readonly infiniteTerrainMesh: THREE.Mesh;
   private lastTerrSnapX = Number.NaN;
@@ -422,12 +424,14 @@ export class WorldRenderer {
 
   // Instanced traffic visuals (cuts up to 260 car draw calls down to 4-5!)
   private readonly carBodyInst: THREE.InstancedMesh;
+  private readonly raceCarInst: THREE.InstancedMesh;
   private readonly carCabinInst: THREE.InstancedMesh;
   private readonly carWheelsInst: THREE.InstancedMesh;
   private readonly carLightsInst: THREE.InstancedMesh;
   private readonly carSirenInst: THREE.InstancedMesh;
   private readonly carSirenMat: THREE.MeshBasicMaterial;
   private lastTrafficCount = 0;
+  private lastRaceCarCount = 0;
 
   // Instanced Chinese overloaded cargo trucks (3 draw calls) + fallen cargo debris (1 draw call)
   private readonly truckCabInst: THREE.InstancedMesh;
@@ -437,11 +441,17 @@ export class WorldRenderer {
   private lastTruckCount = 0;
   private lastFallenCargoCount = 0;
 
-  // Instanced crossing animals (3 draw calls total for entire herd!)
+  // Instanced crossing animals (classic 3-pool pixel herd + 5 distinct HQ Zelda toon species pools!)
   private readonly animalBodyInst: THREE.InstancedMesh;
   private readonly animalHeadInst: THREE.InstancedMesh;
   private readonly animalLegsInst: THREE.InstancedMesh;
   private lastAnimalCount = 0;
+  private readonly animalCowInst: THREE.InstancedMesh;
+  private readonly animalSheepInst: THREE.InstancedMesh;
+  private readonly animalDogInst: THREE.InstancedMesh;
+  private readonly animalBoarInst: THREE.InstancedMesh;
+  private readonly animalGooseInst: THREE.InstancedMesh;
+  private lastHqAnimalCounts = { cow: 0, sheep: 0, dog: 0, boar: 0, goose: 0 };
 
   // Instanced powerup & hazard visuals (0 draw calls when inactive!)
   private readonly crateInst: THREE.InstancedMesh;
@@ -502,8 +512,8 @@ export class WorldRenderer {
   private shakeIntensity = 0;
   private currentFov = 70;
   private currentCamRoll = 0;
-  private smoothFogColor = BIOME_FOG[0].clone();
-  private smoothTerrainTint = BIOME_TERRAIN_TINT[0].clone();
+  private smoothFogColor = BIOME_FOG_HQ[0].clone();
+  private smoothTerrainTint = BIOME_TERRAIN_HQ[0].clone();
 
   // Pre-allocated scratch math objects (ZERO GC per frame)
   private readonly _f: RoadFrame = {
@@ -562,7 +572,7 @@ export class WorldRenderer {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.fog = new THREE.Fog('#9cd3f0', 112, QUALITY_PROFILES[this.qualityTier].maxFogFar);
+    this.fog = new THREE.Fog('#b8e0f5', 112, QUALITY_PROFILES[this.qualityTier].maxFogFar);
     this.scene.fog = this.fog;
 
     // Lightweight procedural studio IBL via PMREMGenerator + RoomEnvironment (generated once on boot!)
@@ -607,11 +617,11 @@ export class WorldRenderer {
     this.skyDomeBlend.visible = false;
     this.scene.add(this.skyDomeBlend);
 
-    // Golden-Hour Coastal Art-of-Rally lighting with real soft directional shadows
-    this.hemiLight = new THREE.HemisphereLight('#94c2eb', '#5e4e3f', 0.96);
+    // Zelda: Breath of the Wild Hyrule golden-sun lighting + cool sky hemisphere bounce with crisp soft shadows
+    this.hemiLight = new THREE.HemisphereLight('#7cc4ff', '#4a6b52', 0.96);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#ffe1b5', 2.15);
+    this.sunLight = new THREE.DirectionalLight('#fff0c8', 2.25);
     this.sunLight.position.set(-48, 38, 28);
     this.sunLight.target.position.set(0, 0, -18);
     this.sunLight.castShadow = true;
@@ -628,16 +638,18 @@ export class WorldRenderer {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Sliding ribbon meshes (road, curbs, terrain shoulders) with dual HQ PBR & Pixel materials
+    // Sliding ribbon meshes (road, curbs, terrain shoulders) with Zelda BOTW cel-shaded HQ & Pixel materials
     this.roadGeo = this.createRibbonGeometry(ROAD_SLICES);
     this.pixelRoadMat = new THREE.MeshLambertMaterial({ map: atlas.road, color: 0xffffff });
-    this.hqRoadMat = new THREE.MeshStandardMaterial({
+    this.hqRoadMat = createZeldaToonMaterial({
+      name: 'hq_road',
       map: hqAtlas.roadMap,
-      roughnessMap: hqAtlas.roadRoughnessMap,
-      roughness: 0.94,
-      metalness: 0.02,
-      envMapIntensity: 0.35,
       color: 0xffffff,
+      rimColor: 0xfff3cf,
+      rimStrength: 0.14,
+      rimPower: 3.2,
+      shadowTint: 0x6f9ad8,
+      shadowTintStrength: 0.42,
     });
     this.roadMesh = new THREE.Mesh(this.roadGeo, this.hqRoadMat);
     this.roadMesh.frustumCulled = false;
@@ -686,10 +698,15 @@ export class WorldRenderer {
     }
 
     this.pixelCurbMat = new THREE.MeshLambertMaterial({ map: atlas.curb });
-    this.hqCurbMat = new THREE.MeshStandardMaterial({
+    this.hqCurbMat = createZeldaToonMaterial({
+      name: 'hq_curb',
       map: hqAtlas.curbMap,
-      roughness: 0.6,
-      metalness: 0.05,
+      color: 0xffffff,
+      rimColor: 0xfff5d6,
+      rimStrength: 0.2,
+      rimPower: 2.8,
+      shadowTint: 0x729cd8,
+      shadowTintStrength: 0.42,
     });
     this.curbLGeo = this.createRibbonGeometry(ROAD_SLICES);
     this.curbLMesh = new THREE.Mesh(this.curbLGeo, this.hqCurbMat);
@@ -706,13 +723,16 @@ export class WorldRenderer {
       color: this.smoothTerrainTint,
       vertexColors: true,
     });
-    this.hqTerrainMat = new THREE.MeshStandardMaterial({
+    this.hqTerrainMat = createZeldaToonMaterial({
+      name: 'hq_terrain',
       map: hqAtlas.terrainMap,
       color: this.smoothTerrainTint,
       vertexColors: true,
-      roughness: 0.95,
-      metalness: 0.0,
-      envMapIntensity: 0.25,
+      rimColor: 0xfff4c4,
+      rimStrength: 0.22,
+      rimPower: 3.0,
+      shadowTint: 0x66a3c9,
+      shadowTintStrength: 0.46,
     });
     this.infiniteTerrainGeo = this.createInfiniteTerrainGeometry(INF_TERRAIN_N, INF_TERRAIN_CELL);
     this.infiniteTerrainMesh = new THREE.Mesh(this.infiniteTerrainGeo, this.hqTerrainMat);
@@ -1154,6 +1174,16 @@ export class WorldRenderer {
     this.carBodyInst.setColorAt(0, this._tmpColor);
     this.carBodyInst.instanceColor!.setUsage(THREE.DynamicDrawUsage);
 
+    // Secondary HQ futuristic racing car pool (bound to bank.raceCar in HQ mode!)
+    this.raceCarInst = this.makeInstanced(
+      carBodyGeo,
+      carBodyMat,
+      MAX_TRAFFIC_RENDER
+    );
+    this.raceCarInst.setColorAt(0, this._tmpColor);
+    this.raceCarInst.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    this.raceCarInst.visible = false;
+
     const carCabinGeo = new THREE.BoxGeometry(1.85, 0.68, 2.25);
     this.carCabinInst = this.makeInstanced(
       carCabinGeo,
@@ -1280,6 +1310,25 @@ export class WorldRenderer {
     );
     this.animalLegsInst.setColorAt(0, this._tmpColor);
     this.animalLegsInst.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+
+    // 5 Distinct HQ Zelda Cel-Shaded Sculpted Animal Pools (bound to bank.animals.* in applyVisualStyle)
+    const hqAnimalPlaceholderMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.animalCowInst = this.makeInstanced(animalBodyGeo, hqAnimalPlaceholderMat, MAX_HQ_ANIMAL_PER_SPECIES);
+    this.animalSheepInst = this.makeInstanced(animalBodyGeo, hqAnimalPlaceholderMat, MAX_HQ_ANIMAL_PER_SPECIES);
+    this.animalDogInst = this.makeInstanced(animalBodyGeo, hqAnimalPlaceholderMat, MAX_HQ_ANIMAL_PER_SPECIES);
+    this.animalBoarInst = this.makeInstanced(animalBodyGeo, hqAnimalPlaceholderMat, MAX_HQ_ANIMAL_PER_SPECIES);
+    this.animalGooseInst = this.makeInstanced(animalBodyGeo, hqAnimalPlaceholderMat, MAX_HQ_ANIMAL_PER_SPECIES);
+    for (const pool of [
+      this.animalCowInst,
+      this.animalSheepInst,
+      this.animalDogInst,
+      this.animalBoarInst,
+      this.animalGooseInst,
+    ]) {
+      pool.visible = false;
+      pool.castShadow = true;
+      pool.receiveShadow = true;
+    }
 
     // Instanced powerup crates, projectiles, bomber jets, bombs, police interceptors & road hazards
     const crateGeo = new THREE.BoxGeometry(1.18, 1.18, 1.18);
@@ -1861,11 +1910,11 @@ export class WorldRenderer {
         normArr[idx + 1] = nNormY;
         normArr[idx + 2] = nz * inv;
 
-        // Steep slopes naturally reveal warm sunlit Mediterranean limestone/sandstone cliff rock!
+        // Steep slopes naturally reveal warm sunlit Hyrule sandstone/limestone cliff rock!
         if (nNormY < 0.945) {
           const rockT = Math.min(1, (0.945 - nNormY) / 0.16);
-          colArr[idx] = colArr[idx] * (1 - rockT) + 1.12 * rockT;
-          colArr[idx + 1] = colArr[idx + 1] * (1 - rockT) + 0.94 * rockT;
+          colArr[idx] = colArr[idx] * (1 - rockT) + 1.18 * rockT;
+          colArr[idx + 1] = colArr[idx + 1] * (1 - rockT) + 1.0 * rockT;
           colArr[idx + 2] = colArr[idx + 2] * (1 - rockT) + 0.78 * rockT;
         }
       }
@@ -2116,13 +2165,19 @@ export class WorldRenderer {
       this.wildTrunkInst.visible = true;
     }
 
-    // 4. Traffic sedans & cargo trucks
+    // 4. Traffic sedans, futuristic race cars & cargo trucks
     if (useHqModels) {
       this.carBodyInst.geometry = bank.sedan.geometry;
       this.carBodyInst.material = bank.sedan.material;
       this.carCabinInst.visible = false;
       this.carWheelsInst.visible = false;
       this.carLightsInst.visible = false;
+
+      this.raceCarInst.geometry = bank.raceCar.geometry;
+      this.raceCarInst.material = bank.raceCar.material;
+      this.raceCarInst.visible = true;
+      this.raceCarInst.castShadow = true;
+      this.raceCarInst.receiveShadow = true;
 
       this.truckCabInst.geometry = bank.truck.geometry;
       this.truckCabInst.material = bank.truck.material;
@@ -2133,12 +2188,44 @@ export class WorldRenderer {
       this.interceptorInst.material = bank.police.material;
       this.interceptorInst.castShadow = true;
       this.interceptorInst.receiveShadow = true;
+
+      // 5 Distinct Refined Sculpted Animal Pools (Zelda Toon Shaded)
+      this.animalCowInst.geometry = bank.animals.cow.geometry;
+      this.animalCowInst.material = bank.animals.cow.material;
+      this.animalSheepInst.geometry = bank.animals.sheep.geometry;
+      this.animalSheepInst.material = bank.animals.sheep.material;
+      this.animalDogInst.geometry = bank.animals.dog.geometry;
+      this.animalDogInst.material = bank.animals.dog.material;
+      this.animalBoarInst.geometry = bank.animals.boar.geometry;
+      this.animalBoarInst.material = bank.animals.boar.material;
+      this.animalGooseInst.geometry = bank.animals.goose.geometry;
+      this.animalGooseInst.material = bank.animals.goose.material;
+      for (const pool of [
+        this.animalCowInst,
+        this.animalSheepInst,
+        this.animalDogInst,
+        this.animalBoarInst,
+        this.animalGooseInst,
+      ]) {
+        pool.visible = true;
+        pool.castShadow = true;
+        pool.receiveShadow = true;
+      }
+      this.animalBodyInst.visible = false;
+      this.animalHeadInst.visible = false;
+      this.animalLegsInst.visible = false;
     } else {
       this.carBodyInst.geometry = this.pixelCarBodyGeo;
       this.carBodyInst.material = this.pixelCarBodyMat;
       this.carCabinInst.visible = true;
       this.carWheelsInst.visible = true;
       this.carLightsInst.visible = true;
+
+      this.raceCarInst.visible = false;
+      this.raceCarInst.castShadow = false;
+      this.raceCarInst.receiveShadow = false;
+      this.raceCarInst.count = 0;
+      this.lastRaceCarCount = 0;
 
       this.truckCabInst.geometry = this.pixelTruckCabGeo;
       this.truckCabInst.material = this.pixelTruckCabMat;
@@ -2149,6 +2236,27 @@ export class WorldRenderer {
       this.interceptorInst.material = this.pixelInterceptorMat;
       this.interceptorInst.castShadow = false;
       this.interceptorInst.receiveShadow = false;
+
+      for (const pool of [
+        this.animalCowInst,
+        this.animalSheepInst,
+        this.animalDogInst,
+        this.animalBoarInst,
+        this.animalGooseInst,
+      ]) {
+        pool.visible = false;
+        pool.castShadow = false;
+        pool.receiveShadow = false;
+        pool.count = 0;
+      }
+      this.lastHqAnimalCounts.cow = 0;
+      this.lastHqAnimalCounts.sheep = 0;
+      this.lastHqAnimalCounts.dog = 0;
+      this.lastHqAnimalCounts.boar = 0;
+      this.lastHqAnimalCounts.goose = 0;
+      this.animalBodyInst.visible = true;
+      this.animalHeadInst.visible = true;
+      this.animalLegsInst.visible = true;
     }
 
     // 5. Highway powerup crates & open-world resource crystals
@@ -2342,9 +2450,13 @@ export class WorldRenderer {
     if (weather) {
       this.applyWeatherAtmosphere(biome, weather, dt);
     } else {
-      this.smoothFogColor.lerp(BIOME_FOG[biome], Math.min(1, dt * 1.4));
+      const isHq = this.visualStyle === 'hq';
+      this.smoothFogColor.lerp(isHq ? BIOME_FOG_HQ[biome] : BIOME_FOG[biome], Math.min(1, dt * 1.4));
       this.fog.color.copy(this.smoothFogColor);
-      this.smoothTerrainTint.lerp(BIOME_TERRAIN_TINT[biome], Math.min(1, dt * 1.4));
+      this.smoothTerrainTint.lerp(
+        isHq ? BIOME_TERRAIN_HQ[biome] : BIOME_TERRAIN_TINT[biome],
+        Math.min(1, dt * 1.4)
+      );
       this.pixelTerrainMat.color.copy(this.smoothTerrainTint);
       this.hqTerrainMat.color.copy(this.smoothTerrainTint);
     }
@@ -2522,22 +2634,22 @@ export class WorldRenderer {
     this.pixelRoadMat.color.copy(w.roadTint);
     this.hqRoadMat.color.copy(w.roadTint);
 
-    // Directional golden-hour sunlight + cool atmospheric sky hemisphere fill (high cinema contrast!)
+    // Crisp bright golden-sun directional light + cool Hyrule sky hemisphere bounce!
     this.sunLight.color.copy(w.sunColor);
     if (isHq) {
-      this._tmpColor.setHex(0xffd79e);
-      this.sunLight.color.lerp(this._tmpColor, 0.52);
+      this._tmpColor.setHex(0xfff0c8);
+      this.sunLight.color.lerp(this._tmpColor, 0.56);
     }
-    this.sunLight.intensity = (w.sunIntensity + flash * 1.75) * (isHq ? 1.48 : 1.0);
+    this.sunLight.intensity = (w.sunIntensity + flash * 1.75) * (isHq ? 1.56 : 1.0);
     this.hemiLight.color.copy(w.hemiSky);
     this.hemiLight.groundColor.copy(w.hemiGround);
     if (isHq) {
-      this._tmpColor.setHex(0x88b4e0);
-      this.hemiLight.color.lerp(this._tmpColor, 0.42);
-      this._tmpColor.setHex(0x524232);
-      this.hemiLight.groundColor.lerp(this._tmpColor, 0.58);
+      this._tmpColor.setHex(0x7cc4ff);
+      this.hemiLight.color.lerp(this._tmpColor, 0.5);
+      this._tmpColor.setHex(0x4a6b52);
+      this.hemiLight.groundColor.lerp(this._tmpColor, 0.56);
     }
-    this.hemiLight.intensity = (w.hemiIntensity + flash * 0.95) * (isHq ? 0.62 : 1.0);
+    this.hemiLight.intensity = (w.hemiIntensity + flash * 0.95) * (isHq ? 0.72 : 1.0);
 
     this.lastWeatherLampBoost = w.lampBoost;
   }
@@ -3441,6 +3553,7 @@ export class WorldRenderer {
     const pos = this._v1;
     const subPos = this._v2;
     let used = 0;
+    let racers = 0;
     let trucks = 0;
     let sirens = 0;
     const sirenToggle = Math.floor(timeSec * 9) % 2 === 0;
@@ -3483,6 +3596,21 @@ export class WorldRenderer {
         continue;
       }
 
+      const isPolice = car.type === 3;
+      const palette = this.hqModelsApplied ? CAR_COLORS_HQ : CAR_COLORS;
+
+      // In HQ mode, split highway passenger traffic between Kenney sports sedans & futuristic sleek race cars!
+      if (this.hqModelsApplied && !isPolice && (car.type === 1 || (car.id & 1) === 1)) {
+        if (racers >= MAX_TRAFFIC_RENDER) continue;
+        this._scale.set(1, 1, 1);
+        this._m4.compose(pos, this._q, this._scale);
+        this.raceCarInst.setMatrixAt(racers, this._m4);
+        this._tmpColor.setHex(palette[car.colorIdx % palette.length]);
+        this.raceCarInst.setColorAt(racers, this._tmpColor);
+        racers++;
+        continue;
+      }
+
       if (used >= MAX_TRAFFIC_RENDER) continue;
 
       // Shared base matrix for body, merged 4-wheels, and merged 4-lights
@@ -3492,8 +3620,6 @@ export class WorldRenderer {
       this.carWheelsInst.setMatrixAt(used, this._m4);
       this.carLightsInst.setMatrixAt(used, this._m4);
 
-      const isPolice = car.type === 3;
-      const palette = this.hqModelsApplied ? CAR_COLORS_HQ : CAR_COLORS;
       this._tmpColor.setHex(isPolice ? 0x1e2433 : palette[car.colorIdx % palette.length]);
       this.carBodyInst.setColorAt(used, this._tmpColor);
 
@@ -3535,6 +3661,15 @@ export class WorldRenderer {
       this.carLightsInst.instanceMatrix.needsUpdate = true;
       this.carSirenInst.instanceMatrix.needsUpdate = true;
       this.lastTrafficCount = used;
+    }
+
+    this.raceCarInst.count = racers;
+    if (racers > 0 || this.lastRaceCarCount > 0) {
+      this.raceCarInst.instanceMatrix.needsUpdate = true;
+      if (this.raceCarInst.instanceColor) {
+        this.raceCarInst.instanceColor.needsUpdate = true;
+      }
+      this.lastRaceCarCount = racers;
     }
 
     this.truckCabInst.count = trucks;
@@ -3635,6 +3770,90 @@ export class WorldRenderer {
     const f = this._f;
     const pos = this._v1;
     const subPos = this._v2;
+
+    // HQ Mode: 5 distinct sculpted Zelda cel-shaded species pools (cow, sheep, dog, boar, goose)
+    if (this.hqModelsApplied) {
+      if (this.lastAnimalCount > 0) {
+        this.animalBodyInst.count = 0;
+        this.animalHeadInst.count = 0;
+        this.animalLegsInst.count = 0;
+        this.animalBodyInst.instanceMatrix.needsUpdate = true;
+        this.animalHeadInst.instanceMatrix.needsUpdate = true;
+        this.animalLegsInst.instanceMatrix.needsUpdate = true;
+        this.lastAnimalCount = 0;
+      }
+
+      let cowC = 0;
+      let sheepC = 0;
+      let dogC = 0;
+      let boarC = 0;
+      let gooseC = 0;
+
+      for (let i = 0; i < animals.length; i++) {
+        const a = animals[i];
+        if (!a.active) continue;
+        const ds = signedTrackDelta(a.s, originS);
+        if (ds < -28 || ds > 260) continue;
+
+        sampleRoadFrame(a.s, f);
+        const bob = Math.abs(Math.sin(a.phase)) * 0.14;
+        roadFrameToLocalWorld(f, a.s, a.x, bob, originS, originX, originY, pos);
+        this.setRoadBasisQuaternion(f, this._q);
+
+        // animal_*.glb models face local +X (dir === 1 ? 0 : Math.PI) with natural trot pitch/roll wobble
+        this._euler.set(
+          Math.sin(a.phase * 0.5) * 0.04,
+          a.dir === 1 ? 0 : Math.PI,
+          Math.sin(a.phase) * 0.08
+        );
+        this._q2.setFromEuler(this._euler);
+        this._q.multiply(this._q2);
+
+        const sc = a.size;
+        this._scale.set(sc, sc, sc);
+        this._m4.compose(pos, this._q, this._scale);
+
+        if (a.species === 'cow' && cowC < MAX_HQ_ANIMAL_PER_SPECIES) {
+          this.animalCowInst.setMatrixAt(cowC++, this._m4);
+        } else if (a.species === 'sheep' && sheepC < MAX_HQ_ANIMAL_PER_SPECIES) {
+          this.animalSheepInst.setMatrixAt(sheepC++, this._m4);
+        } else if (a.species === 'dog' && dogC < MAX_HQ_ANIMAL_PER_SPECIES) {
+          this.animalDogInst.setMatrixAt(dogC++, this._m4);
+        } else if (a.species === 'boar' && boarC < MAX_HQ_ANIMAL_PER_SPECIES) {
+          this.animalBoarInst.setMatrixAt(boarC++, this._m4);
+        } else if (a.species === 'goose' && gooseC < MAX_HQ_ANIMAL_PER_SPECIES) {
+          this.animalGooseInst.setMatrixAt(gooseC++, this._m4);
+        }
+      }
+
+      this.animalCowInst.count = cowC;
+      if (cowC > 0 || this.lastHqAnimalCounts.cow > 0) {
+        this.animalCowInst.instanceMatrix.needsUpdate = true;
+        this.lastHqAnimalCounts.cow = cowC;
+      }
+      this.animalSheepInst.count = sheepC;
+      if (sheepC > 0 || this.lastHqAnimalCounts.sheep > 0) {
+        this.animalSheepInst.instanceMatrix.needsUpdate = true;
+        this.lastHqAnimalCounts.sheep = sheepC;
+      }
+      this.animalDogInst.count = dogC;
+      if (dogC > 0 || this.lastHqAnimalCounts.dog > 0) {
+        this.animalDogInst.instanceMatrix.needsUpdate = true;
+        this.lastHqAnimalCounts.dog = dogC;
+      }
+      this.animalBoarInst.count = boarC;
+      if (boarC > 0 || this.lastHqAnimalCounts.boar > 0) {
+        this.animalBoarInst.instanceMatrix.needsUpdate = true;
+        this.lastHqAnimalCounts.boar = boarC;
+      }
+      this.animalGooseInst.count = gooseC;
+      if (gooseC > 0 || this.lastHqAnimalCounts.goose > 0) {
+        this.animalGooseInst.instanceMatrix.needsUpdate = true;
+        this.lastHqAnimalCounts.goose = gooseC;
+      }
+      return;
+    }
+
     let count = 0;
 
     for (let i = 0; i < animals.length && count < MAX_ANIMAL_RENDER; i++) {

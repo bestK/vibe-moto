@@ -102,6 +102,7 @@ export class EconomyModal {
     this.overlayEl.setAttribute('aria-label', 'World Shop, Market, Bag and Blueprints');
 
     const stopKey = (e: KeyboardEvent): void => {
+      if (!this.modalOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -111,8 +112,12 @@ export class EconomyModal {
       e.stopPropagation();
     };
     this.overlayEl.addEventListener('keydown', stopKey);
-    this.overlayEl.addEventListener('keyup', (e: KeyboardEvent) => e.stopPropagation());
-    this.overlayEl.addEventListener('keypress', (e: KeyboardEvent) => e.stopPropagation());
+    this.overlayEl.addEventListener('keyup', (e: KeyboardEvent) => {
+      if (this.modalOpen) e.stopPropagation();
+    });
+    this.overlayEl.addEventListener('keypress', (e: KeyboardEvent) => {
+      if (this.modalOpen) e.stopPropagation();
+    });
     this.overlayEl.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.target === this.overlayEl) this.close();
     });
@@ -223,6 +228,9 @@ export class EconomyModal {
     if (!this.modalOpen) return;
     this.modalOpen = false;
     this.overlayEl.classList.remove('is-open');
+    if (document.activeElement instanceof HTMLElement && this.overlayEl.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
     this.stopCountdownTimer();
     this.cb.onToggle?.(false);
   }

@@ -2,10 +2,17 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import {
+  convertMaterialToZeldaToon,
+  convertSceneMaterialsToZeldaToon,
+  createZeldaToonMaterial,
+} from './ZeldaToon';
+
+export type HqAnimalKind = 'cow' | 'sheep' | 'dog' | 'boar' | 'goose';
 
 export interface HqInstancedMeshSpec {
   geometry: THREE.BufferGeometry;
-  material: THREE.MeshStandardMaterial;
+  material: THREE.MeshToonMaterial;
 }
 
 export interface HqAssetBank {
@@ -14,18 +21,22 @@ export interface HqAssetBank {
   palm: HqInstancedMeshSpec;
   boulder: HqInstancedMeshSpec;
   sedan: HqInstancedMeshSpec;
+  raceCar: HqInstancedMeshSpec;
   truck: HqInstancedMeshSpec;
   police: HqInstancedMeshSpec;
   crate: HqInstancedMeshSpec;
   crystal: HqInstancedMeshSpec;
-  // Real CC0 Rigged Stylized Human Character & Thermal Delivery Pod
+  // 5 Distinct Zelda Cel-Shaded Sculpted Animals
+  animals: Record<HqAnimalKind, HqInstancedMeshSpec>;
+  // 9 Unique Sculpted Rigged 3D Avatars (avatar_0.glb .. avatar_8.glb) + Fallback Human & Delivery Pod
+  avatarScenes: THREE.Group[];
   characterHumanScene: THREE.Group;
   deliveryBoxScene: THREE.Group;
-  // Real CC0 + Blender AO-Baked Landmark Buildings
+  // Real CC0 + Blender AO-Baked Landmark Buildings (Zelda Toon Shaded)
   gasStationScene: THREE.Group;
   dinerScene: THREE.Group;
   lapArchScene: THREE.Group;
-  // Player-Built Architectural Modules (CC0 + AO-Baked)
+  // Player-Built Architectural Modules (CC0 + AO-Baked, Zelda Toon Shaded)
   archBlockGeo: THREE.BufferGeometry;
   archPillar: HqInstancedMeshSpec;
   archFoliage: HqInstancedMeshSpec;
@@ -45,14 +56,15 @@ export interface HqCharacterPalette {
 }
 
 export interface HqCharacterMatSet {
-  jacket: THREE.MeshStandardMaterial;
-  accent: THREE.MeshStandardMaterial;
-  trim: THREE.MeshStandardMaterial;
-  hair: THREE.MeshStandardMaterial;
-  skin: THREE.MeshStandardMaterial;
-  pants: THREE.MeshStandardMaterial;
-  boots: THREE.MeshStandardMaterial;
-  all: THREE.MeshStandardMaterial[];
+  jacket: THREE.MeshToonMaterial;
+  accent: THREE.MeshToonMaterial;
+  trim: THREE.MeshToonMaterial;
+  hair: THREE.MeshToonMaterial;
+  skin: THREE.MeshToonMaterial;
+  pants: THREE.MeshToonMaterial;
+  boots: THREE.MeshToonMaterial;
+  all: THREE.MeshToonMaterial[];
+  preserveModelColors?: boolean;
 }
 
 export interface HqHumanRig {
@@ -62,15 +74,21 @@ export interface HqHumanRig {
   bones: Record<string, THREE.Bone>;
   restQuats: Record<string, THREE.Quaternion>;
   restHipsY: number;
+  avatarIdx: number;
+  preserveModelColors: boolean;
 }
 
-interface InstancedMaterialProfile {
-  metalness: number;
-  roughness: number;
-  envMapIntensity: number;
+interface InstancedToonProfile {
+  rimColor?: number;
+  rimStrength?: number;
+  rimPower?: number;
+  shadowTint?: number;
+  shadowTintStrength?: number;
   emissiveHex?: number;
   emissiveIntensity?: number;
   emissiveBakeBoost?: number;
+  transparent?: boolean;
+  opacity?: number;
 }
 
 let _cachedBank: HqAssetBank | null = null;
@@ -103,6 +121,10 @@ function loadGlbScene(loader: GLTFLoader, filename: string): Promise<THREE.Group
   });
 }
 
+function loadOptionalGlbScene(loader: GLTFLoader, filename: string): Promise<THREE.Group | null> {
+  return loadGlbScene(loader, filename).catch(() => null);
+}
+
 function readMaterialColor(
   mat: THREE.Material | THREE.Material[],
   emissiveBakeBoost: number,
@@ -127,14 +149,41 @@ function readMaterialColor(
   }
 }
 
+function createFallbackAnimalSpec(colorHex: number, w: number, h: number, d: number): HqInstancedMeshSpec {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  geo.translate(0, h * 0.5, 0);
+  const posAttr = geo.getAttribute('position');
+  const colors = new Float32Array(posAttr.count * 3);
+  const c = new THREE.Color(colorHex);
+  for (let i = 0; i < posAttr.count; i++) {
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return {
+    geometry: geo,
+    material: createZeldaToonMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      rimColor: 0xfff4cc,
+      rimStrength: 0.4,
+      rimPower: 2.4,
+      shadowTint: 0x7b9ce0,
+    }),
+  };
+}
+
 /**
  * Flattens an AO-baked CC0 GLB scene into a single vertex-colored BufferGeometry + shared
- * MeshStandardMaterial so InstancedMesh renders in 1 draw call while PRESERVING Blender's
- * BVH-raytraced hemisphere Ambient Occlusion baked in COLOR_0!
+ * Zelda: Breath of the Wild MeshToonMaterial so InstancedMesh renders in 1 draw call while
+ * PRESERVING Blender's BVH-raytraced hemisphere Ambient Occlusion baked in COLOR_0!
  */
 function extractInstancedSpec(
   root: THREE.Group,
-  profile: InstancedMaterialProfile
+  profile: InstancedToonProfile
 ): HqInstancedMeshSpec {
   root.updateMatrixWorld(true);
   const parts: THREE.BufferGeometry[] = [];
@@ -209,17 +258,18 @@ function extractInstancedSpec(
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
 
-  const material = new THREE.MeshStandardMaterial({
+  const material = createZeldaToonMaterial({
     color: 0xffffff,
     vertexColors: true,
-    metalness: profile.metalness,
-    roughness: profile.roughness,
-    envMapIntensity: profile.envMapIntensity,
-    emissive:
-      profile.emissiveHex !== undefined
-        ? new THREE.Color(profile.emissiveHex)
-        : new THREE.Color(0x000000),
+    transparent: profile.transparent ?? false,
+    opacity: profile.opacity ?? 1.0,
+    emissive: profile.emissiveHex !== undefined ? profile.emissiveHex : 0x000000,
     emissiveIntensity: profile.emissiveIntensity ?? 0,
+    rimColor: profile.rimColor ?? 0xfff4d2,
+    rimStrength: profile.rimStrength ?? 0.34,
+    rimPower: profile.rimPower ?? 2.6,
+    shadowTint: profile.shadowTint ?? 0x7a9ee6,
+    shadowTintStrength: profile.shadowTintStrength ?? 0.46,
   });
 
   return { geometry: merged, material };
@@ -254,56 +304,108 @@ function prepareSuperbikeMaster(scene: THREE.Group): THREE.Group {
     if (!mesh.isMesh) return;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const m of mats) {
-      if (!m) continue;
-      m.userData.hqShared = true;
+
+    const convertBikeMat = (m: THREE.Material): THREE.Material => {
+      if (!m) return m;
       const std = m as THREE.MeshStandardMaterial;
-      if (std.isMeshStandardMaterial) {
-        if (std.name === 'bike_chrome') {
-          std.metalness = 0.85;
-          std.roughness = 0.24;
-          std.envMapIntensity = 1.1;
-        } else if (std.name === 'bike_tire') {
-          std.metalness = 0.0;
-          std.roughness = 0.88;
-          std.envMapIntensity = 0.45;
-        } else if (std.name === 'bike_carbon') {
-          std.metalness = 0.16;
-          std.roughness = 0.56;
-          std.envMapIntensity = 0.7;
-        } else {
-          std.envMapIntensity = 0.9;
-        }
+      const name = m.name || '';
+      const hasVC = Boolean(mesh.geometry?.getAttribute('color')) && name === '';
+      let rimColor = 0xfff5d4;
+      let rimStrength = 0.36;
+      let rimPower = 2.5;
+      let emissive = std.emissive ? std.emissive.clone() : new THREE.Color(0x000000);
+      let emissiveIntensity = std.emissiveIntensity ?? 0;
+
+      if (name === 'bike_chrome') {
+        rimColor = 0xffffff;
+        rimStrength = 0.62;
+        rimPower = 1.9;
+      } else if (name === 'bike_tire') {
+        rimColor = 0xdbe8ff;
+        rimStrength = 0.16;
+        rimPower = 3.2;
+      } else if (name === 'bike_carbon') {
+        rimColor = 0xffeec2;
+        rimStrength = 0.28;
+        rimPower = 2.8;
+      } else if (name === 'bike_headlight') {
+        emissive = new THREE.Color(0xfff4c2);
+        emissiveIntensity = Math.max(0.85, emissiveIntensity);
+        rimStrength = 0.15;
+      } else if (name === 'bike_taillight') {
+        emissive = new THREE.Color(0xff3355);
+        emissiveIntensity = Math.max(0.75, emissiveIntensity);
+        rimStrength = 0.15;
       }
+
+      const toon = createZeldaToonMaterial({
+        name: name || undefined,
+        color: hasVC ? 0xffffff : std.color ? std.color.clone() : 0xffffff,
+        map: std.map ?? null,
+        vertexColors: hasVC,
+        transparent: m.transparent,
+        opacity: m.opacity,
+        side: m.side,
+        emissive,
+        emissiveIntensity,
+        rimColor,
+        rimStrength,
+        rimPower,
+        shadowTint: 0x7596dc,
+      });
+      toon.userData.hqShared = true;
+      m.dispose();
+      return toon;
+    };
+
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(convertBikeMat);
+    } else if (mesh.material) {
+      mesh.material = convertBikeMat(mesh.material);
     }
   });
   return scene;
 }
 
-function prepareAoBuildingMaster(scene: THREE.Group, roughness = 0.74, metalness = 0.08): THREE.Group {
+function prepareAoBuildingMaster(
+  scene: THREE.Group,
+  rimStrength = 0.28,
+  rimColor = 0xfff5d6
+): THREE.Group {
+  scene.updateMatrixWorld(true);
+  const oldMats = new Set<THREE.Material>();
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (m) oldMats.add(m);
+    }
+  });
+
+  convertSceneMaterialsToZeldaToon(scene, {
+    rimColor,
+    rimStrength,
+    rimPower: 2.8,
+    shadowTint: 0x799be0,
+    preserveVertexColors: true,
+    markShared: true,
+  });
+
+  for (const m of oldMats) m.dispose();
+  return scene;
+}
+
+function prepareRiggedAvatarMaster(scene: THREE.Group): THREE.Group {
   scene.updateMatrixWorld(true);
   scene.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    const hasVC = Boolean(mesh.geometry?.getAttribute('color'));
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const m of mats) {
-      if (!m) continue;
-      m.userData.hqShared = true;
-      const std = m as THREE.MeshStandardMaterial;
-      if (std.isMeshStandardMaterial) {
-        if (hasVC) {
-          std.vertexColors = true;
-          std.color.setHex(0xffffff);
-        }
-        std.roughness = roughness;
-        std.metalness = metalness;
-        std.envMapIntensity = 0.72;
-      }
-    }
+    mesh.frustumCulled = false;
   });
   return scene;
 }
@@ -316,7 +418,9 @@ export function getHqAssetBankSync(): HqAssetBank | null {
 }
 
 /**
- * Asynchronously loads all 19 CC0 + Blender BVH-AO PBR GLB models once.
+ * Asynchronously loads all CC0 + Blender BVH-AO Zelda cel-shaded GLB models once,
+ * including all 9 unique sculpted rigged avatars (avatar_0..8.glb), 5 sculpted animals,
+ * and sleek race car with graceful fallbacks.
  */
 export function loadHqAssetBank(): Promise<HqAssetBank> {
   if (_cachedBank) return Promise.resolve(_cachedBank);
@@ -324,7 +428,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
 
   const loader = new GLTFLoader();
 
-  _loadPromise = Promise.all([
+  const corePromise = Promise.all([
     loadGlbScene(loader, 'superbike.glb'),
     loadGlbScene(loader, 'pine_tree.glb'),
     loadGlbScene(loader, 'palm_tree.glb'),
@@ -334,7 +438,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
     loadGlbScene(loader, 'police.glb'),
     loadGlbScene(loader, 'crate.glb'),
     loadGlbScene(loader, 'crystal.glb'),
-    loadGlbScene(loader, 'character_human.glb'),
+    loadOptionalGlbScene(loader, 'character_human.glb'),
     loadGlbScene(loader, 'delivery_box.glb'),
     loadGlbScene(loader, 'gas_station.glb'),
     loadGlbScene(loader, 'diner.glb'),
@@ -345,136 +449,211 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
     loadGlbScene(loader, 'arch_glass.glb'),
     loadGlbScene(loader, 'arch_neon.glb'),
     loadGlbScene(loader, 'arch_computer.glb'),
-  ])
+  ]);
+
+  const avatarPromises = Promise.all(
+    Array.from({ length: 9 }, (_, i) => loadOptionalGlbScene(loader, `avatar_${i}.glb`))
+  );
+
+  const extraPromise = Promise.all([
+    loadOptionalGlbScene(loader, 'race_car.glb'),
+    loadOptionalGlbScene(loader, 'animal_cow.glb'),
+    loadOptionalGlbScene(loader, 'animal_sheep.glb'),
+    loadOptionalGlbScene(loader, 'animal_dog.glb'),
+    loadOptionalGlbScene(loader, 'animal_boar.glb'),
+    loadOptionalGlbScene(loader, 'animal_goose.glb'),
+  ]);
+
+  _loadPromise = Promise.all([corePromise, avatarPromises, extraPromise])
     .then(
       ([
-        superbikeRaw,
-        pineRaw,
-        palmRaw,
-        boulderRaw,
-        sedanRaw,
-        truckRaw,
-        policeRaw,
-        crateRaw,
-        crystalRaw,
-        characterHumanRaw,
-        deliveryBoxRaw,
-        gasStationRaw,
-        dinerRaw,
-        lapArchRaw,
-        archBlockRaw,
-        archPillarRaw,
-        archFoliageRaw,
-        archGlassRaw,
-        archNeonRaw,
-        archComputerRaw,
+        [
+          superbikeRaw,
+          pineRaw,
+          palmRaw,
+          boulderRaw,
+          sedanRaw,
+          truckRaw,
+          policeRaw,
+          crateRaw,
+          crystalRaw,
+          characterHumanRaw,
+          deliveryBoxRaw,
+          gasStationRaw,
+          dinerRaw,
+          lapArchRaw,
+          archBlockRaw,
+          archPillarRaw,
+          archFoliageRaw,
+          archGlassRaw,
+          archNeonRaw,
+          archComputerRaw,
+        ],
+        avatarRaws,
+        [raceCarRaw, cowRaw, sheepRaw, dogRaw, boarRaw, gooseRaw],
       ]) => {
-        const archGlassSpec = extractInstancedSpec(archGlassRaw, {
-          metalness: 0.25,
-          roughness: 0.16,
-          envMapIntensity: 1.15,
-          emissiveBakeBoost: 0.08,
+        const sedanSpec = extractInstancedSpec(sedanRaw, {
+          rimColor: 0xfff7df,
+          rimStrength: 0.36,
+          rimPower: 2.5,
+          shadowTint: 0x7694d8,
+          emissiveBakeBoost: 0.2,
         });
-        archGlassSpec.material.transparent = true;
-        archGlassSpec.material.opacity = 0.82;
 
-        // Ensure human character master has smooth shadow settings
-        characterHumanRaw.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (!mesh.isMesh) return;
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          mesh.frustumCulled = false;
+        const raceCarSpec = raceCarRaw
+          ? extractInstancedSpec(raceCarRaw, {
+              rimColor: 0xfff7e2,
+              rimStrength: 0.42,
+              rimPower: 2.35,
+              shadowTint: 0x7092de,
+              emissiveBakeBoost: 0.24,
+            })
+          : sedanSpec;
+
+        const animalProfile: InstancedToonProfile = {
+          rimColor: 0xfff4cc,
+          rimStrength: 0.42,
+          rimPower: 2.35,
+          shadowTint: 0x7d9de0,
+          emissiveBakeBoost: 0.05,
+        };
+
+        const animals: Record<HqAnimalKind, HqInstancedMeshSpec> = {
+          cow: cowRaw
+            ? extractInstancedSpec(cowRaw, animalProfile)
+            : createFallbackAnimalSpec(0xf4f1ea, 1.9, 1.25, 0.85),
+          sheep: sheepRaw
+            ? extractInstancedSpec(sheepRaw, animalProfile)
+            : createFallbackAnimalSpec(0xf7f2e4, 1.2, 0.95, 0.65),
+          dog: dogRaw
+            ? extractInstancedSpec(dogRaw, animalProfile)
+            : createFallbackAnimalSpec(0xe08e45, 1.05, 0.72, 0.48),
+          boar: boarRaw
+            ? extractInstancedSpec(boarRaw, animalProfile)
+            : createFallbackAnimalSpec(0x5c4338, 1.38, 0.88, 0.68),
+          goose: gooseRaw
+            ? extractInstancedSpec(gooseRaw, animalProfile)
+            : createFallbackAnimalSpec(0xffffff, 0.88, 0.82, 0.42),
+        };
+
+        const preparedFallbackChar = characterHumanRaw
+          ? prepareRiggedAvatarMaster(characterHumanRaw)
+          : avatarRaws.find((a): a is THREE.Group => a !== null)
+            ? prepareRiggedAvatarMaster(avatarRaws.find((a): a is THREE.Group => a !== null)!)
+            : new THREE.Group();
+
+        const avatarScenes: THREE.Group[] = avatarRaws.map((raw) =>
+          raw ? prepareRiggedAvatarMaster(raw) : preparedFallbackChar
+        );
+        const characterHumanScene = characterHumanRaw ? preparedFallbackChar : avatarScenes[2];
+
+        const archGlassSpec = extractInstancedSpec(archGlassRaw, {
+          rimColor: 0xe6fbff,
+          rimStrength: 0.44,
+          rimPower: 2.1,
+          shadowTint: 0x7ab4e8,
+          emissiveBakeBoost: 0.1,
+          transparent: true,
+          opacity: 0.78,
         });
 
         const bank: HqAssetBank = {
           superbikeScene: prepareSuperbikeMaster(superbikeRaw),
           pine: extractInstancedSpec(pineRaw, {
-            metalness: 0.0,
-            roughness: 0.84,
-            envMapIntensity: 0.42,
+            rimColor: 0xfff3b8,
+            rimStrength: 0.34,
+            rimPower: 2.6,
+            shadowTint: 0x6c96d8,
             emissiveBakeBoost: 0,
           }),
           palm: extractInstancedSpec(palmRaw, {
-            metalness: 0.0,
-            roughness: 0.80,
-            envMapIntensity: 0.45,
+            rimColor: 0xfff4bd,
+            rimStrength: 0.36,
+            rimPower: 2.5,
+            shadowTint: 0x6ea0db,
             emissiveBakeBoost: 0,
           }),
           boulder: extractInstancedSpec(boulderRaw, {
-            metalness: 0.0,
-            roughness: 0.92,
-            envMapIntensity: 0.35,
+            rimColor: 0xfff6dc,
+            rimStrength: 0.24,
+            rimPower: 3.0,
+            shadowTint: 0x7a9ad6,
             emissiveBakeBoost: 0,
           }),
-          sedan: extractInstancedSpec(sedanRaw, {
-            metalness: 0.28,
-            roughness: 0.38,
-            envMapIntensity: 0.92,
-            emissiveBakeBoost: 0.18,
-          }),
+          sedan: sedanSpec,
+          raceCar: raceCarSpec,
           truck: extractInstancedSpec(truckRaw, {
-            metalness: 0.16,
-            roughness: 0.56,
-            envMapIntensity: 0.72,
-            emissiveBakeBoost: 0.15,
+            rimColor: 0xfff5d8,
+            rimStrength: 0.32,
+            rimPower: 2.7,
+            shadowTint: 0x7896d6,
+            emissiveBakeBoost: 0.16,
           }),
           police: extractInstancedSpec(policeRaw, {
-            metalness: 0.28,
-            roughness: 0.36,
-            envMapIntensity: 0.95,
-            emissiveBakeBoost: 0.28,
+            rimColor: 0xe8f4ff,
+            rimStrength: 0.4,
+            rimPower: 2.4,
+            shadowTint: 0x6e8fd8,
+            emissiveBakeBoost: 0.32,
           }),
           crate: extractInstancedSpec(crateRaw, {
-            metalness: 0.35,
-            roughness: 0.42,
-            envMapIntensity: 0.85,
-            emissiveHex: 0x301e08,
-            emissiveIntensity: 0.22,
-            emissiveBakeBoost: 0.25,
+            rimColor: 0x8ef9ff,
+            rimStrength: 0.46,
+            rimPower: 2.2,
+            shadowTint: 0x6b90d6,
+            emissiveHex: 0x2a1f0a,
+            emissiveIntensity: 0.28,
+            emissiveBakeBoost: 0.28,
           }),
           crystal: extractInstancedSpec(crystalRaw, {
-            metalness: 0.12,
-            roughness: 0.22,
-            envMapIntensity: 1.05,
-            emissiveHex: 0x162430,
-            emissiveIntensity: 0.32,
-            emissiveBakeBoost: 0.2,
+            rimColor: 0x9cf7ff,
+            rimStrength: 0.54,
+            rimPower: 2.0,
+            shadowTint: 0x62a0e0,
+            emissiveHex: 0x163848,
+            emissiveIntensity: 0.38,
+            emissiveBakeBoost: 0.24,
           }),
-          characterHumanScene: characterHumanRaw,
-          deliveryBoxScene: prepareAoBuildingMaster(deliveryBoxRaw, 0.48, 0.12),
-          gasStationScene: prepareAoBuildingMaster(gasStationRaw, 0.68, 0.12),
-          dinerScene: prepareAoBuildingMaster(dinerRaw, 0.78, 0.04),
-          lapArchScene: prepareAoBuildingMaster(lapArchRaw, 0.48, 0.36),
+          animals,
+          avatarScenes,
+          characterHumanScene,
+          deliveryBoxScene: prepareAoBuildingMaster(deliveryBoxRaw, 0.32, 0xfff5d4),
+          gasStationScene: prepareAoBuildingMaster(gasStationRaw, 0.26, 0xfff5d6),
+          dinerScene: prepareAoBuildingMaster(dinerRaw, 0.28, 0xfff2cc),
+          lapArchScene: prepareAoBuildingMaster(lapArchRaw, 0.32, 0xe8f8ff),
           archBlockGeo: extractUvGeometry(archBlockRaw),
           archPillar: extractInstancedSpec(archPillarRaw, {
-            metalness: 0.04,
-            roughness: 0.78,
-            envMapIntensity: 0.55,
+            rimColor: 0xfff6dc,
+            rimStrength: 0.24,
+            rimPower: 3.0,
+            shadowTint: 0x7998d6,
             emissiveBakeBoost: 0,
           }),
           archFoliage: extractInstancedSpec(archFoliageRaw, {
-            metalness: 0.0,
-            roughness: 0.82,
-            envMapIntensity: 0.45,
+            rimColor: 0xfff5bd,
+            rimStrength: 0.36,
+            rimPower: 2.5,
+            shadowTint: 0x6b98d8,
             emissiveBakeBoost: 0,
           }),
           archGlass: archGlassSpec,
           archNeon: extractInstancedSpec(archNeonRaw, {
-            metalness: 0.22,
-            roughness: 0.32,
-            envMapIntensity: 0.9,
-            emissiveHex: 0x4a3512,
-            emissiveIntensity: 0.45,
-            emissiveBakeBoost: 0.35,
+            rimColor: 0xffe9a3,
+            rimStrength: 0.44,
+            rimPower: 2.2,
+            shadowTint: 0x7292d6,
+            emissiveHex: 0x523c14,
+            emissiveIntensity: 0.55,
+            emissiveBakeBoost: 0.38,
           }),
           archComputer: extractInstancedSpec(archComputerRaw, {
-            metalness: 0.35,
-            roughness: 0.40,
-            envMapIntensity: 0.92,
-            emissiveHex: 0x0a2b28,
-            emissiveIntensity: 0.28,
-            emissiveBakeBoost: 0.3,
+            rimColor: 0x7cf8ec,
+            rimStrength: 0.42,
+            rimPower: 2.2,
+            shadowTint: 0x6890d8,
+            emissiveHex: 0x0c3834,
+            emissiveIntensity: 0.36,
+            emissiveBakeBoost: 0.34,
           }),
         };
 
@@ -491,20 +670,24 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
 }
 
 /**
- * Desaturates harsh arcade primary colors slightly in HQ Art-of-Rally mode so vehicles & outfits
- * sit naturally in warm golden-hour coastal cinema lighting instead of neon plastic.
+ * Tunes colors into vibrant, luminous Zelda: Breath of the Wild cel-shaded hues
+ * (vivid saturation with a gentle luminance ceiling so crisp cel highlights still pop!).
  */
-function filmicToneHex(hex: number, satScale = 0.76, lumClampMax = 0.78): THREE.Color {
+function zeldaToneHex(hex: number, satScale = 1.04, lumClampMax = 0.84): THREE.Color {
   const c = new THREE.Color(hex);
   const hsl = { h: 0, s: 0, l: 0 };
   c.getHSL(hsl);
-  c.setHSL(hsl.h, Math.min(0.72, hsl.s * satScale), Math.max(0.14, Math.min(lumClampMax, hsl.l * 0.94)));
+  c.setHSL(
+    hsl.h,
+    Math.min(0.92, hsl.s * satScale),
+    Math.max(0.14, Math.min(lumClampMax, hsl.l * 0.98))
+  );
   return c;
 }
 
 /**
  * Clones Kenney's sculpted motorcycle sharing GPU BufferGeometries while creating per-bike
- * satin-metallic automotive lacquer materials and exposing front fork + wheel nodes for animation.
+ * vibrant Zelda cel-shaded primary/accent materials and exposing front fork + wheel nodes for animation.
  */
 export function cloneHqSuperbike(
   bank: HqAssetBank,
@@ -513,21 +696,23 @@ export function cloneHqSuperbike(
 ): THREE.Group {
   const clone = bank.superbikeScene.clone(true);
 
-  const primaryMat = new THREE.MeshStandardMaterial({
+  const primaryMat = createZeldaToonMaterial({
     name: 'bike_primary',
-    color: filmicToneHex(primaryHex, 0.82, 0.74),
-    metalness: 0.46,
-    roughness: 0.30,
-    envMapIntensity: 1.05,
+    color: zeldaToneHex(primaryHex, 1.06, 0.82),
+    rimColor: 0xfff6d8,
+    rimStrength: 0.46,
+    rimPower: 2.3,
+    shadowTint: 0x7294dc,
   });
   primaryMat.userData.hqOwned = true;
 
-  const accentMat = new THREE.MeshStandardMaterial({
+  const accentMat = createZeldaToonMaterial({
     name: 'bike_accent',
-    color: filmicToneHex(accentHex, 0.78, 0.72),
-    metalness: 0.32,
-    roughness: 0.36,
-    envMapIntensity: 0.9,
+    color: zeldaToneHex(accentHex, 1.04, 0.84),
+    rimColor: 0xfff8e2,
+    rimStrength: 0.4,
+    rimPower: 2.4,
+    shadowTint: 0x7596dc,
   });
   accentMat.userData.hqOwned = true;
 
@@ -565,104 +750,151 @@ export function cloneHqSuperbike(
   return clone;
 }
 
-export function createHqCharacterMaterials(p: HqCharacterPalette): HqCharacterMatSet {
-  const jacket = new THREE.MeshStandardMaterial({
+export function createHqCharacterMaterials(
+  p: HqCharacterPalette,
+  preserveModelColors = false
+): HqCharacterMatSet {
+  const charRim = {
+    rimColor: 0xfff4d2,
+    rimStrength: 0.44,
+    rimPower: 2.35,
+    shadowTint: 0x7b9ce0,
+  };
+  const jacket = createZeldaToonMaterial({
     name: 'char_jacket',
-    color: filmicToneHex(p.jacket, 0.76, 0.72),
-    metalness: 0.04,
-    roughness: 0.74,
-    envMapIntensity: 0.55,
+    color: zeldaToneHex(p.jacket, 1.04, 0.80),
+    ...charRim,
   });
-  const accent = new THREE.MeshStandardMaterial({
+  const accent = createZeldaToonMaterial({
     name: 'char_accent',
-    color: new THREE.Color(0xf0ece4),
-    metalness: 0.04,
-    roughness: 0.68,
-    envMapIntensity: 0.55,
+    color: 0xfaf6ec,
+    ...charRim,
   });
-  const trim = new THREE.MeshStandardMaterial({
+  const trim = createZeldaToonMaterial({
     name: 'char_trim',
-    color: new THREE.Color(0x1e1c1a),
-    metalness: 0.02,
-    roughness: 0.62,
-    envMapIntensity: 0.45,
+    color: 0x222634,
+    ...charRim,
+    rimStrength: 0.26,
   });
-  const hair = new THREE.MeshStandardMaterial({
+  const hair = createZeldaToonMaterial({
     name: 'char_hair',
-    color: new THREE.Color(0x36271d),
-    metalness: 0.02,
-    roughness: 0.78,
-    envMapIntensity: 0.42,
+    color: 0x3b2a20,
+    ...charRim,
+    rimStrength: 0.36,
   });
-  const skin = new THREE.MeshStandardMaterial({
+  const skin = createZeldaToonMaterial({
     name: 'char_skin',
-    color: new THREE.Color(0xe6ba98),
-    metalness: 0.0,
-    roughness: 0.76,
-    envMapIntensity: 0.45,
+    color: 0xf4c7a3,
+    ...charRim,
+    rimStrength: 0.38,
+    shadowTint: 0x9aa4e0,
   });
-  const pants = new THREE.MeshStandardMaterial({
+  const pants = createZeldaToonMaterial({
     name: 'char_pants',
-    color: filmicToneHex(p.pants, 0.65, 0.52),
-    metalness: 0.02,
-    roughness: 0.82,
-    envMapIntensity: 0.45,
+    color: zeldaToneHex(p.pants, 0.96, 0.62),
+    ...charRim,
+    rimStrength: 0.32,
   });
-  const boots = new THREE.MeshStandardMaterial({
+  const boots = createZeldaToonMaterial({
     name: 'char_boots',
-    color: filmicToneHex(p.boots, 0.55, 0.35),
-    metalness: 0.08,
-    roughness: 0.62,
-    envMapIntensity: 0.55,
+    color: zeldaToneHex(p.boots, 0.9, 0.44),
+    ...charRim,
+    rimStrength: 0.28,
   });
   const all = [jacket, accent, trim, hair, skin, pants, boots];
   for (const m of all) m.userData.hqOwned = true;
-  return { jacket, accent, trim, hair, skin, pants, boots, all };
+  return { jacket, accent, trim, hair, skin, pants, boots, all, preserveModelColors };
 }
 
-export function updateHqCharacterMaterials(mats: HqCharacterMatSet, p: HqCharacterPalette): void {
-  mats.jacket.color.copy(filmicToneHex(p.jacket, 0.76, 0.72));
-  mats.pants.color.copy(filmicToneHex(p.pants, 0.65, 0.52));
-  mats.boots.color.copy(filmicToneHex(p.boots, 0.55, 0.35));
+export function updateHqCharacterMaterials(
+  mats: HqCharacterMatSet,
+  p: HqCharacterPalette,
+  forceApply = false
+): void {
+  if (mats.preserveModelColors && !forceApply) return;
+  mats.jacket.color.copy(zeldaToneHex(p.jacket, 1.04, 0.80));
+  mats.pants.color.copy(zeldaToneHex(p.pants, 0.96, 0.62));
+  mats.boots.color.copy(zeldaToneHex(p.boots, 0.9, 0.44));
 }
 
 /**
- * Clones Quaternius's real rigged human character (`character_human.glb`) with independent Skeleton,
- * matte-satin filmic materials, and saved rest-pose quaternions for smooth riding & walking animation!
+ * Clones a sculpted rigged Zelda cel-shaded 3D avatar (`avatar_0..8.glb`, or fallback `character_human.glb`)
+ * with an independent Skeleton, BOTW Fresnel rim-lit toon materials, and saved rest-pose quaternions!
+ *
+ * When `preserveModelColors` is true (default for built-in avatars `0..8` when `!isCustomSkin`),
+ * each avatar preserves its authentic handcrafted Blender head/ear/scarf/hat/beak/backpack colors.
+ * When `isCustomSkin` is true or `preserveModelColors` is false (e.g. Custom AI Skin or delivery uniform),
+ * `char_jacket`, `char_pants`, and `char_boots` are tinted from `palette`.
  */
 export function cloneHqHumanCharacter(
   bank: HqAssetBank,
-  palette: HqCharacterPalette
+  palette: HqCharacterPalette,
+  avatarIdx?: number,
+  isCustomSkin = false,
+  preserveModelColors?: boolean
 ): HqHumanRig {
+  const clampedAvatar =
+    avatarIdx !== undefined ? Math.max(0, Math.min(8, Math.floor(avatarIdx))) : 2;
+  const shouldPreserve =
+    preserveModelColors !== undefined
+      ? preserveModelColors
+      : !isCustomSkin && avatarIdx !== undefined;
+
+  const sourceScene =
+    avatarIdx !== undefined && bank.avatarScenes[clampedAvatar]
+      ? bank.avatarScenes[clampedAvatar]
+      : bank.characterHumanScene;
+
   const root = new THREE.Group();
-  const model = cloneSkinned(bank.characterHumanScene) as THREE.Group;
-  // Quaternius Casual faces +Z in its own local space -> rotate Y by PI so it faces -Z (FORWARD!)
+  const model = cloneSkinned(sourceScene) as THREE.Group;
+  // Quaternius avatars face +Z in local space -> rotate Y by PI so they face -Z (FORWARD!)
   model.rotation.y = Math.PI;
   root.add(model);
 
-  const mats = createHqCharacterMaterials(palette);
+  const mats = createHqCharacterMaterials(palette, shouldPreserve);
   const bones: Record<string, THREE.Bone> = {};
   const restQuats: Record<string, THREE.Quaternion> = {};
+  const convertedCache = new Map<string, THREE.MeshToonMaterial>();
 
-  const mapMat = (m: THREE.Material): THREE.Material => {
-    switch (m.name) {
-      case 'char_jacket':
-        return mats.jacket;
-      case 'char_pants':
-        return mats.pants;
-      case 'char_boots':
-        return mats.boots;
-      case 'char_accent':
-        return mats.accent;
-      case 'char_hair':
-        return mats.hair;
-      case 'char_skin':
-        return mats.skin;
-      case 'char_trim':
-        return mats.trim;
-      default:
-        return m;
+  const convertPreservedMat = (m: THREE.Material, hasVC: boolean): THREE.MeshToonMaterial => {
+    const key = `${m.uuid}|${hasVC ? 1 : 0}`;
+    const existing = convertedCache.get(key);
+    if (existing) return existing;
+    const toon = convertMaterialToZeldaToon(m, hasVC, {
+      rimColor: 0xfff4d2,
+      rimStrength: 0.44,
+      rimPower: 2.35,
+      shadowTint: 0x7b9ce0,
+      preserveVertexColors: true,
+    });
+    toon.userData.hqOwned = true;
+    convertedCache.set(key, toon);
+    mats.all.push(toon);
+    return toon;
+  };
+
+  const mapMat = (m: THREE.Material, hasVC: boolean): THREE.Material => {
+    if (!shouldPreserve) {
+      switch (m.name) {
+        case 'char_jacket':
+          return mats.jacket;
+        case 'char_pants':
+          return mats.pants;
+        case 'char_boots':
+          return mats.boots;
+        case 'char_accent':
+          return mats.accent;
+        case 'char_hair':
+          return mats.hair;
+        case 'char_skin':
+          return mats.skin;
+        case 'char_trim':
+          return mats.trim;
+        default:
+          return convertPreservedMat(m, hasVC);
+      }
     }
+    return convertPreservedMat(m, hasVC);
   };
 
   model.traverse((obj) => {
@@ -677,21 +909,30 @@ export function cloneHqHumanCharacter(
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
+    const hasVC = Boolean(mesh.geometry?.getAttribute('color'));
     if (Array.isArray(mesh.material)) {
-      mesh.material = mesh.material.map(mapMat);
+      mesh.material = mesh.material.map((m) => mapMat(m, hasVC));
     } else if (mesh.material) {
-      mesh.material = mapMat(mesh.material);
+      mesh.material = mapMat(mesh.material, hasVC);
     }
   });
 
   const restHipsY = bones['hips'] ? bones['hips'].position.y : 0;
-  const rig: HqHumanRig = { root, model, mats, bones, restQuats, restHipsY };
+  const rig: HqHumanRig = {
+    root,
+    model,
+    mats,
+    bones,
+    restQuats,
+    restHipsY,
+    avatarIdx: clampedAvatar,
+    preserveModelColors: shouldPreserve,
+  };
   // Apply relaxed natural standing pose immediately so character never T-poses!
   poseHqHumanWalking(rig, 0, 0, 0);
   return rig;
 }
 
-const _tmpAxis = new THREE.Vector3();
 const _tmpDeltaQ = new THREE.Quaternion();
 const _tmpEuler = new THREE.Euler();
 
@@ -712,74 +953,120 @@ function applyBoneEulerDelta(
 }
 
 /**
- * Poses the real rigged stylized human naturally onto the Kenney motorcycle saddle:
- * athletic forward torso lean, bent knees gripping tank/pegs, arms reaching smoothly to handlebars,
- * plus natural melee swing / kick animations on real shoulder/elbow/hip bones!
+ * Poses the sculpted rigged character naturally onto the motorcycle saddle:
+ * athletic forward torso tuck + subtle corner lean, bent knees straddling saddle onto pegs,
+ * BOTH hands squarely gripping the handlebars (`UpperArm.L/R` both `rz: 0.72`!),
+ * plus lively punch, bat, chain, and side-kick animations on real shoulder/elbow/hip bones!
  */
 export function poseHqHumanRiding(
   rig: HqHumanRig,
   speedTuck: number,
   weapon: number,
   attackSide: 0 | 1 | 2,
-  attackPhase: number
+  attackPhase: number,
+  lean = 0
 ): void {
   const tuck = Math.max(0, Math.min(1, speedTuck));
+  const clampedLean = Math.max(-1, Math.min(1, lean));
 
-  // Torso leans forward naturally over fuel tank, head tilts up slightly to watch the road
-  applyBoneEulerDelta(rig, 'Torso', 0.34 + tuck * 0.24, 0, 0);
-  applyBoneEulerDelta(rig, 'Chest', 0.16 + tuck * 0.14, 0, 0);
-  applyBoneEulerDelta(rig, 'Head', -(0.38 + tuck * 0.26), 0, 0);
-
-  // Legs seated straddling bike: thighs angled forward & slightly out, knees bent back onto pegs
   let legSwingL = 0;
   let legSwingR = 0;
   let armAttackL = 0;
   let armAttackR = 0;
+  let torsoTwistY = 0;
 
   if (attackSide !== 0 && attackPhase > 0) {
+    // Expressive windup -> snap strike -> smooth follow-through arc
     const sw =
-      attackPhase < 0.25
-        ? -attackPhase * 4.0 * 0.5
-        : attackPhase < 0.65
-          ? -0.5 + ((attackPhase - 0.25) / 0.4) * 1.9
-          : 1.4 * (1 - (attackPhase - 0.65) / 0.35);
+      attackPhase < 0.22
+        ? -(attackPhase / 0.22) * 0.58
+        : attackPhase < 0.62
+          ? -0.58 + ((attackPhase - 0.22) / 0.4) * 2.18
+          : 1.6 * (1 - (attackPhase - 0.62) / 0.38);
+
+    const weaponAmp = weapon === 2 ? 1.18 : weapon === 1 ? 1.1 : 1.0;
     if (attackSide === 1) {
-      armAttackL = sw;
+      armAttackL = sw * weaponAmp;
+      torsoTwistY = sw * 0.22;
       if (weapon === 0) legSwingL = Math.max(0, sw);
     } else if (attackSide === 2) {
-      armAttackR = sw;
+      armAttackR = sw * weaponAmp;
+      torsoTwistY = -sw * 0.22;
       if (weapon === 0) legSwingR = Math.max(0, sw);
     }
   }
 
-  // Left & Right legs straddling the saddle
-  applyBoneEulerDelta(rig, 'UpperLeg.L', -0.28 - legSwingL * 0.55, 0, -0.78);
-  applyBoneEulerDelta(rig, 'LowerLeg.L', 1.28 - legSwingL * 0.65, 0, 0);
-  applyBoneEulerDelta(rig, 'UpperLeg.R', 0.28 + legSwingR * 0.55, 0, 0.78);
-  applyBoneEulerDelta(rig, 'LowerLeg.R', 1.28 - legSwingR * 0.65, 0, 0);
+  // Torso leans forward into speed tuck & subtly into turns; head stays level scanning the road ahead
+  applyBoneEulerDelta(
+    rig,
+    'Torso',
+    0.34 + tuck * 0.25,
+    torsoTwistY * 0.6,
+    -clampedLean * 0.16
+  );
+  applyBoneEulerDelta(
+    rig,
+    'Chest',
+    0.16 + tuck * 0.15,
+    torsoTwistY * 0.45,
+    -clampedLean * 0.1
+  );
+  applyBoneEulerDelta(
+    rig,
+    'Head',
+    -(0.38 + tuck * 0.28),
+    -torsoTwistY * 0.4 + clampedLean * 0.18,
+    clampedLean * 0.14
+  );
 
-  // Left & Right arms lowered cleanly from T-pose and reaching forward onto the handlebars!
+  // Legs straddling the saddle cleanly with knees gripping tank and boots resting on pegs
+  applyBoneEulerDelta(rig, 'UpperLeg.L', -0.28 - legSwingL * 0.62, 0, -0.78 - legSwingL * 0.18);
+  applyBoneEulerDelta(rig, 'LowerLeg.L', 1.28 - legSwingL * 0.72, 0, 0);
+  applyBoneEulerDelta(rig, 'UpperLeg.R', 0.28 + legSwingR * 0.62, 0, 0.78 + legSwingR * 0.18);
+  applyBoneEulerDelta(rig, 'LowerLeg.R', 1.28 - legSwingR * 0.72, 0, 0);
+
+  // BOTH hands squarely gripping the handlebars (UpperArm.L & UpperArm.R both rz: 0.72 base!)
+  const weaponPitchLift = weapon === 2 ? 0.38 : weapon === 1 ? 0.24 : 0.0;
   applyBoneEulerDelta(
     rig,
     'UpperArm.L',
-    -0.98 - armAttackL * 0.28,
-    0.16,
-    0.72 - armAttackL * 0.75
+    -0.98 - armAttackL * (0.28 + weaponPitchLift),
+    0.16 + clampedLean * 0.08 + armAttackL * 0.22,
+    0.72 - armAttackL * 0.78
   );
-  applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, 0.26 - Math.abs(armAttackL) * 0.18);
+  applyBoneEulerDelta(
+    rig,
+    'LowerArm.L',
+    0,
+    0,
+    0.26 - Math.abs(armAttackL) * 0.2
+  );
 
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -0.98 - armAttackR * 0.28,
-    -0.16,
-    0.72 - armAttackR * 0.75
+    -0.98 - armAttackR * (0.28 + weaponPitchLift),
+    -0.16 + clampedLean * 0.08 - armAttackR * 0.22,
+    0.72 - armAttackR * 0.78
   );
-  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, 0.26 - Math.abs(armAttackR) * 0.18);
+  applyBoneEulerDelta(
+    rig,
+    'LowerArm.R',
+    0,
+    0,
+    0.26 - Math.abs(armAttackR) * 0.2
+  );
+
+  // Keep hips settled cleanly on the saddle
+  const hips = rig.bones['hips'];
+  if (hips) {
+    hips.position.y = rig.restHipsY - tuck * 0.02;
+  }
 }
 
 /**
- * Poses & animates the real rigged stylized human standing / walking / sprinting / building on foot.
+ * Poses & animates the sculpted rigged character standing / walking / sprinting / building on foot.
+ * Smooth counter-swinging arms, natural knee bend, subtle hip bounce, and lively right-hand build punch!
  */
 export function poseHqHumanWalking(
   rig: HqHumanRig,
@@ -788,28 +1075,29 @@ export function poseHqHumanWalking(
   swingTimer: number
 ): void {
   const moveBlend = Math.min(1, moveSpeed / 4.2);
-  const stride = Math.sin(walkPhase) * 0.62 * moveBlend;
-  const kneeL = Math.max(0, -Math.cos(walkPhase)) * 0.68 * moveBlend;
-  const kneeR = Math.max(0, Math.cos(walkPhase)) * 0.68 * moveBlend;
+  const stride = Math.sin(walkPhase) * 0.66 * moveBlend;
+  const kneeL = Math.max(0, -Math.cos(walkPhase)) * 0.74 * moveBlend;
+  const kneeR = Math.max(0, Math.cos(walkPhase)) * 0.74 * moveBlend;
   const punch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
 
-  // Subtle torso lean & natural counter-twist while walking
-  applyBoneEulerDelta(rig, 'Torso', 0.04 + moveBlend * 0.08, stride * 0.14, 0);
-  applyBoneEulerDelta(rig, 'Chest', 0.02, stride * 0.1, 0);
-  applyBoneEulerDelta(rig, 'Head', -0.04, -stride * 0.12, 0);
+  // Lively forward lean, natural shoulder counter-twist, and subtle side sway while striding
+  const sway = Math.cos(walkPhase) * 0.045 * moveBlend;
+  applyBoneEulerDelta(rig, 'Torso', 0.04 + moveBlend * 0.1, stride * 0.16 - punch * 0.18, sway);
+  applyBoneEulerDelta(rig, 'Chest', 0.02 + moveBlend * 0.04, stride * 0.12 - punch * 0.14, -sway * 0.5);
+  applyBoneEulerDelta(rig, 'Head', -0.04 - moveBlend * 0.04, -stride * 0.14 + punch * 0.1, -sway * 0.4);
 
-  // Natural relaxed arms hanging down from T-pose + smooth walking swing + right-hand build punch
-  applyBoneEulerDelta(rig, 'UpperArm.L', -1.28, 0, -stride * 0.65);
-  applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, 0.18 + Math.max(0, -stride) * 0.45);
+  // Natural relaxed arms hanging down from T-pose + lively walking swing + crisp build punch
+  applyBoneEulerDelta(rig, 'UpperArm.L', -1.28, 0, -stride * 0.72 + punch * 0.18);
+  applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, 0.2 + Math.max(0, -stride) * 0.48);
 
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -1.24 + punch * 0.65,
-    0,
-    -stride * 0.65 - 0.18 - punch * 0.95
+    -1.24 + punch * 0.72,
+    -punch * 0.14,
+    -stride * 0.72 - 0.18 - punch * 1.02
   );
-  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, -0.24 - Math.max(0, stride) * 0.4 - punch * 0.45);
+  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, -0.24 - Math.max(0, stride) * 0.44 - punch * 0.5);
 
   // Natural striding thighs + bending knees
   applyBoneEulerDelta(rig, 'UpperLeg.L', 0, 0, -stride);
@@ -818,12 +1106,11 @@ export function poseHqHumanWalking(
   applyBoneEulerDelta(rig, 'UpperLeg.R', 0, 0, -stride);
   applyBoneEulerDelta(rig, 'LowerLeg.R', kneeR, 0, 0);
 
-  // Subtle vertical hip bounce
+  // Crisp vertical hip bounce matching footfalls
   const hips = rig.bones['hips'];
   if (hips) {
-    hips.position.y = rig.restHipsY + Math.abs(Math.sin(walkPhase)) * 0.045 * moveBlend;
+    hips.position.y = rig.restHipsY + Math.abs(Math.sin(walkPhase)) * 0.055 * moveBlend;
   }
-  void _tmpAxis;
 }
 
 export function cloneHqDeliveryBox(
@@ -834,18 +1121,18 @@ export function cloneHqDeliveryBox(
   const group = bank.deliveryBoxScene.clone(true);
   const bodyMat = new THREE.MeshStandardMaterial({
     name: 'deliv_body',
-    color: filmicToneHex(bodyHex, 0.78, 0.72),
-    metalness: 0.12,
-    roughness: 0.44,
-    envMapIntensity: 0.85,
+    color: zeldaToneHex(bodyHex, 1.02, 0.82),
+    metalness: 0.04,
+    roughness: 0.68,
+    envMapIntensity: 0.55,
   });
   bodyMat.userData.hqOwned = true;
   const accentMat = new THREE.MeshStandardMaterial({
     name: 'deliv_accent',
-    color: filmicToneHex(accentHex, 0.7, 0.82),
-    metalness: 0.1,
-    roughness: 0.4,
-    envMapIntensity: 0.8,
+    color: zeldaToneHex(accentHex, 1.0, 0.86),
+    metalness: 0.04,
+    roughness: 0.62,
+    envMapIntensity: 0.55,
   });
   accentMat.userData.hqOwned = true;
   group.traverse((obj) => {

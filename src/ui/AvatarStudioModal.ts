@@ -230,6 +230,7 @@ export class AvatarStudioModal {
     this.overlayEl.setAttribute('aria-label', 'AI Custom Avatar Studio');
 
     const stopKey = (e: KeyboardEvent): void => {
+      if (!this.modalOpen) return;
       if (e.key === 'Escape' && !this.busy) {
         e.preventDefault();
         e.stopPropagation();
@@ -239,8 +240,12 @@ export class AvatarStudioModal {
       e.stopPropagation();
     };
     this.overlayEl.addEventListener('keydown', stopKey);
-    this.overlayEl.addEventListener('keyup', (e: KeyboardEvent) => e.stopPropagation());
-    this.overlayEl.addEventListener('keypress', (e: KeyboardEvent) => e.stopPropagation());
+    this.overlayEl.addEventListener('keyup', (e: KeyboardEvent) => {
+      if (this.modalOpen) e.stopPropagation();
+    });
+    this.overlayEl.addEventListener('keypress', (e: KeyboardEvent) => {
+      if (this.modalOpen) e.stopPropagation();
+    });
     this.overlayEl.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.target === this.overlayEl && !this.busy) {
         this.close();
