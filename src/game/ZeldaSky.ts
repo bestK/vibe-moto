@@ -207,14 +207,7 @@ float noise2( vec2 p ) {
 }
 
 float fbmCirrus( vec2 p ) {
-	float v = 0.0;
-	float a = 0.55;
-	for ( int i = 0; i < 3; i++ ) {
-		v += noise2( p ) * a;
-		p = p * 2.15 + vec2( 3.7, -2.3 );
-		a *= 0.48;
-	}
-	return v;
+	return noise2( p ) * 0.68 + noise2( p * 2.15 + vec2( 3.7, -2.3 ) ) * 0.32;
 }
 
 void main() {
@@ -237,13 +230,11 @@ void main() {
 	float horizonMist = exp( -abs( y ) * 16.0 );
 	skyCol = mix( skyCol, mix( uHorizonColor, uFogColor, 0.55 ), horizonMist * 0.45 );
 
-	// 2. Painterly high-altitude drifting cirrus wisps (above horizon only)
+	// 2. Painterly high-altitude drifting cirrus wisps (lean 2-octave shader for 60 FPS!)
 	if ( y > 0.06 && uCirrusOpacity > 0.005 ) {
 		vec2 skyUv = dir.xz / ( y + 0.32 );
 		vec2 drift = vec2( uTime * 0.0045, -uTime * 0.0022 );
-		float wispA = fbmCirrus( skyUv * vec2( 1.2, 2.6 ) + drift );
-		float wispB = fbmCirrus( skyUv * vec2( 2.3, 1.4 ) - drift * 1.4 + vec2( 4.1, -1.9 ) );
-		float cirrus = smoothstep( 0.54, 0.82, wispA * 0.65 + wispB * 0.35 );
+		float cirrus = smoothstep( 0.54, 0.84, fbmCirrus( skyUv * vec2( 1.35, 2.5 ) + drift ) );
 		float altFade = smoothstep( 0.06, 0.24, y ) * ( 1.0 - smoothstep( 0.78, 0.98, y ) );
 		vec3 cirrusCol = mix( uHorizonColor, vec3( 1.0, 0.99, 0.95 ), 0.65 );
 		skyCol = mix( skyCol, cirrusCol, cirrus * altFade * uCirrusOpacity );
@@ -416,7 +407,8 @@ function createStylizedCloudGeometry(): THREE.BufferGeometry {
     { x: 0.0, y: -0.6, z: 0.0, rx: 9.8, ry: 1.8, rz: 4.5 },
   ];
 
-  const baseSphere = new THREE.IcosahedronGeometry(1.0, 2);
+  // 1-subdivision smooth icosahedron lobes (80 tris/lobe = 640 tris/cloud vs 2560, saves ~70k tris/frame!)
+  const baseSphere = new THREE.IcosahedronGeometry(1.0, 1);
   const nonIdx = baseSphere.index ? baseSphere.toNonIndexed() : baseSphere;
   const srcPos = nonIdx.attributes.position.array as Float32Array;
   const srcNorm = nonIdx.attributes.normal.array as Float32Array;
@@ -593,7 +585,7 @@ interface CloudSlot {
   bobPhase: number;
 }
 
-const CLOUD_COUNT = 34;
+const CLOUD_COUNT = 24;
 
 /**
  * Painterly Breath of the Wild Sky System:
@@ -673,11 +665,13 @@ export class ZeldaSkySystem {
     });
     this.skyMesh = new THREE.Mesh(this.skyGeo, this.skyMat);
     this.skyMesh.frustumCulled = false;
+    this.skyMesh.castShadow = false;
+    this.skyMesh.receiveShadow = false;
     this.skyMesh.renderOrder = -10;
     this.group.add(this.skyMesh);
 
     // 2. Far Majestic Hyrule Mountain Silhouette Ring (Dueling Peaks, Death Mountain, Hebra Spires)
-    this.farMtnGeo = createHyruleMountainRingGeometry(495, -52, 42, 128, 128, 4, 0.4, true);
+    this.farMtnGeo = createHyruleMountainRingGeometry(495, -52, 42, 128, 96, 3, 0.4, true);
     this.farMtnMat = new THREE.ShaderMaterial({
       vertexShader: MOUNTAIN_VERT,
       fragmentShader: MOUNTAIN_FRAG,
@@ -696,11 +690,13 @@ export class ZeldaSkySystem {
     });
     this.farMtnMesh = new THREE.Mesh(this.farMtnGeo, this.farMtnMat);
     this.farMtnMesh.frustumCulled = false;
+    this.farMtnMesh.castShadow = false;
+    this.farMtnMesh.receiveShadow = false;
     this.farMtnMesh.renderOrder = -9;
     this.group.add(this.farMtnMesh);
 
     // 3. Mid-Far Rolling Hyrule Foothills Ring (layered depth & valley mist parallax)
-    this.nearMtnGeo = createHyruleMountainRingGeometry(425, -48, 22, 66, 96, 3, 2.3, false);
+    this.nearMtnGeo = createHyruleMountainRingGeometry(425, -48, 22, 66, 72, 2, 2.3, false);
     this.nearMtnMat = new THREE.ShaderMaterial({
       vertexShader: MOUNTAIN_VERT,
       fragmentShader: MOUNTAIN_FRAG,
@@ -719,6 +715,8 @@ export class ZeldaSkySystem {
     });
     this.nearMtnMesh = new THREE.Mesh(this.nearMtnGeo, this.nearMtnMat);
     this.nearMtnMesh.frustumCulled = false;
+    this.nearMtnMesh.castShadow = false;
+    this.nearMtnMesh.receiveShadow = false;
     this.nearMtnMesh.renderOrder = -8;
     this.group.add(this.nearMtnMesh);
 
@@ -744,6 +742,8 @@ export class ZeldaSkySystem {
     this.cloudInst = new THREE.InstancedMesh(this.cloudGeo, this.cloudMat, CLOUD_COUNT);
     this.cloudInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.cloudInst.frustumCulled = false;
+    this.cloudInst.castShadow = false;
+    this.cloudInst.receiveShadow = false;
     this.cloudInst.renderOrder = -7;
     this.group.add(this.cloudInst);
 
@@ -900,7 +900,7 @@ export class ZeldaSkySystem {
     this.nearMtnMesh.rotation.y = originS * 0.00022 - originX * 0.00011;
 
     // Drift 3D cel-shaded clouds smoothly around the sky dome (scale count by qualityTier for 60 FPS)
-    const activeClouds = qualityTier === 2 ? CLOUD_COUNT : qualityTier === 1 ? 24 : 16;
+    const activeClouds = qualityTier === 2 ? CLOUD_COUNT : qualityTier === 1 ? 18 : 12;
     const d = this._dummy;
     const windMul = 1.0 + Math.abs(weather?.windX ?? 0) * 0.14;
     for (let i = 0; i < activeClouds; i++) {

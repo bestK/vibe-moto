@@ -802,14 +802,14 @@ export class WorldRenderer {
     this.sunLight.position.set(-54, 42, 22);
     this.sunLight.target.position.set(0, 0, -14);
     this.sunLight.castShadow = true;
-    const shadowRes = this.isCoarsePointer ? 1024 : 1536;
+    const shadowRes = this.isCoarsePointer ? 1024 : 1280;
     this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 165;
-    this.sunLight.shadow.camera.left = -42;
-    this.sunLight.shadow.camera.right = 42;
-    this.sunLight.shadow.camera.top = 42;
-    this.sunLight.shadow.camera.bottom = -42;
+    this.sunLight.shadow.camera.left = -40;
+    this.sunLight.shadow.camera.right = 40;
+    this.sunLight.shadow.camera.top = 40;
+    this.sunLight.shadow.camera.bottom = -40;
     this.sunLight.shadow.bias = -0.00038;
     this.sunLight.shadow.normalBias = 0.036;
     this.scene.add(this.sunLight);
@@ -3535,13 +3535,10 @@ export class WorldRenderer {
     this.groundDecals.update(dt, timeSec);
     this.perfQuality.update(dt, true);
 
-    // Refresh shadow map every 2nd frame while cruising at speed to halve shadow-pass GPU cost
+    // Refresh shadow map every 2nd frame (~30 Hz at 60 FPS) to halve shadow-pass GPU cost in both riding & on-foot VFX bursts
     this.shadowFrameCounter++;
-    if (this.renderer.shadowMap.enabled) {
-      const fastCruise = !onFoot?.active && Math.abs(local.speed) > 6.0;
-      if (!fastCruise || (this.shadowFrameCounter & 1) === 0) {
-        this.renderer.shadowMap.needsUpdate = true;
-      }
+    if (this.renderer.shadowMap.enabled && (this.shadowFrameCounter & 1) === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
 
     this.vfxPost.render(dt);

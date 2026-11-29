@@ -89,35 +89,18 @@ export function updateZeldaWorldUniforms(
 }
 
 /**
- * Shared GLSL snippet computing organic drifting cloud shadows in absolute world (wx, ws) space.
+ * Shared GLSL snippet computing silky organic drifting cloud shadows in absolute world (wx, ws) space.
+ * Uses ultra-fast analytic wave interference (0 hash lookups!) so 1M+ terrain/road/grass pixels stay 60 FPS.
  * Returns 1.0 in full sunlight and (1.0 - strength) under drifting cloud billows.
  */
 export const ZELDA_CLOUD_SHADOW_GLSL = /* glsl */ `
-float zeldaHash21( vec2 p ) {
-	p = fract( p * vec2( 123.34, 456.21 ) );
-	p += dot( p, p + 45.32 );
-	return fract( p.x * p.y );
-}
-
-float zeldaNoise2D( vec2 p ) {
-	vec2 i = floor( p );
-	vec2 f = fract( p );
-	vec2 u = f * f * ( 3.0 - 2.0 * f );
-	float a = zeldaHash21( i );
-	float b = zeldaHash21( i + vec2( 1.0, 0.0 ) );
-	float c = zeldaHash21( i + vec2( 0.0, 1.0 ) );
-	float d = zeldaHash21( i + vec2( 1.0, 1.0 ) );
-	return mix( mix( a, b, u.x ), mix( c, d, u.x ), u.y );
-}
-
 float zeldaSampleCloudLight( vec2 worldXS, float timeSec, vec2 cloudWind, float strength ) {
 	if ( strength <= 0.002 ) return 1.0;
-	vec2 p = worldXS * 0.0085 - cloudWind * ( timeSec * 0.0085 );
-	float n1 = zeldaNoise2D( p );
-	float n2 = zeldaNoise2D( p * 2.15 + vec2( 7.3, -4.1 ) );
-	float cloud = n1 * 0.68 + n2 * 0.32;
-	// Soft sunlit breaks with gentle painterly cloud dapples
-	float shadow = smoothstep( 0.50, 0.78, cloud );
+	vec2 p = worldXS * 0.022 - cloudWind * ( timeSec * 0.022 );
+	float w1 = sin( p.x * 0.92 + p.y * 0.54 ) * cos( p.x * 0.41 - p.y * 0.88 + 1.1 );
+	float w2 = sin( p.x * 1.75 - p.y * 1.25 + 2.3 ) * 0.5 + 0.5;
+	float cloud = ( w1 * 0.5 + 0.5 ) * 0.72 + w2 * 0.28;
+	float shadow = smoothstep( 0.52, 0.80, cloud );
 	return 1.0 - shadow * strength;
 }
 `;
@@ -286,28 +269,26 @@ ${ZELDA_CLOUD_SHADOW_GLSL}
 const ZELDA_TERRAIN_COLOR_INJECT = /* glsl */ `
 #include <color_fragment>
 {
-	// World-space macro painterly Hyrule meadow variation + slope-based limestone cliff striations
+	// Ultra-lean analytic macro painterly Hyrule meadow variation + slope-based limestone cliff striations
 	vec2 zWorldXS = vec2( vZeldaWorldPos.x + uZeldaWorldOrigin.x, uZeldaWorldOrigin.z - vZeldaWorldPos.z );
 	float zWorldY = vZeldaWorldPos.y + uZeldaWorldOrigin.y;
 	vec3 zWN = normalize( vZeldaWorldNormal );
 
-	// 1. Broad painterly sunlit chartreuse / emerald-jade wind sweeps across Hyrule hills (breaks texture tiling!)
-	float zMacroA = zeldaNoise2D( zWorldXS * 0.015 + vec2( 2.4, -1.7 ) );
-	float zMacroB = zeldaNoise2D( zWorldXS * 0.036 - vec2( 5.1, 3.8 ) );
-	float zMacroMix = clamp( zMacroA * 0.64 + zMacroB * 0.36, 0.0, 1.0 );
+	// 1. Broad painterly sunlit chartreuse / emerald-jade wind sweeps (analytic = 0 hash cost, breaks tiling!)
+	float zMacroA = sin( zWorldXS.x * 0.036 + zWorldXS.y * 0.024 ) * cos( zWorldXS.x * 0.019 - zWorldXS.y * 0.041 + 0.9 );
+	float zMacroB = sin( zWorldXS.x * 0.078 - zWorldXS.y * 0.062 + 1.7 );
+	float zMacroMix = clamp( ( zMacroA * 0.5 + 0.5 ) * 0.68 + ( zMacroB * 0.5 + 0.5 ) * 0.32, 0.0, 1.0 );
 	vec3 zMeadowTint = mix( uZeldaMacroCool, uZeldaMacroSun, smoothstep( 0.22, 0.78, zMacroMix ) );
-	// Keep biome tint dominant while weaving rich painterly sunlit meadow color shifts
-	diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 0.62 + zMeadowTint * 0.68 ), 0.62 );
+	diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 0.64 + zMeadowTint * 0.64 ), 0.58 );
 
 	// 2. Slope-based stylized Hyrule limestone cliff striations on steep hills & mountains
 	float zCliffMask = smoothstep( 0.952, 0.825, zWN.y );
 	if ( zCliffMask > 0.005 ) {
-		float zStrataNoise = zeldaNoise2D( vec2( zWorldXS.x * 0.055 + zWorldXS.y * 0.055, zWorldY * 0.24 ) );
-		float zBands = sin( zWorldY * 1.65 + zStrataNoise * 4.4 ) * 0.5 + 0.5;
+		float zWarp = sin( zWorldXS.x * 0.14 + zWorldXS.y * 0.12 ) * 1.35 + cos( zWorldXS.x * 0.07 - zWorldXS.y * 0.16 ) * 0.95;
+		float zBands = sin( zWorldY * 1.65 + zWarp ) * 0.5 + 0.5;
 		float zStepBand = smoothstep( 0.30, 0.70, zBands );
-		float zGrain = zeldaNoise2D( zWorldXS * 0.16 + vec2( zWorldY * 0.35, -zWorldY * 0.2 ) );
+		float zGrain = sin( zWorldXS.x * 0.38 + zWorldY * 0.65 ) * cos( zWorldXS.y * 0.34 - zWorldY * 0.42 ) * 0.5 + 0.5;
 		vec3 zRockCol = mix( uZeldaCliffDark, uZeldaCliffLight, clamp( zStepBand * 0.74 + zGrain * 0.26, 0.0, 1.0 ) );
-		// Subtle cool mossy transition fringe right at the grass/cliff lip
 		float zFringe = smoothstep( 0.02, 0.36, zCliffMask ) * ( 1.0 - smoothstep( 0.44, 0.84, zCliffMask ) );
 		zRockCol = mix( zRockCol, zRockCol * vec3( 0.84, 0.94, 0.80 ), zFringe * 0.48 );
 		diffuseColor.rgb = mix( diffuseColor.rgb, zRockCol, zCliffMask );

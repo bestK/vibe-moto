@@ -1610,17 +1610,17 @@ def add_sculpted_wheel(sk, x, y, z, radius, width, mat_tire, mat_rim, mat_hub, s
         tag="rim",
     )
     # Recessed dark brake barrel sits cleanly behind the gleaming alloy spokes!
-    hub_x = x + side * (width * 0.24 - dish)
+    hub_x = x + side * (width * 0.45)
     sk.cyl(
         (hub_x, y, z),
         radius * 0.58,
-        width * 0.10,
+        width * 0.08,
         mat_hub,
         verts=12,
         rot=(0, math.pi * 0.5, 0),
         tag="hub",
     )
-    spoke_x = x + side * (width * 0.46 - dish * 0.20)
+    spoke_x = x + side * (width * 0.495)
     for i in range(spokes):
         ang = (2.0 * math.pi * i) / spokes
         sy = y + math.cos(ang) * (radius * 0.30)
