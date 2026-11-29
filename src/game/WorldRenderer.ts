@@ -2538,7 +2538,7 @@ export class WorldRenderer {
     const safeRange = Math.max(2, maxRange);
     let hitValid = false;
 
-    if (Number.isFinite(ndcX) && Number.isFinite(ndcY)) {
+    if (Number.isFinite(ndcX) && Number.isFinite(ndcY) && ndcY > -0.66) {
       this._ndc2.set(ndcX, ndcY);
       this._raycaster.setFromCamera(this._ndc2, this.camera);
       const ray = this._raycaster.ray;
@@ -2547,7 +2547,7 @@ export class WorldRenderer {
         this._rayPlane.setComponents(0, 1, 0, -planeY);
         if (ray.intersectPlane(this._rayPlane, this._rayHit)) {
           const distToCam = this._rayHit.distanceTo(ray.origin);
-          if (distToCam > 0.5 && distToCam < 280) {
+          if (distToCam > 1.5 && distToCam < 280) {
             out.copy(this._rayHit).sub(this.vfxWorldRoot.position);
             // Refine height against sloped open-world terrain (2 iterations)
             for (let iter = 0; iter < 2; iter++) {
@@ -2557,7 +2557,10 @@ export class WorldRenderer {
                 out.copy(this._rayHit).sub(this.vfxWorldRoot.position);
               }
             }
-            hitValid = true;
+            const horizDist = Math.hypot(out.x - fallbackOriginVfx.x, out.z - fallbackOriginVfx.z);
+            if (horizDist >= 2.2) {
+              hitValid = true;
+            }
           }
         }
       }
@@ -2670,13 +2673,25 @@ export class WorldRenderer {
     reveal = 1.0,
     valid = true
   ): void {
+    const sampleGround = (vx: number, vz: number) => this.getVfxGroundY(vx, vz);
     if (aimMode === 'line') {
       const dx = targetVfx.x - originVfx.x;
       const dz = targetVfx.z - originVfx.z;
-      const dist = Math.max(3.5, Math.min(range, Math.hypot(dx, dz)));
+      const dist = Math.max(5.0, Math.min(range, Math.hypot(dx, dz)));
       const yaw = Math.atan2(dx, dz);
       const gy = this.getVfxGroundY(originVfx.x, originVfx.z);
-      this.aimIndicator.update(originVfx, yaw, dist, radius, gy, accentHex, elapsed, reveal, valid);
+      this.aimIndicator.update(
+        originVfx,
+        yaw,
+        dist,
+        radius,
+        gy,
+        accentHex,
+        elapsed,
+        reveal,
+        valid,
+        sampleGround
+      );
       this.aimIndicator.setVisible(true);
       this.zoneIndicator.setVisible(false);
     } else {
@@ -2692,7 +2707,8 @@ export class WorldRenderer {
         elapsed,
         reveal,
         valid,
-        casterGy
+        casterGy,
+        sampleGround
       );
       this.zoneIndicator.setVisible(true);
       this.aimIndicator.setVisible(false);

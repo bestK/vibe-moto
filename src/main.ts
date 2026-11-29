@@ -4062,9 +4062,10 @@ function frame(nowPerfMs: number): void {
     const spec = ABILITY_BY_ID[armedAbilityId];
     const mods = relicManager.getModifiers();
     _vfxFwdTmp.set(vfxPose.fwdX, 0, vfxPose.fwdZ);
+    const pointerLocked = document.pointerLockElement === canvas;
     const aimTarget = world.raycastVfxGround(
-      mouseNdcX,
-      mouseNdcY,
+      pointerLocked ? 0 : mouseNdcX,
+      pointerLocked ? 0 : mouseNdcY,
       playerVfxPos,
       _vfxFwdTmp,
       spec.range,
