@@ -1472,7 +1472,8 @@ export function poseHqHumanWalking(
   walkPhase: number,
   moveSpeed: number,
   swingTimer: number,
-  jump?: HqJumpAnimState
+  jump?: HqJumpAnimState,
+  weapon = 0
 ): void {
   const air = jump ? clamp01(jump.airBlend) : 0;
   const groundedWeight = 1 - air;
@@ -1634,20 +1635,25 @@ export function poseHqHumanWalking(
   applyBoneEulerDelta(rig, 'UpperArm.L', -1.28 + finalArmLiftL, 0, -finalArmFwdL);
   applyBoneEulerDelta(rig, 'LowerArm.L', 0, 0, -finalElbowL);
 
+  const hasMeleeWeapon = weapon === 1 || weapon === 2;
+  const readyLift = hasMeleeWeapon ? 0.24 : 0;
+  const readyFwd = hasMeleeWeapon ? 0.28 : 0;
+  const swingBoost = hasMeleeWeapon ? 1.28 : 1.0;
+
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -1.26 + finalArmLiftR * (1 - punch * 0.45) + punch * 0.28,
-    punch * 0.14,
-    finalArmFwdR * (1 - punch * 0.65) + punch * 1.15
+    -1.26 + finalArmLiftR * (1 - punch * 0.45) + readyLift + punch * 0.34 * swingBoost,
+    punch * (hasMeleeWeapon ? 0.32 : 0.14),
+    finalArmFwdR * (1 - punch * 0.65) + readyFwd + punch * 1.15 * swingBoost
   );
-  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, finalElbowR + punch * 0.42);
+  applyBoneEulerDelta(rig, 'LowerArm.R', 0, 0, finalElbowR + (hasMeleeWeapon ? 0.26 : 0) + punch * 0.42);
 
-  // Expressive finger grip: right hand lightly holds voxel block, left hand tenses slightly on takeoff/landing!
+  // Expressive finger grip: clench right fist 100% around bat/chain shaft, or lightly hold voxel block
   setHqHumanGrip(
     rig,
-    0.12 + takeoff * 0.38 + land * 0.32 + gMove * 0.12,
-    0.55 + punch * 0.35 + takeoff * 0.15
+    weapon === 0 ? 0.55 + punch * 0.35 + takeoff * 0.25 : 0.12 + takeoff * 0.38 + land * 0.32 + gMove * 0.12,
+    hasMeleeWeapon ? 1.0 : 0.55 + punch * 0.35 + takeoff * 0.15
   );
 
   // --- 5. VERTICAL OFFSET & VOLUME-PRESERVING SQUASH-AND-STRETCH (anchored cleanly at feet y = 0!) ---

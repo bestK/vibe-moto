@@ -10,6 +10,7 @@ import {
 import {
   cloneHqHumanCharacter,
   poseHqHumanWalking,
+  setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
   type HqAssetBank,
   type HqCharacterPalette,
@@ -19,6 +20,7 @@ import {
 import { getHqAtlas } from './HqTextures';
 import { getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas } from './PixelTextures';
+import type { WeaponType } from './types';
 import { BLOCK_SPEC_BY_ID, BlockType } from './VoxelWorld';
 import { createZeldaToonMaterial } from './ZeldaToon';
 
@@ -119,12 +121,20 @@ export class PlayerCharacterVisual {
   private readonly hqHeldBlockMat: THREE.MeshToonMaterial;
   private hqHeldBlockMesh: THREE.Mesh | null = null;
 
-  // First-person held block & forearm attached to camera
+  // First-person held block & melee weapons attached to camera
   private readonly fpBlockMesh: THREE.Mesh;
   private readonly fpBlockMat: THREE.MeshLambertMaterial;
   private readonly hqFpBlockMat: THREE.MeshToonMaterial;
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
+  private readonly fpBatGroup = new THREE.Group();
+  private readonly fpChainGroup = new THREE.Group();
+  private fpHqWeaponsBuilt = false;
+  private readonly pixelBatMesh: THREE.Mesh;
+  private readonly pixelChainMesh: THREE.Mesh;
+  private readonly pixelWeaponMat: THREE.MeshLambertMaterial;
+  private readonly pixelChainMat: THREE.MeshLambertMaterial;
+  private currentWeapon: WeaponType = 0;
 
   // High-Quality Zelda Cel-Shaded rigged per-avatar 3D human character
   private hqEnabled = false;
@@ -233,6 +243,24 @@ export class PlayerCharacterVisual {
     this.heldBlockMesh.position.set(0.02, -0.48, -0.18);
     this.rightArmPivot.add(this.heldBlockMesh);
 
+    this.pixelWeaponMat = new THREE.MeshLambertMaterial({ color: 0xc98b4b, flatShading: true });
+    this.pixelChainMat = new THREE.MeshLambertMaterial({ color: 0x9aa4b2, flatShading: true });
+    const batGeo = new THREE.BoxGeometry(0.11, 0.86, 0.11);
+    batGeo.translate(0, 0.36, 0);
+    this.pixelBatMesh = new THREE.Mesh(batGeo, this.pixelWeaponMat);
+    this.pixelBatMesh.position.set(0.02, -0.5, -0.08);
+    this.pixelBatMesh.rotation.set(-Math.PI * 0.42, 0, 0);
+    this.pixelBatMesh.visible = false;
+    this.rightArmPivot.add(this.pixelBatMesh);
+
+    const chainGeo = new THREE.BoxGeometry(0.1, 0.92, 0.1);
+    chainGeo.translate(0, 0.38, 0);
+    this.pixelChainMesh = new THREE.Mesh(chainGeo, this.pixelChainMat);
+    this.pixelChainMesh.position.set(0.02, -0.5, -0.08);
+    this.pixelChainMesh.rotation.set(-Math.PI * 0.44, 0, 0);
+    this.pixelChainMesh.visible = false;
+    this.rightArmPivot.add(this.pixelChainMesh);
+
     this.leftLegPivot.position.set(-0.14, 0.68, 0);
     this.legL = new THREE.Mesh(geos.leg, this.legMat);
     this.leftLegPivot.add(this.legL);
@@ -268,6 +296,31 @@ export class PlayerCharacterVisual {
     this.fpBlockMesh.position.set(0.36, -0.26, -0.68);
     this.fpBlockMesh.rotation.set(0.22, 0.55, 0.08);
     this.fpHandGroup.add(this.fpBlockMesh);
+
+    const fpPixelBat = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.72, 0.08),
+      this.pixelWeaponMat
+    );
+    fpPixelBat.position.set(0, 0.3, 0);
+    fpPixelBat.name = 'fp_pixel_weapon';
+    this.fpBatGroup.add(fpPixelBat);
+    this.fpBatGroup.position.set(0.42, -0.42, -0.62);
+    this.fpBatGroup.rotation.set(-0.32, 0.25, 0.16);
+    this.fpBatGroup.visible = false;
+    this.fpHandGroup.add(this.fpBatGroup);
+
+    const fpPixelChain = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.76, 0.08),
+      this.pixelChainMat
+    );
+    fpPixelChain.position.set(0, 0.32, 0);
+    fpPixelChain.name = 'fp_pixel_weapon';
+    this.fpChainGroup.add(fpPixelChain);
+    this.fpChainGroup.position.set(0.42, -0.42, -0.62);
+    this.fpChainGroup.rotation.set(-0.34, 0.22, 0.18);
+    this.fpChainGroup.visible = false;
+    this.fpHandGroup.add(this.fpChainGroup);
+
     this.fpHandGroup.visible = false;
   }
 
@@ -305,6 +358,66 @@ export class PlayerCharacterVisual {
     this.root.add(this.hqHumanRig.root);
     this.hqAvatarKey = desiredKey;
     this.attachHqHeldBlock();
+    this.syncWeaponVisibility();
+  }
+
+  private ensureFpHqWeapons(): void {
+    if (this.fpHqWeaponsBuilt || !this.hqBank) return;
+    if (this.hqBank.weaponBatScene) {
+      const bat = this.hqBank.weaponBatScene.clone(true);
+      bat.scale.setScalar(0.88);
+      bat.name = 'fp_hq_weapon';
+      this.fpBatGroup.add(bat);
+    }
+    if (this.hqBank.weaponChainScene) {
+      const chain = this.hqBank.weaponChainScene.clone(true);
+      chain.scale.setScalar(0.88);
+      chain.name = 'fp_hq_weapon';
+      this.fpChainGroup.add(chain);
+    }
+    this.fpHqWeaponsBuilt = true;
+  }
+
+  private syncWeaponVisibility(): void {
+    const activeHq = this.hqEnabled && this.hqBank !== null;
+    const w = this.currentWeapon;
+    const showBlock = w === 0;
+    const showBat = w === 1;
+    const showChain = w === 2;
+
+    if (this.hqHumanRig) {
+      setHqHumanWeaponVisual(this.hqHumanRig, w, 0, activeHq);
+      // In fist mode on foot, keep the right hand holding the build block while left hand wears the gauntlet
+      if (w === 0 && this.hqHumanRig.weapons.rightFist) {
+        this.hqHumanRig.weapons.rightFist.visible = false;
+      }
+    }
+    if (this.hqHeldBlockMesh) {
+      this.hqHeldBlockMesh.visible = activeHq && showBlock;
+    }
+
+    this.heldBlockMesh.visible = !activeHq && showBlock;
+    this.pixelBatMesh.visible = !activeHq && showBat;
+    this.pixelChainMesh.visible = !activeHq && showChain;
+
+    this.fpBlockMesh.visible = showBlock;
+    this.fpBatGroup.visible = showBat;
+    this.fpChainGroup.visible = showChain;
+
+    for (const child of this.fpBatGroup.children) {
+      if (child.name === 'fp_pixel_weapon') child.visible = !activeHq;
+      if (child.name === 'fp_hq_weapon') child.visible = activeHq;
+    }
+    for (const child of this.fpChainGroup.children) {
+      if (child.name === 'fp_pixel_weapon') child.visible = !activeHq;
+      if (child.name === 'fp_hq_weapon') child.visible = activeHq;
+    }
+  }
+
+  setWeapon(weapon: WeaponType): void {
+    if (weapon === this.currentWeapon) return;
+    this.currentWeapon = weapon;
+    this.syncWeaponVisibility();
   }
 
   private attachHqHeldBlock(): void {
@@ -371,6 +484,7 @@ export class PlayerCharacterVisual {
 
     const geos = getSharedCharGeos();
     if (active && this.hqBank) {
+      this.ensureFpHqWeapons();
       this.fpBlockMesh.geometry = this.hqBank.archBlockGeo;
       this.fpBlockMesh.scale.setScalar(0.24);
       this.fpBlockMesh.material = this.hqFpBlockMat;
@@ -379,6 +493,7 @@ export class PlayerCharacterVisual {
       this.fpBlockMesh.scale.setScalar(1);
       this.fpBlockMesh.material = this.fpBlockMat;
     }
+    this.syncWeaponVisibility();
   }
 
   setAvatar(avatarIdx: number, customSkin?: CustomAvatarSkin | null): void {
@@ -665,10 +780,17 @@ export class PlayerCharacterVisual {
       this.jumpAnimState.airTime = this.airTime;
       this.jumpAnimState.leadSide = this.leadSide;
       this.jumpAnimState.timeSec = timeSec;
-      poseHqHumanWalking(this.hqHumanRig, walkPhase, moveSpeed, swingTimer, this.jumpAnimState);
+      poseHqHumanWalking(
+        this.hqHumanRig,
+        walkPhase,
+        moveSpeed,
+        swingTimer,
+        this.jumpAnimState,
+        this.currentWeapon
+      );
     }
 
-    // First-person hand bob, jump vertical inertia, landing dip & punch
+    // First-person hand bob, jump vertical inertia, landing dip & punch/weapon swing
     this.fpHandGroup.visible = firstPerson;
     if (firstPerson) {
       const fpBobX = Math.cos(walkPhase) * 0.025 * gMove;
@@ -689,6 +811,30 @@ export class PlayerCharacterVisual {
         -0.38 - fpBobY + fpAirY * 0.85,
         -0.52 - actionPunch * 0.1
       );
+      if (this.fpBatGroup.visible) {
+        this.fpBatGroup.position.set(
+          0.42 + fpBobX - actionPunch * 0.24,
+          -0.44 - fpBobY + fpAirY - actionPunch * 0.06,
+          -0.62 - actionPunch * 0.18
+        );
+        this.fpBatGroup.rotation.set(
+          -0.32 - actionPunch * 1.15 - fpAirY * 1.2,
+          0.25 + actionPunch * 0.72,
+          0.16 + actionPunch * 0.85
+        );
+      }
+      if (this.fpChainGroup.visible) {
+        this.fpChainGroup.position.set(
+          0.42 + fpBobX - actionPunch * 0.28,
+          -0.44 - fpBobY + fpAirY - actionPunch * 0.05,
+          -0.62 - actionPunch * 0.22
+        );
+        this.fpChainGroup.rotation.set(
+          -0.34 - actionPunch * 1.25 - fpAirY * 1.2,
+          0.22 + actionPunch * 0.85,
+          0.18 + actionPunch * 0.95
+        );
+      }
     }
   }
 
@@ -701,6 +847,10 @@ export class PlayerCharacterVisual {
     this.fpArmMat.dispose();
     this.fpBlockMat.dispose();
     this.hqFpBlockMat.dispose();
+    this.pixelWeaponMat.dispose();
+    this.pixelChainMat.dispose();
+    this.pixelBatMesh.geometry.dispose();
+    this.pixelChainMesh.geometry.dispose();
     if (this.hqHeldBlockMesh) {
       if (this.hqHeldBlockMesh.parent) {
         this.hqHeldBlockMesh.parent.remove(this.hqHeldBlockMesh);

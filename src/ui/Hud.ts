@@ -373,6 +373,20 @@ export class Hud {
   private readonly buildDockEl: HTMLDivElement;
   private readonly buildSwitchBtnEl: HTMLButtonElement;
   private readonly buildBlockLabelEl: HTMLDivElement;
+  private readonly footWeaponBtnEl: HTMLButtonElement;
+  private readonly footWeaponIconEl: HTMLSpanElement;
+  private readonly footWeaponLabelEl: HTMLSpanElement;
+  private readonly footItemBtnEl: HTMLButtonElement;
+  private readonly footItemKeyEl: HTMLSpanElement;
+  private readonly footItemIconEl: HTMLSpanElement;
+  private readonly footItemLabelEl: HTMLSpanElement;
+  private readonly hotbarWeaponBtnEl: HTMLButtonElement;
+  private readonly hotbarWeaponIconEl: HTMLSpanElement;
+  private readonly hotbarWeaponLabelEl: HTMLSpanElement;
+  private readonly hotbarItemBtnEl: HTMLButtonElement;
+  private readonly hotbarItemIconEl: HTMLSpanElement;
+  private readonly hotbarItemLabelEl: HTMLSpanElement;
+  private lastFootItemType: ItemType | null | undefined = undefined;
   private readonly buildHintEl: HTMLDivElement;
   private readonly hotbarSlotEls: HTMLButtonElement[] = [];
   private readonly hotbarSlotById = new Map<
@@ -2216,13 +2230,115 @@ export class Hud {
       this.buildSwitchBtnEl.blur();
     });
 
+    const buildHeader = document.createElement('div');
+    buildHeader.className = 'vm-build-header';
+
     this.buildBlockLabelEl = document.createElement('div');
     this.buildBlockLabelEl.className = 'vm-build-block-label';
     this.buildBlockLabelEl.textContent =
       getLang() === 'zh' ? BLOCK_SPEC_BY_ID[3].zhName : BLOCK_SPEC_BY_ID[3].enName;
 
+    // On-foot melee weapon switcher pill (shares exact riding weapon selection: FIST / BAT / CHAIN)
+    this.footWeaponBtnEl = document.createElement('button');
+    this.footWeaponBtnEl.type = 'button';
+    this.footWeaponBtnEl.className = 'vm-slab vm-foot-weapon-pill';
+    this.footWeaponBtnEl.dataset.hudAction = 'foot-cycle-weapon';
+    this.footWeaponBtnEl.title = '切换近战武器 (TAB)';
+    this.footWeaponBtnEl.setAttribute('aria-label', 'Switch melee weapon on foot');
+    const fwKey = document.createElement('span');
+    fwKey.className = 'vm-weapon-key';
+    fwKey.textContent = 'TAB';
+    this.footWeaponIconEl = document.createElement('span');
+    this.footWeaponIconEl.className = 'vm-weapon-icon';
+    this.footWeaponIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
+    this.footWeaponLabelEl = document.createElement('span');
+    this.footWeaponLabelEl.className = 'vm-foot-weapon-label';
+    this.footWeaponLabelEl.textContent = weaponName(WEAPONS[0].id);
+    this.footWeaponBtnEl.append(fwKey, this.footWeaponIconEl, this.footWeaponLabelEl);
+    this.footWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.footWeaponBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      this.callbacks.onSelectWeapon(next);
+      this.applyWeaponHighlight(next, false);
+      this.footWeaponBtnEl.blur();
+    });
+
+    // On-foot held highway item pill (hidden when empty; press R / click to fire on foot)
+    this.footItemBtnEl = document.createElement('button');
+    this.footItemBtnEl.type = 'button';
+    this.footItemBtnEl.className = 'vm-slab vm-foot-item-pill is-hidden';
+    this.footItemBtnEl.dataset.hudAction = 'foot-use-item';
+    this.footItemBtnEl.title = '使用道具 (R)';
+    this.footItemBtnEl.setAttribute('aria-label', 'Use held item on foot');
+    this.footItemKeyEl = document.createElement('span');
+    this.footItemKeyEl.className = 'vm-weapon-key';
+    this.footItemKeyEl.textContent = 'R';
+    this.footItemIconEl = document.createElement('span');
+    this.footItemIconEl.className = 'vm-weapon-icon';
+    this.footItemLabelEl = document.createElement('span');
+    this.footItemLabelEl.className = 'vm-foot-item-label';
+    this.footItemBtnEl.append(this.footItemKeyEl, this.footItemIconEl, this.footItemLabelEl);
+    this.footItemBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.footItemBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onUseItem(0);
+      this.footItemBtnEl.blur();
+    });
+
+    buildHeader.append(
+      this.buildSwitchBtnEl,
+      this.buildBlockLabelEl,
+      this.footWeaponBtnEl,
+      this.footItemBtnEl
+    );
+
     const hotbar = document.createElement('div');
     hotbar.className = 'vm-hotbar';
+
+    // Compact inline weapon toggle inside hotbar for mobile tiers (zero extra dock height)
+    this.hotbarWeaponBtnEl = document.createElement('button');
+    this.hotbarWeaponBtnEl.type = 'button';
+    this.hotbarWeaponBtnEl.className = 'vm-hotbar-slot vm-hotbar-weapon';
+    this.hotbarWeaponBtnEl.dataset.hudAction = 'hotbar-cycle-weapon';
+    this.hotbarWeaponBtnEl.title = '切换近战武器 (TAB)';
+    this.hotbarWeaponBtnEl.setAttribute('aria-label', 'Switch melee weapon');
+    this.hotbarWeaponIconEl = document.createElement('span');
+    this.hotbarWeaponIconEl.className = 'vm-weapon-icon';
+    this.hotbarWeaponIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
+    this.hotbarWeaponLabelEl = document.createElement('span');
+    this.hotbarWeaponLabelEl.className = 'vm-hotbar-weapon-label';
+    this.hotbarWeaponLabelEl.textContent = weaponName(WEAPONS[0].id);
+    this.hotbarWeaponBtnEl.append(this.hotbarWeaponIconEl, this.hotbarWeaponLabelEl);
+    this.hotbarWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.hotbarWeaponBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = (((this.lastWeapon + 1) % WEAPONS.length) as 0 | 1 | 2);
+      this.callbacks.onSelectWeapon(next);
+      this.applyWeaponHighlight(next, false);
+      this.hotbarWeaponBtnEl.blur();
+    });
+    hotbar.appendChild(this.hotbarWeaponBtnEl);
+
+    // Compact inline held-item trigger inside hotbar for mobile tiers (hidden when empty)
+    this.hotbarItemBtnEl = document.createElement('button');
+    this.hotbarItemBtnEl.type = 'button';
+    this.hotbarItemBtnEl.className = 'vm-hotbar-slot vm-hotbar-item is-hidden';
+    this.hotbarItemBtnEl.dataset.hudAction = 'hotbar-use-item';
+    this.hotbarItemBtnEl.title = '使用道具 (R)';
+    this.hotbarItemBtnEl.setAttribute('aria-label', 'Use held item');
+    this.hotbarItemIconEl = document.createElement('span');
+    this.hotbarItemIconEl.className = 'vm-weapon-icon';
+    this.hotbarItemLabelEl = document.createElement('span');
+    this.hotbarItemLabelEl.className = 'vm-hotbar-weapon-label';
+    this.hotbarItemBtnEl.append(this.hotbarItemIconEl, this.hotbarItemLabelEl);
+    this.hotbarItemBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.hotbarItemBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onUseItem(0);
+      this.hotbarItemBtnEl.blur();
+    });
+    hotbar.appendChild(this.hotbarItemBtnEl);
     for (let i = 0; i < BLOCK_SPECS.length; i++) {
       const spec = BLOCK_SPECS[i];
       const slotBtn = document.createElement('button');
@@ -2293,8 +2409,7 @@ export class Hud {
     this.buildHintEl.textContent = t('buildHint');
 
     this.buildDockEl.append(
-      this.buildSwitchBtnEl,
-      this.buildBlockLabelEl,
+      buildHeader,
       hotbar,
       this.buildHintEl
     );
@@ -3610,6 +3725,15 @@ export class Hud {
       this.weaponLabelEls[i].textContent = weaponName(WEAPONS[i].id);
     }
     this.weaponCycleLabelEl.textContent = weaponName(this.lastWeapon);
+    this.footWeaponLabelEl.textContent = weaponName(this.lastWeapon);
+    this.hotbarWeaponLabelEl.textContent = weaponName(this.lastWeapon);
+    if (this.lastFootItemType) {
+      const label = itemName(this.lastFootItemType);
+      this.footItemBtnEl.title = `${label} (R)`;
+      this.footItemLabelEl.textContent = label;
+      this.hotbarItemBtnEl.title = `${label} (R)`;
+      this.hotbarItemLabelEl.textContent = label;
+    }
 
     for (let i = 0; i < this.itemSlots.length; i++) {
       const ref = this.itemSlots[i];
@@ -4690,6 +4814,31 @@ export class Hud {
       this.itemTrayEl.classList.toggle('is-empty-tray', count === 0);
       this.syncBagStashBtn();
     }
+    const firstItemType: ItemType | null =
+      heldItems && count > 0 ? (heldItems[0]?.type ?? null) : fallbackItem;
+    if (firstItemType !== this.lastFootItemType) {
+      this.lastFootItemType = firstItemType;
+      const hasItem = firstItemType !== null;
+      this.footItemBtnEl.classList.toggle('is-hidden', !hasItem);
+      this.hotbarItemBtnEl.classList.toggle('is-hidden', !hasItem);
+      if (firstItemType) {
+        const spec = ITEM_BY_ID[firstItemType];
+        const label = itemName(firstItemType);
+        const iconHtml = getPixelIconSvg(ITEM_ICON_MAP[firstItemType], 'vm-icon-sm');
+        this.footItemBtnEl.style.borderColor = spec.color;
+        this.footItemBtnEl.style.color = spec.color;
+        this.footItemKeyEl.style.backgroundColor = spec.color;
+        this.footItemBtnEl.title = `${label} (R)`;
+        this.footItemIconEl.innerHTML = iconHtml;
+        this.footItemLabelEl.textContent = label;
+        this.hotbarItemBtnEl.style.borderColor = spec.color;
+        this.hotbarItemBtnEl.style.color = spec.color;
+        this.hotbarItemBtnEl.title = `${label} (R)`;
+        this.hotbarItemIconEl.innerHTML = iconHtml;
+        this.hotbarItemLabelEl.textContent = label;
+      }
+    }
+
     const showTtl = count >= 2;
 
     for (let i = 0; i < MAX_HELD_ITEMS; i++) {
@@ -4938,10 +5087,18 @@ export class Hud {
       this.weaponChips[i].classList.toggle('is-swinging', active && swinging);
     }
     if (weaponChanged) {
-      this.weaponCycleIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[weapon], 'vm-icon-sm');
-      this.weaponCycleLabelEl.textContent = weaponName(weapon);
+      const iconHtml = getPixelIconSvg(WEAPON_ICON_MAP[weapon], 'vm-icon-sm');
+      const labelText = weaponName(weapon);
+      this.weaponCycleIconEl.innerHTML = iconHtml;
+      this.weaponCycleLabelEl.textContent = labelText;
+      this.footWeaponIconEl.innerHTML = iconHtml;
+      this.footWeaponLabelEl.textContent = labelText;
+      this.hotbarWeaponIconEl.innerHTML = iconHtml;
+      this.hotbarWeaponLabelEl.textContent = labelText;
     }
     this.weaponCycleBtnEl.classList.toggle('is-swinging', swinging);
+    this.footWeaponBtnEl.classList.toggle('is-swinging', swinging);
+    this.hotbarWeaponBtnEl.classList.toggle('is-swinging', swinging);
   }
 
   private updateStandings(local: RiderRenderState, allRiders: RiderRenderState[]): void {

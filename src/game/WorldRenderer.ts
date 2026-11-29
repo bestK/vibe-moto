@@ -3408,6 +3408,7 @@ export class WorldRenderer {
       const isFirstPerson = footCamMode === 0;
       this.charVisual.setAvatar(local.avatarIdx, getPeerCustomSkin(local.id));
       this.charVisual.setHeldBlock(onFoot.selectedBlock);
+      this.charVisual.setWeapon(local.weapon);
       this.charVisual.updateAnimation(
         onFoot.walkPhase,
         onFoot.moveSpeed,
@@ -5288,6 +5289,7 @@ export class WorldRenderer {
           const rawBlock = r.footBlock !== undefined ? Math.trunc(r.footBlock) : 3;
           const blockId = (rawBlock >= 1 && rawBlock <= 10 ? rawBlock : 3) as BlockType;
           charVis.setHeldBlock(blockId);
+          charVis.setWeapon(r.weapon);
           const remoteGroundY = openWorldGroundY(r.footWx, r.footWs);
           const remoteClearance = Math.max(0, r.footWy - remoteGroundY);
           const remoteGrounded =

@@ -46,7 +46,7 @@ import {
 } from './game/types';
 import { CameraMode, WorldRenderer } from './game/WorldRenderer';
 import { WeatherCallbacks, WeatherId, WeatherSystem } from './game/WeatherSystem';
-import { getLang, itemName, t, weatherName } from './i18n';
+import { getLang, itemName, t, weaponName, weatherName } from './i18n';
 import {
   ConnectionStatus,
   LobbyRoomSummary,
@@ -83,7 +83,7 @@ import {
   PointerMode,
 } from './ui/LayoutManager';
 import { MinimapHud, MinimapRivalDot } from './ui/MinimapHud';
-import { ANIMAL_ICON_MAP, WEATHER_ICON_MAP, type PixelIconId } from './ui/PixelIcons';
+import { ANIMAL_ICON_MAP, WEAPON_ICON_MAP, WEATHER_ICON_MAP, type PixelIconId } from './ui/PixelIcons';
 import { WebSshModal } from './ui/WebSshModal';
 import {
   WorldMapBuildingCenter,
@@ -1203,6 +1203,17 @@ function fireBagItem(bagIndex: number): void {
   });
 }
 
+function useLocalHeldItem(slotIndex = 0): boolean {
+  if (onFoot.state.active) {
+    syncLocalOnFootToPlayerState();
+  }
+  const used = items.useHeldItem(player.state, combatTargets, itemCallbacks, slotIndex);
+  if (used && onFoot.state.active && items.isSniperSelecting()) {
+    exitPointerLockSafe();
+  }
+  return used;
+}
+
 function handleContextInteract(): boolean {
   audio.unlock();
   // 1. Blueprint stamp if active blueprint preview is armed
@@ -1252,14 +1263,96 @@ function handleContextInteract(): boolean {
   return false;
 }
 
-function breakAimedBlock(): boolean {
+let onFootMeleeCooldown = 0;
+
+function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
   if (!onFoot.state.active) return false;
-  const hit = onFoot.state.aimHit;
-  onFoot.triggerSwing();
-  if (!hit || hit.hitType !== 'block') {
-    audio.playEmptySwing();
+
+  const weapon = player.state.weapon;
+  const spec = WEAPONS[weapon] ?? WEAPONS[0];
+  const fx = -Math.sin(onFoot.state.yaw);
+  const fs = Math.cos(onFoot.state.yaw);
+
+  // Find nearest rival/bot in weapon reach & forward arc before committing swing
+  const maxReach = spec.reach + 1.1;
+  let bestTarget: RiderRenderState | null = null;
+  let bestDist = maxReach;
+  for (let i = 0; i < combatTargets.length; i++) {
+    const target = combatTargets[i];
+    if (target.crashed || target.id === player.state.id) continue;
+    const tp = getRiderWorldPos(target);
+    const dx = tp.wx - onFoot.state.wx;
+    const ds = signedTrackDelta(tp.ws, onFoot.state.ws);
+    const dy = Math.abs(tp.wy - onFoot.state.wy);
+    const dist = Math.hypot(dx, ds);
+    if (dist > bestDist || dy > 2.6) continue;
+    const dot = dist > 0.01 ? (dx * fx + ds * fs) / dist : 1;
+    if (dist > 1.7 && dot < 0.15) continue;
+    bestDist = dist;
+    bestTarget = target;
+  }
+
+  // While cooling down from a melee swing, keep absorbing clicks aimed at an in-range enemy
+  // so rapid left-clicking during a fight never accidentally breaks blocks behind them.
+  if (onFootMeleeCooldown > 0) {
+    return onlyIfTargetHit && bestTarget !== null;
+  }
+
+  let relicHit = false;
+  if (relicManager?.isActive()) {
+    const hitVfx = world.worldAbsToVfxLocal(
+      onFoot.state.wx + fx * Math.min(2.6, spec.reach * 0.72),
+      onFoot.state.wy + 0.9,
+      onFoot.state.ws + fs * Math.min(2.6, spec.reach * 0.72)
+    );
+    const report = relicManager.applyWeaponOrItemHit(
+      hitVfx,
+      spec.reach + 1.4,
+      spec.damage * 1.15,
+      '#fde047'
+    );
+    if (report.hitCount > 0) relicHit = true;
+  }
+
+  const landed = relicHit || bestTarget !== null;
+  if (onlyIfTargetHit && !landed) {
     return false;
   }
+
+  onFootMeleeCooldown = spec.cooldown;
+  onFoot.triggerSwing();
+  audio.playSwing();
+  audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
+
+  if (bestTarget) {
+    const tp = getRiderWorldPos(bestTarget);
+    const knockDir = tp.wx >= onFoot.state.wx ? 1 : -1;
+    const ko = bestTarget.hp - spec.damage <= 0;
+    playerCallbacks.onHitLanded(
+      bestTarget,
+      spec.damage,
+      2,
+      weapon,
+      knockDir * spec.knockback,
+      ko
+    );
+  }
+
+  return landed;
+}
+
+function breakAimedBlock(): boolean {
+  if (!onFoot.state.active) return false;
+  // When wielding Bat (1) or Chain (2) on foot, left-click/J prioritizes hitting rivals & monsters first!
+  if (player.state.weapon !== 0 && performOnFootWeaponAttack(true)) {
+    return true;
+  }
+  const hit = onFoot.state.aimHit;
+  if (!hit || hit.hitType !== 'block') {
+    performOnFootWeaponAttack(false);
+    return false;
+  }
+  onFoot.triggerSwing();
   const removed = voxels.removeBlock(hit.gx, hit.gy, hit.gz);
   if (!removed) return false;
 
@@ -1579,7 +1672,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   },
   onUseItem(slotIndex = 0) {
     audio.unlock();
-    items.useHeldItem(player.state, combatTargets, itemCallbacks, slotIndex);
+    useLocalHeldItem(slotIndex);
   },
   onSelectSniperTarget(targetId: string) {
     audio.unlock();
@@ -3633,6 +3726,16 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
       pickAimedBlock();
       return;
     }
+    if (e.code === 'KeyR' || e.code === 'KeyX') {
+      useLocalHeldItem(0);
+      return;
+    }
+    if (e.code === 'Tab') {
+      player.cycleWeapon();
+      const w = player.state.weapon;
+      hud.showToast(weaponName(w), 'gold', WEAPON_ICON_MAP[w]);
+      return;
+    }
     return;
   }
 
@@ -3642,7 +3745,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
       break;
     case 'KeyR':
     case 'KeyX':
-      items.useHeldItem(player.state, combatTargets, itemCallbacks, 0);
+      useLocalHeldItem(0);
       break;
     case 'Tab':
       player.cycleWeapon();
@@ -4544,6 +4647,9 @@ function frame(nowPerfMs: number): void {
 
     // Step Minecraft-style On-Foot movement & raycasting when dismounted
     if (onFoot.state.active) {
+      if (onFootMeleeCooldown > 0) {
+        onFootMeleeCooldown = Math.max(0, onFootMeleeCooldown - dt);
+      }
       const blocked = isUiBlockingGameplay();
       const keyFwd =
         (pressedKeys.has('KeyW') ? 1 : 0) - (pressedKeys.has('KeyS') ? 1 : 0);

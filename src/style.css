@@ -3445,10 +3445,140 @@ html[data-combat='relic'] .vm-standings {
   transform: none;
 }
 
+.vm-build-header {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.vm-foot-weapon-pill {
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px 0 5px;
+  border-color: var(--vm-gold);
+  background: rgba(25, 24, 18, 0.92);
+  color: var(--vm-gold);
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.vm-foot-weapon-pill:hover {
+  background: rgba(44, 38, 18, 0.96);
+  color: #ffffff;
+}
+
+.vm-foot-weapon-pill .vm-weapon-key {
+  background: var(--vm-gold);
+  border-color: var(--vm-ink);
+  color: var(--vm-ink);
+}
+
+.vm-foot-weapon-pill.is-swinging {
+  border-color: var(--vm-crimson);
+  color: #ffffff;
+}
+
+.vm-foot-item-pill {
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px 0 5px;
+  border-color: var(--vm-cyan);
+  background: rgba(16, 22, 34, 0.94);
+  color: var(--vm-cyan);
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.vm-foot-item-pill.is-hidden {
+  display: none !important;
+}
+
+.vm-foot-item-pill:hover {
+  background: rgba(28, 36, 58, 0.98);
+  color: #ffffff;
+}
+
+.vm-foot-item-pill .vm-weapon-key {
+  border-color: var(--vm-ink);
+  color: var(--vm-ink);
+}
+
 .vm-build-dock.is-skill-focus .vm-build-block-label,
 .vm-build-dock.is-skill-focus .vm-hotbar,
 .vm-build-dock.is-skill-focus .vm-build-hint {
   display: none;
+}
+
+.vm-build-dock.is-skill-focus .vm-foot-weapon-pill,
+.vm-build-dock.is-skill-focus .vm-foot-item-pill {
+  height: 36px;
+  padding: 0 10px 0 6px;
+}
+
+.vm-hotbar-weapon,
+.vm-hotbar-item {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-color: var(--vm-gold);
+  background: rgba(25, 24, 18, 0.94);
+  color: var(--vm-gold);
+  width: 38px;
+  height: 36px;
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.vm-hotbar-item.is-hidden {
+  display: none !important;
+}
+
+.vm-hotbar-weapon-label {
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.vm-hotbar-weapon.is-swinging {
+  border-color: var(--vm-crimson);
+  color: #ffffff;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-build-dock:not(.is-skill-focus) .vm-build-header,
+html[data-layout-tier='mobile-portrait'] .vm-build-dock:not(.is-skill-focus) .vm-build-header {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-weapon,
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-weapon,
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-item:not(.is-hidden),
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-item:not(.is-hidden) {
+  display: inline-flex;
 }
 
 .vm-build-dock.is-skill-focus .vm-build-switch-pill {
