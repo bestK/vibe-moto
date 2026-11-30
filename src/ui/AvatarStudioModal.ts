@@ -6,6 +6,7 @@ import {
   type CustomAvatarSkin,
   type SavedCustomAvatar,
 } from '../game/CustomAvatarSystem';
+import { AVATAR_COUNT, PIXEL_AVATARS, getAvatarDataUrl } from '../game/PixelAvatars';
 import { getLang } from '../i18n';
 import { getPixelIconSvg } from './PixelIcons';
 
@@ -24,6 +25,7 @@ export interface AvatarStudioModalCallbacks {
   onToast?(msg: string, accent?: 'gold' | 'cyan' | 'red'): void;
   onSaveAvatar(av: Omit<SavedCustomAvatar, 'id' | 'createdAt'>): void | Promise<void>;
   onSelectAvatar(av: SavedCustomAvatar | null): void | Promise<void>;
+  onSelectBuiltInAvatar?(avatarIdx: number): void | Promise<void>;
   onDeleteAvatar(id: string): void | Promise<void>;
 }
 
@@ -200,12 +202,14 @@ export class AvatarStudioModal {
   private readonly previewMetaEl: HTMLDivElement;
   private readonly colorInputs = new Map<ColorSlotKey, HTMLInputElement>();
   private readonly accessoryBtns = new Map<CustomAccessory, HTMLButtonElement>();
+  private readonly builtInGridEl: HTMLDivElement;
   private readonly savedGridEl: HTMLDivElement;
 
   private modalOpen = false;
   private busy = false;
   private savedAvatars: SavedCustomAvatar[] = [];
   private activeId = '';
+  private builtInAvatarIdx = 0;
 
   private draftSkin: CustomAvatarSkin = { ...DEFAULT_DRAFT_SKIN };
   private refImageDataUrl: string | null = null;
@@ -592,12 +596,26 @@ export class AvatarStudioModal {
     this.errorEl = document.createElement('div');
     this.errorEl.className = 'vm-home-error is-hidden';
 
+    // Built-in 3D Sculpted Characters Section (all 10 including Doubao!)
+    const builtInHead = document.createElement('div');
+    builtInHead.style.fontSize = '11px';
+    builtInHead.style.fontWeight = '700';
+    builtInHead.style.color = 'var(--vm-cyan)';
+    builtInHead.textContent =
+      getLang() === 'zh'
+        ? `内置精选 3D 角色（${AVATAR_COUNT} 位 · 含豆包 · 点击立即切换）`
+        : `BUILT-IN 3D CHARACTERS (${AVATAR_COUNT} · INCL. DOUBAO)`;
+
+    this.builtInGridEl = document.createElement('div');
+    this.builtInGridEl.className = 'vm-saved-avatars-grid';
+    this.builtInGridEl.style.gridTemplateColumns = 'repeat(auto-fill, minmax(108px, 1fr))';
+
     // Saved Avatars Section
     const savedHead = document.createElement('div');
     savedHead.style.fontSize = '11px';
     savedHead.style.fontWeight = '700';
     savedHead.style.color = 'var(--vm-gold)';
-    savedHead.textContent = '已保存形象列表（点击立即切换并同步全服）';
+    savedHead.textContent = '已保存自定义形象（点击立即切换并同步全服）';
 
     this.savedGridEl = document.createElement('div');
     this.savedGridEl.className = 'vm-saved-avatars-grid';
@@ -607,6 +625,8 @@ export class AvatarStudioModal {
       apiDetails,
       studioGrid,
       this.errorEl,
+      builtInHead,
+      this.builtInGridEl,
       savedHead,
       this.savedGridEl
     );
@@ -618,9 +638,12 @@ export class AvatarStudioModal {
     window.addEventListener('keydown', this.onWindowKeyDown, true);
   }
 
-  open(saved: SavedCustomAvatar[], activeId: string): void {
+  open(saved: SavedCustomAvatar[], activeId: string, builtInAvatarIdx?: number): void {
     this.savedAvatars = [...saved];
     this.activeId = activeId;
+    if (builtInAvatarIdx !== undefined && Number.isFinite(builtInAvatarIdx)) {
+      this.builtInAvatarIdx = ((Math.floor(builtInAvatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
+    }
     if (!this.modalOpen) {
       this.modalOpen = true;
       this.overlayEl.classList.add('is-open');
@@ -649,9 +672,12 @@ export class AvatarStudioModal {
     return this.modalOpen;
   }
 
-  refreshSaved(saved: SavedCustomAvatar[], activeId: string): void {
+  refreshSaved(saved: SavedCustomAvatar[], activeId: string, builtInAvatarIdx?: number): void {
     this.savedAvatars = [...saved];
     this.activeId = activeId;
+    if (builtInAvatarIdx !== undefined && Number.isFinite(builtInAvatarIdx)) {
+      this.builtInAvatarIdx = ((Math.floor(builtInAvatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
+    }
     if (this.modalOpen) {
       this.renderSavedList();
     }
@@ -925,7 +951,72 @@ export class AvatarStudioModal {
     }
   }
 
+  private renderBuiltInList(): void {
+    this.builtInGridEl.textContent = '';
+    const zh = getLang() === 'zh';
+    for (let i = 0; i < AVATAR_COUNT; i++) {
+      const meta = PIXEL_AVATARS[i];
+      if (!meta) continue;
+      const isSelected = !this.activeId && this.builtInAvatarIdx === i;
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'vm-saved-avatar-card vm-eco-card vm-home-lobby';
+      if (isSelected) card.classList.add('is-active');
+      card.style.borderColor = isSelected ? 'var(--vm-gold)' : 'var(--vm-steel)';
+      card.style.padding = '6px';
+      card.style.gap = '6px';
+      card.style.cursor = 'pointer';
+      card.style.textAlign = 'left';
+      card.style.flexDirection = 'row';
+      card.style.alignItems = 'center';
+      card.disabled = this.busy;
+      card.setAttribute('aria-label', meta.name);
+      card.setAttribute('aria-pressed', String(isSelected));
+
+      const img = document.createElement('img');
+      img.src = getAvatarDataUrl(i, 1);
+      img.alt = meta.name;
+      img.width = 34;
+      img.height = 34;
+      img.style.width = '34px';
+      img.style.height = '34px';
+      img.style.imageRendering = 'pixelated';
+      img.style.border = `2px solid ${isSelected ? 'var(--vm-gold)' : meta.accent}`;
+      img.style.flexShrink = '0';
+
+      const info = document.createElement('div');
+      info.style.minWidth = '0';
+      const titleEl = document.createElement('div');
+      titleEl.style.fontSize = '11px';
+      titleEl.style.fontWeight = '700';
+      titleEl.style.color = isSelected ? 'var(--vm-gold)' : 'var(--vm-text)';
+      titleEl.style.overflow = 'hidden';
+      titleEl.style.textOverflow = 'ellipsis';
+      titleEl.style.whiteSpace = 'nowrap';
+      titleEl.textContent = zh ? meta.zhName : meta.name;
+
+      const subEl = document.createElement('div');
+      subEl.style.fontSize = '9px';
+      subEl.style.color = isSelected ? 'var(--vm-gold)' : 'var(--vm-dim)';
+      subEl.textContent = isSelected ? (zh ? '● 使用中' : '● ACTIVE') : meta.name;
+
+      info.append(titleEl, subEl);
+      card.append(img, info);
+      card.addEventListener('click', () => {
+        if (this.busy) return;
+        this.builtInAvatarIdx = i;
+        this.activeId = '';
+        void this.cb.onSelectBuiltInAvatar?.(i);
+        this.renderBuiltInList();
+        this.renderSavedList();
+      });
+      this.builtInGridEl.appendChild(card);
+    }
+  }
+
   private renderSavedList(): void {
+    this.renderBuiltInList();
     this.savedGridEl.textContent = '';
 
     // Built-in default card

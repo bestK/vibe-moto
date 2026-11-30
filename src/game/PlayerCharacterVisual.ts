@@ -185,6 +185,7 @@ export class PlayerCharacterVisual {
   private peakFallSpeed = 0;
   private landCompress = 0;
   private landSpringVel = 0;
+  private smoothSprint = 0;
   private leadSide: 1 | -1 = 1;
   private readonly jumpAnimState: HqJumpAnimState = {
     airBlend: 0,
@@ -194,6 +195,7 @@ export class PlayerCharacterVisual {
     airTime: 0,
     leadSide: 1,
     timeSec: 0,
+    sprintBlend: 0,
   };
 
   constructor() {
@@ -768,9 +770,14 @@ export class PlayerCharacterVisual {
     const flutter = Math.sin(this.airTime * 11.2);
 
     const moveBlend = Math.min(1, moveSpeed / 4.5);
+    const targetSprint = Math.max(0, Math.min(1, (moveSpeed - 6.75) / 2.35));
+    const sprintSmooth = targetSprint * targetSprint * (3 - 2 * targetSprint);
+    this.smoothSprint += (sprintSmooth - this.smoothSprint) * (1 - Math.exp(-11.0 * dt));
+    const sprint = this.smoothSprint;
     const gMove = moveBlend * gWeight;
-    const swing = Math.sin(walkPhase) * 0.72 * gMove;
-    const bob = Math.abs(Math.cos(walkPhase)) * 0.06 * gMove;
+    const swingAmp = 0.65 + sprint * 0.42;
+    const swing = Math.sin(walkPhase) * swingAmp * gMove;
+    const bob = Math.abs(Math.cos(walkPhase)) * (0.055 + sprint * 0.055) * gMove;
     const actionPunch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
 
     // Keep contact shadow anchored on the ground/voxel surface beneath the jumping character!
@@ -780,7 +787,7 @@ export class PlayerCharacterVisual {
     this.shadowMesh.position.y = 0.04 - clearance;
     this.shadowMesh.scale.setScalar(baseShadowScale / (1 + clearance * 0.34));
 
-    // Classic voxel character 5-phase jump pose & squash-stretch
+    // Classic voxel character 5-phase jump pose & distinct walk vs sprint lean/bounce
     const vLead = this.leadSide;
     const leadLegAir = -(rise * 0.75 + apex * 0.62 + fall * 0.22);
     const trailLegAir = rise * 0.48 - apex * 0.32 - fall * 0.08;
@@ -789,9 +796,11 @@ export class PlayerCharacterVisual {
     const legGroundL = swing - land * 0.42;
     const legGroundR = -swing - land * 0.42;
 
-    this.bodyPivot.position.y = bob - land * 0.15 + apex * 0.05 * air;
+    this.bodyPivot.position.y = bob - sprint * 0.045 * gMove - land * 0.15 + apex * 0.05 * air;
     this.bodyPivot.rotation.x =
-      land * 0.24 + air * (0.14 * apex + 0.08 * moveBlend - 0.10 * fall);
+      (0.05 + sprint * 0.24) * gMove +
+      land * 0.24 +
+      air * (0.14 * apex + 0.08 * moveBlend - 0.10 * fall);
     const vStretchY = Math.max(0.87, Math.min(1.09, 1 + this.takeoffBurst * 0.08 * air - land * 0.1));
     const vScaleXZ = 1 / Math.sqrt(vStretchY);
     this.bodyPivot.scale.set(vScaleXZ, vStretchY, vScaleXZ);
@@ -801,16 +810,18 @@ export class PlayerCharacterVisual {
 
     const armRaiseAir = rise * 0.95 + apex * 0.85 + fall * 1.35;
     this.leftArmPivot.rotation.x =
-      (-swing * 0.85 + land * 0.38) * gWeight +
+      (-swing * (0.85 + sprint * 0.28) + land * 0.38) * gWeight +
       (-armRaiseAir * 0.55 + flutter * 0.14 * fall) * air;
-    this.leftArmPivot.rotation.z = -(air * (0.48 + 0.38 * fall) + land * 0.22);
+    this.leftArmPivot.rotation.z = -(0.06 * gMove + sprint * 0.12 * gMove + air * (0.48 + 0.38 * fall) + land * 0.22);
 
     const rightArmBaseX =
-      (swing * 0.65 + 0.45 + land * 0.32) * gWeight +
+      (swing * (0.65 + sprint * 0.25) + 0.45 + land * 0.32) * gWeight +
       (-armRaiseAir * 0.48 - flutter * 0.14 * fall) * air;
     this.rightArmPivot.rotation.x = rightArmBaseX + actionPunch * 1.15;
     this.rightArmPivot.rotation.z =
-      air * (0.42 + 0.34 * fall) * (1 - actionPunch * 0.7) + land * 0.18 - actionPunch * 0.22;
+      (0.06 * gMove + sprint * 0.12 * gMove + air * (0.42 + 0.34 * fall)) * (1 - actionPunch * 0.7) +
+      land * 0.18 -
+      actionPunch * 0.22;
 
     if (this.hasFloatingMarks && this.floatMesh.visible) {
       this.floatMesh.position.y = 1.46 + Math.sin(timeSec * 5.2) * 0.055;
@@ -824,6 +835,7 @@ export class PlayerCharacterVisual {
       this.jumpAnimState.airTime = this.airTime;
       this.jumpAnimState.leadSide = this.leadSide;
       this.jumpAnimState.timeSec = timeSec;
+      this.jumpAnimState.sprintBlend = sprint;
       poseHqHumanWalking(
         this.hqHumanRig,
         walkPhase,

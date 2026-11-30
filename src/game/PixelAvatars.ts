@@ -10,6 +10,7 @@ export interface PixelAvatarMeta {
   id: number;
   key: string;
   name: string;
+  zhName: string;
   bg: string;
   accent: string;
 }
@@ -22,7 +23,7 @@ interface PixelSpriteDef {
 
 const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
   {
-    meta: { id: 0, key: 'penguin', name: 'PENGUIN', bg: '#00a8ff', accent: '#e31b3a' },
+    meta: { id: 0, key: 'penguin', name: 'PENGUIN', zhName: '企鹅', bg: '#00a8ff', accent: '#e31b3a' },
     palette: { '.': '#00a8ff', 'a': '#ffffff', 'b': '#0b0d12', 'c': '#f68908', 'd': '#04a8eb', 'e': '#808d91', 'f': '#a30d20', 'g': '#0c5c82', 'h': '#adccd7', 'i': '#3e5339', 'j': '#a58042', 'k': '#218cb1', 'l': '#600410', 'm': '#012c5d', 'n': '#8b411a', 'o': '#53616b' },
     rows: [
       'bddd.ddd.dd...ddddddd.....dddddd',
@@ -60,7 +61,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 1, key: 'laugh', name: 'LAUGH', bg: '#ffe014', accent: '#ff9f1c' },
+    meta: { id: 1, key: 'laugh', name: 'LAUGH', zhName: '滑稽', bg: '#ffe014', accent: '#ff9f1c' },
     palette: { '.': '#ffe014', 'a': '#0b0d12', 'b': '#ffffff', 'c': '#fcd000', 'd': '#8a7560', 'e': '#ecc177', 'f': '#5d4213', 'g': '#aa970f', 'h': '#e2a139', 'i': '#f8e8a8', 'j': '#5b574d', 'k': '#f3da45', 'l': '#ae9d59', 'm': '#7e6a20', 'n': '#be7b33', 'o': '#d1c6a0' },
     rows: [
       'cccccc.kaaaaakkc.ccccccccccccc..',
@@ -98,7 +99,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 2, key: 'shock_cat', name: 'SHOCK CAT', bg: '#1a439c', accent: '#ff881a' },
+    meta: { id: 2, key: 'shock_cat', name: 'SHOCK CAT', zhName: '震惊橘猫', bg: '#1a439c', accent: '#ff881a' },
     palette: { '.': '#1a439c', 'a': '#ffffff', 'b': '#0b0d12', 'c': '#f29405', 'd': '#7f9a8b', 'e': '#8a3b1a', 'f': '#fad580', 'g': '#a5ddd4', 'h': '#546056', 'i': '#a5883d', 'j': '#f39a51', 'k': '#d25417', 'l': '#4c1c10', 'm': '#1d3459', 'n': '#8ab2be' },
     rows: [
       '...............................m',
@@ -136,7 +137,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 3, key: 'noodle', name: 'NOODLE', bg: '#0f4d2e', accent: '#f7c931' },
+    meta: { id: 3, key: 'noodle', name: 'NOODLE', zhName: '拉面头', bg: '#0f4d2e', accent: '#f7c931' },
     palette: { '.': '#0f4d2e', 'a': '#ffffff', 'b': '#0b0d12', 'c': '#e4773a', 'd': '#99b1b1', 'e': '#812e1c', 'f': '#2f625d', 'g': '#fcdf95', 'h': '#917652', 'i': '#d0a17e', 'j': '#70967f', 'k': '#bfd6d1', 'l': '#b55629', 'm': '#420500', 'n': '#fabfc3' },
     rows: [
       '...........bbbbbbbbbbb..........',
@@ -174,7 +175,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 4, key: 'log', name: 'LOG', bg: '#0f4d2e', accent: '#d4843e' },
+    meta: { id: 4, key: 'log', name: 'LOG', zhName: '木头人', bg: '#0f4d2e', accent: '#d4843e' },
     palette: { '.': '#0f4d2e', 'a': '#ffffff', 'b': '#0b0d12', 'c': '#eb9f14', 'd': '#598bb0', 'e': '#893d0d', 'f': '#a9ccd6', 'g': '#e7ad6f', 'h': '#595c61', 'i': '#ab6f44', 'j': '#4b1908', 'k': '#eada33', 'l': '#cb5817', 'm': '#5a4531', 'n': '#df8c44' },
     rows: [
       '............bllbileb.bb.........',
@@ -212,7 +213,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 5, key: 'confused', name: 'WHAT?', bg: '#242022', accent: '#ffffff' },
+    meta: { id: 5, key: 'confused', name: 'WHAT?', zhName: '问号君', bg: '#242022', accent: '#ffffff' },
     palette: { '.': '#e3d7e0', 'a': '#c4bcbe', 'b': '#e1a895', 'c': '#a59aa2', 'd': '#c28b6a', 'e': '#887d83', 'f': '#987766', 'g': '#9d6849', 'h': '#706761', 'i': '#7c492d', 'j': '#524948', 'k': '#503426', 'l': '#691e0e', 'm': '#2d2325', 'n': '#3d1200', 'o': '#ffffff' },
     rows: [
       '.....ckmmmmmmmmmmmmmmmmmmkhmmjaa',
@@ -250,7 +251,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 6, key: 'phone', name: 'PHONE', bg: '#eef0f2', accent: '#b185ff' },
+    meta: { id: 6, key: 'phone', name: 'PHONE', zhName: '玩手机', bg: '#eef0f2', accent: '#b185ff' },
     palette: { '.': '#dcdbdc', 'a': '#ffffff', 'b': '#e4e9b6', 'c': '#b9b8b6', 'd': '#d4cb89', 'e': '#f8ed77', 'f': '#a58cd0', 'g': '#b19c85', 'h': '#d0bc46', 'i': '#f9de31', 'j': '#826aa7', 'k': '#a07c5a', 'l': '#dea115', 'm': '#6e4d2e', 'n': '#563216', 'o': '#0b0d12' },
     rows: [
       '.............................kkk',
@@ -288,7 +289,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 7, key: 'alien_cat', name: 'ALIEN CAT', bg: '#b6bec8', accent: '#ffea00' },
+    meta: { id: 7, key: 'alien_cat', name: 'ALIEN CAT', zhName: '外星猫', bg: '#b6bec8', accent: '#ffea00' },
     palette: { '.': '#b6bec8', 'a': '#0b0d12', 'b': '#fefb87', 'c': '#af7a08', 'd': '#9ca8b4', 'e': '#fceb00', 'f': '#eb9d5a', 'g': '#e5a803', 'h': '#f2e247', 'i': '#8b5509', 'j': '#c58334', 'k': '#e5cd20', 'l': '#fdc769', 'm': '#eda532', 'n': '#a86f29', 'o': '#fbf265' },
     rows: [
       'dddddddddddddddddddddddddddddddd',
@@ -326,7 +327,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 8, key: 'cowboy_cat', name: 'COWBOY', bg: '#ebebeb', accent: '#9e5a2b' },
+    meta: { id: 8, key: 'cowboy_cat', name: 'COWBOY', zhName: '牛仔猫', bg: '#ebebeb', accent: '#9e5a2b' },
     palette: { '.': '#ebebeb', 'a': '#0b0d12', 'b': '#ffffff', 'c': '#a27f79', 'd': '#74411f', 'e': '#c4c4c3', 'f': '#bd6b2f', 'g': '#442310', 'h': '#a4a3a6', 'i': '#c68e88', 'j': '#995b2e', 'k': '#909090', 'l': '#5c301b', 'm': '#b4b4b4', 'n': '#9b6b42' },
     rows: [
       '................................',
@@ -364,7 +365,7 @@ const AVATAR_SPRITES: readonly PixelSpriteDef[] = [
     ],
   },
   {
-    meta: { id: 9, key: 'doubao', name: 'DOUBAO', bg: '#3b82f6', accent: '#37e1be' },
+    meta: { id: 9, key: 'doubao', name: 'DOUBAO', zhName: '豆包', bg: '#3b82f6', accent: '#37e1be' },
     palette: {
       '.': '#3b82f6',
       'a': '#69b8ff',

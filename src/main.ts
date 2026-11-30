@@ -1804,10 +1804,11 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     if (activeCustomAvatarId) {
       void serverClient?.setActiveCustomAvatar('');
       applyActiveCustomAvatar(null, true);
-      avatarStudioModal?.refreshSaved(savedCustomAvatars, '');
+      avatarStudioModal?.refreshSaved(savedCustomAvatars, '', safeIdx);
     } else {
       setCustomAvatar(mqtt.clientId, null);
       mqtt.setCustomAvatar(null);
+      avatarStudioModal?.refreshSaved(savedCustomAvatars, activeCustomAvatarId, safeIdx);
     }
     player.state.avatarIdx = safeIdx;
     mqtt.setAvatar(safeIdx);
@@ -1817,7 +1818,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     audio.playAttackVoice(false, safeIdx);
     const meta = PIXEL_AVATARS[safeIdx];
     if (meta) {
-      hud.showToast(meta.name, 'gold');
+      hud.showToast(getLang() === 'zh' ? meta.zhName : meta.name, 'gold');
     }
   },
   onCustomAvatarUpload(file: File) {
@@ -2087,7 +2088,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   onOpenAvatarStudio() {
     audio.unlock();
     audio.playUiClick();
-    avatarStudioModal.open(savedCustomAvatars, activeCustomAvatarId);
+    avatarStudioModal.open(savedCustomAvatars, activeCustomAvatarId, player.state.avatarIdx);
   },
   onCancelNavigation() {
     cancelNavigation(false);
@@ -2314,8 +2315,31 @@ avatarStudioModal = new AvatarStudioModal(hudContainer, {
   async onSelectAvatar(av) {
     await serverClient.setActiveCustomAvatar(av?.id ?? '');
     applyActiveCustomAvatar(av, true);
-    avatarStudioModal.refreshSaved(savedCustomAvatars, activeCustomAvatarId);
+    avatarStudioModal.refreshSaved(savedCustomAvatars, activeCustomAvatarId, player.state.avatarIdx);
     hud.showToast(av ? t('avatarSwitchedToast') : t('avatarResetToast'), av ? 'cyan' : 'gold', 'avatarStudio');
+  },
+  async onSelectBuiltInAvatar(avatarIdx) {
+    const safeIdx = ((Math.trunc(avatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
+    writeStorage(STORAGE_AVATAR_KEY, String(safeIdx));
+    removeStorage(STORAGE_CUSTOM_AVATAR_KEY);
+    if (activeCustomAvatarId) {
+      await serverClient.setActiveCustomAvatar('');
+      applyActiveCustomAvatar(null, true);
+    } else {
+      setCustomAvatar(mqtt.clientId, null);
+      mqtt.setCustomAvatar(null);
+    }
+    player.state.avatarIdx = safeIdx;
+    mqtt.setAvatar(safeIdx);
+    void serverClient.syncProfile({ avatarIdx: safeIdx });
+    hud.refreshLocalAvatar();
+    avatarStudioModal.refreshSaved(savedCustomAvatars, activeCustomAvatarId, safeIdx);
+    audio.unlock();
+    audio.playAttackVoice(false, safeIdx);
+    const meta = PIXEL_AVATARS[safeIdx];
+    if (meta) {
+      hud.showToast(getLang() === 'zh' ? meta.zhName : meta.name, 'gold', 'avatarStudio');
+    }
   },
   async onDeleteAvatar(id) {
     const res = await serverClient.deleteCustomAvatar(id);
@@ -4508,7 +4532,7 @@ const perfSnapshot: PerfSnapshot = {
     worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
     void refreshMapAndIntruders();
   },
-  openAvatarStudio: () => avatarStudioModal.open(savedCustomAvatars, activeCustomAvatarId),
+  openAvatarStudio: () => avatarStudioModal.open(savedCustomAvatars, activeCustomAvatarId, player.state.avatarIdx),
   cycleOnFootCam: () => cycleCamera(),
   setOffTrackQuiet: (hidden: boolean) => {
     trackInfoHidden = hidden;

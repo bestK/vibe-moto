@@ -4190,7 +4190,7 @@ export class Hud {
       opt.setAttribute('role', 'option');
       opt.setAttribute('aria-selected', String(i === this.currentAvatarIdx));
       opt.setAttribute('aria-label', meta ? meta.name : `Avatar ${i + 1}`);
-      if (meta) opt.title = meta.name;
+      if (meta) opt.title = getLang() === 'zh' ? `${meta.zhName} (${meta.name})` : meta.name;
 
       const img = document.createElement('img');
       img.className = 'hud-avatar-img vm-avatar-opt-img';
