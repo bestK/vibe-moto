@@ -1,9 +1,14 @@
 import {
   CS16_ROOMS,
+  type ArcadeConnectionStatus,
   type ArcadeGameId,
   type ArcadeGameSession,
   type ArcadeHudSnapshot,
+  type ArcadeLeaderboardEntry,
   type ArcadeMatchResult,
+  type ArcadeNetBridge,
+  type ArcadeNetEvent,
+  type ArcadePeerStatePacket,
   type ArcadeRoomSpec,
   type ArcadeSessionCallbacks,
 } from './arcadeTypes';
@@ -86,6 +91,49 @@ interface BotAgent {
   spawnProtect: number;
   kills: number;
   deaths: number;
+}
+
+interface RemoteHumanAgent {
+  id: string;
+  name: string;
+  team: Team;
+  x: number;
+  y: number;
+  angle: number;
+  targetX: number;
+  targetY: number;
+  targetAngle: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  deathAnim: number;
+  walkPhase: number;
+  targetWalkPhase: number;
+  hitFlash: number;
+  muzzleFlash: number;
+  weaponId: WeaponId;
+  spottedTimer: number;
+  visibleToPlayer: boolean;
+  kills: number;
+  deaths: number;
+  lastPacketTs: number;
+}
+
+interface SoldierRenderable {
+  name: string;
+  team: Team;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  deathAnim: number;
+  walkPhase: number;
+  hitFlash: number;
+  muzzleFlash: number;
+  weaponId: WeaponId;
+  isHuman: boolean;
+  onVisible: () => void;
 }
 
 interface TracerEffect {
@@ -458,6 +506,15 @@ function normalizeAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
+}
+
+function hashId32(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
 }
 
 function createProceduralTextures(theme: MapThemeId): TextureBank {
@@ -876,9 +933,21 @@ export class Cs16ArenaGame implements ArcadeGameSession {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly playerName: string;
   private readonly callbacks?: ArcadeSessionCallbacks;
+  private readonly net?: ArcadeNetBridge;
   private readonly map: MapConfig;
   private readonly textures: TextureBank;
   private readonly audio = new RetroCsAudio();
+
+  // Multiplayer subscriptions & state
+  private unsubNetEvent: (() => void) | null = null;
+  private unsubNetPeers: (() => void) | null = null;
+  private playerTeam: Team = 'CT';
+  private initialTeamRebalanced = false;
+  private matchElapsedSec = 0;
+  private botReconcileAccum = 0;
+  private botSerial = 0;
+  private readonly remoteHumans = new Map<string, RemoteHumanAgent>();
+  private readonly recentKillKeys: string[] = [];
 
   // Offscreen raycaster buffer
   private readonly rayCanvas: HTMLCanvasElement;
@@ -1019,6 +1088,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       };
     this.playerName = (playerName || 'PLAYER').trim().slice(0, 14) || 'PLAYER';
     this.callbacks = callbacks;
+    this.net = callbacks?.net;
     this.map = getMapConfig(this.room);
     this.textures = createProceduralTextures(this.map.theme);
 
@@ -1072,7 +1142,9 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     if (this.destroyed || this.running) return;
     this.running = true;
     this.attachListeners();
+    this.attachNetListeners();
     this.lastFrameMs = performance.now();
+    this.publishNetState();
     this.emitHudSnapshot();
     // Draw immediate initial frame so screenshots/first paint are never blank
     this.render();
@@ -1128,6 +1200,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       this.rafId = 0;
     }
     this.detachListeners();
+    this.detachNetListeners();
     try {
       if (document.pointerLockElement === this.canvas) {
         document.exitPointerLock?.();
@@ -1189,9 +1262,19 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     const weapon = this.getActiveWeapon();
     const ammo = this.ammoState[weapon.id];
     const reloading = this.reloadTimer > 0;
+    const onlineHumans = this.net
+      ? Math.max(1, this.net.getRoomHumanCount(this.room.id))
+      : 1;
+    const connectionStatus: ArcadeConnectionStatus = this.net
+      ? this.net.getStatus()
+      : 'offline';
+    const playerScore = this.playerTeam === 'CT' ? this.ctScore : this.tScore;
+    const enemyScore = this.playerTeam === 'CT' ? this.tScore : this.ctScore;
+    const leaderboard = this.buildLeaderboard();
+
     return {
-      playerScore: this.ctScore,
-      enemyScore: this.tScore,
+      playerScore,
+      enemyScore,
       targetScore: TARGET_SCORE,
       timeRemainingSec: Math.max(0, Math.ceil(this.timeRemaining)),
       hp: Math.max(0, Math.round(this.pHp)),
@@ -1209,16 +1292,62 @@ export class Cs16ArenaGame implements ArcadeGameSession {
         : `${ammo.mag} | ${ammo.reserve}`,
       statusHintZh:
         weapon.id === 'awp'
-          ? 'WASD 移动 · 鼠标/QE 瞄准 · 左键狙击 · 右键开镜 · 1-4 切枪 · R 换弹'
-          : 'WASD 移动 · 鼠标/QE 瞄准 · 左键射击 · 1-4 切枪(3号AWP右键开镜) · R 换弹',
+          ? `[${this.playerTeam}] WASD 移动 · 鼠标/QE 瞄准 · 左键狙击 · 右键开镜 · 1-4 切枪 · R 换弹`
+          : `[${this.playerTeam}] WASD 移动 · 鼠标/QE 瞄准 · 左键射击 · 1-4 切枪(3号AWP右键开镜) · R 换弹`,
       statusHintEn:
         weapon.id === 'awp'
-          ? 'WASD Move · Mouse/QE Aim · LMB Fire · RMB Scope · 1-4 Weapons · R Reload'
-          : 'WASD Move · Mouse/QE Aim · LMB Fire · 1-4 Weapons (3 AWP RMB Scope) · R Reload',
+          ? `[${this.playerTeam}] WASD Move · Mouse/QE Aim · LMB Fire · RMB Scope · 1-4 Weapons · R Reload`
+          : `[${this.playerTeam}] WASD Move · Mouse/QE Aim · LMB Fire · 1-4 Weapons (3 AWP RMB Scope) · R Reload`,
       killFeed: this.killFeed.slice(0, 4).map((k) => k.text),
       matchOver: this.matchOver,
       result: this.matchResult,
+      onlineHumans,
+      connectionStatus,
+      leaderboard,
     };
+  }
+
+  private buildLeaderboard(): ArcadeLeaderboardEntry[] {
+    const entries: Array<ArcadeLeaderboardEntry & { deaths: number }> = [
+      {
+        id: this.net?.localId ?? 'local',
+        name: this.playerName,
+        score: this.pKills,
+        deaths: this.pDeaths,
+        isLocal: true,
+        isHuman: true,
+        color: this.playerTeam === 'CT' ? '#49c5ff' : '#ff8b4a',
+      },
+    ];
+    for (const peer of this.remoteHumans.values()) {
+      entries.push({
+        id: peer.id,
+        name: peer.name,
+        score: peer.kills,
+        deaths: peer.deaths,
+        isLocal: false,
+        isHuman: true,
+        color: peer.team === 'CT' ? '#49c5ff' : '#ff8b4a',
+      });
+    }
+    for (const bot of this.bots) {
+      entries.push({
+        id: bot.id,
+        name: bot.name,
+        score: bot.kills,
+        deaths: bot.deaths,
+        isLocal: false,
+        isHuman: false,
+        color: bot.team === 'CT' ? '#49c5ff' : '#ff8b4a',
+      });
+    }
+    entries.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.deaths !== b.deaths) return a.deaths - b.deaths;
+      if (a.isHuman !== b.isHuman) return a.isHuman ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    return entries.slice(0, 6).map(({ deaths: _d, ...rest }) => rest);
   }
 
   private getActiveWeapon(): WeaponSpec {
@@ -1231,6 +1360,10 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     this.timeRemaining = MATCH_DURATION_SEC;
     this.matchOver = false;
     this.matchResult = undefined;
+    this.matchElapsedSec = 0;
+    this.initialTeamRebalanced = false;
+    this.botReconcileAccum = 0;
+    this.recentKillKeys.length = 0;
 
     this.pKills = 0;
     this.pDeaths = 0;
@@ -1254,9 +1387,64 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     this.particles = [];
     this.killFeed = [];
 
+    if (this.net) {
+      this.syncRemoteHumansFromPeers(this.net.getRoomPeers(this.room.id));
+    }
+    this.playerTeam = this.determineInitialTeam();
+
     this.resetAmmo();
     this.respawnPlayer();
     this.spawnInitialBots();
+    this.publishNetState();
+  }
+
+  private determineInitialTeam(): Team {
+    if (!this.net) return 'CT';
+    let remoteCt = 0;
+    let remoteT = 0;
+    for (const peer of this.remoteHumans.values()) {
+      if (peer.team === 'CT') remoteCt += 1;
+      else remoteT += 1;
+    }
+    if (remoteCt > remoteT) return 'T';
+    if (remoteT > remoteCt) return 'CT';
+    if (remoteCt === 0 && remoteT === 0) return 'CT';
+    return hashId32(`${this.net.localId}:${this.room.id}`) % 2 === 0 ? 'CT' : 'T';
+  }
+
+  private maybeRebalanceInitialTeam(): void {
+    if (!this.net || this.initialTeamRebalanced) return;
+    if (this.matchElapsedSec > 4.0 || this.pKills > 0 || this.pDeaths > 0) {
+      this.initialTeamRebalanced = true;
+      return;
+    }
+    if (this.remoteHumans.size === 0) return;
+
+    let sameTeamCount = 0;
+    let otherTeamCount = 0;
+    let smallestSameTeamId = this.net.localId;
+    for (const peer of this.remoteHumans.values()) {
+      if (peer.team === this.playerTeam) {
+        sameTeamCount += 1;
+        if (peer.id < smallestSameTeamId) {
+          smallestSameTeamId = peer.id;
+        }
+      } else {
+        otherTeamCount += 1;
+      }
+    }
+
+    // If multiple humans landed on the same side on initial join, deterministically flip higher-id player
+    if (sameTeamCount >= 1 && otherTeamCount === 0 && this.net.localId > smallestSameTeamId) {
+      this.playerTeam = this.playerTeam === 'CT' ? 'T' : 'CT';
+      this.initialTeamRebalanced = true;
+      this.respawnPlayer();
+      this.reconcileBotsForHumans();
+      this.publishNetState();
+      this.emitHudSnapshot();
+    } else if (otherTeamCount > 0) {
+      this.initialTeamRebalanced = true;
+    }
   }
 
   private resetAmmo(): void {
@@ -1266,10 +1454,12 @@ export class Cs16ArenaGame implements ArcadeGameSession {
   }
 
   private respawnPlayer(): void {
-    const sp = this.map.ctSpawns[0] ?? { x: 9.5, y: 16.5 };
+    const spawns = this.playerTeam === 'CT' ? this.map.ctSpawns : this.map.tSpawns;
+    const spawnIdx = this.net ? hashId32(this.net.localId) % spawns.length : 0;
+    const sp = spawns[spawnIdx] ?? spawns[0] ?? { x: 9.5, y: 16.5 };
     this.px = sp.x;
     this.py = sp.y;
-    this.pAngle = -Math.PI / 2;
+    this.pAngle = this.playerTeam === 'CT' ? -Math.PI / 2 : Math.PI / 2;
     this.pPitch = 0;
     this.pHp = 100;
     this.pArmor = 100;
@@ -1284,92 +1474,462 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     this.resetAmmo();
   }
 
-  private spawnInitialBots(): void {
-    this.bots = [];
-    const teamSize = this.map.teamSize;
+  private createBotForTeam(team: Team, slotIndex: number, initialPlacement: boolean): BotAgent {
     const weaponCycle: WeaponId[] = ['ak47', 'm4a1', 'awp', 'deagle'];
+    const spawns = team === 'CT' ? this.map.ctSpawns : this.map.tSpawns;
+    const sp = spawns[slotIndex % spawns.length] ?? spawns[0];
+    let sx = sp.x;
+    let sy = sp.y;
 
-    // Teammates (CT: teamSize - 1 bots)
-    for (let i = 1; i < teamSize; i++) {
-      const sp = this.map.ctSpawns[i % this.map.ctSpawns.length];
-      // Place teammates slightly forward/flanking so they appear alive on frame 1
-      const offsetX = i === 1 ? -1.4 : i === 2 ? 1.6 : 0;
-      const offsetY = i <= 2 ? -2.2 : -0.8;
-      const sx = this.isWalkable(sp.x + offsetX, sp.y + offsetY, BOT_RADIUS)
-        ? sp.x + offsetX
-        : sp.x;
-      const sy = this.isWalkable(sp.x + offsetX, sp.y + offsetY, BOT_RADIUS)
-        ? sp.y + offsetY
-        : sp.y;
-      this.bots.push({
-        id: `ct-${i}`,
-        name: CT_BOT_NAMES[(i - 1) % CT_BOT_NAMES.length],
-        team: 'CT',
-        x: sx,
-        y: sy,
-        angle: -Math.PI / 2,
-        hp: 100,
-        maxHp: 100,
-        alive: true,
-        respawnTimer: 0,
-        deathAnim: 0,
-        walkPhase: i * 1.1,
-        hitFlash: 0,
-        muzzleFlash: 0,
-        fireCooldown: 0.4 + i * 0.12,
-        reactionTimer: 0.35,
-        strafeDir: i % 2 === 0 ? 1 : -1,
-        strafeTimer: 1.2,
-        waypointIdx: i % this.map.waypoints.length,
-        weaponId: weaponCycle[i % weaponCycle.length],
-        spottedTimer: 0,
-        visibleToPlayer: false,
-        spawnProtect: 0.6,
-        kills: 0,
-        deaths: 0,
-      });
+    if (initialPlacement) {
+      const isFriendly = team === this.playerTeam;
+      if (isFriendly) {
+        const offsetX = slotIndex === 0 ? -1.4 : slotIndex === 1 ? 1.6 : 0;
+        const dirY = team === 'CT' ? -1 : 1;
+        const offsetY = (slotIndex <= 1 ? 2.2 : 0.8) * dirY;
+        if (this.isWalkable(sp.x + offsetX, sp.y + offsetY, BOT_RADIUS)) {
+          sx = sp.x + offsetX;
+          sy = sp.y + offsetY;
+        }
+      } else {
+        const midY1 = team === 'T' ? 8.8 : 11.2;
+        const midY2 = team === 'T' ? 6.2 : 13.8;
+        if (slotIndex === 0 && this.isWalkable(9.6, midY1, BOT_RADIUS)) {
+          sx = 9.6;
+          sy = midY1;
+        } else if (slotIndex === 1 && this.isWalkable(8.6, midY2, BOT_RADIUS)) {
+          sx = 8.6;
+          sy = midY2;
+        }
+      }
+    } else {
+      const jx = sp.x + (Math.random() - 0.5) * 0.4;
+      const jy = sp.y + (Math.random() - 0.5) * 0.4;
+      if (this.isWalkable(jx, jy, BOT_RADIUS)) {
+        sx = jx;
+        sy = jy;
+      }
     }
 
-    // Opponents (T: teamSize bots)
-    // Put the first T bot near mid sightline so the player immediately sees an iconic rival silhouette
-    for (let i = 0; i < teamSize; i++) {
-      const sp = this.map.tSpawns[i % this.map.tSpawns.length];
-      let sx = sp.x;
-      let sy = sp.y;
-      if (i === 0 && this.isWalkable(9.6, 8.8, BOT_RADIUS)) {
-        sx = 9.6;
-        sy = 8.8;
-      } else if (i === 1 && this.isWalkable(8.6, 6.2, BOT_RADIUS)) {
-        sx = 8.6;
-        sy = 6.2;
+    const serial = ++this.botSerial;
+    const names = team === 'CT' ? CT_BOT_NAMES : T_BOT_NAMES;
+    return {
+      id: `${team.toLowerCase()}-bot-${serial}`,
+      name: names[(slotIndex + serial) % names.length],
+      team,
+      x: sx,
+      y: sy,
+      angle: team === 'CT' ? -Math.PI / 2 : Math.PI / 2,
+      hp: 100,
+      maxHp: 100,
+      alive: true,
+      respawnTimer: 0,
+      deathAnim: 0,
+      walkPhase: slotIndex * 1.05,
+      hitFlash: 0,
+      muzzleFlash: 0,
+      fireCooldown: 0.45 + (slotIndex % 4) * 0.14,
+      reactionTimer: 0.4,
+      strafeDir: slotIndex % 2 === 0 ? 1 : -1,
+      strafeTimer: 1.2,
+      waypointIdx: (slotIndex * 2) % this.map.waypoints.length,
+      weaponId:
+        team === 'T'
+          ? slotIndex === 2
+            ? 'awp'
+            : slotIndex % 2 === 0
+              ? 'ak47'
+              : 'deagle'
+          : weaponCycle[slotIndex % weaponCycle.length],
+      spottedTimer: team !== this.playerTeam && slotIndex <= 1 ? 2.5 : 0,
+      visibleToPlayer: false,
+      spawnProtect: 0.6,
+      kills: 0,
+      deaths: 0,
+    };
+  }
+
+  private spawnInitialBots(): void {
+    this.bots = [];
+    this.botSerial = 0;
+    const teamSize = this.map.teamSize;
+    let ctHumans = this.playerTeam === 'CT' ? 1 : 0;
+    let tHumans = this.playerTeam === 'T' ? 1 : 0;
+    for (const peer of this.remoteHumans.values()) {
+      if (peer.team === 'CT') ctHumans += 1;
+      else tHumans += 1;
+    }
+
+    const ctBotsNeeded = Math.max(0, teamSize - ctHumans);
+    const tBotsNeeded = Math.max(0, teamSize - tHumans);
+
+    for (let i = 0; i < ctBotsNeeded; i++) {
+      this.bots.push(this.createBotForTeam('CT', i, true));
+    }
+    for (let i = 0; i < tBotsNeeded; i++) {
+      this.bots.push(this.createBotForTeam('T', i, true));
+    }
+  }
+
+  private reconcileBotsForHumans(): void {
+    const teamSize = this.map.teamSize;
+    let ctHumans = this.playerTeam === 'CT' ? 1 : 0;
+    let tHumans = this.playerTeam === 'T' ? 1 : 0;
+    for (const peer of this.remoteHumans.values()) {
+      if (peer.team === 'CT') ctHumans += 1;
+      else tHumans += 1;
+    }
+
+    const desiredByTeam: Record<Team, number> = {
+      CT: Math.max(0, teamSize - ctHumans),
+      T: Math.max(0, teamSize - tHumans),
+    };
+
+    for (const team of ['CT', 'T'] as const) {
+      const teamBots = this.bots.filter((b) => b.team === team);
+      const desired = desiredByTeam[team];
+
+      if (teamBots.length > desired) {
+        let toRemove = teamBots.length - desired;
+        // Prefer removing dead or furthest bots so replacements feel seamless
+        const candidates = [...teamBots].sort((a, b) => {
+          if (a.alive !== b.alive) return a.alive ? 1 : -1;
+          const da = (a.x - this.px) ** 2 + (a.y - this.py) ** 2;
+          const db = (b.x - this.px) ** 2 + (b.y - this.py) ** 2;
+          return db - da;
+        });
+        const removeIds = new Set<string>();
+        for (let i = 0; i < candidates.length && toRemove > 0; i++) {
+          removeIds.add(candidates[i].id);
+          toRemove -= 1;
+        }
+        this.bots = this.bots.filter((b) => !removeIds.has(b.id));
+      } else if (teamBots.length < desired) {
+        const missing = desired - teamBots.length;
+        for (let i = 0; i < missing; i++) {
+          this.bots.push(this.createBotForTeam(team, teamBots.length + i, false));
+        }
       }
-      this.bots.push({
-        id: `t-${i}`,
-        name: T_BOT_NAMES[i % T_BOT_NAMES.length],
-        team: 'T',
-        x: sx,
-        y: sy,
-        angle: Math.PI / 2,
-        hp: 100,
-        maxHp: 100,
-        alive: true,
-        respawnTimer: 0,
-        deathAnim: 0,
-        walkPhase: i * 0.9,
-        hitFlash: 0,
-        muzzleFlash: 0,
-        fireCooldown: 0.75 + i * 0.18,
-        reactionTimer: 0.55,
-        strafeDir: i % 2 === 0 ? 1 : -1,
-        strafeTimer: 1.4,
-        waypointIdx: (i * 2) % this.map.waypoints.length,
-        weaponId: i === 2 ? 'awp' : i % 2 === 0 ? 'ak47' : 'deagle',
-        spottedTimer: i <= 1 ? 2.5 : 0,
-        visibleToPlayer: false,
-        spawnProtect: 0.4,
-        kills: 0,
-        deaths: 0,
+    }
+  }
+
+  private attachNetListeners(): void {
+    if (!this.net) return;
+    this.detachNetListeners();
+    this.syncRemoteHumansFromPeers(this.net.getRoomPeers(this.room.id));
+    this.unsubNetPeers = this.net.onPeersChange((peers) => {
+      if (this.destroyed) return;
+      this.syncRemoteHumansFromPeers(peers);
+    });
+    this.unsubNetEvent = this.net.onEvent((ev) => {
+      if (this.destroyed) return;
+      this.handleNetEvent(ev);
+    });
+  }
+
+  private detachNetListeners(): void {
+    if (this.unsubNetEvent) {
+      this.unsubNetEvent();
+      this.unsubNetEvent = null;
+    }
+    if (this.unsubNetPeers) {
+      this.unsubNetPeers();
+      this.unsubNetPeers = null;
+    }
+  }
+
+  private syncRemoteHumansFromPeers(peers: ArcadePeerStatePacket[]): void {
+    const activeIds = new Set<string>();
+    let topologyChanged = false;
+
+    for (let i = 0; i < peers.length; i++) {
+      const p = peers[i];
+      if (!p.cs || p.roomId !== this.room.id || p.id === this.net?.localId) continue;
+      activeIds.add(p.id);
+      const cs = p.cs;
+      const existing = this.remoteHumans.get(p.id);
+      if (!existing) {
+        topologyChanged = true;
+        this.remoteHumans.set(p.id, {
+          id: p.id,
+          name: p.name,
+          team: cs.team,
+          x: cs.x,
+          y: cs.y,
+          angle: cs.angle,
+          targetX: cs.x,
+          targetY: cs.y,
+          targetAngle: cs.angle,
+          hp: cs.hp,
+          maxHp: 100,
+          alive: cs.alive,
+          deathAnim: cs.alive ? 0 : 1,
+          walkPhase: cs.walkPhase,
+          targetWalkPhase: cs.walkPhase,
+          hitFlash: 0,
+          muzzleFlash: cs.muzzle ? 0.085 : 0,
+          weaponId: cs.weaponId,
+          spottedTimer: 0,
+          visibleToPlayer: false,
+          kills: cs.kills,
+          deaths: cs.deaths,
+          lastPacketTs: p.ts,
+        });
+      } else {
+        if (existing.team !== cs.team) {
+          topologyChanged = true;
+          existing.team = cs.team;
+        }
+        existing.name = p.name;
+        existing.targetX = cs.x;
+        existing.targetY = cs.y;
+        existing.targetAngle = cs.angle;
+        existing.hp = cs.hp;
+        if (existing.alive && !cs.alive) {
+          existing.deathAnim = Math.max(0.01, existing.deathAnim);
+        } else if (!existing.alive && cs.alive) {
+          existing.deathAnim = 0;
+          existing.x = cs.x;
+          existing.y = cs.y;
+        }
+        existing.alive = cs.alive;
+        existing.weaponId = cs.weaponId;
+        existing.targetWalkPhase = cs.walkPhase;
+        if (cs.muzzle) {
+          existing.muzzleFlash = Math.max(existing.muzzleFlash, 0.085);
+          if (existing.team !== this.playerTeam) {
+            existing.spottedTimer = Math.max(existing.spottedTimer, 3.0);
+          }
+        }
+        existing.kills = cs.kills;
+        existing.deaths = cs.deaths;
+        existing.lastPacketTs = p.ts;
+      }
+    }
+
+    for (const id of Array.from(this.remoteHumans.keys())) {
+      if (!activeIds.has(id)) {
+        this.remoteHumans.delete(id);
+        topologyChanged = true;
+      }
+    }
+
+    if (topologyChanged) {
+      this.maybeRebalanceInitialTeam();
+      this.reconcileBotsForHumans();
+    }
+  }
+
+  private updateRemoteHumans(dt: number): void {
+    const smoothAlpha = 1 - Math.exp(-14 * dt);
+    for (const peer of this.remoteHumans.values()) {
+      peer.hitFlash = Math.max(0, peer.hitFlash - dt);
+      peer.muzzleFlash = Math.max(0, peer.muzzleFlash - dt);
+      peer.spottedTimer = Math.max(0, peer.spottedTimer - dt);
+
+      const dx = peer.targetX - peer.x;
+      const dy = peer.targetY - peer.y;
+      if (dx * dx + dy * dy > 12.25) {
+        // Large jump (respawn/teleport) -> snap cleanly
+        peer.x = peer.targetX;
+        peer.y = peer.targetY;
+      } else {
+        peer.x += dx * smoothAlpha;
+        peer.y += dy * smoothAlpha;
+      }
+
+      const angDiff = normalizeAngle(peer.targetAngle - peer.angle);
+      peer.angle = normalizeAngle(peer.angle + angDiff * smoothAlpha);
+      peer.walkPhase += (peer.targetWalkPhase - peer.walkPhase) * smoothAlpha;
+
+      if (!peer.alive) {
+        peer.deathAnim = Math.min(1, peer.deathAnim + dt * 2.4);
+      } else {
+        peer.deathAnim = 0;
+      }
+    }
+  }
+
+  private publishNetState(): void {
+    if (!this.net || this.destroyed) return;
+    this.net.publishState({
+      roomId: this.room.id,
+      gameId: 'cs16',
+      cs: {
+        team: this.playerTeam,
+        x: Math.round(this.px * 1000) / 1000,
+        y: Math.round(this.py * 1000) / 1000,
+        angle: Math.round(this.pAngle * 1000) / 1000,
+        hp: Math.max(0, Math.round(this.pHp)),
+        alive: this.pAlive,
+        weaponId: this.getActiveWeapon().id,
+        walkPhase: Math.round(this.pWalkPhase * 100) / 100,
+        muzzle: this.muzzleFlashTimer > 0,
+        kills: this.pKills,
+        deaths: this.pDeaths,
+      },
+    });
+  }
+
+  private handleNetEvent(ev: ArcadeNetEvent): void {
+    if (!this.net || ev.roomId !== this.room.id) return;
+
+    if (ev.t === 'cs_shot') {
+      const shooter = this.remoteHumans.get(ev.from);
+      if (shooter) {
+        shooter.muzzleFlash = 0.09;
+        if (shooter.team !== this.playerTeam) {
+          shooter.spottedTimer = Math.max(shooter.spottedTimer, 3.5);
+        }
+      }
+      const weapon = WEAPONS.find((w) => w.id === ev.weaponId) ?? WEAPONS[0];
+      this.tracers.push({
+        x1: ev.x1,
+        y1: ev.y1,
+        x2: ev.x2,
+        y2: ev.y2,
+        color: weapon.tracerColor,
+        life: ev.weaponId === 'awp' ? 0.14 : 0.09,
+        maxLife: ev.weaponId === 'awp' ? 0.14 : 0.09,
+        fromPlayer: false,
       });
+      const dist = Math.hypot(ev.x1 - this.px, ev.y1 - this.py);
+      if (dist < 13) {
+        this.audio.playShot(ev.weaponId);
+      }
+      return;
+    }
+
+    if (ev.t === 'cs_hit') {
+      if (ev.to !== this.net.localId) {
+        const victim = this.remoteHumans.get(ev.to);
+        if (victim) {
+          victim.hitFlash = 0.16;
+        }
+        return;
+      }
+
+      if (this.matchOver || !this.pAlive || this.pSpawnProtect > 0) return;
+      if (ev.fromTeam === this.playerTeam) return;
+
+      const rawDmg = clamp(ev.damage, 1, 260);
+      const armorAbsorb =
+        this.pArmor > 0 ? Math.min(this.pArmor, Math.round(rawDmg * 0.3)) : 0;
+      this.pArmor = Math.max(0, this.pArmor - armorAbsorb);
+      const hpDmg = Math.max(4, rawDmg - armorAbsorb);
+      this.pHp -= hpDmg;
+      this.damageFlash = Math.min(0.88, this.damageFlash + (ev.headshot ? 0.58 : 0.38));
+
+      const attacker = this.remoteHumans.get(ev.from);
+      if (attacker) {
+        attacker.spottedTimer = Math.max(attacker.spottedTimer, 4.0);
+        this.damageIndicators.push({ fromX: attacker.x, fromY: attacker.y, alpha: 1.0 });
+      }
+
+      if (this.pHp <= 0) {
+        this.handleKill(
+          ev.fromName,
+          ev.fromTeam,
+          'PLAYER',
+          ev.weapon,
+          ev.headshot,
+          false,
+        );
+        this.net.publishEvent({
+          t: 'cs_kill',
+          roomId: this.room.id,
+          killerId: ev.from,
+          killerName: ev.fromName,
+          killerTeam: ev.fromTeam,
+          victimId: this.net.localId,
+          victimName: this.playerName,
+          victimTeam: this.playerTeam,
+          weapon: ev.weapon,
+          headshot: ev.headshot,
+          ts: Date.now(),
+        });
+        this.publishNetState();
+      } else {
+        this.emitHudSnapshot();
+      }
+      return;
+    }
+
+    if (ev.t === 'cs_kill') {
+      if (ev.victimId === this.net.localId) return;
+
+      const dedupeKey = `${ev.killerId}:${ev.victimId}:${Math.floor(ev.ts / 1000)}`;
+      if (this.recentKillKeys.includes(dedupeKey)) return;
+      this.recentKillKeys.push(dedupeKey);
+      if (this.recentKillKeys.length > 24) {
+        this.recentKillKeys.shift();
+      }
+
+      const victimPeer = this.remoteHumans.get(ev.victimId);
+      if (victimPeer) {
+        victimPeer.alive = false;
+        victimPeer.hp = 0;
+        victimPeer.deathAnim = Math.max(0.01, victimPeer.deathAnim);
+        victimPeer.deaths += 1;
+      }
+      const killerPeer = this.remoteHumans.get(ev.killerId);
+      if (killerPeer) {
+        killerPeer.kills += 1;
+      }
+
+      if (ev.killerTeam === 'CT') {
+        this.ctScore += 1;
+      } else {
+        this.tScore += 1;
+      }
+
+      const killerIsLocal = ev.killerId === this.net.localId;
+      if (killerIsLocal) {
+        this.pKills += 1;
+        this.pStreak += 1;
+        if (ev.headshot) {
+          this.pHeadshots += 1;
+          this.audio.playHeadshot();
+          this.bannerText = 'HEADSHOT!';
+          this.bannerColor = '#ffd447';
+          this.headshotBannerTimer = 1.25;
+        } else if (this.pStreak >= 3) {
+          this.bannerText =
+            this.pStreak === 3
+              ? 'TRIPLE KILL!'
+              : this.pStreak === 4
+                ? 'MEGA KILL!'
+                : 'UNSTOPPABLE!';
+          this.bannerColor = '#ff8c38';
+          this.headshotBannerTimer = 1.15;
+        } else if (this.pStreak === 2) {
+          this.bannerText = 'DOUBLE KILL!';
+          this.bannerColor = '#7ef7d4';
+          this.headshotBannerTimer = 1.0;
+        }
+      }
+
+      const hsTag = ev.headshot ? ' [HS]' : '';
+      const text = `${ev.killerName} [${ev.weapon}]${hsTag} ${ev.victimName}`;
+      this.killFeed.unshift({
+        text,
+        killerTeam: ev.killerTeam,
+        victimTeam: ev.victimTeam,
+        killer: ev.killerName,
+        victim: ev.victimName,
+        weapon: ev.weapon,
+        headshot: ev.headshot,
+        age: 0,
+      });
+      if (this.killFeed.length > 5) {
+        this.killFeed.length = 5;
+      }
+
+      if (!this.matchOver && (this.ctScore >= TARGET_SCORE || this.tScore >= TARGET_SCORE)) {
+        this.finishMatch();
+      } else {
+        this.emitHudSnapshot();
+      }
     }
   }
 
@@ -1599,10 +2159,12 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     }
 
     if (this.matchOver) {
+      this.updateRemoteHumans(dt);
       return;
     }
 
     // Match timer
+    this.matchElapsedSec += dt;
     this.timeRemaining -= dt;
     if (this.timeRemaining <= 0) {
       this.timeRemaining = 0;
@@ -1611,7 +2173,18 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     }
 
     this.updatePlayer(dt);
+    this.updateRemoteHumans(dt);
     this.updateBots(dt);
+
+    if (this.net) {
+      this.publishNetState();
+      this.botReconcileAccum += dt;
+      if (this.botReconcileAccum >= 1.0) {
+        this.botReconcileAccum = 0;
+        this.syncRemoteHumansFromPeers(this.net.getRoomPeers(this.room.id));
+        this.reconcileBotsForHumans();
+      }
+    }
 
     // Periodic HUD callback (~10 Hz)
     this.hudEmitAccum += dt;
@@ -1753,15 +2326,16 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     // Wall hit distance
     const wallHit = this.castRayWorld(this.px, this.py, shotAngle);
 
-    // Check enemy bots along shot ray
+    // Check enemy bots and enemy remote humans along shot ray
     const dirX = Math.cos(shotAngle);
     const dirY = Math.sin(shotAngle);
     let bestBot: BotAgent | null = null;
+    let bestHuman: RemoteHumanAgent | null = null;
     let bestDist = wallHit.dist;
     let bestPerp = 999;
 
     for (const bot of this.bots) {
-      if (!bot.alive || bot.team === 'CT') continue;
+      if (!bot.alive || bot.team === this.playerTeam) continue;
       const rx = bot.x - this.px;
       const ry = bot.y - this.py;
       const along = rx * dirX + ry * dirY;
@@ -1771,16 +2345,35 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       if (perp <= hitRadius) {
         bestDist = along;
         bestBot = bot;
+        bestHuman = null;
+        bestPerp = perp;
+      }
+    }
+
+    for (const peer of this.remoteHumans.values()) {
+      if (!peer.alive || peer.team === this.playerTeam) continue;
+      const rx = peer.x - this.px;
+      const ry = peer.y - this.py;
+      const along = rx * dirX + ry * dirY;
+      if (along <= 0.15 || along >= bestDist) continue;
+      const perp = Math.abs(-rx * dirY + ry * dirX);
+      const hitRadius = 0.38;
+      if (perp <= hitRadius) {
+        bestDist = along;
+        bestHuman = peer;
+        bestBot = null;
         bestPerp = perp;
       }
     }
 
     const hitX = this.px + dirX * bestDist;
     const hitY = this.py + dirY * bestDist;
+    const muzzleX = this.px + dirX * 0.35;
+    const muzzleY = this.py + dirY * 0.35;
 
     this.tracers.push({
-      x1: this.px + dirX * 0.35,
-      y1: this.py + dirY * 0.35,
+      x1: muzzleX,
+      y1: muzzleY,
       x2: hitX,
       y2: hitY,
       color: weapon.tracerColor,
@@ -1789,7 +2382,57 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       fromPlayer: true,
     });
 
-    if (bestBot) {
+    if (this.net) {
+      this.net.publishEvent({
+        t: 'cs_shot',
+        roomId: this.room.id,
+        from: this.net.localId,
+        x1: Math.round(muzzleX * 100) / 100,
+        y1: Math.round(muzzleY * 100) / 100,
+        x2: Math.round(hitX * 100) / 100,
+        y2: Math.round(hitY * 100) / 100,
+        weaponId: weapon.id,
+        ts: Date.now(),
+      });
+    }
+
+    if (bestHuman) {
+      const aimedAtHeadPitch = this.pPitch > 0.03 && this.pPitch < 0.24 && bestPerp < 0.22;
+      const deadCenterBullseye = bestPerp < 0.12 && this.spreadBloom < 0.035;
+      const isHeadshot = aimedAtHeadPitch || deadCenterBullseye;
+      const dmg = isHeadshot ? weapon.damageHead : weapon.damageBody;
+
+      bestHuman.hitFlash = 0.18;
+      bestHuman.spottedTimer = 5.0;
+      bestHuman.hp = Math.max(0, bestHuman.hp - dmg);
+
+      this.hitmarkerTimer = isHeadshot ? 0.24 : 0.14;
+      this.hitmarkerHeadshot = isHeadshot;
+      this.spawnImpactParticles(
+        hitX,
+        hitY,
+        isHeadshot ? '#ff3b3b' : '#d62828',
+        isHeadshot ? 10 : 6,
+      );
+      if (isHeadshot) {
+        this.audio.playHeadshot();
+      }
+
+      if (this.net) {
+        this.net.publishEvent({
+          t: 'cs_hit',
+          roomId: this.room.id,
+          from: this.net.localId,
+          fromName: this.playerName,
+          fromTeam: this.playerTeam,
+          to: bestHuman.id,
+          damage: dmg,
+          headshot: isHeadshot,
+          weapon: weapon.shortName,
+          ts: Date.now(),
+        });
+      }
+    } else if (bestBot) {
       // Headshot detection: aiming slightly up at head band OR dead-center crisp bullseye
       const aimedAtHeadPitch = this.pPitch > 0.03 && this.pPitch < 0.24 && bestPerp < 0.22;
       const deadCenterBullseye = bestPerp < 0.115 && this.spreadBloom < 0.035;
@@ -1807,7 +2450,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       if (bestBot.hp <= 0) {
         this.handleKill(
           this.playerName,
-          'CT',
+          this.playerTeam,
           bestBot,
           weapon.shortName,
           isHeadshot,
@@ -1820,6 +2463,8 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       // Wall spark puff
       this.spawnImpactParticles(hitX, hitY, '#f7d99c', 5);
     }
+
+    this.publishNetState();
 
     // Auto-unscope AWP briefly during bolt cycle for classic CS feel
     if (weapon.id === 'awp' && this.scoped) {
@@ -1843,7 +2488,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     killerIsPlayer: boolean,
   ): void {
     const victimName = victim === 'PLAYER' ? this.playerName : victim.name;
-    const victimTeam: Team = victim === 'PLAYER' ? 'CT' : victim.team;
+    const victimTeam: Team = victim === 'PLAYER' ? this.playerTeam : victim.team;
 
     if (victim === 'PLAYER') {
       this.pAlive = false;
@@ -1928,30 +2573,34 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       // Ignore
     }
 
+    const myTeamScore = this.playerTeam === 'CT' ? this.ctScore : this.tScore;
+    const enemyTeamScore = this.playerTeam === 'CT' ? this.tScore : this.ctScore;
     const won =
-      this.ctScore > this.tScore ||
-      (this.ctScore === this.tScore && this.pKills >= this.pDeaths);
+      myTeamScore > enemyTeamScore ||
+      (myTeamScore === enemyTeamScore && this.pKills >= this.pDeaths);
     const coinsEarned = won
       ? this.room.rewardCoins + this.pKills * 12 + this.pHeadshots * 8
       : Math.round(this.room.rewardCoins * 0.45) +
         this.pKills * 8 +
         this.pHeadshots * 5;
+    const teamWinZh = this.playerTeam === 'CT' ? '反恐精英胜利' : '突击阵营胜利';
+    const teamWinEn = this.playerTeam === 'CT' ? 'Counter-Terrorists Win' : 'Terrorists Win';
 
     this.matchResult = {
       gameId: 'cs16',
       roomId: this.room.id,
       won,
-      playerScore: this.ctScore,
-      enemyScore: this.tScore,
+      playerScore: myTeamScore,
+      enemyScore: enemyTeamScore,
       kills: this.pKills,
       deaths: this.pDeaths,
       coinsEarned,
       summaryZh: won
-        ? `反恐精英胜利！${this.map.mapName} ${this.ctScore}:${this.tScore}（击杀 ${this.pKills} / 爆头 ${this.pHeadshots}）`
-        : `回合结束！${this.map.mapName} ${this.ctScore}:${this.tScore}（击杀 ${this.pKills} / 爆头 ${this.pHeadshots}）`,
+        ? `${teamWinZh} · ${this.map.mapName} ${myTeamScore}:${enemyTeamScore}（击杀 ${this.pKills} / 爆头 ${this.pHeadshots}）`
+        : `回合结束 · ${this.map.mapName} ${myTeamScore}:${enemyTeamScore}（击杀 ${this.pKills} / 爆头 ${this.pHeadshots}）`,
       summaryEn: won
-        ? `Counter-Terrorists Win! ${this.map.mapName} ${this.ctScore}:${this.tScore} (${this.pKills} Kills / ${this.pHeadshots} HS)`
-        : `Match Over! ${this.map.mapName} ${this.ctScore}:${this.tScore} (${this.pKills} Kills / ${this.pHeadshots} HS)`,
+        ? `${teamWinEn} · ${this.map.mapName} ${myTeamScore}:${enemyTeamScore} (${this.pKills} Kills / ${this.pHeadshots} HS)`
+        : `Match Over · ${this.map.mapName} ${myTeamScore}:${enemyTeamScore} (${this.pKills} Kills / ${this.pHeadshots} HS)`,
     };
 
     this.emitHudSnapshot();
@@ -1987,8 +2636,8 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       let targetBot: BotAgent | 'PLAYER' | null = null;
       let bestDist = 14.5;
 
-      // Check player if bot is T
-      if (bot.team === 'T' && this.pAlive) {
+      // Check player if bot is on opposing team
+      if (bot.team !== this.playerTeam && this.pAlive) {
         const d = Math.hypot(this.px - bot.x, this.py - bot.y);
         if (d < bestDist && this.hasLineOfSight(bot.x, bot.y, this.px, this.py)) {
           bestDist = d;
@@ -2578,21 +3227,74 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     const invDet = 1.0 / (planeX * dirY - dirX * planeY);
     const heightMul = this.scoped ? 1.52 : 1.0;
 
-    // Sort bots far -> near
-    const sorted = this.bots
-      .map((bot) => ({
-        bot,
-        distSq: (bot.x - this.px) ** 2 + (bot.y - this.py) ** 2,
-      }))
-      .sort((a, b) => b.distSq - a.distSq);
+    // Collect & sort both bots and remote human players far -> near
+    const renderables: Array<{ unit: SoldierRenderable; distSq: number }> = [];
 
-    for (const item of sorted) {
-      const bot = item.bot;
+    for (const bot of this.bots) {
       bot.visibleToPlayer = false;
       if (!bot.alive && bot.deathAnim >= 1) continue;
+      renderables.push({
+        unit: {
+          name: bot.name,
+          team: bot.team,
+          x: bot.x,
+          y: bot.y,
+          hp: bot.hp,
+          maxHp: bot.maxHp,
+          alive: bot.alive,
+          deathAnim: bot.deathAnim,
+          walkPhase: bot.walkPhase,
+          hitFlash: bot.hitFlash,
+          muzzleFlash: bot.muzzleFlash,
+          weaponId: bot.weaponId,
+          isHuman: false,
+          onVisible: () => {
+            bot.visibleToPlayer = true;
+            if (bot.team !== this.playerTeam) {
+              bot.spottedTimer = Math.max(bot.spottedTimer, 1.4);
+            }
+          },
+        },
+        distSq: (bot.x - this.px) ** 2 + (bot.y - this.py) ** 2,
+      });
+    }
 
-      const sx = bot.x - this.px;
-      const sy = bot.y - this.py;
+    for (const peer of this.remoteHumans.values()) {
+      peer.visibleToPlayer = false;
+      if (!peer.alive && peer.deathAnim >= 1) continue;
+      renderables.push({
+        unit: {
+          name: peer.name,
+          team: peer.team,
+          x: peer.x,
+          y: peer.y,
+          hp: peer.hp,
+          maxHp: peer.maxHp,
+          alive: peer.alive,
+          deathAnim: peer.deathAnim,
+          walkPhase: peer.walkPhase,
+          hitFlash: peer.hitFlash,
+          muzzleFlash: peer.muzzleFlash,
+          weaponId: peer.weaponId,
+          isHuman: true,
+          onVisible: () => {
+            peer.visibleToPlayer = true;
+            if (peer.team !== this.playerTeam) {
+              peer.spottedTimer = Math.max(peer.spottedTimer, 1.8);
+            }
+          },
+        },
+        distSq: (peer.x - this.px) ** 2 + (peer.y - this.py) ** 2,
+      });
+    }
+
+    renderables.sort((a, b) => b.distSq - a.distSq);
+
+    for (const item of renderables) {
+      const unit = item.unit;
+
+      const sx = unit.x - this.px;
+      const sy = unit.y - this.py;
 
       const transformX = invDet * (dirY * sx - dirX * sy);
       const transformY = invDet * (-planeY * sx + planeX * sy);
@@ -2636,11 +3338,8 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       }
 
       if (segments.length === 0) continue;
-      if (visibleCols >= 2 && bot.alive) {
-        bot.visibleToPlayer = true;
-        if (bot.team === 'T') {
-          bot.spottedTimer = Math.max(bot.spottedTimer, 1.4);
-        }
+      if (visibleCols >= 2 && unit.alive) {
+        unit.onVisible();
       }
 
       ctx.save();
@@ -2652,7 +3351,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
 
       this.drawCsSoldier(
         ctx,
-        bot,
+        unit,
         spriteScreenX,
         topY,
         spriteWidth,
@@ -2665,25 +3364,26 @@ export class Cs16ArenaGame implements ArcadeGameSession {
 
   private drawCsSoldier(
     ctx: CanvasRenderingContext2D,
-    bot: BotAgent,
+    unit: SoldierRenderable,
     cx: number,
     topY: number,
     sw: number,
     sh: number,
     dist: number,
   ): void {
-    const isCT = bot.team === 'CT';
+    const isCT = unit.team === 'CT';
+    const isFriendly = unit.team === this.playerTeam;
     const fogAlpha = clamp(dist / 20, 0, 0.45);
-    const stride = bot.alive ? Math.sin(bot.walkPhase) * sw * 0.08 : 0;
+    const stride = unit.alive ? Math.sin(unit.walkPhase) * sw * 0.08 : 0;
 
     ctx.save();
-    if (!bot.alive) {
+    if (!unit.alive) {
       // Fall sideways onto the floor
       const pivotX = cx;
       const pivotY = topY + sh;
       ctx.translate(pivotX, pivotY);
-      ctx.rotate(bot.deathAnim * (Math.PI * 0.48));
-      ctx.globalAlpha = Math.max(0.15, 1 - bot.deathAnim * 0.8);
+      ctx.rotate(unit.deathAnim * (Math.PI * 0.48));
+      ctx.globalAlpha = Math.max(0.15, 1 - unit.deathAnim * 0.8);
       ctx.translate(-pivotX, -pivotY);
     }
 
@@ -2692,6 +3392,15 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     ctx.beginPath();
     ctx.ellipse(cx, topY + sh * 0.98, sw * 0.38, sh * 0.045, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Subtle live-player ground ring so real players pop cleanly in 3D space
+    if (unit.isHuman && unit.alive) {
+      ctx.strokeStyle = isFriendly ? 'rgba(53, 224, 123, 0.72)' : 'rgba(255, 148, 41, 0.78)';
+      ctx.lineWidth = Math.max(1.2, sw * 0.03);
+      ctx.beginPath();
+      ctx.ellipse(cx, topY + sh * 0.98, sw * 0.44, sh * 0.055, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Boots & tactical legs
     const legCol = isCT ? '#1e2c44' : '#4a4332';
@@ -2726,7 +3435,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     // Weapon held in hands
     ctx.fillStyle = '#1b1d22';
     ctx.fillRect(cx - sw * 0.24, topY + sh * 0.42, sw * 0.66, sh * 0.075);
-    ctx.fillStyle = bot.weaponId === 'ak47' ? '#7d4c27' : bot.weaponId === 'awp' ? '#3d5939' : '#2f343c';
+    ctx.fillStyle = unit.weaponId === 'ak47' ? '#7d4c27' : unit.weaponId === 'awp' ? '#3d5939' : '#2f343c';
     ctx.fillRect(cx - sw * 0.12, topY + sh * 0.43, sw * 0.24, sh * 0.06);
 
     // Head + Helmet (CT) or Balaclava/Headband (T)
@@ -2743,7 +3452,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       ctx.beginPath();
       ctx.arc(cx, headY - headR * 0.14, headR * 1.12, Math.PI, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#6ad4ff';
+      ctx.fillStyle = unit.isHuman ? '#35e07b' : '#6ad4ff';
       ctx.fillRect(cx - headR * 0.72, headY - headR * 0.15, headR * 1.44, headR * 0.42);
     } else {
       // Terrorist dark balaclava / red-amber headband
@@ -2753,13 +3462,13 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       ctx.fill();
       ctx.fillStyle = '#d6a47c';
       ctx.fillRect(cx - headR * 0.56, headY - headR * 0.2, headR * 1.12, headR * 0.34);
-      ctx.fillStyle = '#c83e2b';
+      ctx.fillStyle = unit.isHuman ? '#ff9429' : '#c83e2b';
       ctx.fillRect(cx - headR * 0.95, headY - headR * 0.58, headR * 1.9, headR * 0.26);
     }
 
     // Hit flash overlay
-    if (bot.hitFlash > 0) {
-      ctx.fillStyle = `rgba(255, 80, 60, ${Math.min(0.65, bot.hitFlash * 3.5)})`;
+    if (unit.hitFlash > 0) {
+      ctx.fillStyle = `rgba(255, 80, 60, ${Math.min(0.65, unit.hitFlash * 3.5)})`;
       ctx.fillRect(cx - sw * 0.34, topY + sh * 0.03, sw * 0.68, sh * 0.88);
     }
 
@@ -2770,7 +3479,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     }
 
     // Enemy/Teammate muzzle flash star
-    if (bot.muzzleFlash > 0 && bot.alive) {
+    if (unit.muzzleFlash > 0 && unit.alive) {
       const fx = cx + sw * 0.38;
       const fy = topY + sh * 0.45;
       const fr = sw * 0.26;
@@ -2785,23 +3494,44 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     }
 
     // Crisp floating tag / HP bar when alive and within readable distance
-    if (bot.alive && dist < 13.5) {
-      const barW = clamp(sw * 0.72, 24, 58);
-      const barH = 4;
+    const maxTagDist = unit.isHuman ? 17.5 : 13.5;
+    if (unit.alive && dist < maxTagDist) {
+      const barW = clamp(sw * 0.72, 26, 64);
+      const barH = unit.isHuman ? 5 : 4;
       const barX = cx - barW * 0.5;
       const barY = topY - 10;
 
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
       ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
-      const hpRatio = clamp(bot.hp / bot.maxHp, 0, 1);
-      ctx.fillStyle = isCT ? '#47b8ff' : '#ff4d4d';
+      const hpRatio = clamp(unit.hp / unit.maxHp, 0, 1);
+      ctx.fillStyle = isFriendly ? '#47b8ff' : '#ff4d4d';
       ctx.fillRect(barX, barY, barW * hpRatio, barH);
 
-      if (dist < 10.5) {
-        ctx.font = 'bold 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      if (unit.isHuman || dist < 10.5) {
+        const label = unit.isHuman ? `[LIVE] ${unit.name}` : unit.name;
+        ctx.font = unit.isHuman
+          ? '800 10px ui-monospace, SFMono-Regular, Menlo, monospace'
+          : 'bold 10px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'center';
-        ctx.fillStyle = isCT ? '#9ed8ff' : '#ffb8a8';
-        ctx.fillText(bot.name, cx, barY - 4);
+        ctx.textBaseline = 'bottom';
+        if (unit.isHuman) {
+          const textW = ctx.measureText(label).width;
+          const padX = 5;
+          const boxW = textW + padX * 2;
+          const boxH = 14;
+          const boxX = cx - boxW * 0.5;
+          const boxY = barY - boxH - 3;
+          ctx.fillStyle = 'rgba(8, 12, 18, 0.86)';
+          ctx.fillRect(boxX, boxY, boxW, boxH);
+          ctx.strokeStyle = isFriendly ? '#35e07b' : '#ff9429';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+          ctx.fillStyle = isFriendly ? '#8ef5b8' : '#ffd094';
+          ctx.fillText(label, cx, barY - 4);
+        } else {
+          ctx.fillStyle = isFriendly ? '#9ed8ff' : '#ffb8a8';
+          ctx.fillText(label, cx, barY - 4);
+        }
       }
     }
 
@@ -3416,14 +4146,19 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       }
     }
 
-    // Draw teammates (blue) & spotted/nearby enemies (red)
-    for (const bot of this.bots) {
-      if (!bot.alive) continue;
-      if (bot.team === 'T' && bot.spottedTimer <= 0 && !bot.visibleToPlayer) {
-        continue;
-      }
-      const dx = bot.x - this.px;
-      const dy = bot.y - this.py;
+    // Draw teammates (blue) & spotted/nearby enemies (red) for both bots and real players
+    const drawRadarDot = (
+      x: number,
+      y: number,
+      team: Team,
+      spotted: boolean,
+      visible: boolean,
+      isHuman: boolean,
+    ): void => {
+      const isEnemy = team !== this.playerTeam;
+      if (isEnemy && !spotted && !visible) return;
+      const dx = x - this.px;
+      const dy = y - this.py;
       let rx = (dx * cosR - dy * sinR) * scale;
       let ry = (dx * sinR + dy * cosR) * scale;
       const d = Math.hypot(rx, ry);
@@ -3431,10 +4166,25 @@ export class Cs16ArenaGame implements ArcadeGameSession {
         rx = (rx / d) * (r - 4);
         ry = (ry / d) * (r - 4);
       }
-      ctx.fillStyle = bot.team === 'CT' ? '#49c5ff' : '#ff4040';
+      ctx.fillStyle = isEnemy ? '#ff4040' : '#49c5ff';
       ctx.beginPath();
-      ctx.arc(cx + rx, cy + ry, bot.team === 'T' ? 3.5 : 3.0, 0, Math.PI * 2);
+      ctx.arc(cx + rx, cy + ry, isHuman ? 4.0 : isEnemy ? 3.5 : 3.0, 0, Math.PI * 2);
       ctx.fill();
+      if (isHuman) {
+        ctx.strokeStyle = isEnemy ? '#ffd166' : '#35e07b';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+      }
+    };
+
+    for (const bot of this.bots) {
+      if (!bot.alive) continue;
+      drawRadarDot(bot.x, bot.y, bot.team, bot.spottedTimer > 0, bot.visibleToPlayer, false);
+    }
+
+    for (const peer of this.remoteHumans.values()) {
+      if (!peer.alive) continue;
+      drawRadarDot(peer.x, peer.y, peer.team, peer.spottedTimer > 0, peer.visibleToPlayer, true);
     }
 
     // Center player arrow
@@ -3507,7 +4257,12 @@ export class Cs16ArenaGame implements ArcadeGameSession {
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(220, 230, 240, 0.78)';
-    ctx.fillText(`${this.map.mapName} · FIRST TO ${TARGET_SCORE}`, centerX, y + (narrow ? 26 : 30));
+    const liveHumans = this.net ? Math.max(1, this.net.getRoomHumanCount(this.room.id)) : 1;
+    const subLine =
+      liveHumans > 1
+        ? `${this.map.mapName} · ${this.playerTeam} · LIVE x${liveHumans}`
+        : `${this.map.mapName} · ${this.playerTeam} · FIRST TO ${TARGET_SCORE}`;
+    ctx.fillText(subLine, centerX, y + (narrow ? 26 : 30));
     ctx.restore();
   }
 
@@ -3542,7 +4297,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       ctx.fillText(k.victim, rightX, y);
       const vW = ctx.measureText(k.victim).width;
 
-      const midStr = k.headshot ? ` [${k.weapon}] ⌖ ` : ` [${k.weapon}] `;
+      const midStr = k.headshot ? ` [${k.weapon} HS] ` : ` [${k.weapon}] `;
       ctx.fillStyle = k.headshot ? '#ffd84d' : '#d6dde8';
       ctx.fillText(midStr, rightX - vW, y);
       const mW = ctx.measureText(midStr).width;
@@ -3582,7 +4337,7 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       : compact
         ? '900 20px ui-monospace, SFMono-Regular, Menlo, monospace'
         : '900 24px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(`✚ ${Math.max(0, Math.round(this.pHp))}`, pad + 10, y + barH * 0.54);
+    ctx.fillText(`HP ${Math.max(0, Math.round(this.pHp))}`, pad + 10, y + barH * 0.54);
 
     ctx.fillStyle = '#ffaa1d';
     ctx.font = w < 420

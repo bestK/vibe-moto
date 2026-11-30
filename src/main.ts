@@ -2509,8 +2509,8 @@ worldMapModal = new WorldMapModal(hudContainer, {
   },
 });
 
-arcadeCityModal = new ArcadeCityModal(hudContainer, {
-  onOpenChange(open) {
+const arcadeCityModalOptions = {
+  onOpenChange(open: boolean) {
     if (open) {
       hud.closeDrawer();
       exitPointerLockSafe();
@@ -2518,7 +2518,7 @@ arcadeCityModal = new ArcadeCityModal(hudContainer, {
     }
     syncHudState();
   },
-  onMatchReward(result) {
+  onMatchReward(result: { coinsEarned: number }) {
     if (result.coinsEarned > 0) {
       awardRaceCoins('race', result.coinsEarned);
       audio.playLapComplete();
@@ -2526,7 +2526,9 @@ arcadeCityModal = new ArcadeCityModal(hudContainer, {
     }
   },
   getPlayerName: () => player.state.name,
-});
+  getPlayerId: () => mqtt.clientId,
+};
+arcadeCityModal = new ArcadeCityModal(hudContainer, arcadeCityModalOptions);
 
 avatarStudioModal = new AvatarStudioModal(hudContainer, {
   onToggle(open) {
