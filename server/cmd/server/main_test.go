@@ -855,3 +855,141 @@ func TestGarageSyncAndBuildingIncome(t *testing.T) {
 		t.Fatalf("expected immediate second building income claim to hit cooldown")
 	}
 }
+
+func TestFingerprintGuestPersistenceAndMigration(t *testing.T) {
+	dir := t.TempDir()
+	accounts, err := auth.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worlds, err := world.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	econ, err := economy.NewStore(dir, accounts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intruderStore, err := intruders.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildingStore, err := buildings.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsHub := hub.New(worlds, accounts, intruderStore)
+	ts := httptest.NewServer(buildHandler(accounts, worlds, econ, intruderStore, buildingStore, wsHub, nil, time.Now(), "moto.linkof.link"))
+	defer ts.Close()
+
+	fp := "fp_0123456789abcdef0123456789abcdef"
+
+	// 1. Save browser-fingerprint guest state (coins, garage mod, weapon, blueprint, marker, custom avatar)
+	resp, saveBody := doJSON(t, http.MethodPut, ts.URL+"/api/guest/state", "", map[string]any{
+		"fingerprint": fp,
+		"profile": map[string]any{
+			"fingerprint":   fp,
+			"displayName":   "指纹骑手",
+			"colorIdx":      3,
+			"avatarIdx":     5,
+			"kos":           4,
+			"coins":         1850,
+			"inventory":     map[string]int{"1": 20, "2": 20, "3": 45, "4": 15, "5": 15, "6": 15, "7": 10, "8": 8, "9": 15, "10": 2},
+			"bagCapacity":   3,
+			"savedItems":    []string{"rpg"},
+			"teleportCards": 4,
+			"garage": map[string]any{
+				"mods":            map[string]int{"engine": 2, "nitroTank": 1, "crashBar": 0, "tires": 1},
+				"unlockedWeapons": []int{0, 1, 2, 5},
+			},
+			"blueprints": []map[string]any{
+				{"id": "gbp_1", "name": "小木屋", "sizeX": 2, "sizeY": 2, "sizeZ": 2, "blocks": []map[string]any{{"dx": 0, "dy": 0, "dz": 0, "b": 3}}},
+			},
+			"mapMarkers": []map[string]any{
+				{"id": "gm_1", "name": "秘密基地", "wx": 12.5, "wy": 1.0, "ws": 300.0, "color": "#38e2d4"},
+			},
+			"customAvatars": []map[string]any{
+				{"id": "gav_1", "name": "霓虹车神", "prompt": "neon", "skin": map[string]any{"jacket": "#ff0066"}},
+			},
+			"activeCustomAvatarId": "gav_1",
+		},
+	})
+	if resp.StatusCode != http.StatusOK || saveBody["ok"] != true {
+		t.Fatalf("save guest state failed: status=%d body=%+v", resp.StatusCode, saveBody)
+	}
+
+	// 2. Guest places 2 world blocks via WS with ?fp= -> blocks owned by fingerprint
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?room=global&cid=guest1&name=GuestFP&fp=" + fp
+	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("guest ws dial failed: %v", err)
+	}
+	var initMsg map[string]any
+	if err := wsConn.ReadJSON(&initMsg); err != nil {
+		t.Fatal(err)
+	}
+	_ = wsConn.WriteJSON(map[string]any{"t": "vox", "op": "set", "gx": 30, "gy": 1, "gz": 120, "b": 3})
+	_ = wsConn.WriteJSON(map[string]any{"t": "vox", "op": "set", "gx": 31, "gy": 1, "gz": 120, "b": 4})
+	time.Sleep(60 * time.Millisecond)
+	_ = wsConn.Close()
+
+	// 3. Reload guest state by fingerprint (simulating cleared browser cache)
+	resp, getBody := doJSON(t, http.MethodGet, ts.URL+"/api/guest/state?fp="+fp, "", nil)
+	if resp.StatusCode != http.StatusOK || getBody["found"] != true {
+		t.Fatalf("get guest state failed: status=%d body=%+v", resp.StatusCode, getBody)
+	}
+	if int(getBody["ownedWorldBlocks"].(float64)) != 2 {
+		t.Fatalf("expected 2 fingerprint-owned world blocks, got %+v", getBody)
+	}
+
+	// 4. Register a formal account and preview migration
+	resp, regBody := doJSON(t, http.MethodPost, ts.URL+"/api/auth/register", "", map[string]any{
+		"username": "migrator1", "password": "password123", "displayName": "正式号",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("register failed: %d %+v", resp.StatusCode, regBody)
+	}
+	token := regBody["token"].(string)
+	accID := regBody["account"].(map[string]any)["id"].(string)
+
+	resp, prevBody := doJSON(t, http.MethodPost, ts.URL+"/api/auth/migrate/preview", token, map[string]any{
+		"fingerprint": fp,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("preview migrate failed: %d %+v", resp.StatusCode, prevBody)
+	}
+	prev := prevBody["preview"].(map[string]any)
+	if prev["hasData"] != true || int(prev["extraCoins"].(float64)) != 1350 || int(prev["ownedWorldBlocks"].(float64)) != 2 || int(prev["newWeapons"].(float64)) != 1 {
+		t.Fatalf("unexpected migration preview: %+v", prev)
+	}
+
+	// 5. Execute migration -> verify coins (500 + 1350 = 1850), garage, weapon 5, blueprint, marker, avatar & block ownership transfer!
+	resp, migBody := doJSON(t, http.MethodPost, ts.URL+"/api/auth/migrate", token, map[string]any{
+		"fingerprint": fp,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("migrate failed: %d %+v", resp.StatusCode, migBody)
+	}
+	if int(migBody["coins"].(float64)) != 1850 {
+		t.Fatalf("expected migrated coins 1850, got %v", migBody["coins"])
+	}
+	migRes := migBody["result"].(map[string]any)
+	if migRes["migrated"] != true || int(migRes["ownedWorldBlocks"].(float64)) != 2 || int(migRes["blueprints"].(float64)) != 1 || int(migRes["customAvatars"].(float64)) != 1 {
+		t.Fatalf("unexpected migration result: %+v", migRes)
+	}
+	if worlds.CountByOwnerAllRooms(accID) != 2 || worlds.CountByOwnerAllRooms(fp) != 0 {
+		t.Fatalf("expected block ownership transferred to %s, got acc=%d fp=%d", accID, worlds.CountByOwnerAllRooms(accID), worlds.CountByOwnerAllRooms(fp))
+	}
+
+	// 6. Second migration attempt on same fingerprint must be idempotent (no duplicate coins!)
+	resp, mig2 := doJSON(t, http.MethodPost, ts.URL+"/api/auth/migrate", token, map[string]any{
+		"fingerprint": fp,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second migrate call failed: %d %+v", resp.StatusCode, mig2)
+	}
+	mig2Res := mig2["result"].(map[string]any)
+	if mig2Res["migrated"] != false || mig2Res["alreadyMigrated"] != true || int(mig2["coins"].(float64)) != 1850 {
+		t.Fatalf("expected idempotent no-op on repeat migration, got %+v", mig2)
+	}
+}

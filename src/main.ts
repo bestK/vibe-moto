@@ -85,6 +85,7 @@ import {
 import {
   EconomyState,
   GameAccount,
+  GuestMigrationResult,
   IntruderRecord,
   MapMarker,
   MapOnlinePlayer,
@@ -2177,6 +2178,17 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     if (open) {
       exitPointerLockSafe();
       clearHeldInputs();
+      if (serverClient.isAuthenticated()) {
+        void refreshGuestMigrationPreview(false);
+      } else {
+        serverClient.setGuestProfileMeta({
+          displayName: player.state.name,
+          colorIdx: player.state.colorIdx,
+          avatarIdx: player.state.avatarIdx,
+          kos: player.state.kos,
+        });
+        void serverClient.pushGuestProfileToCloud();
+      }
     }
     syncHudState();
   },
@@ -2194,6 +2206,13 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     return serverClient.pingServer(url);
   },
   async onAccountLogin(username: string, password: string) {
+    // Flush latest guest progress to fingerprint profile right before signing in
+    serverClient.setGuestProfileMeta({
+      displayName: player.state.name,
+      colorIdx: player.state.colorIdx,
+      avatarIdx: player.state.avatarIdx,
+      kos: player.state.kos,
+    });
     const res = await serverClient.login(username, password);
     if (res.ok && res.account) {
       applyLoggedInAccount(res.account);
@@ -2202,10 +2221,17 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
         'cyan',
         'user'
       );
+      void refreshGuestMigrationPreview(true);
     }
     return { ok: res.ok, error: res.error };
   },
   async onAccountRegister(username: string, password: string, displayName: string) {
+    serverClient.setGuestProfileMeta({
+      displayName: player.state.name,
+      colorIdx: player.state.colorIdx,
+      avatarIdx: player.state.avatarIdx,
+      kos: player.state.kos,
+    });
     const res = await serverClient.register(
       username,
       password,
@@ -2220,13 +2246,36 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
         'gold',
         'user'
       );
+      void refreshGuestMigrationPreview(true);
     }
     return { ok: res.ok, error: res.error };
   },
+  async onMigrateGuestData() {
+    const res = await serverClient.migrateGuestToAccount();
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    if (res.account) {
+      hud.setAccountState(res.account);
+    }
+    if (res.state) {
+      syncEconomyUi(res.state);
+    }
+    hud.setFingerprintState(serverClient.getBrowserFingerprint(), null);
+    if (res.result?.alreadyMigrated && !res.result.migrated) {
+      hud.showToast(t('migrateAlreadyDone'), 'gold', 'user');
+      return { ok: true, summary: t('migrateAlreadyDone') };
+    }
+    const summary = formatMigrationSummary(res.result);
+    hud.showToast(t('migrateDoneToast', { summary }), 'gold', 'user');
+    void refreshEconomyAndBlueprints();
+    return { ok: true, summary };
+  },
   onAccountLogout() {
     serverClient.logout();
+    hud.setFingerprintState(serverClient.getBrowserFingerprint(), null);
     hud.showToast(t('accountLoggedOutToast'), 'gold', 'user');
-    void refreshEconomyAndBlueprints();
+    void serverClient.hydrateGuestFromFingerprint().then(() => refreshEconomyAndBlueprints());
   },
   onOpenEconomy(tab?: EconomyTab) {
     audio.unlock();
@@ -2335,6 +2384,35 @@ minimapHud = new MinimapHud(hudContainer, {
     void refreshMapAndIntruders();
   },
 });
+
+function formatMigrationSummary(res?: GuestMigrationResult): string {
+  const zh = getLang() === 'zh';
+  if (!res) return zh ? '已完成同步' : 'Synced';
+  const parts: string[] = [];
+  if (res.extraCoins > 0) parts.push(zh ? `+${res.extraCoins}金币` : `+${res.extraCoins} coins`);
+  if (res.garageUpgrades > 0) parts.push(zh ? `+${res.garageUpgrades}改装` : `+${res.garageUpgrades} mods`);
+  if (res.newWeapons > 0) parts.push(zh ? `+${res.newWeapons}武器` : `+${res.newWeapons} weapons`);
+  if (res.extraBlocks > 0) parts.push(zh ? `+${res.extraBlocks}材料` : `+${res.extraBlocks} blocks`);
+  if (res.blueprints > 0) parts.push(zh ? `+${res.blueprints}蓝图` : `+${res.blueprints} blueprints`);
+  if (res.mapMarkers > 0) parts.push(zh ? `+${res.mapMarkers}标记` : `+${res.mapMarkers} markers`);
+  if (res.customAvatars > 0) parts.push(zh ? `+${res.customAvatars}形象` : `+${res.customAvatars} avatars`);
+  if (res.ownedWorldBlocks > 0) parts.push(zh ? `${res.ownedWorldBlocks}建筑方块归属` : `${res.ownedWorldBlocks} owned blocks`);
+  if (res.ownedNamedBuildings > 0) parts.push(zh ? `${res.ownedNamedBuildings}座建筑` : `${res.ownedNamedBuildings} buildings`);
+  return parts.length > 0 ? parts.join(' · ') : zh ? '已完成同步' : 'Synced';
+}
+
+async function refreshGuestMigrationPreview(toastIfAvailable: boolean): Promise<void> {
+  const fp = serverClient.getBrowserFingerprint();
+  if (!serverClient.isAuthenticated()) {
+    hud.setFingerprintState(fp, null);
+    return;
+  }
+  const preview = await serverClient.previewGuestMigration();
+  hud.setFingerprintState(fp, preview);
+  if (toastIfAvailable && preview?.hasData) {
+    hud.showToast(t('migrateDetectedToast'), 'gold', 'user');
+  }
+}
 
 function applyLoggedInAccount(acc: GameAccount): void {
   const dn = (acc.displayName || acc.username).slice(0, 14);
@@ -2764,6 +2842,13 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
 
 hud.setServerState(serverClient.getStatus(), serverClient.getServerUrl());
 hud.setAccountState(serverClient.getAccount());
+hud.setFingerprintState(serverClient.getBrowserFingerprint(), null);
+serverClient.setGuestProfileMeta({
+  displayName: player.state.name,
+  colorIdx: player.state.colorIdx,
+  avatarIdx: player.state.avatarIdx,
+  kos: player.state.kos,
+});
 const savedStyle = readStorage(STORAGE_VISUAL_STYLE_KEY);
 if (savedStyle === 'pixel') {
   world.setPixelScale(2);
@@ -2775,11 +2860,36 @@ if (savedStyle === 'pixel') {
 syncEconomyUi(serverClient.getCachedEconomyState());
 syncGarageToControllers(true);
 serverClient.connectRoom(initialRoomInfo.room);
-void serverClient.verifySession().then((acc) => {
+void serverClient.verifySession().then(async (acc) => {
   if (acc) {
     hud.setAccountState(acc);
+    await refreshEconomyAndBlueprints();
+    void refreshGuestMigrationPreview(false);
+  } else {
+    const hydrated = await serverClient.hydrateGuestFromFingerprint();
+    if (hydrated.restored && hydrated.profile) {
+      if (
+        hydrated.profile.displayName &&
+        (/^RIDER_[0-9A-Z]{4}$/i.test(player.state.name) || !readStorage(STORAGE_NAME_KEY))
+      ) {
+        const dn = hydrated.profile.displayName.slice(0, 14);
+        writeStorage(STORAGE_NAME_KEY, dn);
+        player.state.name = dn;
+        mqtt.setName(dn);
+        hud.applyExternalName(dn);
+      }
+      if (Number.isFinite(hydrated.profile.avatarIdx)) {
+        const safeAv =
+          ((Math.trunc(hydrated.profile.avatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
+        player.state.avatarIdx = safeAv;
+        mqtt.setAvatar(safeAv);
+        writeStorage(STORAGE_AVATAR_KEY, String(safeAv));
+        hud.refreshLocalAvatar();
+      }
+      hud.showToast(t('fpRestoredToast'), 'cyan', 'server');
+    }
+    await refreshEconomyAndBlueprints();
   }
-  void refreshEconomyAndBlueprints();
 });
 hud.setRoomInfo(
   initialRoomInfo.room,

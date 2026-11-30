@@ -240,6 +240,43 @@ func (s *Store) CountByOwner(room, ownerID string) int {
 	return count
 }
 
+func (s *Store) CountByOwnerAllRooms(ownerID string) int {
+	if ownerID == "" {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := 0
+	for _, b := range s.buildings {
+		if b.OwnerID == ownerID {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Store) TransferOwnership(fromOwnerID, toOwnerID, toOwnerName string) int {
+	if fromOwnerID == "" || toOwnerID == "" || fromOwnerID == toOwnerID {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	moved := 0
+	for _, b := range s.buildings {
+		if b.OwnerID == fromOwnerID {
+			b.OwnerID = toOwnerID
+			if toOwnerName != "" {
+				b.OwnerName = toOwnerName
+			}
+			moved++
+		}
+	}
+	if moved > 0 {
+		_ = s.saveLocked()
+	}
+	return moved
+}
+
 func (s *Store) listLocked(slug string) []NamedBuilding {
 	out := make([]NamedBuilding, 0)
 	for _, b := range s.buildings {

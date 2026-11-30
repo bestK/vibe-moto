@@ -77,13 +77,23 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Device-Fingerprint")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func extractFingerprint(r *http.Request, bodyFP string) string {
+	if s := strings.TrimSpace(bodyFP); s != "" {
+		return s
+	}
+	if h := strings.TrimSpace(r.Header.Get("X-Device-Fingerprint")); h != "" {
+		return h
+	}
+	return strings.TrimSpace(r.URL.Query().Get("fp"))
 }
 
 func extractBearer(r *http.Request) string {
@@ -267,6 +277,135 @@ func buildHandlerWithRealtime(
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": updated})
+	})
+
+	// ── Browser-Fingerprint Guest State & Post-Login Account Migration ──
+	mux.HandleFunc("/api/guest/state", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			rawFP := extractFingerprint(r, "")
+			profile, found, err := accounts.GetGuestProfile(rawFP)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":                  true,
+				"found":               found,
+				"profile":             profile,
+				"ownedWorldBlocks":    worlds.CountByOwnerAllRooms(profile.Fingerprint),
+				"ownedNamedBuildings": buildingStore.CountByOwnerAllRooms(profile.Fingerprint),
+				"shop":                economy.ShopCatalog(),
+				"caps":                auth.MaterialCaps(),
+			})
+
+		case http.MethodPut, http.MethodPost:
+			var req struct {
+				Fingerprint string            `json:"fingerprint"`
+				Profile     auth.GuestProfile `json:"profile"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+				return
+			}
+			rawFP := extractFingerprint(r, req.Fingerprint)
+			if rawFP == "" {
+				rawFP = req.Profile.Fingerprint
+			}
+			saved, err := accounts.SaveGuestProfile(rawFP, req.Profile)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"profile": saved,
+			})
+
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		}
+	})
+
+	mux.HandleFunc("/api/auth/migrate/preview", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		acc, err := accounts.VerifyToken(extractBearer(r))
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		var rawFP string
+		var clientSnap *auth.GuestProfile
+		if r.Method == http.MethodPost {
+			var req struct {
+				Fingerprint string             `json:"fingerprint"`
+				Profile     *auth.GuestProfile `json:"profile"`
+			}
+			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&req)
+			rawFP = extractFingerprint(r, req.Fingerprint)
+			clientSnap = req.Profile
+		} else {
+			rawFP = extractFingerprint(r, "")
+		}
+		fp, err := auth.SanitizeFingerprint(rawFP)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		ownedBlocks := worlds.CountByOwnerAllRooms(fp)
+		ownedBlds := buildingStore.CountByOwnerAllRooms(fp)
+		preview, err := accounts.PreviewGuestMigration(acc.ID, fp, clientSnap, ownedBlocks, ownedBlds)
+		if err != nil {
+			writeJSON(w, economyErrorStatus(err), map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"preview": preview,
+		})
+	})
+
+	mux.HandleFunc("/api/auth/migrate", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		acc, err := accounts.VerifyToken(extractBearer(r))
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		var req struct {
+			Fingerprint string             `json:"fingerprint"`
+			Profile     *auth.GuestProfile `json:"profile"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+			return
+		}
+		rawFP := extractFingerprint(r, req.Fingerprint)
+		res, updatedAcc, err := accounts.MigrateGuestToAccount(
+			acc.ID,
+			rawFP,
+			req.Profile,
+			func(fp, accID, displayName string) (int, int) {
+				blocks := worlds.TransferOwnership(fp, accID, displayName)
+				blds := buildingStore.TransferOwnership(fp, accID, displayName)
+				return blocks, blds
+			},
+		)
+		if err != nil {
+			writeJSON(w, economyErrorStatus(err), map[string]string{"error": err.Error()})
+			return
+		}
+		st, _ := econ.GetState(acc.ID)
+		writeJSON(w, http.StatusOK, economyPayload(st, map[string]any{
+			"account": updatedAcc,
+			"result":  res,
+		}))
 	})
 
 	// ── Economy, Shop, Item Bag ──

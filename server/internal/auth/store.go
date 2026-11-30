@@ -331,9 +331,11 @@ type tokenPayload struct {
 type Store struct {
 	mu          sync.RWMutex
 	dataPath    string
+	guestPath   string
 	secret      []byte
 	byID        map[string]*Account
 	byLowerName map[string]*Account
+	guests      map[string]*GuestProfile
 }
 
 func NewStore(dataDir string) (*Store, error) {
@@ -347,11 +349,14 @@ func NewStore(dataDir string) (*Store, error) {
 
 	s := &Store{
 		dataPath:    filepath.Join(dataDir, "accounts.json"),
+		guestPath:   filepath.Join(dataDir, "guest_profiles.json"),
 		secret:      secret,
 		byID:        make(map[string]*Account),
 		byLowerName: make(map[string]*Account),
+		guests:      make(map[string]*GuestProfile),
 	}
 	_ = s.load()
+	_ = s.loadGuests()
 	return s, nil
 }
 

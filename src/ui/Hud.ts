@@ -40,7 +40,13 @@ import {
 } from './PixelIcons';
 import type { WeatherId } from '../game/WeatherSystem';
 import type { LobbyRoomSummary } from '../net/MqttSync';
-import type { GameAccount, ServerConnStatus, ServerHealthInfo } from '../net/ServerClient';
+import { formatFingerprintShort } from '../net/BrowserFingerprint';
+import type {
+  GameAccount,
+  GuestMigrationPreview,
+  ServerConnStatus,
+  ServerHealthInfo,
+} from '../net/ServerClient';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 export type ToastAccent = 'gold' | 'cyan' | 'red';
@@ -118,6 +124,7 @@ export interface HudCallbacks {
     displayName: string
   ): Promise<{ ok: boolean; error?: string }>;
   onAccountLogout?(): void;
+  onMigrateGuestData?(): Promise<{ ok: boolean; summary?: string; error?: string }>;
   onOpenEconomy?(tab?: 'shop' | 'market' | 'bag' | 'blueprints'): void;
   onOpenAiBuilder?(): void;
   onOpenWorldMap?(): void;
@@ -372,11 +379,19 @@ export class Hud {
   private readonly accountProfileSubEl: HTMLDivElement;
   private readonly accountStatsEl: HTMLDivElement;
   private readonly accountLogoutBtnEl: HTMLButtonElement;
+  private readonly accountFpBarEl: HTMLDivElement;
+  private readonly accountMigrateBoxEl: HTMLDivElement;
+  private readonly accountMigrateTitleEl: HTMLDivElement;
+  private readonly accountMigrateDetailEl: HTMLDivElement;
+  private readonly accountMigrateBtnEl: HTMLButtonElement;
+  private readonly accountMigrateMsgEl: HTMLDivElement;
   private serverModalOpen = false;
   private accountMode: 'login' | 'register' = 'register';
   private serverConnStatus: ServerConnStatus = 'disconnected';
   private currentAccount: GameAccount | null = null;
   private currentServerUrl = '';
+  private currentFingerprint = '';
+  private currentMigrationPreview: GuestMigrationPreview | null = null;
 
   // Open-world Minecraft-style building HUD
   private readonly crosshairEl: HTMLDivElement;
@@ -2819,11 +2834,41 @@ export class Hud {
 
     this.accountProfileCardEl.append(profInfo, this.accountLogoutBtnEl);
 
+    // Browser Fingerprint Association Badge
+    this.accountFpBarEl = document.createElement('div');
+    this.accountFpBarEl.className = 'vm-srv-fp-bar';
+
+    // Post-Login Guest Data Migration Card
+    this.accountMigrateBoxEl = document.createElement('div');
+    this.accountMigrateBoxEl.className = 'vm-srv-migrate-box is-hidden';
+    this.accountMigrateTitleEl = document.createElement('div');
+    this.accountMigrateTitleEl.className = 'vm-srv-migrate-title';
+    this.accountMigrateTitleEl.textContent = t('migrateBoxTitle');
+    this.accountMigrateDetailEl = document.createElement('div');
+    this.accountMigrateDetailEl.className = 'vm-srv-migrate-detail';
+    this.accountMigrateMsgEl = document.createElement('div');
+    this.accountMigrateMsgEl.className = 'vm-srv-migrate-msg is-hidden';
+    this.accountMigrateBtnEl = document.createElement('button');
+    this.accountMigrateBtnEl.type = 'button';
+    this.accountMigrateBtnEl.className = 'vm-home-btn vm-home-btn-primary';
+    this.accountMigrateBtnEl.textContent = t('migrateBtn');
+    this.accountMigrateBtnEl.addEventListener('click', () => {
+      void this.handleMigrateGuestData();
+    });
+    this.accountMigrateBoxEl.append(
+      this.accountMigrateTitleEl,
+      this.accountMigrateDetailEl,
+      this.accountMigrateMsgEl,
+      this.accountMigrateBtnEl
+    );
+
     accSection.append(
       this.accountTitleEl,
+      this.accountFpBarEl,
       this.accountTabsEl,
       this.accountFormEl,
-      this.accountProfileCardEl
+      this.accountProfileCardEl,
+      this.accountMigrateBoxEl
     );
 
     srvCard.append(srvHead, srvSection, accSection);
@@ -3708,6 +3753,77 @@ export class Hud {
       this.accountTabsEl.classList.remove('is-hidden');
       this.accountFormEl.classList.remove('is-hidden');
       this.accountProfileCardEl.classList.add('is-hidden');
+      this.currentMigrationPreview = null;
+    }
+    this.renderFingerprintAndMigrationUi();
+  }
+
+  setFingerprintState(fp: string, preview: GuestMigrationPreview | null): void {
+    if (fp) this.currentFingerprint = fp;
+    this.currentMigrationPreview = preview;
+    this.renderFingerprintAndMigrationUi();
+  }
+
+  private renderFingerprintAndMigrationUi(): void {
+    const fpShort = formatFingerprintShort(this.currentFingerprint);
+    this.accountFpBarEl.textContent = this.currentAccount
+      ? t('fpAccountBadge', { fp: fpShort })
+      : t('fpGuestBadge', { fp: fpShort });
+    this.accountFpBarEl.title = this.currentFingerprint || '';
+
+    const p = this.currentMigrationPreview;
+    if (!this.currentAccount || !p || !p.hasData) {
+      this.accountMigrateBoxEl.classList.add('is-hidden');
+      return;
+    }
+
+    const zh = getLang() === 'zh';
+    const items: string[] = [];
+    if (p.extraCoins > 0) items.push(zh ? `+${p.extraCoins} 金币` : `+${p.extraCoins} Coins`);
+    if (p.garageUpgrades > 0) items.push(zh ? `+${p.garageUpgrades} 项车库改装` : `+${p.garageUpgrades} Garage Mods`);
+    if (p.newWeapons > 0) items.push(zh ? `+${p.newWeapons} 把武器` : `+${p.newWeapons} Weapons`);
+    if (p.extraBlocks > 0) items.push(zh ? `+${p.extraBlocks} 材料方块` : `+${p.extraBlocks} Materials`);
+    if (p.blueprints > 0) items.push(zh ? `+${p.blueprints} 份蓝图` : `+${p.blueprints} Blueprints`);
+    if (p.mapMarkers > 0) items.push(zh ? `+${p.mapMarkers} 个标记` : `+${p.mapMarkers} Markers`);
+    if (p.customAvatars > 0) items.push(zh ? `+${p.customAvatars} 个形象` : `+${p.customAvatars} Avatars`);
+    if (p.extraBagSlots > 0) items.push(zh ? `+${p.extraBagSlots} 道具袋格` : `+${p.extraBagSlots} Bag Slots`);
+    if (p.extraTeleportCards > 0) items.push(zh ? `+${p.extraTeleportCards} 张传送卡` : `+${p.extraTeleportCards} TP Cards`);
+    if (p.ownedWorldBlocks > 0) items.push(zh ? `${p.ownedWorldBlocks} 块世界建筑归属` : `${p.ownedWorldBlocks} World Blocks`);
+    if (p.ownedNamedBuildings > 0) items.push(zh ? `${p.ownedNamedBuildings} 座命名建筑` : `${p.ownedNamedBuildings} Buildings`);
+
+    this.accountMigrateTitleEl.textContent = t('migrateBoxTitle');
+    this.accountMigrateDetailEl.textContent =
+      items.length > 0
+        ? items.join(' · ')
+        : zh
+          ? '包含当前浏览器的游客游戏进度'
+          : 'Includes browser guest progress';
+    this.accountMigrateMsgEl.classList.add('is-hidden');
+    this.accountMigrateBtnEl.disabled = false;
+    this.accountMigrateBtnEl.textContent = t('migrateBtn');
+    this.accountMigrateBoxEl.classList.remove('is-hidden');
+  }
+
+  private async handleMigrateGuestData(): Promise<void> {
+    const fn = this.callbacks.onMigrateGuestData;
+    if (!fn) return;
+    this.accountMigrateBtnEl.disabled = true;
+    this.accountMigrateBtnEl.textContent = t('migrateBusyBtn');
+    this.accountMigrateMsgEl.classList.add('is-hidden');
+    try {
+      const res = await fn();
+      if (!res.ok) {
+        this.accountMigrateMsgEl.textContent = res.error || '迁移失败';
+        this.accountMigrateMsgEl.classList.remove('is-hidden');
+        this.accountMigrateBtnEl.disabled = false;
+        this.accountMigrateBtnEl.textContent = t('migrateBtn');
+        return;
+      }
+      this.currentMigrationPreview = null;
+      this.accountMigrateBoxEl.classList.add('is-hidden');
+    } catch {
+      this.accountMigrateBtnEl.disabled = false;
+      this.accountMigrateBtnEl.textContent = t('migrateBtn');
     }
   }
 

@@ -17,6 +17,7 @@ import {
   type CustomAvatarSkin,
   type SavedCustomAvatar,
 } from '../game/CustomAvatarSystem';
+import { getBrowserFingerprintSync } from './BrowserFingerprint';
 
 export const DEFAULT_SERVER_URL = 'https://moto.linkof.link';
 const STORAGE_SERVER_URL_KEY = 'vibemoto_server_url';
@@ -351,6 +352,72 @@ export interface GameAccount {
   createdAt: number;
 }
 
+export interface GuestProfileSnapshot {
+  fingerprint: string;
+  displayName?: string;
+  colorIdx: number;
+  avatarIdx: number;
+  kos: number;
+  blocksPlaced: number;
+  blocksBroken: number;
+  coins: number;
+  inventory: Record<number, number>;
+  bagCapacity: number;
+  savedItems: ItemType[];
+  shieldUntil: number;
+  teleportCards: number;
+  garage: GarageState;
+  lastBuildingClaimAt: number;
+  blueprints: ServerBlueprint[];
+  mapMarkers: MapMarker[];
+  customAvatars: SavedCustomAvatar[];
+  activeCustomAvatarId?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  migratedToAccountId?: string;
+  migratedAt?: number;
+}
+
+export interface GuestMigrationPreview {
+  fingerprint: string;
+  hasData: boolean;
+  alreadyMigrated: boolean;
+  migratedToAccountId?: string;
+  migratedAt?: number;
+  guestDisplayName?: string;
+  guestCoins: number;
+  extraCoins: number;
+  extraBlocks: number;
+  garageUpgrades: number;
+  newWeapons: number;
+  blueprints: number;
+  mapMarkers: number;
+  customAvatars: number;
+  extraTeleportCards: number;
+  extraBagSlots: number;
+  extraKos: number;
+  ownedWorldBlocks: number;
+  ownedNamedBuildings: number;
+}
+
+export interface GuestMigrationResult {
+  migrated: boolean;
+  alreadyMigrated: boolean;
+  fingerprint: string;
+  extraCoins: number;
+  extraBlocks: number;
+  garageUpgrades: number;
+  newWeapons: number;
+  blueprints: number;
+  mapMarkers: number;
+  customAvatars: number;
+  extraTeleportCards: number;
+  extraBagSlots: number;
+  extraKos: number;
+  ownedWorldBlocks: number;
+  ownedNamedBuildings: number;
+}
+
 export interface ServerHealthInfo {
   ok: boolean;
   latencyMs: number;
@@ -487,6 +554,12 @@ function safeRemove(key: string): void {
   }
 }
 
+let guestCloudSyncHook: (() => void) | null = null;
+
+function notifyGuestLocalChanged(): void {
+  guestCloudSyncHook?.();
+}
+
 function loadGuestEconomyState(): EconomyState {
   const raw = safeRead(STORAGE_GUEST_ECONOMY_KEY);
   if (!raw) return createDefaultEconomyState();
@@ -497,8 +570,9 @@ function loadGuestEconomyState(): EconomyState {
   }
 }
 
-function saveGuestEconomyState(state: EconomyState): void {
+function saveGuestEconomyState(state: EconomyState, triggerCloud = true): void {
   safeWrite(STORAGE_GUEST_ECONOMY_KEY, JSON.stringify(state));
+  if (triggerCloud) notifyGuestLocalChanged();
 }
 
 function loadGuestBlueprints(): ServerBlueprint[] {
@@ -512,8 +586,9 @@ function loadGuestBlueprints(): ServerBlueprint[] {
   }
 }
 
-function saveGuestBlueprints(list: ServerBlueprint[]): void {
+function saveGuestBlueprints(list: ServerBlueprint[], triggerCloud = true): void {
   safeWrite(STORAGE_GUEST_BLUEPRINTS_KEY, JSON.stringify(list));
+  if (triggerCloud) notifyGuestLocalChanged();
 }
 
 function loadGuestMarkers(): MapMarker[] {
@@ -533,8 +608,9 @@ function loadGuestMarkers(): MapMarker[] {
   }
 }
 
-function saveGuestMarkers(list: MapMarker[]): void {
+function saveGuestMarkers(list: MapMarker[], triggerCloud = true): void {
   safeWrite(STORAGE_GUEST_MARKERS_KEY, JSON.stringify(list.slice(0, 30)));
+  if (triggerCloud) notifyGuestLocalChanged();
 }
 
 function loadGuestCustomAvatars(): { avatars: SavedCustomAvatar[]; activeId: string } {
@@ -556,11 +632,24 @@ function loadGuestCustomAvatars(): { avatars: SavedCustomAvatar[]; activeId: str
   }
 }
 
-function saveGuestCustomAvatars(avatars: SavedCustomAvatar[], activeId?: string): void {
+function saveGuestCustomAvatars(
+  avatars: SavedCustomAvatar[],
+  activeId?: string,
+  triggerCloud = true
+): void {
   safeWrite(STORAGE_GUEST_AVATARS_KEY, JSON.stringify(avatars.slice(0, 16)));
   if (activeId !== undefined) {
     safeWrite(STORAGE_GUEST_ACTIVE_AVATAR_KEY, activeId);
   }
+  if (triggerCloud) notifyGuestLocalChanged();
+}
+
+function clearLocalGuestStorage(): void {
+  safeRemove(STORAGE_GUEST_ECONOMY_KEY);
+  safeRemove(STORAGE_GUEST_BLUEPRINTS_KEY);
+  safeRemove(STORAGE_GUEST_MARKERS_KEY);
+  safeRemove(STORAGE_GUEST_AVATARS_KEY);
+  safeRemove(STORAGE_GUEST_ACTIVE_AVATAR_KEY);
 }
 
 function normalizeMapMarker(raw: unknown): MapMarker | null {
@@ -709,7 +798,12 @@ export class ServerClient {
   private reconnectAttempt = 0;
   private roomSlug = 'global';
   private clientId: string;
+  private readonly fingerprint: string;
   private playerName: string;
+  private guestColorIdx = 0;
+  private guestAvatarIdx = 0;
+  private guestKos = 0;
+  private guestSyncTimer: number | null = null;
   private disposed = false;
   private readonly cb: ServerClientCallbacks;
   private lastEconomyState: EconomyState;
@@ -718,6 +812,7 @@ export class ServerClient {
 
   constructor(clientId: string, playerName: string, cb: ServerClientCallbacks) {
     this.clientId = clientId;
+    this.fingerprint = getBrowserFingerprintSync();
     this.playerName = playerName;
     this.cb = cb;
 
@@ -733,6 +828,384 @@ export class ServerClient {
       }
     }
     this.lastEconomyState = loadGuestEconomyState();
+    guestCloudSyncHook = () => {
+      if (!this.token && !this.disposed) {
+        this.scheduleGuestCloudSync();
+      }
+    };
+  }
+
+  getBrowserFingerprint(): string {
+    return this.fingerprint;
+  }
+
+  setGuestProfileMeta(meta: { displayName?: string; colorIdx?: number; avatarIdx?: number; kos?: number }): void {
+    let changed = false;
+    if (meta.displayName !== undefined && meta.displayName !== this.playerName) {
+      this.playerName = meta.displayName;
+      changed = true;
+    }
+    if (meta.colorIdx !== undefined && Number.isFinite(meta.colorIdx) && meta.colorIdx !== this.guestColorIdx) {
+      this.guestColorIdx = Math.max(0, Math.trunc(meta.colorIdx));
+      changed = true;
+    }
+    if (meta.avatarIdx !== undefined && Number.isFinite(meta.avatarIdx) && meta.avatarIdx !== this.guestAvatarIdx) {
+      this.guestAvatarIdx = Math.max(0, Math.trunc(meta.avatarIdx));
+      changed = true;
+    }
+    if (meta.kos !== undefined && Number.isFinite(meta.kos) && meta.kos > this.guestKos) {
+      this.guestKos = Math.trunc(meta.kos);
+      changed = true;
+    }
+    if (changed && !this.token) {
+      this.scheduleGuestCloudSync();
+    }
+  }
+
+  buildLocalGuestSnapshot(): GuestProfileSnapshot {
+    const eco = loadGuestEconomyState();
+    const bps = loadGuestBlueprints();
+    const markers = loadGuestMarkers();
+    const av = loadGuestCustomAvatars();
+    const garage = eco.garage ? normalizeGarageState(eco.garage) : createDefaultGarageState();
+    return {
+      fingerprint: this.fingerprint,
+      displayName: this.playerName,
+      colorIdx: this.guestColorIdx,
+      avatarIdx: this.guestAvatarIdx,
+      kos: this.guestKos,
+      blocksPlaced: 0,
+      blocksBroken: 0,
+      coins: eco.coins,
+      inventory: { ...eco.inventory },
+      bagCapacity: eco.bagCapacity,
+      savedItems: [...eco.savedItems],
+      shieldUntil: eco.shieldUntil,
+      teleportCards: eco.teleportCards,
+      garage,
+      lastBuildingClaimAt: eco.lastBuildingClaimAt ?? 0,
+      blueprints: bps,
+      mapMarkers: markers,
+      customAvatars: av.avatars,
+      activeCustomAvatarId: av.activeId,
+    };
+  }
+
+  private scheduleGuestCloudSync(): void {
+    if (this.disposed || this.token) return;
+    if (this.guestSyncTimer !== null) {
+      window.clearTimeout(this.guestSyncTimer);
+    }
+    this.guestSyncTimer = window.setTimeout(() => {
+      this.guestSyncTimer = null;
+      void this.pushGuestProfileToCloud();
+    }, 900);
+  }
+
+  async pushGuestProfileToCloud(): Promise<boolean> {
+    if (this.disposed || this.token) return false;
+    try {
+      const profile = this.buildLocalGuestSnapshot();
+      const res = await fetch(`${this.serverUrl}/api/guest/state`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Fingerprint': this.fingerprint,
+        },
+        body: JSON.stringify({
+          fingerprint: this.fingerprint,
+          profile,
+        }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Loads browser-fingerprint-associated guest state from server and merges with local cache.
+   * Recovers full guest progress seamlessly even after clearing browser storage!
+   */
+  async hydrateGuestFromFingerprint(): Promise<{
+    restored: boolean;
+    profile?: GuestProfileSnapshot;
+    ownedWorldBlocks: number;
+    ownedNamedBuildings: number;
+  }> {
+    if (this.token) {
+      return { restored: false, ownedWorldBlocks: 0, ownedNamedBuildings: 0 };
+    }
+    try {
+      const res = await fetch(
+        `${this.serverUrl}/api/guest/state?fp=${encodeURIComponent(this.fingerprint)}`,
+        {
+          method: 'GET',
+          headers: { 'X-Device-Fingerprint': this.fingerprint },
+        }
+      );
+      if (!res.ok) {
+        return { restored: false, ownedWorldBlocks: 0, ownedNamedBuildings: 0 };
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        found?: boolean;
+        profile?: Record<string, unknown>;
+        ownedWorldBlocks?: number;
+        ownedNamedBuildings?: number;
+      };
+      const ownedWorldBlocks = Number(data.ownedWorldBlocks) || 0;
+      const ownedNamedBuildings = Number(data.ownedNamedBuildings) || 0;
+
+      if (!data.ok || !data.found || !data.profile) {
+        // First time server sees this fingerprint -> push any existing local guest progress
+        const localSnap = this.buildLocalGuestSnapshot();
+        if (this.hasLocalGuestDelta(localSnap)) {
+          void this.pushGuestProfileToCloud();
+        }
+        return { restored: false, ownedWorldBlocks, ownedNamedBuildings };
+      }
+
+      const srv = data.profile;
+      const localEco = loadGuestEconomyState();
+      const srvEco = normalizeEconomyState(srv);
+
+      // Merge cloud fingerprint profile with local cache (keep highest progress on each field)
+      const mergedEco: EconomyState = {
+        ...localEco,
+        coins: Math.max(localEco.coins, srvEco.coins),
+        bagCapacity: Math.max(localEco.bagCapacity, srvEco.bagCapacity),
+        savedItems:
+          srvEco.savedItems.length >= localEco.savedItems.length
+            ? [...srvEco.savedItems]
+            : [...localEco.savedItems],
+        shieldUntil: Math.max(localEco.shieldUntil, srvEco.shieldUntil),
+        teleportCards: Math.max(localEco.teleportCards, srvEco.teleportCards),
+        lastBuildingClaimAt: Math.max(
+          localEco.lastBuildingClaimAt ?? 0,
+          srvEco.lastBuildingClaimAt ?? 0
+        ),
+        inventory: { ...localEco.inventory },
+        garage: createDefaultGarageState(),
+      };
+      for (let bt = 1; bt <= 10; bt++) {
+        mergedEco.inventory[bt] = Math.max(
+          localEco.inventory[bt] ?? 0,
+          srvEco.inventory[bt] ?? 0
+        );
+      }
+      const locG = localEco.garage ? normalizeGarageState(localEco.garage) : createDefaultGarageState();
+      const srvG = srvEco.garage ? normalizeGarageState(srvEco.garage) : createDefaultGarageState();
+      mergedEco.garage = {
+        mods: {
+          engine: Math.max(locG.mods.engine, srvG.mods.engine),
+          nitroTank: Math.max(locG.mods.nitroTank, srvG.mods.nitroTank),
+          crashBar: Math.max(locG.mods.crashBar, srvG.mods.crashBar),
+          tires: Math.max(locG.mods.tires, srvG.mods.tires),
+        },
+        unlockedWeapons: Array.from(
+          new Set<WeaponType>([...locG.unlockedWeapons, ...srvG.unlockedWeapons])
+        ).sort((a, b) => a - b) as WeaponType[],
+      };
+
+      const restoredSomething =
+        mergedEco.coins > localEco.coins ||
+        mergedEco.bagCapacity > localEco.bagCapacity ||
+        mergedEco.teleportCards > localEco.teleportCards ||
+        mergedEco.garage.mods.engine > locG.mods.engine ||
+        mergedEco.garage.mods.nitroTank > locG.mods.nitroTank ||
+        mergedEco.garage.mods.crashBar > locG.mods.crashBar ||
+        mergedEco.garage.mods.tires > locG.mods.tires ||
+        mergedEco.garage.unlockedWeapons.length > locG.unlockedWeapons.length;
+
+      saveGuestEconomyState(mergedEco, false);
+      this.lastEconomyState = mergedEco;
+
+      // Merge blueprints
+      const localBps = loadGuestBlueprints();
+      const srvBpsRaw = Array.isArray(srv.blueprints) ? srv.blueprints : [];
+      const bpMerged = [...localBps];
+      const bpSeen = new Set(localBps.map((b) => b.id));
+      let bpRestored = false;
+      for (const rawBp of srvBpsRaw) {
+        const bp = normalizeBlueprint(rawBp);
+        if (bp && !bpSeen.has(bp.id) && bpMerged.length < 30) {
+          bpMerged.push(bp);
+          bpSeen.add(bp.id);
+          bpRestored = true;
+        }
+      }
+      if (bpRestored) saveGuestBlueprints(bpMerged, false);
+
+      // Merge map markers
+      const localMarkers = loadGuestMarkers();
+      const srvMarkersRaw = Array.isArray(srv.mapMarkers) ? srv.mapMarkers : [];
+      const markerMerged = [...localMarkers];
+      const mSeen = new Set(localMarkers.map((m) => m.id));
+      let markerRestored = false;
+      for (const rawM of srvMarkersRaw) {
+        const m = normalizeMapMarker(rawM);
+        if (m && !mSeen.has(m.id) && markerMerged.length < 30) {
+          markerMerged.push(m);
+          mSeen.add(m.id);
+          markerRestored = true;
+        }
+      }
+      if (markerRestored) saveGuestMarkers(markerMerged, false);
+
+      // Merge custom avatars
+      const localAv = loadGuestCustomAvatars();
+      const srvAvRaw = Array.isArray(srv.customAvatars) ? srv.customAvatars : [];
+      const avMerged = [...localAv.avatars];
+      const avSeen = new Set(localAv.avatars.map((a) => a.id));
+      let avRestored = false;
+      for (const rawA of srvAvRaw) {
+        const av = normalizeSavedCustomAvatar(rawA);
+        if (av && !avSeen.has(av.id) && avMerged.length < 16) {
+          avMerged.push(av);
+          avSeen.add(av.id);
+          avRestored = true;
+        }
+      }
+      const nextActiveAv =
+        localAv.activeId ||
+        (typeof srv.activeCustomAvatarId === 'string' ? srv.activeCustomAvatarId : '');
+      if (avRestored || (nextActiveAv && nextActiveAv !== localAv.activeId)) {
+        saveGuestCustomAvatars(avMerged, nextActiveAv, false);
+      }
+
+      const srvKos = Number(srv.kos) || 0;
+      if (srvKos > this.guestKos) this.guestKos = srvKos;
+
+      const snapshot = this.buildLocalGuestSnapshot();
+      if (typeof srv.displayName === 'string' && srv.displayName.trim()) {
+        snapshot.displayName = srv.displayName.trim();
+      }
+      if (typeof srv.avatarIdx === 'number' && Number.isFinite(srv.avatarIdx)) {
+        snapshot.avatarIdx = Math.trunc(srv.avatarIdx);
+      }
+      if (typeof srv.colorIdx === 'number' && Number.isFinite(srv.colorIdx)) {
+        snapshot.colorIdx = Math.trunc(srv.colorIdx);
+      }
+
+      // If local had newer progress than server, sync merged state back up quietly
+      if (
+        localEco.coins > srvEco.coins ||
+        localBps.length > srvBpsRaw.length ||
+        localMarkers.length > srvMarkersRaw.length ||
+        localAv.avatars.length > srvAvRaw.length
+      ) {
+        this.scheduleGuestCloudSync();
+      }
+
+      return {
+        restored: restoredSomething || bpRestored || markerRestored || avRestored,
+        profile: snapshot,
+        ownedWorldBlocks,
+        ownedNamedBuildings,
+      };
+    } catch {
+      return { restored: false, ownedWorldBlocks: 0, ownedNamedBuildings: 0 };
+    }
+  }
+
+  private hasLocalGuestDelta(snap: GuestProfileSnapshot): boolean {
+    if (
+      snap.coins > 500 ||
+      snap.bagCapacity > 0 ||
+      snap.savedItems.length > 0 ||
+      snap.teleportCards > 1 ||
+      snap.kos > 0 ||
+      snap.blueprints.length > 0 ||
+      snap.mapMarkers.length > 0 ||
+      snap.customAvatars.length > 0
+    ) {
+      return true;
+    }
+    const mods = snap.garage.mods;
+    if (mods.engine > 0 || mods.nitroTank > 0 || mods.crashBar > 0 || mods.tires > 0) {
+      return true;
+    }
+    if (snap.garage.unlockedWeapons.some((w) => w > 2)) {
+      return true;
+    }
+    for (let bt = 1; bt <= 10; bt++) {
+      if ((snap.inventory[bt] ?? 0) > (DEFAULT_STARTER_INVENTORY[bt] ?? 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async previewGuestMigration(): Promise<GuestMigrationPreview | null> {
+    if (!this.token) return null;
+    try {
+      const localProfile = this.buildLocalGuestSnapshot();
+      const res = await fetch(`${this.serverUrl}/api/auth/migrate/preview`, {
+        method: 'POST',
+        headers: this.authHeaders(true),
+        body: JSON.stringify({
+          fingerprint: this.fingerprint,
+          profile: this.hasLocalGuestDelta(localProfile) ? localProfile : undefined,
+        }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { ok?: boolean; preview?: GuestMigrationPreview };
+      if (!data.ok || !data.preview) return null;
+      return data.preview;
+    } catch {
+      return null;
+    }
+  }
+
+  async migrateGuestToAccount(): Promise<{
+    ok: boolean;
+    result?: GuestMigrationResult;
+    account?: GameAccount;
+    state?: EconomyState;
+    error?: string;
+  }> {
+    if (!this.token) {
+      return { ok: false, error: '请先登录游戏账号' };
+    }
+    try {
+      const localProfile = this.buildLocalGuestSnapshot();
+      const res = await fetch(`${this.serverUrl}/api/auth/migrate`, {
+        method: 'POST',
+        headers: this.authHeaders(true),
+        body: JSON.stringify({
+          fingerprint: this.fingerprint,
+          profile: this.hasLocalGuestDelta(localProfile) ? localProfile : undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        account?: GameAccount;
+        result?: GuestMigrationResult;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      const nextState = normalizeEconomyState(data);
+      this.lastEconomyState = nextState;
+      if (data.account && this.token) {
+        this.saveAuth(this.token, data.account);
+      }
+      // Clear local guest delta so repeat logins won't offer already-migrated progress again
+      if (data.result?.migrated || data.result?.alreadyMigrated) {
+        clearLocalGuestStorage();
+        this.guestKos = 0;
+      }
+      return {
+        ok: true,
+        result: data.result,
+        account: data.account ?? this.account ?? undefined,
+        state: nextState,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '迁移失败，请稍后重试' };
+    }
   }
 
   getServerUrl(): string {
@@ -764,7 +1237,7 @@ export class ServerClient {
   }
 
   setPlayerName(name: string): void {
-    this.playerName = name;
+    this.setGuestProfileMeta({ displayName: name });
   }
 
   setServerUrl(rawUrl: string): string {
@@ -961,7 +1434,9 @@ export class ServerClient {
   // -------------------------------------------------------------------------
 
   private authHeaders(withJson = false): Record<string, string> {
-    const h: Record<string, string> = {};
+    const h: Record<string, string> = {
+      'X-Device-Fingerprint': this.fingerprint,
+    };
     if (withJson) h['Content-Type'] = 'application/json';
     if (this.token) h.Authorization = `Bearer ${this.token}`;
     return h;
@@ -2175,6 +2650,8 @@ export class ServerClient {
     params.set('name', this.account?.displayName || this.playerName);
     if (this.token) {
       params.set('token', this.token);
+    } else if (this.fingerprint) {
+      params.set('fp', this.fingerprint);
     }
 
     const wsUrl = `${toWsUrl(this.serverUrl)}/ws?${params.toString()}`;

@@ -70,6 +70,7 @@ type Client struct {
 	send      chan []byte
 	id        string
 	accountID string
+	guestFP   string
 	name      string
 	room      string
 	colorIdx  int
@@ -403,8 +404,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	clientID := r.URL.Query().Get("cid")
 	name := r.URL.Query().Get("name")
 	token := r.URL.Query().Get("token")
+	rawFP := r.URL.Query().Get("fp")
 
 	var accountID string
+	var guestFP string
 	var colorIdx, avatarIdx int
 	if token != "" {
 		if acc, err := h.accounts.VerifyToken(token); err == nil {
@@ -414,6 +417,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			}
 			colorIdx = acc.ColorIdx
 			avatarIdx = acc.AvatarIdx
+		}
+	}
+	if accountID == "" && rawFP != "" {
+		if fp, err := auth.SanitizeFingerprint(rawFP); err == nil {
+			guestFP = fp
 		}
 	}
 	if name == "" {
@@ -434,6 +442,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		send:      make(chan []byte, 64),
 		id:        clientID,
 		accountID: accountID,
+		guestFP:   guestFP,
 		name:      name,
 		room:      roomSlug,
 		colorIdx:  colorIdx,
@@ -540,41 +549,48 @@ func (c *Client) readPump() {
 				From: c.id,
 			}
 
+			actorOwnerID := c.accountID
+			if actorOwnerID == "" {
+				actorOwnerID = c.guestFP
+			}
+
 			switch env.Op {
 			case "set":
-				ok, prev, hadPrev, rej := rw.SetBlockChecked(env.GX, env.GY, env.GZ, env.B, c.accountID, c.name, lookup)
+				ok, prev, hadPrev, rej := rw.SetBlockChecked(env.GX, env.GY, env.GZ, env.B, actorOwnerID, c.name, lookup)
 				if rej != nil {
 					sendRejected("set", env.GX, env.GY, env.GZ, rej)
 					continue
 				}
 				if ok {
 					changed = true
-					if hadPrev && prev.OwnerID != "" && prev.OwnerID != c.accountID {
-						c.hub.RecordIntrusion(c.room, prev.OwnerID, c.accountID, c.id, c.name, env.GX, env.GY, env.GZ, prev.Type, "overwrite")
+					if hadPrev && prev.OwnerID != "" && prev.OwnerID != actorOwnerID {
+						c.hub.RecordIntrusion(c.room, prev.OwnerID, actorOwnerID, c.id, c.name, env.GX, env.GY, env.GZ, prev.Type, "overwrite")
+					}
+					if actorOwnerID != "" {
+						ev.OwnerID = actorOwnerID
+						ev.OwnerName = c.name
 					}
 					if c.accountID != "" {
-						ev.OwnerID = c.accountID
-						ev.OwnerName = c.name
 						c.hub.accounts.OnBlockPlaced(c.accountID, env.B)
 					}
 				}
 			case "del":
-				ok, prev, rej := rw.DeleteBlockChecked(env.GX, env.GY, env.GZ, c.accountID, lookup)
+				ok, prev, rej := rw.DeleteBlockChecked(env.GX, env.GY, env.GZ, actorOwnerID, lookup)
 				if rej != nil {
 					sendRejected("del", env.GX, env.GY, env.GZ, rej)
 					continue
 				}
 				if ok {
 					changed = true
-					if prev.OwnerID != "" && prev.OwnerID != c.accountID {
-						c.hub.RecordIntrusion(c.room, prev.OwnerID, c.accountID, c.id, c.name, env.GX, env.GY, env.GZ, prev.Type, "break")
+					if prev.OwnerID != "" && prev.OwnerID != actorOwnerID {
+						c.hub.RecordIntrusion(c.room, prev.OwnerID, actorOwnerID, c.id, c.name, env.GX, env.GY, env.GZ, prev.Type, "break")
 					}
 					if c.accountID != "" {
 						c.hub.accounts.OnBlockBroken(c.accountID, prev.Type)
 					}
 				}
 			case "clear":
-				removed, rej := rw.ClearAllChecked(c.accountID, lookup)
+				removed, rej := rw.ClearAllChecked(actorOwnerID, lookup)
 				if rej != nil {
 					sendRejected("clear", 0, 0, 0, rej)
 					continue

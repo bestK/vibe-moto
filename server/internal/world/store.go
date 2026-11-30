@@ -522,6 +522,82 @@ func (rw *RoomWorld) Count() int {
 	return len(rw.blocks)
 }
 
+func (rw *RoomWorld) CountByOwner(ownerID string) int {
+	if ownerID == "" {
+		return 0
+	}
+	rw.mu.RLock()
+	defer rw.mu.RUnlock()
+	count := 0
+	for _, b := range rw.blocks {
+		if b.OwnerID == ownerID {
+			count++
+		}
+	}
+	return count
+}
+
+func (rw *RoomWorld) TransferOwnership(fromOwnerID, toOwnerID, toOwnerName string) int {
+	if fromOwnerID == "" || toOwnerID == "" || fromOwnerID == toOwnerID {
+		return 0
+	}
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	moved := 0
+	for k, b := range rw.blocks {
+		if b.OwnerID == fromOwnerID {
+			b.OwnerID = toOwnerID
+			if toOwnerName != "" {
+				b.OwnerName = toOwnerName
+			}
+			rw.blocks[k] = b
+			moved++
+		}
+	}
+	if moved > 0 {
+		rw.dirty = true
+	}
+	return moved
+}
+
+func (s *Store) CountByOwnerAllRooms(ownerID string) int {
+	if ownerID == "" {
+		return 0
+	}
+	s.mu.RLock()
+	rooms := make([]*RoomWorld, 0, len(s.rooms))
+	for _, rw := range s.rooms {
+		rooms = append(rooms, rw)
+	}
+	s.mu.RUnlock()
+	total := 0
+	for _, rw := range rooms {
+		total += rw.CountByOwner(ownerID)
+	}
+	return total
+}
+
+func (s *Store) TransferOwnership(fromOwnerID, toOwnerID, toOwnerName string) int {
+	if fromOwnerID == "" || toOwnerID == "" || fromOwnerID == toOwnerID {
+		return 0
+	}
+	s.mu.RLock()
+	rooms := make([]*RoomWorld, 0, len(s.rooms))
+	for _, rw := range s.rooms {
+		rooms = append(rooms, rw)
+	}
+	s.mu.RUnlock()
+	moved := 0
+	for _, rw := range rooms {
+		n := rw.TransferOwnership(fromOwnerID, toOwnerID, toOwnerName)
+		if n > 0 {
+			moved += n
+			rw.Flush()
+		}
+	}
+	return moved
+}
+
 // Minecraft 1.20.4 Block State IDs mapped cleanly to Vibe Moto's 10 voxel block types
 func BlockTypeToMCStateID(bt int) int32 {
 	switch bt {
