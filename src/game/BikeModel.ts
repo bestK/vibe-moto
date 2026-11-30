@@ -433,8 +433,8 @@ export class BikeVisual {
   private hqBikeKey = '';
   private hqDeliveryPod: {
     group: THREE.Group;
-    bodyMat: THREE.MeshToonMaterial;
-    accentMat: THREE.MeshToonMaterial;
+    bodyMat: THREE.MeshStandardMaterial;
+    accentMat: THREE.MeshStandardMaterial;
   } | null = null;
   private currentPrimaryHex: number;
   private currentAccentHex: number;

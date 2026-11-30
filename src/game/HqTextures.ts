@@ -12,8 +12,13 @@ export interface HqArchBlockTextures {
 export interface HqTextureAtlas {
   roadMap: THREE.CanvasTexture;
   roadRoughnessMap: THREE.CanvasTexture;
+  roadNormalMap: THREE.CanvasTexture;
   terrainMap: THREE.CanvasTexture;
+  terrainNormalMap: THREE.CanvasTexture;
+  terrainRoughnessMap: THREE.CanvasTexture;
   curbMap: THREE.CanvasTexture;
+  curbNormalMap: THREE.CanvasTexture;
+  curbRoughnessMap: THREE.CanvasTexture;
   radialShadowMap: THREE.CanvasTexture;
   boostPadMap: THREE.CanvasTexture;
   billboardMaps: THREE.CanvasTexture[];
@@ -113,11 +118,71 @@ function clampByte(v: number): number {
 }
 
 /**
- * 512x512 stylized cel-friendly Hyrule highway tarmac albedo + smooth matte roughness map.
- * Crisp warm-gold double centerline, soft ivory lane dashes, clean ivory shoulder lines,
- * gentle painterly aggregate variation, and zero harsh specular washout!
+ * Converts a scalar heightfield [0..1] into a tileable tangent-space normal map via Sobel gradients.
  */
-function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap: THREE.CanvasTexture } {
+function heightFieldToNormalTexture(
+  heights: Float32Array,
+  W: number,
+  H: number,
+  strength: number,
+  wrapS: THREE.Wrapping,
+  wrapT: THREE.Wrapping,
+  anisotropy = 8
+): THREE.CanvasTexture {
+  const [c, ctx] = makeSmoothCanvas(W, H);
+  const img = ctx.createImageData(W, H);
+  const out = img.data;
+  const wrapX = wrapS === THREE.RepeatWrapping;
+  const wrapY = wrapT === THREE.RepeatWrapping;
+
+  const sample = (x: number, y: number): number => {
+    const sx = wrapX ? ((x % W) + W) % W : x < 0 ? 0 : x >= W ? W - 1 : x;
+    const sy = wrapY ? ((y % H) + H) % H : y < 0 ? 0 : y >= H ? H - 1 : y;
+    return heights[sy * W + sx];
+  };
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const tl = sample(x - 1, y - 1);
+      const tc = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const ml = sample(x - 1, y);
+      const mr = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const bc = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dX = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * strength;
+      const dY = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * strength;
+      let nx = -dX;
+      let ny = dY; // flip Y for OpenGL/Three.js UV orientation
+      let nz = 1.0;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      nx *= inv;
+      ny *= inv;
+      nz *= inv;
+
+      const idx = (y * W + x) * 4;
+      out[idx] = clampByte((nx * 0.5 + 0.5) * 255);
+      out[idx + 1] = clampByte((ny * 0.5 + 0.5) * 255);
+      out[idx + 2] = clampByte((nz * 0.5 + 0.5) * 255);
+      out[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return toSmoothPbrTexture(c, wrapS, wrapT, false, anisotropy);
+}
+
+/**
+ * 512x512 realistic weathered coastal highway asphalt PBR set (albedo + roughness + tangent normal map).
+ * Coarse mineral aggregate grain, polished darker tire tracks, subtle tar seams, weathered golden-amber
+ * double centerlines and crisp white dashed lane markings with asphalt pores peeking through!
+ */
+function createRoadTextures(): {
+  roadMap: THREE.CanvasTexture;
+  roadRoughnessMap: THREE.CanvasTexture;
+  roadNormalMap: THREE.CanvasTexture;
+} {
   const W = 512;
   const H = 512;
   const [albedoCanvas, aCtx] = makeSmoothCanvas(W, H);
@@ -127,6 +192,7 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
   const roughImg = rCtx.createImageData(W, H);
   const aData = albedoImg.data;
   const rData = roughImg.data;
+  const heightField = new Float32Array(W * H);
 
   // 4 highway lanes centered at 1/8, 3/8, 5/8, 7/8 across road width
   const laneCenters = [0.125, 0.375, 0.625, 0.875];
@@ -136,50 +202,70 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
     for (let x = 0; x < W; x++) {
       const u = x / W;
 
-      // Soft painterly stylized tarmac variation (clean cel-friendly micro-grain)
-      const macro = tileFbm(u, v, 6, 3, 17);
-      const fine = tileNoise2D(u, v, 48, 48, 73);
-      const micro = tileNoise2D(u, v, 112, 112, 139);
+      // Multi-octave asphalt mineral aggregate & weathering
+      const macro = tileFbm(u, v, 5, 3, 17);
+      const med = tileNoise2D(u, v, 24, 24, 41);
+      const gravel = tileNoise2D(u, v, 84, 84, 73);
+      const grit = hash2(x, y, W, H, 139); // sharp single-pixel mineral aggregate sparkle/pores
+      const seamNoise = tileNoise2D(u, v, 8, 16, 223);
 
-      // Gentle smooth tire tracks in each lane
+      // Subtle longitudinal paving seam & occasional weathered micro-cracks
+      const paveSeam = Math.exp(-Math.pow((u - 0.5) / 0.008, 2)) * 0.25;
+      const crackMask = Math.abs(seamNoise - 0.5) < 0.012 ? 0.24 : 0;
+
+      // Realistic polished rubber tire tracks in each of the 4 lanes
       let tireWear = 0;
       for (let i = 0; i < laneCenters.length; i++) {
         const lc = laneCenters[i];
-        const dL = (u - (lc - 0.044)) / 0.032;
-        const dR = (u - (lc + 0.044)) / 0.032;
+        const dL = (u - (lc - 0.046)) / 0.030;
+        const dR = (u - (lc + 0.046)) / 0.030;
         tireWear += Math.exp(-dL * dL) + Math.exp(-dR * dR);
       }
       if (tireWear > 1) tireWear = 1;
 
-      // Subtle cool slate edge shading + warm sunlit Hyrule dust/sand verge wear along road edges
+      // Sun-baked dusty gravel verge along outer shoulders
       const edgeDist = Math.min(u, 1 - u);
-      const shoulderShade = edgeDist < 0.068 ? (0.068 - edgeDist) / 0.068 : 0;
-      const dustNoise = tileFbm(u * 2.0 + 0.31, v * 2.0, 12, 2, 199);
+      const shoulderShade = edgeDist < 0.065 ? (0.065 - edgeDist) / 0.065 : 0;
+      const dustNoise = tileFbm(u * 2.0 + 0.31, v * 2.0, 14, 3, 199);
       const dustWear =
         edgeDist < 0.095
-          ? Math.pow((0.095 - edgeDist) / 0.095, 1.5) * (0.48 + dustNoise * 0.72)
+          ? Math.pow((0.095 - edgeDist) / 0.095, 1.45) * (0.45 + dustNoise * 0.75)
           : 0;
 
-      // Painterly Hyrule slate-blue-charcoal tarmac with gentle sunlit aggregate & dusty shoulder wear
-      const brush = (tileFbm(u * 0.65, v * 1.85, 10, 2, 163) - 0.5) * 10;
-      const grain = (macro - 0.5) * 14 + (fine - 0.5) * 8 + (micro - 0.5) * 6 + brush;
-      const wearTint = tireWear * 7 + shoulderShade * 4;
+      // Authentic sun-baked medium-dark neutral asphalt grey (NOT glossy navy-black plastic!)
+      const aggregate = (macro - 0.5) * 18 + (med - 0.5) * 14 + (gravel - 0.5) * 20 + (grit - 0.5) * 24;
+      const wearDark = tireWear * 13 + shoulderShade * 6 + (paveSeam + crackMask) * 26;
 
-      const baseR = 74 + grain - wearTint;
-      const baseG = 79 + grain - wearTint;
-      const baseB = 92 + grain * 0.94 - wearTint * 0.84;
+      // Subtle pale limestone aggregate flecks scattered in the tarmac
+      const fleck = grit > 0.91 ? 18 : grit < 0.08 ? -14 : 0;
 
-      // Blend warm sunlit Hyrule limestone dust gently into outer shoulder verge
-      const r = clampByte(baseR + dustWear * 54);
-      const g = clampByte(baseG + dustWear * 46);
-      const b = clampByte(baseB + dustWear * 26);
+      const baseR = 92 + aggregate + fleck - wearDark;
+      const baseG = 94 + aggregate + fleck - wearDark;
+      const baseB = 98 + aggregate * 0.96 + fleck - wearDark * 0.95;
 
-      // Smooth matte cel finish (0.85..0.98) — zero plastic glare or harsh specular washout!
+      // Blend warm sunlit coastal gravel dust into outer shoulder edge
+      const r = clampByte(baseR + dustWear * 56);
+      const g = clampByte(baseG + dustWear * 48);
+      const b = clampByte(baseB + dustWear * 32);
+
+      // Realistic matte asphalt (0.86..0.97) with slightly smoother rubber-polished tire tracks (0.74)
       const roughNorm = Math.max(
-        0.84,
-        Math.min(0.98, 0.92 - tireWear * 0.06 + (fine - 0.5) * 0.05 + shoulderShade * 0.04 + dustWear * 0.05)
+        0.72,
+        Math.min(
+          0.98,
+          0.91 - tireWear * 0.14 + (gravel - 0.5) * 0.08 + (grit - 0.5) * 0.06 + dustWear * 0.06
+        )
       );
       const roughByte = clampByte(roughNorm * 255);
+
+      // Heightfield for crisp tangent-space asphalt normal map
+      heightField[y * W + x] =
+        0.5 +
+        (gravel - 0.5) * 0.36 +
+        (grit - 0.5) * 0.34 +
+        (med - 0.5) * 0.18 -
+        paveSeam * 0.4 -
+        crackMask * 0.55;
 
       const idx = (y * W + x) * 4;
       aData[idx] = r;
@@ -197,60 +283,73 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
   aCtx.putImageData(albedoImg, 0, 0);
   rCtx.putImageData(roughImg, 0, 0);
 
-  // Crisp anti-aliased anime highway markings (matte-satin paint roughness so it never washes out)
-  const paintLine = (
+  // Paint slightly weathered realistic highway thermoplastics (keeps asphalt pores showing through!)
+  const paintWeatheredLine = (
     x: number,
     y: number,
     w: number,
     h: number,
     color: string,
-    roughVal: number
+    roughVal: number,
+    alpha = 0.88
   ) => {
+    aCtx.save();
+    aCtx.globalAlpha = alpha;
     aCtx.fillStyle = color;
     aCtx.fillRect(x, y, w, h);
+    aCtx.restore();
     const rv = clampByte(roughVal * 255);
     rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
     rCtx.fillRect(x, y, w, h);
   };
 
-  // Subtle sunlit warm glow halo under center double-gold lines
-  const centerGlow = aCtx.createLinearGradient(236, 0, 276, 0);
-  centerGlow.addColorStop(0, 'rgba(255, 212, 76, 0)');
-  centerGlow.addColorStop(0.5, 'rgba(255, 212, 76, 0.11)');
-  centerGlow.addColorStop(1, 'rgba(255, 212, 76, 0)');
-  aCtx.fillStyle = centerGlow;
-  aCtx.fillRect(236, 0, 40, H);
+  // Crisp weathered white outer shoulder lines
+  paintWeatheredLine(14, 0, 10, H, '#e9e6dc', 0.82, 0.86);
+  paintWeatheredLine(W - 24, 0, 10, H, '#e9e6dc', 0.82, 0.86);
 
-  // Clean soft ivory outer shoulder lines
-  paintLine(14, 0, 10, H, 'rgba(252, 248, 236, 0.96)', 0.78);
-  paintLine(W - 24, 0, 10, H, 'rgba(252, 248, 236, 0.96)', 0.78);
+  // Authentic highway amber-gold double centerline
+  paintWeatheredLine(244, 0, 8, H, '#e8b434', 0.80, 0.90);
+  paintWeatheredLine(260, 0, 8, H, '#e8b434', 0.80, 0.90);
 
-  // Crisp warm-gold double centerline
-  paintLine(244, 0, 8, H, '#ffd24c', 0.76);
-  paintLine(260, 0, 8, H, '#ffd24c', 0.76);
-
-  // Crisp rounded soft ivory lane dashes at 1/4 and 3/4 road width
-  aCtx.fillStyle = 'rgba(252, 248, 235, 0.95)';
-  rCtx.fillStyle = 'rgb(198,198,198)';
+  // Crisp slightly worn white lane dashes at 1/4 and 3/4 road width
+  aCtx.save();
+  aCtx.globalAlpha = 0.88;
+  aCtx.fillStyle = '#ece9df';
+  rCtx.fillStyle = 'rgb(206,206,206)';
   for (let y = 24; y < H; y += 128) {
     aCtx.beginPath();
-    aCtx.roundRect(124, y, 8, 68, 4);
-    aCtx.roundRect(380, y, 8, 68, 4);
+    aCtx.roundRect(124, y, 8, 68, 2);
+    aCtx.roundRect(380, y, 8, 68, 2);
     aCtx.fill();
 
     rCtx.beginPath();
-    rCtx.roundRect(124, y, 8, 68, 4);
-    rCtx.roundRect(380, y, 8, 68, 4);
+    rCtx.roundRect(124, y, 8, 68, 2);
+    rCtx.roundRect(380, y, 8, 68, 2);
     rCtx.fill();
   }
+  aCtx.restore();
 
-  // Warm gold road-stud dots nestled between the double centerline
+  // Subtle asphalt grain erosion back over painted stripes so markings look physically painted onto rough tarmac
+  const postImg = aCtx.getImageData(0, 0, W, H);
+  const pd = postImg.data;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      const g = (hash2(x, y, W, H, 777) - 0.5) * 16;
+      pd[idx] = clampByte(pd[idx] + g);
+      pd[idx + 1] = clampByte(pd[idx + 1] + g);
+      pd[idx + 2] = clampByte(pd[idx + 2] + g);
+    }
+  }
+  aCtx.putImageData(postImg, 0, 0);
+
+  // Raised road-stud cat's eyes nestled between the double centerline
   for (let y = 64; y < H; y += 128) {
-    aCtx.fillStyle = '#fff6cc';
+    aCtx.fillStyle = '#f2d98a';
     aCtx.beginPath();
     aCtx.roundRect(253, y, 6, 8, 2);
     aCtx.fill();
-    rCtx.fillStyle = 'rgb(168,168,168)';
+    rCtx.fillStyle = 'rgb(128,128,128)';
     rCtx.fillRect(253, y, 6, 8);
   }
 
@@ -260,204 +359,228 @@ function createRoadTextures(): { roadMap: THREE.CanvasTexture; roadRoughnessMap:
       THREE.ClampToEdgeWrapping,
       THREE.RepeatWrapping,
       true,
-      8
+      16
     ),
     roadRoughnessMap: toSmoothPbrTexture(
       roughCanvas,
       THREE.ClampToEdgeWrapping,
       THREE.RepeatWrapping,
       false,
-      8
+      16
+    ),
+    roadNormalMap: heightFieldToNormalTexture(
+      heightField,
+      W,
+      H,
+      1.65,
+      THREE.ClampToEdgeWrapping,
+      THREE.RepeatWrapping,
+      16
     ),
   };
 }
 
 /**
- * 512x512 vibrant painterly cel-styled Hyrule grass terrain albedo.
- * Luminous warm-emerald neutral base so biome & weather tints glow richly,
- * adorned with soft sunlit botanical grass blade strokes and subtle clover clusters.
+ * 512x512 realistic sunlit coastal grassland PBR texture set (albedo + normal + roughness).
+ * Replaces blurry neon-green Play-Doh gradients with crisp tactile grass blades, dry straw, and soil pores.
  */
-function createTerrainTexture(): THREE.CanvasTexture {
+function createTerrainTextures(): {
+  terrainMap: THREE.CanvasTexture;
+  terrainNormalMap: THREE.CanvasTexture;
+  terrainRoughnessMap: THREE.CanvasTexture;
+} {
   const W = 512;
   const H = 512;
   const [c, ctx] = makeSmoothCanvas(W, H);
+  const [rc, rCtx] = makeSmoothCanvas(W, H);
   const img = ctx.createImageData(W, H);
+  const rImg = rCtx.createImageData(W, H);
   const data = img.data;
+  const rData = rImg.data;
+  const heightField = new Float32Array(W * H);
 
   for (let y = 0; y < H; y++) {
     const v = y / H;
     for (let x = 0; x < W; x++) {
       const u = x / W;
 
-      // Rolling sunlit Hyrule wind-wave grass fields (tileable across edges)
       const broad = tileFbm(u, v, 4, 3, 211);
-      const windWave = tileFbm(u + 0.14, v * 0.72 + 0.27, 8, 3, 307);
-      const painterly = tileFbm(u * 1.4 - 0.22, v * 0.85 + 0.11, 14, 2, 353);
-      const fine = tileNoise2D(u, v, 48, 48, 419);
-      const blades = tileNoise2D(u, v, 28, 96, 521);
+      const clumps = tileFbm(u + 0.14, v * 0.88 + 0.27, 10, 3, 307);
+      const blades = tileNoise2D(u, v, 64, 96, 521);
+      const fine = hash2(x, y, W, H, 419);
 
-      // Balanced painterly sage-emerald neutral meadow base so biome tints glow richly without neon blowout!
-      const sunPatch = (broad - 0.5) * 34;
-      const windShift = (windWave - 0.5) * 28;
-      const strokeShift = (painterly - 0.5) * 20;
-      const microShift = (fine - 0.5) * 9 + (blades - 0.5) * 12;
+      // Earthy soil & dry coastal grass pockets mixed organically into sunlit olive-green grass
+      const soilMask = Math.max(0, Math.min(1, (0.42 - clumps) * 2.4));
+      const dryMask = Math.max(0, Math.min(1, (broad - 0.56) * 2.2));
 
-      const r = clampByte(198 + sunPatch * 1.02 + windShift * 0.86 + strokeShift * 0.75 + microShift * 0.85);
-      const g = clampByte(226 + sunPatch * 0.84 + windShift * 0.96 + strokeShift * 0.82 + microShift * 1.05);
-      const b = clampByte(188 + sunPatch * 0.50 + windShift * 0.56 + strokeShift * 0.52 + microShift * 0.74);
+      const bladeVar = (blades - 0.5) * 34 + (fine - 0.5) * 24;
+      const clumpVar = (clumps - 0.5) * 28;
+
+      // Neutral-natural bright base (tinted cleanly by biome PBR terrain color in WorldRenderer)
+      let r = 174 + clumpVar * 0.9 + bladeVar * 0.85 + dryMask * 26 - soilMask * 16;
+      let g = 192 + clumpVar * 0.85 + bladeVar * 1.0 + dryMask * 12 - soilMask * 34;
+      let b = 148 + clumpVar * 0.55 + bladeVar * 0.65 - dryMask * 14 - soilMask * 30;
 
       const idx = (y * W + x) * 4;
-      data[idx] = r;
-      data[idx + 1] = g;
-      data[idx + 2] = b;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
       data[idx + 3] = 255;
+
+      const roughByte = clampByte(Math.max(0.86, Math.min(0.99, 0.94 + soilMask * 0.04 - (blades - 0.5) * 0.06)) * 255);
+      rData[idx] = roughByte;
+      rData[idx + 1] = roughByte;
+      rData[idx + 2] = roughByte;
+      rData[idx + 3] = 255;
+
+      heightField[y * W + x] =
+        0.5 + (clumps - 0.5) * 0.28 + (blades - 0.5) * 0.42 + (fine - 0.5) * 0.24 - soilMask * 0.22;
     }
   }
   ctx.putImageData(img, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
 
-  // Painterly Ghibli/Zelda gouache sunlit & emerald grass sweeps (wrapped seamlessly across edges)
-  for (let i = 0; i < 185; i++) {
-    const cx = hash2(i, 1, 1024, 1024, 901) * W;
-    const cy = hash2(i, 2, 1024, 1024, 907) * H;
-    const rx = 16 + hash2(i, 3, 1024, 1024, 911) * 30;
-    const ry = 4.5 + hash2(i, 4, 1024, 1024, 919) * 10;
-    const angle = (hash2(i, 5, 1024, 1024, 929) - 0.5) * 0.52 - 0.22;
-    const kind = hash2(i, 6, 1024, 1024, 937);
-    const fill =
-      kind > 0.56
-        ? 'rgba(242, 250, 198, 0.16)'
-        : kind > 0.20
-          ? 'rgba(112, 168, 118, 0.15)'
-          : 'rgba(176, 158, 118, 0.10)'; // subtle warm earthen undertone dapples
-
-    for (let ox = -1; ox <= 1; ox++) {
-      for (let oy = -1; oy <= 1; oy++) {
-        const px = cx + ox * W;
-        const py = cy + oy * H;
-        if (px + rx < 0 || px - rx > W || py + ry < 0 || py - ry > H) continue;
-        ctx.save();
-        ctx.translate(px, py);
-        ctx.rotate(angle);
-        ctx.fillStyle = fill;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    }
-  }
-
-  // Crisp botanical grass tuft strokes (3-blade painterly clusters)
+  // Fine crisp organic grass blade & dry straw strokes (wrapped seamlessly)
   ctx.lineCap = 'round';
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 420; i++) {
     const cx = hash2(i, 10, 1024, 1024, 1103) * W;
     const cy = hash2(i, 11, 1024, 1024, 1109) * H;
-    const len = 7 + hash2(i, 12, 1024, 1024, 1117) * 10;
-    const isSunlit = hash2(i, 13, 1024, 1024, 1123) > 0.44;
-    ctx.strokeStyle = isSunlit ? 'rgba(244, 252, 194, 0.32)' : 'rgba(104, 158, 108, 0.28)';
-    ctx.lineWidth = 1.7;
+    const len = 5 + hash2(i, 12, 1024, 1024, 1117) * 9;
+    const kind = hash2(i, 13, 1024, 1024, 1123);
+    ctx.strokeStyle =
+      kind > 0.68
+        ? 'rgba(222, 214, 152, 0.34)' // sunlit dry coastal grass
+        : kind > 0.32
+          ? 'rgba(130, 166, 98, 0.34)' // natural olive blade
+          : 'rgba(84, 110, 66, 0.32)'; // deep turf shadow blade
+    ctx.lineWidth = 1.25;
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
         const px = cx + ox * W;
         const py = cy + oy * H;
-        if (px < -18 || px > W + 18 || py < -18 || py > H + 18) continue;
+        if (px < -14 || px > W + 14 || py < -14 || py > H + 14) continue;
         for (let b = -1; b <= 1; b++) {
-          const tipX = px + b * 4.5 + 1.5;
-          const tipY = py - len * (b === 0 ? 1.0 : 0.78);
+          const tipX = px + b * 3.2 + 1.2;
+          const tipY = py - len * (b === 0 ? 1.0 : 0.75);
           ctx.beginPath();
-          ctx.moveTo(px + b * 1.4, py);
-          ctx.quadraticCurveTo(px + b * 2.6, py - len * 0.55, tipX, tipY);
+          ctx.moveTo(px + b * 1.1, py);
+          ctx.quadraticCurveTo(px + b * 2.0, py - len * 0.55, tipX, tipY);
           ctx.stroke();
         }
       }
     }
   }
 
-  // Subtle sunlit clover & wildflower accents (light neutral cream/buttercup so biome tint harmonizes)
-  for (let i = 0; i < 42; i++) {
-    const cx = hash2(i, 21, 1024, 1024, 1301) * W;
-    const cy = hash2(i, 22, 1024, 1024, 1307) * H;
-    const r = 2.0 + hash2(i, 23, 1024, 1024, 1319) * 1.8;
-    const isFlower = hash2(i, 24, 1024, 1024, 1327) > 0.62;
-
-    for (let ox = -1; ox <= 1; ox++) {
-      for (let oy = -1; oy <= 1; oy++) {
-        const px = cx + ox * W;
-        const py = cy + oy * H;
-        if (px < -10 || px > W + 10 || py < -10 || py > H + 10) continue;
-        ctx.fillStyle = isFlower ? 'rgba(255, 250, 214, 0.42)' : 'rgba(164, 214, 148, 0.34)';
-        for (let leaf = 0; leaf < 3; leaf++) {
-          const ang = (leaf * Math.PI * 2) / 3 + i * 0.5;
-          ctx.beginPath();
-          ctx.arc(px + Math.cos(ang) * r * 0.9, py + Math.sin(ang) * r * 0.9, r * 0.72, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-  }
-
-  return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 8);
+  return {
+    terrainMap: toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 16),
+    terrainNormalMap: heightFieldToNormalTexture(
+      heightField,
+      W,
+      H,
+      2.2,
+      THREE.RepeatWrapping,
+      THREE.RepeatWrapping,
+      16
+    ),
+    terrainRoughnessMap: toSmoothPbrTexture(rc, THREE.RepeatWrapping, THREE.RepeatWrapping, false, 8),
+  };
 }
 
 /**
- * 256x256 crisp cel-styled racing crimson/ivory beveled curb stripes.
+ * 256x256 realistic weathered painted concrete racing curb PBR set (albedo + normal + roughness).
  */
-function createCurbTexture(): THREE.CanvasTexture {
+function createCurbTextures(): {
+  curbMap: THREE.CanvasTexture;
+  curbNormalMap: THREE.CanvasTexture;
+  curbRoughnessMap: THREE.CanvasTexture;
+} {
   const W = 256;
   const H = 256;
   const [c, ctx] = makeSmoothCanvas(W, H);
+  const [rc, rCtx] = makeSmoothCanvas(W, H);
 
-  // Top half: painterly Hyrule vermilion-crimson dressed stone racing block
+  // Top half: weathered racing crimson paint over concrete
   const redGrad = ctx.createLinearGradient(0, 0, W, 0);
-  redGrad.addColorStop(0, '#b52e3a');
-  redGrad.addColorStop(0.14, '#d94854');
-  redGrad.addColorStop(0.5, '#e85b64');
-  redGrad.addColorStop(0.86, '#d64450');
-  redGrad.addColorStop(1, '#a92834');
+  redGrad.addColorStop(0, '#962830');
+  redGrad.addColorStop(0.14, '#bd3840');
+  redGrad.addColorStop(0.5, '#c93f47');
+  redGrad.addColorStop(0.86, '#b5343c');
+  redGrad.addColorStop(1, '#85222a');
   ctx.fillStyle = redGrad;
   ctx.fillRect(0, 0, W, 128);
 
-  // Bottom half: warm dressed Hyrule sunlit limestone & cream block
+  // Bottom half: weathered off-white painted concrete
   const whiteGrad = ctx.createLinearGradient(0, 0, W, 0);
-  whiteGrad.addColorStop(0, '#cfc5ad');
-  whiteGrad.addColorStop(0.14, '#efe7d2');
-  whiteGrad.addColorStop(0.5, '#f7f1e0');
-  whiteGrad.addColorStop(0.86, '#eae1cb');
-  whiteGrad.addColorStop(1, '#c6bba2');
+  whiteGrad.addColorStop(0, '#b5b1a6');
+  whiteGrad.addColorStop(0.14, '#d8d4c8');
+  whiteGrad.addColorStop(0.5, '#e2dfd4');
+  whiteGrad.addColorStop(0.86, '#d2cec2');
+  whiteGrad.addColorStop(1, '#a9a59a');
   ctx.fillStyle = whiteGrad;
   ctx.fillRect(0, 128, W, 128);
 
-  // Clean cel-shaded chiseled stone seam joints & subtle sunlit edge wear between curb blocks
+  // Concrete block expansion joints
   const drawJoint = (y: number) => {
-    const g = ctx.createLinearGradient(0, y - 6, 0, y + 6);
-    g.addColorStop(0, 'rgba(38, 46, 68, 0)');
-    g.addColorStop(0.42, 'rgba(38, 46, 68, 0.36)');
-    g.addColorStop(0.58, 'rgba(255, 250, 232, 0.30)');
-    g.addColorStop(1, 'rgba(255, 250, 232, 0)');
+    const g = ctx.createLinearGradient(0, y - 5, 0, y + 5);
+    g.addColorStop(0, 'rgba(28, 30, 34, 0)');
+    g.addColorStop(0.45, 'rgba(28, 30, 34, 0.58)');
+    g.addColorStop(0.62, 'rgba(245, 240, 228, 0.22)');
+    g.addColorStop(1, 'rgba(245, 240, 228, 0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, y - 6, W, 12);
+    ctx.fillRect(0, y - 5, W, 10);
   };
   drawJoint(128);
   drawJoint(254);
 
-  // Subtle chiseled limestone grain & sunlit crown bevel
   const img = ctx.getImageData(0, 0, W, H);
+  const rImg = rCtx.createImageData(W, H);
   const d = img.data;
+  const rd = rImg.data;
+  const heightField = new Float32Array(W * H);
+
   for (let y = 0; y < H; y++) {
     const v = y / H;
+    const jointDip =
+      Math.exp(-Math.pow((y - 128) / 3.2, 2)) +
+      Math.exp(-Math.pow((y < 12 ? y : 256 - y) / 3.2, 2));
     for (let x = 0; x < W; x++) {
       const u = x / W;
-      const n = (tileFbm(u, v, 14, 2, 601) - 0.5) * 14 + (tileNoise2D(u, v, 56, 56, 617) - 0.5) * 8;
+      const concrete = (tileFbm(u, v, 14, 3, 601) - 0.5) * 26;
+      const pores = (hash2(x, y, W, H, 617) - 0.5) * 20;
+      // Rubber tire scuffing near inner edge
+      const scuff = u < 0.25 ? (0.25 - u) * 4 * (tileFbm(u, v, 8, 2, 643) > 0.54 ? 26 : 0) : 0;
       const idx = (y * W + x) * 4;
-      d[idx] = clampByte(d[idx] + n);
-      d[idx + 1] = clampByte(d[idx + 1] + n * 0.96);
-      d[idx + 2] = clampByte(d[idx + 2] + n * 0.88);
+      d[idx] = clampByte(d[idx] + concrete + pores - scuff);
+      d[idx + 1] = clampByte(d[idx + 1] + concrete * 0.98 + pores - scuff);
+      d[idx + 2] = clampByte(d[idx + 2] + concrete * 0.95 + pores - scuff);
+
+      const rb = clampByte(Math.max(0.84, Math.min(0.98, 0.92 + (pores / 255) * 0.3)) * 255);
+      rd[idx] = rb;
+      rd[idx + 1] = rb;
+      rd[idx + 2] = rb;
+      rd[idx + 3] = 255;
+
+      heightField[y * W + x] =
+        0.5 + (concrete / 100) * 0.45 + (pores / 100) * 0.35 - jointDip * 0.65;
     }
   }
   ctx.putImageData(img, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
 
-  return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 8);
+  return {
+    curbMap: toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 16),
+    curbNormalMap: heightFieldToNormalTexture(
+      heightField,
+      W,
+      H,
+      2.0,
+      THREE.RepeatWrapping,
+      THREE.RepeatWrapping,
+      16
+    ),
+    curbRoughnessMap: toSmoothPbrTexture(rc, THREE.RepeatWrapping, THREE.RepeatWrapping, false, 8),
+  };
 }
 
 /**
@@ -824,12 +947,12 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
 
 function createRadialShadowTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeSmoothCanvas(128, 128);
-  // Subtle cool indigo-tinted contact shadow matching Hyrule cel-shaded aesthetic
-  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
-  g.addColorStop(0.0, 'rgba(22, 32, 54, 0.58)');
-  g.addColorStop(0.48, 'rgba(26, 38, 64, 0.32)');
-  g.addColorStop(0.80, 'rgba(30, 44, 74, 0.08)');
-  g.addColorStop(1.0, 'rgba(30, 44, 74, 0.0)');
+  // Deep grounded neutral-charcoal PBR contact occlusion shadow so bikes & cars anchor solidly to asphalt
+  const g = ctx.createRadialGradient(64, 64, 5, 64, 64, 60);
+  g.addColorStop(0.0, 'rgba(8, 11, 16, 0.78)');
+  g.addColorStop(0.45, 'rgba(12, 16, 24, 0.46)');
+  g.addColorStop(0.78, 'rgba(16, 20, 30, 0.14)');
+  g.addColorStop(1.0, 'rgba(16, 20, 30, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
   return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
@@ -1170,9 +1293,9 @@ function createHqArchBlockTextures(): HqArchBlockTextures {
 export function getHqAtlas(): HqTextureAtlas {
   if (_cachedHqAtlas) return _cachedHqAtlas;
 
-  const { roadMap, roadRoughnessMap } = createRoadTextures();
-  const terrainMap = createTerrainTexture();
-  const curbMap = createCurbTexture();
+  const { roadMap, roadRoughnessMap, roadNormalMap } = createRoadTextures();
+  const { terrainMap, terrainNormalMap, terrainRoughnessMap } = createTerrainTextures();
+  const { curbMap, curbNormalMap, curbRoughnessMap } = createCurbTextures();
   const radialShadowMap = createRadialShadowTexture();
   const boostPadMap = createBoostPadTexture();
   const billboardMaps = [
@@ -1229,8 +1352,13 @@ export function getHqAtlas(): HqTextureAtlas {
   _cachedHqAtlas = {
     roadMap,
     roadRoughnessMap,
+    roadNormalMap,
     terrainMap,
+    terrainNormalMap,
+    terrainRoughnessMap,
     curbMap,
+    curbNormalMap,
+    curbRoughnessMap,
     radialShadowMap,
     boostPadMap,
     billboardMaps,

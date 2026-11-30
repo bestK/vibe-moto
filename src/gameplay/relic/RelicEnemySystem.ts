@@ -147,7 +147,7 @@ export interface RelicEnemy extends SpatialHashItem {
   knockbackVel: THREE.Vector3;
   facingYaw: number;
   root: THREE.Group;
-  bodyMat: THREE.MeshToonMaterial;
+  bodyMat: THREE.MeshStandardMaterial;
   baseColor: THREE.Color;
   rig: PooledVisualRig;
 }
@@ -196,14 +196,14 @@ interface SharedAssets {
   hpBgGeo: THREE.PlaneGeometry;
   hpFillGeo: THREE.PlaneGeometry;
   // Shared materials
-  boneMat: THREE.MeshToonMaterial;
+  boneMat: THREE.MeshStandardMaterial;
   amberEyeMat: THREE.MeshBasicMaterial;
   magmaCoreMat: THREE.MeshBasicMaterial;
-  darkArmorMat: THREE.MeshToonMaterial;
-  clubWoodMat: THREE.MeshToonMaterial;
+  darkArmorMat: THREE.MeshStandardMaterial;
+  clubWoodMat: THREE.MeshStandardMaterial;
   violetEyeMat: THREE.MeshBasicMaterial;
   runeShardMat: THREE.MeshBasicMaterial;
-  crownGoldMat: THREE.MeshToonMaterial;
+  crownGoldMat: THREE.MeshStandardMaterial;
   hpBgMat: THREE.MeshBasicMaterial;
   disposables: Array<{ dispose(): void }>;
 }

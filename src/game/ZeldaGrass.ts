@@ -631,28 +631,31 @@ export class ZeldaGrassSystem {
     this.flowerMat.uniforms.uFadeStart.value = cfg.fadeStart * 0.80;
     this.flowerMat.uniforms.uFadeEnd.value = cfg.fadeEnd * 0.86;
 
-    // Ground root matches terrain tint closely; mid/tip stay rich emerald with golden-chartreuse only at gust crests!
-    (gu.uGroundColor.value as THREE.Color).copy(terrainTint);
+    // Match grass root to actual photographic aerial_grass_rock average coastal turf albedo * biome tint!
+    const rootTint = (gu.uGroundColor.value as THREE.Color).copy(terrainTint);
+    rootTint.r *= 0.42;
+    rootTint.g *= 0.48;
+    rootTint.b *= 0.24;
     if (biome === 2) {
-      // Gerudo / Eldin sunlit golden savanna steppe grass
-      this._midCol.set('#968838').lerp(terrainTint, 0.40);
-      this._tipCol.set('#c4aa4c');
-      this._gustTipCol.set('#e6d276');
+      // Sunlit golden dry canyon grass
+      this._midCol.set('#7f7238').lerp(rootTint, 0.45);
+      this._tipCol.set('#a8944c');
+      this._gustTipCol.set('#cbb86e');
     } else if (biome === 3) {
-      // Lanayru twilight moonlit emerald-teal meadow
-      this._midCol.set('#2c5c62').lerp(terrainTint, 0.35);
-      this._tipCol.set('#4c8f84');
-      this._gustTipCol.set('#7ec9ba');
+      // Moonlit twilight coastal grass
+      this._midCol.set('#28464c').lerp(rootTint, 0.40);
+      this._tipCol.set('#3e6460');
+      this._gustTipCol.set('#62928a');
     } else if (biome === 1) {
-      // Korok / Faron deep lush spruce-emerald highland meadow
-      this._midCol.set('#37823e').lerp(terrainTint, 0.32);
-      this._tipCol.set('#64ad44');
-      this._gustTipCol.set('#9fd456');
+      // Deep alpine spruce-valley grass
+      this._midCol.set('#385c30').lerp(rootTint, 0.40);
+      this._tipCol.set('#587a3c');
+      this._gustTipCol.set('#809a4e');
     } else {
-      // Authentic BOTW Hyrule Field vivid emerald root -> rich meadow green mid -> sunlit lime-gold curved tip
-      this._midCol.set('#3ca824').lerp(terrainTint, 0.30);
-      this._tipCol.set('#78cc34');
-      this._gustTipCol.set('#c4e64a');
+      // Natural sunlit coastal olive-emerald turf matching real aerial_grass_rock photo texture
+      this._midCol.set('#4c6428').lerp(rootTint, 0.45);
+      this._tipCol.set('#748636');
+      this._gustTipCol.set('#a2ac4e');
     }
 
     (gu.uMidColor.value as THREE.Color).copy(this._midCol);

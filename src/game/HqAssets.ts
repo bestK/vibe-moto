@@ -7,13 +7,14 @@ import {
   convertMaterialToZeldaToon,
   convertSceneMaterialsToZeldaToon,
   createZeldaToonMaterial,
+  type PbrSurfaceKind,
 } from './ZeldaToon';
 
 export type HqAnimalKind = 'cow' | 'sheep' | 'dog' | 'boar' | 'goose';
 
 export interface HqInstancedMeshSpec {
   geometry: THREE.BufferGeometry;
-  material: THREE.MeshToonMaterial;
+  material: THREE.MeshStandardMaterial | THREE.MeshStandardMaterial[];
 }
 
 export interface HqAssetBank {
@@ -62,14 +63,14 @@ export interface HqCharacterPalette {
 }
 
 export interface HqCharacterMatSet {
-  jacket: THREE.MeshToonMaterial;
-  accent: THREE.MeshToonMaterial;
-  trim: THREE.MeshToonMaterial;
-  hair: THREE.MeshToonMaterial;
-  skin: THREE.MeshToonMaterial;
-  pants: THREE.MeshToonMaterial;
-  boots: THREE.MeshToonMaterial;
-  all: THREE.MeshToonMaterial[];
+  jacket: THREE.MeshStandardMaterial;
+  accent: THREE.MeshStandardMaterial;
+  trim: THREE.MeshStandardMaterial;
+  hair: THREE.MeshStandardMaterial;
+  skin: THREE.MeshStandardMaterial;
+  pants: THREE.MeshStandardMaterial;
+  boots: THREE.MeshStandardMaterial;
+  all: THREE.MeshStandardMaterial[];
   preserveModelColors?: boolean;
 }
 
@@ -94,14 +95,10 @@ export type CustomWeaponKind = 'stool' | 'pan' | 'scallion' | 'deliverybox';
 
 let _customWeaponMasters: Record<CustomWeaponKind, THREE.Group> | null = null;
 
-function makeWeaponToonMat(color: number, specular = 0.28): THREE.MeshToonMaterial {
+function makeWeaponToonMat(color: number, specular = 0.28): THREE.MeshStandardMaterial {
   return createZeldaToonMaterial({
     color,
-    rimColor: 0xfff6dc,
-    rimStrength: 0.42,
-    rimPower: 2.4,
-    shadowTint: 0x5c7ec8,
-    shadowTintStrength: 0.44,
+    surfaceKind: specular >= 0.45 ? 'metal' : specular >= 0.28 ? 'paint' : 'wood',
     specularStrength: specular,
     specularPower: 28,
   });
@@ -249,6 +246,9 @@ interface InstancedToonProfile {
   emissiveBakeBoost?: number;
   transparent?: boolean;
   opacity?: number;
+  surfaceKind?: PbrSurfaceKind;
+  envMapIntensity?: number;
+  microDetailStrength?: number;
   vehicleKind?: 'sedan' | 'raceCar' | 'police' | 'truck';
 }
 
@@ -491,15 +491,106 @@ function extractInstancedSpec(
     opacity: profile.opacity ?? 1.0,
     emissive: profile.emissiveHex !== undefined ? profile.emissiveHex : 0x000000,
     emissiveIntensity: profile.emissiveIntensity ?? 0,
-    rimColor: profile.rimColor ?? 0xfff4d2,
-    rimStrength: profile.rimStrength ?? 0.34,
-    rimPower: profile.rimPower ?? 2.6,
-    shadowTint: profile.shadowTint ?? 0x7a9ee6,
-    shadowTintStrength: profile.shadowTintStrength ?? 0.46,
+    surfaceKind: profile.surfaceKind ?? (profile.vehicleKind ? 'paint' : 'matte'),
+    envMapIntensity: profile.envMapIntensity ?? (profile.vehicleKind ? 1.55 : undefined),
+    microDetailStrength: profile.microDetailStrength,
     vehicleShading: Boolean(profile.vehicleKind),
   });
 
   return { geometry: merged, material };
+}
+
+/**
+ * Extracts a real photo-textured PBR GLB (such as Poly Haven boulders or SpeedTree-style pine trees)
+ * into a single InstancedMesh-compatible BufferGeometry preserving UVs, normalMaps, roughnessMaps,
+ * and alpha-cutout multi-material groups (1 draw call per unique material across the whole forest!).
+ */
+function extractTexturedInstancedSpec(
+  root: THREE.Group,
+  opts: { envMapIntensity?: number; normalScale?: number; fallbackProfile?: InstancedToonProfile } = {}
+): HqInstancedMeshSpec {
+  root.updateMatrixWorld(true);
+  const parts: THREE.BufferGeometry[] = [];
+  const materials: THREE.MeshStandardMaterial[] = [];
+  const envInt = opts.envMapIntensity ?? 0.35;
+  const norScale = opts.normalScale ?? 1.0;
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+
+    const srcMatRaw = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const srcStd = srcMatRaw as THREE.MeshStandardMaterial | undefined;
+    if (!srcStd || !srcStd.map) return;
+
+    const src = mesh.geometry;
+    const baked = src.index ? src.toNonIndexed() : src.clone();
+    baked.applyMatrix4(mesh.matrixWorld);
+    if (!baked.getAttribute('normal')) baked.computeVertexNormals();
+
+    const posAttr = baked.getAttribute('position');
+    const normAttr = baked.getAttribute('normal');
+    const uvAttr = baked.getAttribute('uv');
+    if (!posAttr || !normAttr || !uvAttr) {
+      baked.dispose();
+      return;
+    }
+
+    const clean = new THREE.BufferGeometry();
+    clean.setAttribute('position', posAttr.clone());
+    clean.setAttribute('normal', normAttr.clone());
+    clean.setAttribute('uv', uvAttr.clone());
+
+    const isAlphaCutout =
+      srcStd.alphaTest > 0.01 ||
+      srcStd.transparent ||
+      /needle|leaf|foliage|bough|twig/i.test(srcStd.name || mesh.name || '');
+
+    const tuneTex = (t: THREE.Texture | null | undefined) => {
+      if (!t) return null;
+      t.anisotropy = 8;
+      return t;
+    };
+
+    const pbrMat = new THREE.MeshStandardMaterial({
+      name: srcStd.name || mesh.name || 'pbr_textured_prop',
+      color: srcStd.color ? srcStd.color.clone() : new THREE.Color(0xffffff),
+      map: tuneTex(srcStd.map),
+      normalMap: tuneTex(srcStd.normalMap),
+      normalScale: new THREE.Vector2(norScale, norScale),
+      roughnessMap: tuneTex(srcStd.roughnessMap),
+      aoMap: tuneTex(srcStd.aoMap),
+      roughness: srcStd.roughnessMap ? 1.0 : Math.max(0.76, srcStd.roughness ?? 0.86),
+      metalness: Math.min(0.05, srcStd.metalness ?? 0.0),
+      envMapIntensity: envInt,
+      alphaTest: isAlphaCutout ? Math.max(0.42, srcStd.alphaTest || 0.42) : 0,
+      transparent: false, // alphaTest cutout gives crisp depth-sorted shadows with zero transparency sorting artifacts!
+      side: isAlphaCutout ? THREE.DoubleSide : THREE.FrontSide,
+    });
+
+    parts.push(clean);
+    materials.push(pbrMat);
+    baked.dispose();
+    src.dispose();
+  });
+
+  if (parts.length === 0) {
+    return extractInstancedSpec(root, opts.fallbackProfile ?? { surfaceKind: 'rock' });
+  }
+
+  const useGroups = materials.length > 1;
+  const merged = mergeGeometries(parts, useGroups);
+  for (const p of parts) p.dispose();
+  if (!merged) {
+    throw new Error('Failed to merge textured GLB geometries for instanced mesh spec');
+  }
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+
+  return {
+    geometry: merged,
+    material: useGroups ? materials : materials[0],
+  };
 }
 
 function extractUvGeometry(root: THREE.Group): THREE.BufferGeometry {
@@ -945,10 +1036,8 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           : sedanSpec;
 
         const animalProfile: InstancedToonProfile = {
-          rimColor: 0xfff4cc,
-          rimStrength: 0.42,
-          rimPower: 2.35,
-          shadowTint: 0x7d9de0,
+          surfaceKind: 'fabric',
+          microDetailStrength: 0.24,
           emissiveBakeBoost: 0.05,
         };
 
@@ -982,13 +1071,11 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
         const characterHumanScene = characterHumanRaw ? preparedFallbackChar : avatarScenes[2];
 
         const archGlassSpec = extractInstancedSpec(archGlassRaw, {
-          rimColor: 0xe6fbff,
-          rimStrength: 0.44,
-          rimPower: 2.1,
-          shadowTint: 0x7ab4e8,
+          surfaceKind: 'glass',
+          envMapIntensity: 1.9,
           emissiveBakeBoost: 0.1,
           transparent: true,
-          opacity: 0.78,
+          opacity: 0.72,
         });
 
         const bank: HqAssetBank = {
@@ -998,59 +1085,50 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           weaponFistScene: weaponFistRaw ? prepareWeaponMaster(weaponFistRaw) : null,
           weaponBatScene: weaponBatRaw ? prepareWeaponMaster(weaponBatRaw) : null,
           weaponChainScene: weaponChainRaw ? prepareWeaponMaster(weaponChainRaw) : null,
-          pine: extractInstancedSpec(pineRaw, {
-            rimColor: 0xfff3b8,
-            rimStrength: 0.34,
-            rimPower: 2.6,
-            shadowTint: 0x6c96d8,
-            emissiveBakeBoost: 0,
+          pine: extractTexturedInstancedSpec(pineRaw, {
+            envMapIntensity: 0.34,
+            normalScale: 0.9,
+            fallbackProfile: {
+              surfaceKind: 'foliage',
+              microDetailStrength: 0.30,
+              emissiveBakeBoost: 0,
+            },
           }),
           palm: extractInstancedSpec(palmRaw, {
-            rimColor: 0xfff4bd,
-            rimStrength: 0.36,
-            rimPower: 2.5,
-            shadowTint: 0x6ea0db,
+            surfaceKind: 'foliage',
+            microDetailStrength: 0.32,
             emissiveBakeBoost: 0,
           }),
-          boulder: extractInstancedSpec(boulderRaw, {
-            rimColor: 0xfff6dc,
-            rimStrength: 0.24,
-            rimPower: 3.0,
-            shadowTint: 0x7a9ad6,
-            emissiveBakeBoost: 0,
+          boulder: extractTexturedInstancedSpec(boulderRaw, {
+            envMapIntensity: 0.32,
+            normalScale: 1.15,
+            fallbackProfile: {
+              surfaceKind: 'rock',
+              microDetailStrength: 0.45,
+              emissiveBakeBoost: 0,
+            },
           }),
           sedan: sedanSpec,
           raceCar: raceCarSpec,
           truck: extractInstancedSpec(truckRaw, {
-            rimColor: 0xfff5d8,
-            rimStrength: 0.32,
-            rimPower: 2.7,
-            shadowTint: 0x7896d6,
             emissiveBakeBoost: 0.16,
             vehicleKind: 'truck',
+            envMapIntensity: 1.35,
           }),
           police: extractInstancedSpec(policeRaw, {
-            rimColor: 0xe8f4ff,
-            rimStrength: 0.4,
-            rimPower: 2.4,
-            shadowTint: 0x6e8fd8,
             emissiveBakeBoost: 0.32,
             vehicleKind: 'police',
+            envMapIntensity: 1.55,
           }),
           crate: extractInstancedSpec(crateRaw, {
-            rimColor: 0x8ef9ff,
-            rimStrength: 0.46,
-            rimPower: 2.2,
-            shadowTint: 0x6b90d6,
-            emissiveHex: 0x2a1f0a,
-            emissiveIntensity: 0.28,
-            emissiveBakeBoost: 0.28,
+            surfaceKind: 'wood',
+            microDetailStrength: 0.34,
+            emissiveHex: 0x1a1206,
+            emissiveIntensity: 0.12,
+            emissiveBakeBoost: 0.18,
           }),
           crystal: extractInstancedSpec(crystalRaw, {
-            rimColor: 0x9cf7ff,
-            rimStrength: 0.54,
-            rimPower: 2.0,
-            shadowTint: 0x62a0e0,
+            surfaceKind: 'crystal',
             emissiveHex: 0x163848,
             emissiveIntensity: 0.38,
             emissiveBakeBoost: 0.24,
@@ -1064,34 +1142,24 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           lapArchScene: prepareAoBuildingMaster(lapArchRaw, 0.32, 0xe8f8ff),
           archBlockGeo: extractUvGeometry(archBlockRaw),
           archPillar: extractInstancedSpec(archPillarRaw, {
-            rimColor: 0xfff6dc,
-            rimStrength: 0.24,
-            rimPower: 3.0,
-            shadowTint: 0x7998d6,
+            surfaceKind: 'rock',
+            microDetailStrength: 0.28,
             emissiveBakeBoost: 0,
           }),
           archFoliage: extractInstancedSpec(archFoliageRaw, {
-            rimColor: 0xfff5bd,
-            rimStrength: 0.36,
-            rimPower: 2.5,
-            shadowTint: 0x6b98d8,
+            surfaceKind: 'foliage',
+            microDetailStrength: 0.28,
             emissiveBakeBoost: 0,
           }),
           archGlass: archGlassSpec,
           archNeon: extractInstancedSpec(archNeonRaw, {
-            rimColor: 0xffe9a3,
-            rimStrength: 0.44,
-            rimPower: 2.2,
-            shadowTint: 0x7292d6,
+            surfaceKind: 'paint',
             emissiveHex: 0x523c14,
             emissiveIntensity: 0.55,
             emissiveBakeBoost: 0.38,
           }),
           archComputer: extractInstancedSpec(archComputerRaw, {
-            rimColor: 0x7cf8ec,
-            rimStrength: 0.42,
-            rimPower: 2.2,
-            shadowTint: 0x6890d8,
+            surfaceKind: 'metal',
             emissiveHex: 0x0c3834,
             emissiveIntensity: 0.36,
             emissiveBakeBoost: 0.34,
@@ -1318,9 +1386,9 @@ export function cloneHqHumanCharacter(
   const mats = createHqCharacterMaterials(palette, shouldPreserve);
   const bones: Record<string, THREE.Bone> = {};
   const restQuats: Record<string, THREE.Quaternion> = {};
-  const convertedCache = new Map<string, THREE.MeshToonMaterial>();
+  const convertedCache = new Map<string, THREE.MeshStandardMaterial>();
 
-  const convertPreservedMat = (m: THREE.Material, hasVC: boolean): THREE.MeshToonMaterial => {
+  const convertPreservedMat = (m: THREE.Material, hasVC: boolean): THREE.MeshStandardMaterial => {
     const key = `${m.uuid}|${hasVC ? 1 : 0}`;
     const existing = convertedCache.get(key);
     if (existing) return existing;
@@ -1343,25 +1411,22 @@ export function cloneHqHumanCharacter(
       lname.includes('bell');
     const isBodySkin = hasVC || lname.includes('skinmat') || lname.includes('hand_mat');
 
-    const toon = convertMaterialToZeldaToon(m, hasVC, {
-      rimColor: isMetal ? 0xfff0b2 : 0xfff7dc,
-      rimStrength: isGlint ? 0.16 : isMetal ? 0.54 : isBodySkin ? 0.5 : 0.46,
-      rimPower: isMetal ? 2.0 : isBodySkin ? 2.15 : 2.25,
-      shadowTint: 0x6c92e4,
-      shadowTintStrength: isGlint ? 0.12 : 0.52,
-      specularColor: isMetal ? 0xfff2b8 : 0xffffff,
-      specularStrength: isGlint ? 0 : isMetal ? 0.54 : isEyeOrVisor ? 0.48 : isBodySkin ? 0 : undefined,
-      specularPower: isMetal ? 40 : isEyeOrVisor ? 46 : undefined,
+    const pbr = convertMaterialToZeldaToon(m, hasVC, {
+      surfaceKind: isMetal ? 'metal' : isEyeOrVisor ? 'glass' : 'fabric',
+      roughness: isGlint ? 0.2 : isMetal ? 0.22 : isEyeOrVisor ? 0.1 : isBodySkin ? 0.88 : 0.84,
+      metalness: isMetal ? 0.88 : isEyeOrVisor ? 0.25 : 0.0,
+      envMapIntensity: isMetal ? 1.55 : isEyeOrVisor ? 1.8 : 0.3,
+      microDetailStrength: isMetal || isEyeOrVisor || isGlint ? 0 : 0.2,
       preserveVertexColors: true,
     });
     if (isGlint) {
-      toon.emissive.setHex(0xffffff);
-      toon.emissiveIntensity = Math.max(0.65, toon.emissiveIntensity);
+      pbr.emissive.setHex(0xffffff);
+      pbr.emissiveIntensity = Math.max(0.65, pbr.emissiveIntensity);
     }
-    toon.userData.hqOwned = true;
-    convertedCache.set(key, toon);
-    mats.all.push(toon);
-    return toon;
+    pbr.userData.hqOwned = true;
+    convertedCache.set(key, pbr);
+    mats.all.push(pbr);
+    return pbr;
   };
 
   const mapMat = (m: THREE.Material, hasVC: boolean): THREE.Material => {
@@ -2053,7 +2118,7 @@ export function cloneHqDeliveryBox(
   bank: HqAssetBank,
   bodyHex: number,
   accentHex: number
-): { group: THREE.Group; bodyMat: THREE.MeshToonMaterial; accentMat: THREE.MeshToonMaterial } {
+): { group: THREE.Group; bodyMat: THREE.MeshStandardMaterial; accentMat: THREE.MeshStandardMaterial } {
   const group = bank.deliveryBoxScene.clone(true);
   const bodyMat = createZeldaToonMaterial({
     name: 'deliv_body',

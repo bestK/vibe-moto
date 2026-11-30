@@ -25,6 +25,8 @@ export const GradeShader = {
     uTemperature: { value: 0.024 },
     uMidtoneLift: { value: 0.008 },
     uGrain: { value: 0.012 },
+    uSharpen: { value: 0.16 },
+    uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     uFlashColor: { value: new THREE.Color(1, 1, 1) },
     uFlashStrength: { value: 0 },
     uSpeedFactor: { value: 0 },
@@ -49,6 +51,8 @@ export const GradeShader = {
     uniform float uTemperature;
     uniform float uMidtoneLift;
     uniform float uGrain;
+    uniform float uSharpen;
+    uniform vec2  uTexelSize;
     uniform vec3  uFlashColor;
     uniform float uFlashStrength;
     uniform float uSpeedFactor;
@@ -76,6 +80,17 @@ export const GradeShader = {
         color.b = texture2D(tDiffuse, clamp(uv - offset, 0.0, 1.0)).b;
       } else {
         color = texture2D(tDiffuse, uv).rgb;
+      }
+
+      // Subtle photographic micro-sharpening (makes real 1K PBR asphalt, cliff rock & reflections razor-crisp)
+      if (uSharpen > 0.005) {
+        vec3 nL = texture2D(tDiffuse, uv + vec2(-uTexelSize.x, 0.0)).rgb;
+        vec3 nR = texture2D(tDiffuse, uv + vec2( uTexelSize.x, 0.0)).rgb;
+        vec3 nT = texture2D(tDiffuse, uv + vec2(0.0,  uTexelSize.y)).rgb;
+        vec3 nB = texture2D(tDiffuse, uv + vec2(0.0, -uTexelSize.y)).rgb;
+        vec3 blur = (nL + nR + nT + nB) * 0.25;
+        vec3 detail = clamp(color - blur, vec3(-0.08), vec3(0.08));
+        color += detail * uSharpen;
       }
 
       if (uSpeedFactor > 0.01) {
@@ -287,6 +302,10 @@ export class VfxPostProcessing {
       Math.max(2, Math.floor(this.width * bloomScale)),
       Math.max(2, Math.floor(this.height * bloomScale))
     );
+    (this.gradePass.uniforms.uTexelSize.value as THREE.Vector2).set(
+      1 / Math.max(1, this.width * this.dpr),
+      1 / Math.max(1, this.height * this.dpr)
+    );
   }
 
   render(dt: number): void {
@@ -330,21 +349,22 @@ export class VfxPostProcessing {
   private applyQualityAndLighting(): void {
     const day = this.daylightFactor;
 
-    // Day: threshold 1.16, strength 0.21, radius 0.34 (razor-crisp Zelda skies + gleaming HDR sun/Relic/nitro)
-    // Dusk/Night: threshold 0.86, strength 0.44, radius 0.42 (luminous magic/neon/nitro glow)
+    // Day: tight HDR threshold 1.28, subtle strength 0.16 (only real sun glints/headlights/VFX bloom, zero hazy wash)
+    // Dusk/Night: threshold 0.90, strength 0.40 (luminous magic/neon/nitro/taillight glow)
     const dayStrengthMul = this.quality === 'medium' ? 0.85 : 1.0;
-    this.bloomPass.threshold = THREE.MathUtils.lerp(0.86, 1.16, day);
-    this.bloomPass.strength = THREE.MathUtils.lerp(0.44, 0.21, day) * dayStrengthMul;
-    this.bloomPass.radius = THREE.MathUtils.lerp(0.42, 0.34, day);
+    this.bloomPass.threshold = THREE.MathUtils.lerp(0.90, 1.28, day);
+    this.bloomPass.strength = THREE.MathUtils.lerp(0.40, 0.16, day) * dayStrengthMul;
+    this.bloomPass.radius = THREE.MathUtils.lerp(0.40, 0.30, day);
     this.bloomPass.enabled = this.quality !== 'low';
 
     const u = this.gradePass.uniforms;
-    u.uTemperature.value = THREE.MathUtils.lerp(-0.044, 0.024, day);
-    u.uMidtoneLift.value = THREE.MathUtils.lerp(0.0, 0.008, day);
-    u.uSaturation.value = THREE.MathUtils.lerp(1.12, 1.05, day);
-    u.uVibrance.value = THREE.MathUtils.lerp(0.10, 0.16, day);
-    u.uContrast.value = THREE.MathUtils.lerp(1.07, 1.06, day);
-    u.uVignette.value = THREE.MathUtils.lerp(0.26, 0.11, day);
-    u.uGrain.value = this.quality === 'high' ? 0.011 : 0.0;
+    u.uTemperature.value = THREE.MathUtils.lerp(-0.036, 0.016, day);
+    u.uMidtoneLift.value = THREE.MathUtils.lerp(0.0, 0.002, day);
+    u.uSaturation.value = THREE.MathUtils.lerp(1.08, 1.03, day);
+    u.uVibrance.value = THREE.MathUtils.lerp(0.08, 0.10, day);
+    u.uContrast.value = THREE.MathUtils.lerp(1.08, 1.07, day);
+    u.uVignette.value = THREE.MathUtils.lerp(0.24, 0.10, day);
+    u.uGrain.value = this.quality === 'high' ? 0.006 : 0.0;
+    u.uSharpen.value = this.quality === 'high' ? 0.22 : this.quality === 'medium' ? 0.12 : 0.0;
   }
 }

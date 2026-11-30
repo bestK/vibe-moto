@@ -154,7 +154,7 @@ function saveRecords(records: StoredRecords): void {
 interface RelicPedestalMeshes {
   root: THREE.Group;
   crystal: THREE.Mesh;
-  crystalMat: THREE.MeshToonMaterial;
+  crystalMat: THREE.MeshStandardMaterial;
   innerGlow: THREE.Mesh;
   innerGlowMat: THREE.MeshBasicMaterial;
   rings: THREE.Mesh[];

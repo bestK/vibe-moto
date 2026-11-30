@@ -68,11 +68,11 @@ export interface WeatherRenderSnapshot {
 const WEATHER_SPECS: Readonly<Record<WeatherId, WeatherVisualSpec>> = {
   clear: {
     id: 'clear',
-    fogColor: new THREE.Color('#9cd3f0'),
+    fogColor: new THREE.Color('#a8d1ec'),
     fogBlendBiome: 0.45,
-    fogNear: 112,
-    fogFar: 345,
-    sunColor: new THREE.Color('#fff1d4'),
+    fogNear: 148,
+    fogFar: 410,
+    sunColor: new THREE.Color('#fff4df'),
     sunIntensity: 1.52,
     hemiSky: new THREE.Color('#b6e0ff'),
     hemiGround: new THREE.Color('#4a5b50'),
@@ -117,7 +117,7 @@ const WEATHER_SPECS: Readonly<Record<WeatherId, WeatherVisualSpec>> = {
     hemiSky: new THREE.Color('#6a82a3'),
     hemiGround: new THREE.Color('#1d2638'),
     hemiIntensity: 0.92,
-    roadTint: new THREE.Color('#7a8ba3'), // glossy darkened wet asphalt
+    roadTint: new THREE.Color('#7f858d'), // realistic wet dark charcoal asphalt (no unnatural navy tint)
     terrainTint: new THREE.Color('#5a707d'),
     terrainBlend: 0.46,
     headlightOpacity: 0.88,

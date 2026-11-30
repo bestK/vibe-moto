@@ -24,7 +24,13 @@ import { getPixelAtlas } from './PixelTextures';
 import { getChinaAtlas } from './ChinaTextures';
 import { getHqAssetBankSync, loadHqAssetBank, type HqAssetBank } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
-import { createZeldaToonMaterial, setZeldaToonSpecular, updateZeldaWorldUniforms } from './ZeldaToon';
+import { getRealPbrBank, loadRealHdriEnvironment } from './PbrAssets';
+import {
+  createOutdoorPbrEnvironment,
+  createZeldaToonMaterial,
+  setZeldaToonSpecular,
+  updateZeldaWorldUniforms,
+} from './ZeldaToon';
 import { ZeldaGrassSystem } from './ZeldaGrass';
 import { ZeldaSkySystem } from './ZeldaSky';
 import { CrossingAnimal } from './AnimalSystem';
@@ -133,11 +139,11 @@ const QUALITY_PROFILES: readonly QualityProfile[] = [
   },
   // Tier 2: Crisp HD mode for fast machines
   {
-    dprDesktop: 1.25,
+    dprDesktop: 1.35,
     dprMobile: 1.0,
     roadSlices: ROAD_SLICES, // 324m ahead + 144m behind
-    propRange: 285,
-    maxFogFar: 368,
+    propRange: 295,
+    maxFogFar: 425,
     maxWeatherDrops: MAX_WEATHER_DROPS,
     maxParticles: MAX_PARTICLES,
   },
@@ -267,10 +273,10 @@ const BIOME_FOG = [
 ];
 
 const BIOME_FOG_HQ = [
-  new THREE.Color('#9ad5f5'), // 0 Hyrule Field crisp azure-sky atmospheric perspective mist
-  new THREE.Color('#9cd8cc'), // 1 Korok/Faron fresh emerald-jade highland mist
-  new THREE.Color('#ecc092'), // 2 Gerudo/Eldin golden sunlit canyon haze
-  new THREE.Color('#2a3b70'), // 3 Lanayru vibrant twilight/night cobalt mist
+  new THREE.Color('#a4cfec'), // 0 Sunlit coastal azure atmospheric haze
+  new THREE.Color('#9ec8c4'), // 1 Alpine spruce highland haze
+  new THREE.Color('#e2bc92'), // 2 Golden canyon dust haze
+  new THREE.Color('#253562'), // 3 Moonlit twilight cobalt mist
 ];
 
 const BIOME_TERRAIN_TINT = [
@@ -281,11 +287,15 @@ const BIOME_TERRAIN_TINT = [
 ];
 
 const BIOME_TERRAIN_HQ = [
-  new THREE.Color('#58a63f'), // authentic Breath of the Wild Hyrule Field sage-emerald meadow
-  new THREE.Color('#3e8f4e'), // Korok/Faron lush spruce highland
-  new THREE.Color('#ce894e'), // Gerudo/Eldin warm sandstone-ochre
-  new THREE.Color('#3e598c'), // Lanayru moonlit twilight ridge
+  new THREE.Color('#dce6c8'), // Bright natural sunlit multiplier for real photo aerial_grass_rock
+  new THREE.Color('#b8d6be'), // Cool alpine pine valley tint
+  new THREE.Color('#ebd0ae'), // Warm golden coastal canyon tint
+  new THREE.Color('#889cc4'), // Moonlit twilight ridge tint
 ];
+
+const HQ_SUN_OFFSET_X = -46;
+const HQ_SUN_OFFSET_Y = 52;
+const HQ_SUN_OFFSET_Z = -46;
 
 interface HqAtmoPreset {
   sunColor: THREE.Color;
@@ -300,65 +310,65 @@ interface HqAtmoPreset {
 
 const HQ_ATMO_PRESETS: Readonly<Record<WeatherId, HqAtmoPreset>> = {
   clear: {
-    sunColor: new THREE.Color('#fff3d4'),
-    sunIntensity: 2.38,
-    hemiSky: new THREE.Color('#7cc8ff'),
-    hemiGround: new THREE.Color('#4a6e50'),
-    hemiIntensity: 0.98,
-    rimColor: new THREE.Color('#98d2ff'),
-    rimIntensity: 0.68,
+    sunColor: new THREE.Color('#fff5e0'),
+    sunIntensity: 3.15,
+    hemiSky: new THREE.Color('#8cc5fa'),
+    hemiGround: new THREE.Color('#3a4236'),
+    hemiIntensity: 0.56,
+    rimColor: new THREE.Color('#b0d4f8'),
+    rimIntensity: 0.16,
     fogBiomeBlend: 0.72,
   },
   sunset: {
-    sunColor: new THREE.Color('#ffad5e'),
-    sunIntensity: 2.15,
-    hemiSky: new THREE.Color('#ffc290'),
-    hemiGround: new THREE.Color('#3f3562'),
-    hemiIntensity: 0.88,
-    rimColor: new THREE.Color('#ff9e5e'),
-    rimIntensity: 0.72,
+    sunColor: new THREE.Color('#ffaa5a'),
+    sunIntensity: 2.78,
+    hemiSky: new THREE.Color('#f8be8c'),
+    hemiGround: new THREE.Color('#342d4c'),
+    hemiIntensity: 0.50,
+    rimColor: new THREE.Color('#ffa268'),
+    rimIntensity: 0.18,
     fogBiomeBlend: 0.34,
   },
   storm: {
-    sunColor: new THREE.Color('#9ec0e8'),
-    sunIntensity: 1.32,
-    hemiSky: new THREE.Color('#6f8fb8'),
-    hemiGround: new THREE.Color('#25334a'),
-    hemiIntensity: 0.86,
-    rimColor: new THREE.Color('#7dbaff'),
-    rimIntensity: 0.56,
+    sunColor: new THREE.Color('#9eb8d8'),
+    sunIntensity: 1.48,
+    hemiSky: new THREE.Color('#6c88ab'),
+    hemiGround: new THREE.Color('#1f2a3c'),
+    hemiIntensity: 0.60,
+    rimColor: new THREE.Color('#7ca8d8'),
+    rimIntensity: 0.14,
     fogBiomeBlend: 0.2,
   },
   fog: {
-    sunColor: new THREE.Color('#e8f1f7'),
-    sunIntensity: 1.48,
-    hemiSky: new THREE.Color('#cbe0f0'),
-    hemiGround: new THREE.Color('#5a707e'),
-    hemiIntensity: 0.98,
-    rimColor: new THREE.Color('#c8e4f8'),
-    rimIntensity: 0.42,
+    sunColor: new THREE.Color('#e4edf4'),
+    sunIntensity: 1.72,
+    hemiSky: new THREE.Color('#c2d6e8'),
+    hemiGround: new THREE.Color('#4a5b66'),
+    hemiIntensity: 0.64,
+    rimColor: new THREE.Color('#c4dcf0'),
+    rimIntensity: 0.12,
     fogBiomeBlend: 0.16,
   },
   snow: {
-    sunColor: new THREE.Color('#edf6ff'),
-    sunIntensity: 1.92,
-    hemiSky: new THREE.Color('#b8dcff'),
-    hemiGround: new THREE.Color('#6480a2'),
-    hemiIntensity: 1.02,
-    rimColor: new THREE.Color('#bee6ff'),
-    rimIntensity: 0.68,
+    sunColor: new THREE.Color('#eef6ff'),
+    sunIntensity: 2.48,
+    hemiSky: new THREE.Color('#b4d8fc'),
+    hemiGround: new THREE.Color('#5a728e'),
+    hemiIntensity: 0.66,
+    rimColor: new THREE.Color('#bee2fc'),
+    rimIntensity: 0.16,
     fogBiomeBlend: 0.22,
   },
 };
 
 const HQ_NIGHT_ATMO: HqAtmoPreset = {
   sunColor: new THREE.Color('#9cc4ff'),
-  sunIntensity: 1.48,
-  hemiSky: new THREE.Color('#5074ba'),
-  hemiGround: new THREE.Color('#242e52'),
-  hemiIntensity: 0.82,
+  sunIntensity: 1.65,
+  hemiSky: new THREE.Color('#4868a8'),
+  hemiGround: new THREE.Color('#1c2442'),
+  hemiIntensity: 0.52,
   rimColor: new THREE.Color('#60a5fa'),
-  rimIntensity: 0.74,
+  rimIntensity: 0.22,
   fogBiomeBlend: 0.82,
 };
 
@@ -439,8 +449,10 @@ export class WorldRenderer {
   private readonly skyDomeBlendMat: THREE.MeshBasicMaterial;
   private readonly zeldaSky: ZeldaSkySystem;
   private readonly zeldaGrass: ZeldaGrassSystem;
+  private pbrEnvMap: THREE.Texture;
+  private readonly _syncedSunDir = new THREE.Vector3(HQ_SUN_OFFSET_X, HQ_SUN_OFFSET_Y, HQ_SUN_OFFSET_Z).normalize();
   private readonly pixelPostMat: THREE.MeshLambertMaterial;
-  private readonly hqPostMat: THREE.MeshToonMaterial;
+  private readonly hqPostMat: THREE.MeshStandardMaterial;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -472,15 +484,15 @@ export class WorldRenderer {
   private readonly roadGeo: THREE.BufferGeometry;
   private readonly roadMesh: THREE.Mesh;
   private readonly pixelRoadMat: THREE.MeshLambertMaterial;
-  private readonly hqRoadMat: THREE.MeshToonMaterial;
+  private readonly hqRoadMat: THREE.MeshStandardMaterial;
   private readonly curbLGeo: THREE.BufferGeometry;
   private readonly curbRGeo: THREE.BufferGeometry;
   private readonly curbLMesh: THREE.Mesh;
   private readonly curbRMesh: THREE.Mesh;
   private readonly pixelCurbMat: THREE.MeshLambertMaterial;
-  private readonly hqCurbMat: THREE.MeshToonMaterial;
+  private readonly hqCurbMat: THREE.MeshStandardMaterial;
   private readonly pixelTerrainMat: THREE.MeshLambertMaterial;
-  private readonly hqTerrainMat: THREE.MeshToonMaterial;
+  private readonly hqTerrainMat: THREE.MeshStandardMaterial;
   private readonly infiniteTerrainGeo: THREE.BufferGeometry;
   private readonly infiniteTerrainMesh: THREE.Mesh;
   private lastTerrSnapX = Number.NaN;
@@ -748,23 +760,40 @@ export class WorldRenderer {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
-    this.fog = new THREE.Fog('#9ad5f5', 124, QUALITY_PROFILES[this.qualityTier].maxFogFar);
+    this.fog = new THREE.Fog('#a4cfec', 148, QUALITY_PROFILES[this.qualityTier].maxFogFar);
     this.scene.fog = this.fog;
-    // HQ mode uses cel-shaded MeshToonMaterial + directional sun/hemi/rim lights (no boot-time PMREM IBL needed)
-    this.scene.environment = null;
+    // Procedural HDR PMREM fallback on frame 0, seamlessly upgraded to real CC0 32-bit sky_day_1k.hdr once loaded!
+    this.pbrEnvMap = createOutdoorPbrEnvironment(this.renderer, this._syncedSunDir);
+    this.scene.environment = this.pbrEnvMap;
+    loadRealHdriEnvironment(this.renderer).then((hdrEnv) => {
+      if (hdrEnv) {
+        this.pbrEnvMap = hdrEnv;
+        if (this.visualStyle === 'hq') {
+          this.scene.environment = hdrEnv;
+        }
+      }
+    });
 
     this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.15, 760);
     this.scene.add(this.camera);
 
     const atlas = getPixelAtlas();
     const hqAtlas = getHqAtlas();
+    const pbrBank = getRealPbrBank(this.renderer);
+    // Calibrate true 1:1 physical square tiling for real photographic 1K asphalt & concrete maps
+    pbrBank.asphalt.map.repeat.set(3.6, 2.88);
+    pbrBank.asphalt.normalMap.repeat.set(3.6, 2.88);
+    pbrBank.asphalt.roughnessMap.repeat.set(3.6, 2.88);
+    pbrBank.concrete.map.repeat.set(0.6, 2.6);
+    pbrBank.concrete.normalMap.repeat.set(0.6, 2.6);
+    pbrBank.concrete.roughnessMap.repeat.set(0.6, 2.6);
 
     // Dual-layer legacy sky domes (active in 'pixel' mode; replaced by ZeldaSkySystem in 'hq' mode)
     const initialSky = hqAtlas.skyTextures.clear;
@@ -801,50 +830,53 @@ export class WorldRenderer {
     this.zeldaGrass = new ZeldaGrassSystem();
     this.scene.add(this.zeldaGrass.group);
 
-    // Zelda: Breath of the Wild Hyrule golden-sun lighting + cool sky hemisphere bounce + shadowless back-rim light
-    this.hemiLight = new THREE.HemisphereLight('#7cc8ff', '#4a6e50', 0.98);
+    // Physically balanced coastal outdoor lighting: warm afternoon sun + sky/ground hemisphere + subtle bounce fill
+    this.hemiLight = new THREE.HemisphereLight('#8cc5fa', '#3a4236', 0.56);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff3d4', 2.38);
-    this.sunLight.position.set(-54, 42, 22);
+    this.sunLight = new THREE.DirectionalLight('#fff5e0', 3.15);
+    this.sunLight.position.set(HQ_SUN_OFFSET_X, HQ_SUN_OFFSET_Y, -14 + HQ_SUN_OFFSET_Z);
     this.sunLight.target.position.set(0, 0, -14);
     this.sunLight.castShadow = true;
-    const shadowRes = this.isCoarsePointer ? 1024 : 1280;
+    const shadowRes = this.isCoarsePointer ? 1024 : 2048;
     this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 6;
-    this.sunLight.shadow.camera.far = 165;
-    this.sunLight.shadow.camera.left = -40;
-    this.sunLight.shadow.camera.right = 40;
-    this.sunLight.shadow.camera.top = 40;
-    this.sunLight.shadow.camera.bottom = -40;
-    this.sunLight.shadow.bias = -0.00038;
-    this.sunLight.shadow.normalBias = 0.036;
+    this.sunLight.shadow.camera.far = 175;
+    this.sunLight.shadow.camera.left = -34;
+    this.sunLight.shadow.camera.right = 34;
+    this.sunLight.shadow.camera.top = 34;
+    this.sunLight.shadow.camera.bottom = -34;
+    this.sunLight.shadow.bias = -0.00024;
+    this.sunLight.shadow.normalBias = 0.024;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Shadowless cool-sky back-rim light opposite the golden sun (0 shadow cost!)
-    // Separates avatars, bikes, race cars, animals, Relic crystal & trees cleanly off the landscape
-    this.rimLight = new THREE.DirectionalLight('#98d2ff', 0.68);
-    this.rimLight.position.set(52, 22, -34);
+    // Subtle shadowless opposite sky bounce light (real reflections come from PMREM environment!)
+    this.rimLight = new THREE.DirectionalLight('#b0d4f8', 0.16);
+    this.rimLight.position.set(52, 24, 38);
     this.rimLight.target.position.set(0, 0, -14);
     this.rimLight.castShadow = false;
     this.scene.add(this.rimLight);
     this.scene.add(this.rimLight.target);
 
-    // Sliding ribbon meshes (road, curbs, terrain shoulders) with Zelda BOTW cel-shaded HQ & Pixel materials
+    // Sliding ribbon meshes (road, curbs, terrain shoulders) with real photographic CC0 PBR maps & Pixel fallback
     this.roadGeo = this.createRibbonGeometry(ROAD_SLICES);
     this.pixelRoadMat = new THREE.MeshLambertMaterial({ map: atlas.road, color: 0xffffff });
     this.hqRoadMat = createZeldaToonMaterial({
       name: 'hq_road',
-      map: hqAtlas.roadMap,
+      surfaceKind: 'asphalt',
+      map: pbrBank.asphalt.map,
+      normalMap: pbrBank.asphalt.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughnessMap: pbrBank.asphalt.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.02,
+      envMapIntensity: 0.58,
       color: 0xffffff,
-      rimColor: 0xfff3cf,
-      rimStrength: 0.12,
-      rimPower: 3.2,
-      coolRimStrength: 0.08,
-      shadowTint: 0x6f9ad8,
-      shadowTintStrength: 0.44,
-      specularStrength: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+      highwayMarkings: true,
       worldCloudShadows: true,
     });
     this.roadMesh = new THREE.Mesh(this.roadGeo, this.hqRoadMat);
@@ -896,14 +928,19 @@ export class WorldRenderer {
     this.pixelCurbMat = new THREE.MeshLambertMaterial({ map: atlas.curb });
     this.hqCurbMat = createZeldaToonMaterial({
       name: 'hq_curb',
-      map: hqAtlas.curbMap,
+      surfaceKind: 'rock',
+      map: pbrBank.concrete.map,
+      normalMap: pbrBank.concrete.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: pbrBank.concrete.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.02,
+      envMapIntensity: 0.34,
       color: 0xffffff,
-      rimColor: 0xfff5d6,
-      rimStrength: 0.2,
-      rimPower: 2.8,
-      shadowTint: 0x729cd8,
-      shadowTintStrength: 0.42,
-      specularStrength: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+      curbMarkings: true,
     });
     this.curbLGeo = this.createRibbonGeometry(ROAD_SLICES);
     this.curbLMesh = new THREE.Mesh(this.curbLGeo, this.hqCurbMat);
@@ -922,16 +959,19 @@ export class WorldRenderer {
     });
     this.hqTerrainMat = createZeldaToonMaterial({
       name: 'hq_terrain',
-      map: hqAtlas.terrainMap,
+      surfaceKind: 'terrain',
+      map: pbrBank.grass.map,
+      normalMap: pbrBank.grass.normalMap,
+      normalScale: new THREE.Vector2(0.68, 0.68),
+      roughnessMap: pbrBank.grass.roughnessMap,
+      cliffMap: pbrBank.cliff.map,
+      cliffNormalMap: pbrBank.cliff.normalMap,
+      cliffRoughnessMap: pbrBank.cliff.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.0,
+      envMapIntensity: 0.28,
       color: this.smoothTerrainTint,
       vertexColors: true,
-      rimColor: 0xfff4c4,
-      rimStrength: 0.18,
-      rimPower: 3.2,
-      coolRimStrength: 0.12,
-      shadowTint: 0x629cd4,
-      shadowTintStrength: 0.48,
-      specularStrength: 0,
       worldCloudShadows: true,
       terrainCliffBlend: true,
     });
@@ -1273,24 +1313,39 @@ export class WorldRenderer {
     this.wildGroup.add(this.wildTrunkInst, this.wildPineInst, this.wildRockInst);
     this.scene.add(this.wildGroup);
 
-    const postGeo = new THREE.BoxGeometry(0.32, 1.25, 0.32);
-    postGeo.translate(0, 0.62, 0);
+    const postGeo = new THREE.BoxGeometry(0.18, 1.08, 0.18);
+    postGeo.translate(0, 0.54, 0);
     this.pixelPostMat = new THREE.MeshLambertMaterial({ color: 0xe9ecef, flatShading: true });
     this.hqPostMat = createZeldaToonMaterial({
-      name: 'hq_stone_post',
-      color: 0xdfd8c4,
-      rimColor: 0xfff4d0,
-      rimStrength: 0.28,
-      rimPower: 2.6,
-      shadowTint: 0x6e98d8,
-      shadowTintStrength: 0.48,
-      specularStrength: 0,
+      name: 'hq_steel_post',
+      surfaceKind: 'metal',
+      color: 0x8a939e,
+      roughness: 0.36,
+      metalness: 0.78,
+      envMapIntensity: 1.2,
     });
     this.postInst = this.makeInstanced(postGeo, this.hqPostMat, MAX_PROPS_PER_POOL * 2);
 
-    const lampGeo = new THREE.BoxGeometry(0.38, 6.4, 0.38);
-    lampGeo.translate(0, 3.2, 0);
-    this.lampInst = this.makeInstanced(lampGeo, new THREE.MeshBasicMaterial({ color: 0xffd166 }), MAX_PROPS_PER_POOL);
+    // Sleek galvanized highway streetlight pole + curved arm + warm lamp housing (replaces solid yellow block stick!)
+    const lampGeo = mergeBoxGeometries(
+      [
+        { w: 0.16, h: 6.2, d: 0.16, x: 0, y: 3.1, z: 0, colorHex: 0x454f5e },
+        { w: 0.34, h: 0.35, d: 0.34, x: 0, y: 0.18, z: 0, colorHex: 0x626b78 },
+        { w: 1.45, h: 0.11, d: 0.11, x: 0.68, y: 6.12, z: 0, colorHex: 0x515c6c },
+        { w: 0.52, h: 0.14, d: 0.24, x: 1.32, y: 6.02, z: 0, colorHex: 0xffe49e },
+      ],
+      true
+    );
+    const lampMat = createZeldaToonMaterial({
+      name: 'hq_street_lamp',
+      surfaceKind: 'metal',
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.38,
+      metalness: 0.72,
+      envMapIntensity: 1.15,
+    });
+    this.lampInst = this.makeInstanced(lampGeo, lampMat, MAX_PROPS_PER_POOL);
 
     const boostGeo = new THREE.PlaneGeometry(3.1, 7.2);
     boostGeo.rotateX(-Math.PI / 2);
@@ -2160,7 +2215,8 @@ export class WorldRenderer {
     const cells = INF_TERRAIN_N;
     const side = cells + 1;
     const half = (cells * INF_TERRAIN_CELL) * 0.5;
-    const roadClearOuter = ROAD_HALF_WIDTH + CURB_WIDTH + 3.0;
+    const roadClearInner = ROAD_HALF_WIDTH + CURB_WIDTH + 2.4;
+    const roadClearOuter = ROAD_HALF_WIDTH + CURB_WIDTH + 7.2;
     const twoCell = INF_TERRAIN_CELL * 2.0;
 
     if (!this.terrBaseColScratch || this.terrBaseColScratch.length !== colArr.length) {
@@ -2181,8 +2237,14 @@ export class WorldRenderer {
 
       const absLat = Math.abs(wx - rX);
       if (absLat < roadClearOuter) {
-        const dip = absLat < ROAD_HALF_WIDTH + CURB_WIDTH ? 1.0 : (roadClearOuter - absLat) / 3.0;
-        wy -= 0.28 * dip;
+        const dip =
+          absLat < roadClearInner
+            ? 1.0
+            : (roadClearOuter - absLat) / Math.max(0.5, roadClearOuter - roadClearInner);
+        const smoothDip = dip * dip * (3 - 2 * dip);
+        // Guarantee terrain triangles bridging curves & crests stay strictly below the highway deck!
+        const depressed = Math.min(wy - 0.55 * smoothDip, rY - 0.52 * smoothDip);
+        wy = wy + (depressed - wy) * smoothDip;
       }
 
       const vi = (iz * side + ix) * 3;
@@ -2205,7 +2267,7 @@ export class WorldRenderer {
       colArr[vi + 1] = cg;
       colArr[vi + 2] = cb;
 
-      uvArr[ui] = wx * 0.1;
+      uvArr[ui] = wx * 0.16;
       uvArr[ui + 1] = uvV;
     };
 
@@ -2287,7 +2349,7 @@ export class WorldRenderer {
         const ws = snapS + iz * INF_TERRAIN_CELL - half;
         const rX = roadX(ws);
         const rY = roadY(ws);
-        const uvV = ws * 0.1;
+        const uvV = ws * 0.16;
         if (newRow) {
           for (let ix = 0; ix <= cells; ix++) {
             sampleVertex(iz, ix, ws, rX, rY, uvV);
@@ -2321,7 +2383,7 @@ export class WorldRenderer {
         const ws = snapS + iz * INF_TERRAIN_CELL - half;
         const rX = roadX(ws);
         const rY = roadY(ws);
-        const uvV = ws * 0.1;
+        const uvV = ws * 0.16;
         for (let ix = 0; ix <= cells; ix++) {
           sampleVertex(iz, ix, ws, rX, rY, uvV);
         }
@@ -2507,17 +2569,17 @@ export class WorldRenderer {
     const useHqModels = bank !== null;
     this.hqModelsApplied = useHqModels;
 
-    // 1. Tone mapping & real soft PCF shadows (Toon shaders need no PMREM environment map)
+    // 1. Tone mapping, real soft PCF shadows & HDR PMREM environment reflections
     if (isHq) {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.02;
+      this.renderer.toneMappingExposure = 1.05;
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
-      this.sunLight.position.set(-54, 42, 22);
+      this.sunLight.position.set(HQ_SUN_OFFSET_X, HQ_SUN_OFFSET_Y, -14 + HQ_SUN_OFFSET_Z);
       this.rimLight.visible = true;
       this.rimLight.castShadow = false;
-      this.rimLight.position.set(52, 22, -34);
-      this.scene.environment = null;
+      this.rimLight.position.set(52, 24, 38);
+      this.scene.environment = this.pbrEnvMap;
     } else {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.toneMappingExposure = 1.0;
@@ -3508,25 +3570,28 @@ export class WorldRenderer {
     // 7. Update arcade / open-world / on-foot camera (with anti-clipping occlusion & dynamic speed FOV)
     this.updateCamera(local, originS, originX, originY, dt, onFoot, traffic, voxels, timeSec);
 
-    // 7b. Sync shared BOTW world-space uniforms (drifting cloud shadows, wind-swept grass & painterly sky/mountains!)
+    // 7b. Sync shared PBR world-space uniforms (drifting cloud shadows, synced sun direction, coastal grass & sky!)
     const isHq = this.visualStyle === 'hq';
     if (isHq) {
       const targetZ = onFoot?.active ? 0 : -14;
+      const isSunsetWeather = weather?.current === 'sunset';
+      const sunOffY = isSunsetWeather ? 26 : HQ_SUN_OFFSET_Y;
       this.sunLight.target.position.set(0, 0, targetZ);
-      this.sunLight.position.set(-54, 42, targetZ + 36);
+      this.sunLight.position.set(HQ_SUN_OFFSET_X, sunOffY, targetZ + HQ_SUN_OFFSET_Z);
+      this._syncedSunDir.set(HQ_SUN_OFFSET_X, sunOffY, HQ_SUN_OFFSET_Z).normalize();
       this.rimLight.target.position.set(0, 0, targetZ);
 
       const curWeather = weather?.current ?? 'clear';
       let cloudShadowStrength =
         curWeather === 'clear'
-          ? 0.25
+          ? 0.17
           : curWeather === 'sunset'
-            ? 0.21
+            ? 0.14
             : curWeather === 'snow'
-              ? 0.17
+              ? 0.12
               : curWeather === 'storm'
-                ? 0.14
-                : 0.08;
+                ? 0.10
+                : 0.05;
       if (biome === 3) {
         cloudShadowStrength *= 0.42;
       }
@@ -3563,7 +3628,8 @@ export class WorldRenderer {
         this.fog.color,
         dt,
         timeSec,
-        this.qualityTier
+        this.qualityTier,
+        this._syncedSunDir
       );
     }
 
@@ -3659,8 +3725,8 @@ export class WorldRenderer {
     }
     this.smoothFogColor.lerp(this._targetFogColor, rate);
     this.fog.color.copy(this.smoothFogColor);
-    const targetFogNear = isHq && w.current === 'fog' ? Math.max(w.fogNear, 24) : w.fogNear;
-    const targetFogFar = isHq && w.current === 'fog' ? Math.max(w.fogFar, 132) : w.fogFar;
+    const targetFogNear = isHq && w.current === 'fog' ? Math.max(w.fogNear, 46) : w.fogNear;
+    const targetFogFar = isHq && w.current === 'fog' ? Math.max(w.fogFar, 195) : w.fogFar;
     const clampedNear = Math.min(targetFogNear, tierFogMax * 0.44);
     const clampedFar = Math.min(targetFogFar, tierFogMax);
     this.fog.near += (clampedNear - this.fog.near) * rate;
@@ -3838,7 +3904,15 @@ export class WorldRenderer {
         this.weatherDropsInst.setMatrixAt(i, d.matrix);
       }
     } else {
-      // Low rolling mist puffs drifting across shoulders in fog
+      // In HQ PBR mode, skip blocky BoxGeometry fog slabs (atmospheric depth fog handles mist cleanly!)
+      if (this.visualStyle === 'hq') {
+        if (this.lastWeatherDropCount > 0) {
+          this.weatherDropsInst.count = 0;
+          this.lastWeatherDropCount = 0;
+        }
+        return;
+      }
+      // Low rolling mist puffs drifting across shoulders in fog (pixel mode)
       count = Math.max(8, Math.floor(38 * fogWisp));
       this.weatherDropsMat.color.setHex(0xd9e6f0);
       this.weatherDropsMat.opacity = 0.14 * fogWisp;

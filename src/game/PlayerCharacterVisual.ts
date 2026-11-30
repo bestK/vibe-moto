@@ -120,13 +120,13 @@ export class PlayerCharacterVisual {
   private readonly bootMat: THREE.MeshLambertMaterial;
   private readonly heldBlockMesh: THREE.Mesh;
   private readonly heldBlockMat: THREE.MeshLambertMaterial;
-  private readonly hqHeldBlockMat: THREE.MeshToonMaterial;
+  private readonly hqHeldBlockMat: THREE.MeshStandardMaterial;
   private hqHeldBlockMesh: THREE.Mesh | null = null;
 
   // First-person held block & melee weapons attached to camera
   private readonly fpBlockMesh: THREE.Mesh;
   private readonly fpBlockMat: THREE.MeshLambertMaterial;
-  private readonly hqFpBlockMat: THREE.MeshToonMaterial;
+  private readonly hqFpBlockMat: THREE.MeshStandardMaterial;
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
   private readonly fpBatGroup = new THREE.Group();
@@ -679,7 +679,7 @@ export class PlayerCharacterVisual {
                 ? maps.road
                 : null;
 
-    const applyHqMat = (mat: THREE.MeshToonMaterial) => {
+    const applyHqMat = (mat: THREE.MeshStandardMaterial) => {
       const hadMap = mat.map !== null;
       const hasMap = texMap !== null;
       mat.map = texMap;
