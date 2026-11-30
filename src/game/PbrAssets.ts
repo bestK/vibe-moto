@@ -12,6 +12,10 @@ export interface RealPbrBank {
   grass: PbrTextureSet;
   cliff: PbrTextureSet;
   concrete: PbrTextureSet;
+  wood: PbrTextureSet;
+  brick: PbrTextureSet;
+  stone: PbrTextureSet;
+  bark: PbrTextureSet;
 }
 
 let _cachedBank: RealPbrBank | null = null;
@@ -73,6 +77,10 @@ export function getRealPbrBank(renderer?: THREE.WebGLRenderer): RealPbrBank {
     grass: makeSet('grass'),
     cliff: makeSet('cliff'),
     concrete: makeSet('concrete'),
+    wood: makeSet('wood'),
+    brick: makeSet('brick'),
+    stone: makeSet('stone'),
+    bark: makeSet('bark'),
   };
   return _cachedBank;
 }

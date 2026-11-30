@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { HqAssetBank } from './HqAssets';
-import { getHqAtlas } from './HqTextures';
+import { getRealPbrBank } from './PbrAssets';
 import { createZeldaToonMaterial } from './ZeldaToon';
 import {
   TRACK_LENGTH,
@@ -1298,56 +1298,73 @@ export class VoxelWorldVisual {
 
   private getHqBlockMaterials(): Map<BlockType, THREE.Material> {
     if (this.hqBlockMats) return this.hqBlockMats;
-    const maps = getHqAtlas().archBlockMaps;
+    const pbr = getRealPbrBank();
     const m = new Map<BlockType, THREE.Material>();
     m.set(
       1,
       createZeldaToonMaterial({
-        map: maps.grass,
-        rimColor: 0xfff5cc,
-        rimStrength: 0.24,
-        rimPower: 3.0,
-        shadowTint: 0x749ae0,
+        surfaceKind: 'terrain',
+        map: pbr.grass.map,
+        normalMap: pbr.grass.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: pbr.grass.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.30,
+        color: 0xd6e2c4,
       })
     );
     m.set(
       2,
       createZeldaToonMaterial({
-        map: maps.stone,
-        rimColor: 0xfff6e0,
-        rimStrength: 0.22,
-        rimPower: 3.1,
-        shadowTint: 0x7b98d8,
+        surfaceKind: 'rock',
+        map: pbr.stone.map,
+        normalMap: pbr.stone.normalMap,
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        roughnessMap: pbr.stone.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.32,
       })
     );
     m.set(
       3,
       createZeldaToonMaterial({
-        map: maps.wood,
-        rimColor: 0xfff2cc,
-        rimStrength: 0.24,
-        rimPower: 2.9,
-        shadowTint: 0x7d92cc,
+        surfaceKind: 'wood',
+        map: pbr.wood.map,
+        normalMap: pbr.wood.normalMap,
+        normalScale: new THREE.Vector2(0.95, 0.95),
+        roughnessMap: pbr.wood.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.32,
       })
     );
     m.set(
       4,
       createZeldaToonMaterial({
-        map: maps.brick,
-        rimColor: 0xffefd0,
-        rimStrength: 0.22,
-        rimPower: 3.0,
-        shadowTint: 0x7b8ec9,
+        surfaceKind: 'rock',
+        map: pbr.brick.map,
+        normalMap: pbr.brick.normalMap,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        roughnessMap: pbr.brick.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.30,
       })
     );
     m.set(
       9,
       createZeldaToonMaterial({
-        map: maps.road,
-        rimColor: 0xe6f2ff,
-        rimStrength: 0.16,
-        rimPower: 3.4,
-        shadowTint: 0x6f8cc8,
+        surfaceKind: 'asphalt',
+        map: pbr.asphalt.map,
+        normalMap: pbr.asphalt.normalMap,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughnessMap: pbr.asphalt.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.02,
+        envMapIntensity: 0.42,
+        color: 0x7c8088,
       })
     );
     this.hqBlockMats = m;
@@ -1377,13 +1394,17 @@ export class VoxelWorldVisual {
 
     const hqMats = this.getHqBlockMaterials();
     if (!this.hqPlinthMat) {
+      const pbr = getRealPbrBank();
       this.hqPlinthMat = createZeldaToonMaterial({
-        map: getHqAtlas().archBlockMaps.stone,
-        color: 0xb8c0ce,
-        rimColor: 0xfff6e0,
-        rimStrength: 0.16,
-        rimPower: 3.2,
-        shadowTint: 0x7290d0,
+        surfaceKind: 'rock',
+        map: pbr.concrete.map,
+        normalMap: pbr.concrete.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: pbr.concrete.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.32,
+        color: 0xc2c6cc,
       });
     }
     this.plinthInst.material = this.hqPlinthMat;

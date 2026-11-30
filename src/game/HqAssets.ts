@@ -521,7 +521,7 @@ function extractTexturedInstancedSpec(
 
     const srcMatRaw = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const srcStd = srcMatRaw as THREE.MeshStandardMaterial | undefined;
-    if (!srcStd || !srcStd.map) return;
+    if (!srcStd) return;
 
     const src = mesh.geometry;
     const baked = src.index ? src.toNonIndexed() : src.clone();
@@ -530,8 +530,7 @@ function extractTexturedInstancedSpec(
 
     const posAttr = baked.getAttribute('position');
     const normAttr = baked.getAttribute('normal');
-    const uvAttr = baked.getAttribute('uv');
-    if (!posAttr || !normAttr || !uvAttr) {
+    if (!posAttr || !normAttr) {
       baked.dispose();
       return;
     }
@@ -539,12 +538,20 @@ function extractTexturedInstancedSpec(
     const clean = new THREE.BufferGeometry();
     clean.setAttribute('position', posAttr.clone());
     clean.setAttribute('normal', normAttr.clone());
-    clean.setAttribute('uv', uvAttr.clone());
+    const uvAttr = baked.getAttribute('uv');
+    if (uvAttr) {
+      clean.setAttribute('uv', uvAttr.clone());
+    } else {
+      clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+    }
 
+    const matName = srcStd.name || mesh.name || 'pbr_textured_prop';
     const isAlphaCutout =
       srcStd.alphaTest > 0.01 ||
       srcStd.transparent ||
-      /needle|leaf|foliage|bough|twig/i.test(srcStd.name || mesh.name || '');
+      /needle|leaf|foliage|bough|twig|frond/i.test(matName);
+    const isCrystal = /crystal|quartz/i.test(matName);
+    const isMetal = /steel|metal|chrome|iron/i.test(matName) || (srcStd.metalness ?? 0) > 0.5;
 
     const tuneTex = (t: THREE.Texture | null | undefined) => {
       if (!t) return null;
@@ -553,18 +560,30 @@ function extractTexturedInstancedSpec(
     };
 
     const pbrMat = new THREE.MeshStandardMaterial({
-      name: srcStd.name || mesh.name || 'pbr_textured_prop',
+      name: matName,
       color: srcStd.color ? srcStd.color.clone() : new THREE.Color(0xffffff),
       map: tuneTex(srcStd.map),
       normalMap: tuneTex(srcStd.normalMap),
       normalScale: new THREE.Vector2(norScale, norScale),
       roughnessMap: tuneTex(srcStd.roughnessMap),
       aoMap: tuneTex(srcStd.aoMap),
-      roughness: srcStd.roughnessMap ? 1.0 : Math.max(0.76, srcStd.roughness ?? 0.86),
-      metalness: Math.min(0.05, srcStd.metalness ?? 0.0),
-      envMapIntensity: envInt,
+      emissive: srcStd.emissive ? srcStd.emissive.clone() : new THREE.Color(0x000000),
+      emissiveIntensity: srcStd.emissiveIntensity ?? 0,
+      roughness: srcStd.roughnessMap
+        ? 1.0
+        : isCrystal
+          ? 0.14
+          : isMetal
+            ? Math.min(0.42, srcStd.roughness ?? 0.34)
+            : Math.max(0.72, srcStd.roughness ?? 0.85),
+      metalness: isCrystal
+        ? 0.28
+        : isMetal
+          ? Math.max(0.75, srcStd.metalness ?? 0.82)
+          : Math.min(0.05, srcStd.metalness ?? 0.0),
+      envMapIntensity: isCrystal ? 1.75 : isMetal ? 1.45 : envInt,
       alphaTest: isAlphaCutout ? Math.max(0.42, srcStd.alphaTest || 0.42) : 0,
-      transparent: false, // alphaTest cutout gives crisp depth-sorted shadows with zero transparency sorting artifacts!
+      transparent: false,
       side: isAlphaCutout ? THREE.DoubleSide : THREE.FrontSide,
     });
 
@@ -1037,8 +1056,8 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
 
         const animalProfile: InstancedToonProfile = {
           surfaceKind: 'fabric',
-          microDetailStrength: 0.24,
-          emissiveBakeBoost: 0.05,
+          microDetailStrength: 0.34,
+          emissiveBakeBoost: 0.0,
         };
 
         const animals: Record<HqAnimalKind, HqInstancedMeshSpec> = {
@@ -1094,10 +1113,14 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
               emissiveBakeBoost: 0,
             },
           }),
-          palm: extractInstancedSpec(palmRaw, {
-            surfaceKind: 'foliage',
-            microDetailStrength: 0.32,
-            emissiveBakeBoost: 0,
+          palm: extractTexturedInstancedSpec(palmRaw, {
+            envMapIntensity: 0.34,
+            normalScale: 0.95,
+            fallbackProfile: {
+              surfaceKind: 'foliage',
+              microDetailStrength: 0.32,
+              emissiveBakeBoost: 0,
+            },
           }),
           boulder: extractTexturedInstancedSpec(boulderRaw, {
             envMapIntensity: 0.32,
@@ -1120,18 +1143,24 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
             vehicleKind: 'police',
             envMapIntensity: 1.55,
           }),
-          crate: extractInstancedSpec(crateRaw, {
-            surfaceKind: 'wood',
-            microDetailStrength: 0.34,
-            emissiveHex: 0x1a1206,
-            emissiveIntensity: 0.12,
-            emissiveBakeBoost: 0.18,
+          crate: extractTexturedInstancedSpec(crateRaw, {
+            envMapIntensity: 0.4,
+            normalScale: 1.05,
+            fallbackProfile: {
+              surfaceKind: 'wood',
+              microDetailStrength: 0.34,
+              emissiveBakeBoost: 0,
+            },
           }),
-          crystal: extractInstancedSpec(crystalRaw, {
-            surfaceKind: 'crystal',
-            emissiveHex: 0x163848,
-            emissiveIntensity: 0.38,
-            emissiveBakeBoost: 0.24,
+          crystal: extractTexturedInstancedSpec(crystalRaw, {
+            envMapIntensity: 0.35,
+            normalScale: 1.1,
+            fallbackProfile: {
+              surfaceKind: 'crystal',
+              emissiveHex: 0x163848,
+              emissiveIntensity: 0.38,
+              emissiveBakeBoost: 0.24,
+            },
           }),
           animals,
           avatarScenes,
@@ -1141,15 +1170,23 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           dinerScene: prepareAoBuildingMaster(dinerRaw, 0.28, 0xfff2cc),
           lapArchScene: prepareAoBuildingMaster(lapArchRaw, 0.32, 0xe8f8ff),
           archBlockGeo: extractUvGeometry(archBlockRaw),
-          archPillar: extractInstancedSpec(archPillarRaw, {
-            surfaceKind: 'rock',
-            microDetailStrength: 0.28,
-            emissiveBakeBoost: 0,
+          archPillar: extractTexturedInstancedSpec(archPillarRaw, {
+            envMapIntensity: 0.35,
+            normalScale: 0.95,
+            fallbackProfile: {
+              surfaceKind: 'rock',
+              microDetailStrength: 0.28,
+              emissiveBakeBoost: 0,
+            },
           }),
-          archFoliage: extractInstancedSpec(archFoliageRaw, {
-            surfaceKind: 'foliage',
-            microDetailStrength: 0.28,
-            emissiveBakeBoost: 0,
+          archFoliage: extractTexturedInstancedSpec(archFoliageRaw, {
+            envMapIntensity: 0.34,
+            normalScale: 0.85,
+            fallbackProfile: {
+              surfaceKind: 'foliage',
+              microDetailStrength: 0.28,
+              emissiveBakeBoost: 0,
+            },
           }),
           archGlass: archGlassSpec,
           archNeon: extractInstancedSpec(archNeonRaw, {

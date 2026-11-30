@@ -457,7 +457,9 @@ const PBR_FRAG_VEHICLE_COLOR = /* glsl */ `
 	float zLuma = dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
 	float zIsTire = ( 1.0 - zVehPaint ) * ( 1.0 - zVehGlass ) * ( 1.0 - zVehEmit ) * ( 1.0 - smoothstep( 0.05, 0.19, zLuma ) );
 	diffuseColor.rgb *= mix( 1.0, 0.72, zIsTire );
-	// Deepen metallic automotive paint & sharpen taillight crimson emissive tone
+	// Deepen metallic automotive paint, ground undercarriage AO near tarmac & sharpen taillight crimson emissive tone
+	float zGroundAo = mix( 0.68, 1.0, smoothstep( 0.08, 0.56, vVehLocalPos.y ) );
+	diffuseColor.rgb *= mix( 1.0, zGroundAo, 1.0 - zVehEmit );
 	diffuseColor.rgb = mix( diffuseColor.rgb, pow( max( diffuseColor.rgb, vec3( 0.001 ) ), vec3( 1.08 ) ) * 0.94, zVehPaint );
 	float zIsRedLight = zVehEmit * step( diffuseColor.g * 1.6, diffuseColor.r );
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.98, 0.09, 0.06 ), zIsRedLight );

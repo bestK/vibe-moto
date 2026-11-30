@@ -1313,16 +1313,24 @@ export class WorldRenderer {
     this.wildGroup.add(this.wildTrunkInst, this.wildPineInst, this.wildRockInst);
     this.scene.add(this.wildGroup);
 
-    const postGeo = new THREE.BoxGeometry(0.18, 1.08, 0.18);
-    postGeo.translate(0, 0.54, 0);
+    // Sleek galvanized highway delineator post with concrete footing & reflective top band
+    const postGeo = mergeBoxGeometries(
+      [
+        { w: 0.14, h: 1.05, d: 0.14, x: 0, y: 0.52, z: 0, colorHex: 0x9aa3ae },
+        { w: 0.24, h: 0.18, d: 0.24, x: 0, y: 0.09, z: 0, colorHex: 0x626972 },
+        { w: 0.155, h: 0.16, d: 0.155, x: 0, y: 0.88, z: 0, colorHex: 0xc93b3b },
+      ],
+      true
+    );
     this.pixelPostMat = new THREE.MeshLambertMaterial({ color: 0xe9ecef, flatShading: true });
     this.hqPostMat = createZeldaToonMaterial({
       name: 'hq_steel_post',
       surfaceKind: 'metal',
-      color: 0x8a939e,
+      color: 0xffffff,
+      vertexColors: true,
       roughness: 0.36,
-      metalness: 0.78,
-      envMapIntensity: 1.2,
+      metalness: 0.72,
+      envMapIntensity: 1.25,
     });
     this.postInst = this.makeInstanced(postGeo, this.hqPostMat, MAX_PROPS_PER_POOL * 2);
 
@@ -1356,24 +1364,46 @@ export class WorldRenderer {
       20
     );
 
-    // 8 pooled roadside billboards (poles batched in 1 InstancedMesh -> saves up to 7 draw calls!)
+    // 8 pooled roadside billboards with galvanized steel I-beam truss, concrete footings & metallic frame
     const bbGeo = new THREE.PlaneGeometry(7.6, 3.8);
-    bbGeo.translate(0, 5.4, 0);
-    const polesGeo = mergeBoxGeometries([
-      { w: 0.35, h: 6.0, d: 0.35, x: -2.6, y: 3.0, z: -0.1 },
-      { w: 0.35, h: 6.0, d: 0.35, x: 2.6, y: 3.0, z: -0.1 },
-    ]);
-    this.billboardPolesInst = this.makeInstanced(
-      polesGeo,
-      new THREE.MeshLambertMaterial({ color: 0x3b4252, flatShading: true }),
-      8
+    bbGeo.translate(0, 5.4, 0.06);
+    const polesGeo = mergeBoxGeometries(
+      [
+        // Two galvanized steel H-columns + concrete footings + horizontal truss beam + sign backing plate
+        { w: 0.24, h: 5.8, d: 0.24, x: -2.6, y: 2.9, z: -0.14, colorHex: 0x6c7580 },
+        { w: 0.24, h: 5.8, d: 0.24, x: 2.6, y: 2.9, z: -0.14, colorHex: 0x6c7580 },
+        { w: 0.52, h: 0.42, d: 0.52, x: -2.6, y: 0.21, z: -0.14, colorHex: 0x8a8780 },
+        { w: 0.52, h: 0.42, d: 0.52, x: 2.6, y: 0.21, z: -0.14, colorHex: 0x8a8780 },
+        { w: 5.4, h: 0.16, d: 0.16, x: 0, y: 3.35, z: -0.14, colorHex: 0x5c6470 },
+        { w: 7.82, h: 4.02, d: 0.14, x: 0, y: 5.4, z: -0.04, colorHex: 0x3b424c },
+      ],
+      true
     );
+    const polesMat = createZeldaToonMaterial({
+      name: 'hq_billboard_steel',
+      surfaceKind: 'metal',
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.40,
+      metalness: 0.72,
+      envMapIntensity: 1.15,
+    });
+    this.billboardPolesInst = this.makeInstanced(polesGeo, polesMat, 8);
+    this.billboardPolesInst.castShadow = true;
+    this.billboardPolesInst.receiveShadow = true;
     for (let i = 0; i < 8; i++) {
       const board = new THREE.Mesh(
         bbGeo,
-        new THREE.MeshBasicMaterial({ map: hqAtlas.billboardMaps[i % hqAtlas.billboardMaps.length] })
+        new THREE.MeshStandardMaterial({
+          map: hqAtlas.billboardMaps[i % hqAtlas.billboardMaps.length],
+          roughness: 0.48,
+          metalness: 0.04,
+          envMapIntensity: 0.48,
+        })
       );
       board.visible = false;
+      board.castShadow = true;
+      board.receiveShadow = true;
       this.scene.add(board);
       this.billboardBoards.push(board);
     }
@@ -2792,7 +2822,7 @@ export class WorldRenderer {
     this.boostMat.map = isHq ? hqAtlas.boostPadMap : pixelAtlas.boostPad;
     this.boostMat.needsUpdate = true;
     for (let i = 0; i < this.billboardBoards.length; i++) {
-      const mat = this.billboardBoards[i].material as THREE.MeshBasicMaterial;
+      const mat = this.billboardBoards[i].material as THREE.MeshStandardMaterial;
       mat.map = isHq
         ? hqAtlas.billboardMaps[i % hqAtlas.billboardMaps.length]
         : pixelAtlas.billboards[i % pixelAtlas.billboards.length];
