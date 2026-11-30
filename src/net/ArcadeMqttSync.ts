@@ -9,49 +9,45 @@ import {
   type ArcadeRoomPresence,
   type ArcadeRoomSpec,
 } from '../gameplay/arcade/arcadeTypes';
+import { resolveRealtimeWsUrl } from './ServerClient';
 
-const BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
-const TOPIC_ROOT = 'vmoto/v2/arcade';
-const PRESENCE_FILTER = `${TOPIC_ROOT}/presence/+`;
-const PRESENCE_PREFIX = `${TOPIC_ROOT}/presence/`;
-const ROOM_PREFIX = `${TOPIC_ROOT}/room/`;
+const STATE_PUBLISH_MIN_MS = 50; // 20Hz high-frequency sync
+const STATE_EDGE_MIN_MS = 20; // Immediate edge trigger for alive/split/fire
+const PEER_SAFETY_TTL_MS = 15_000; // Primary removal is instant via server peer_leave
 
-const PRESENCE_HEARTBEAT_MS = 2_500;
-const PRESENCE_TTL_MS = 7_000;
-const PEER_STATE_TTL_MS = 5_000;
-const PRUNE_INTERVAL_MS = 1_000;
-const STATE_PUBLISH_MIN_MS = 55; // ~18Hz
-const STATE_EDGE_MIN_MS = 20;
-
-const KEEPALIVE_SEC = 25;
-const PING_INTERVAL_MS = 20_000;
-const PING_TIMEOUT_MS = 9_000;
-const CONNECT_TIMEOUT_MS = 10_000;
-const RECONNECT_BASE_MS = 1_000;
-const RECONNECT_MAX_MS = 15_000;
-const MAX_INCOMING_PACKET_BYTES = 32_768;
+const PING_INTERVAL_MS = 8_000;
+const RESPONSE_TIMEOUT_MS = 12_000;
+const WATCHDOG_INTERVAL_MS = 2_000;
+const CONNECT_TIMEOUT_MS = 8_000;
+const RECONNECT_BASE_MS = 750;
+const RECONNECT_MAX_MS = 12_000;
 const MAX_WS_BUFFERED_BYTES = 65_536;
-const SEED_WINDOW_MS = 600_000; // 10-minute deterministic room seed window
-
-const PKT_PINGREQ = new Uint8Array([0xc0, 0x00]);
-const PKT_DISCONNECT = new Uint8Array([0xe0, 0x00]);
-
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
+const SEED_WINDOW_MS = 600_000;
+const MAX_QUEUED_EVENTS = 32;
+const QUEUED_EVENT_TTL_MS = 5_000;
 
 const ALL_KNOWN_ROOMS: readonly ArcadeRoomSpec[] = [...SNOWBALL_ROOMS, ...CS16_ROOMS];
-
-interface PresenceEntry {
-  id: string;
-  name: string;
-  roomId: string;
-  gameId: ArcadeGameId;
-  lastSeenMs: number;
-}
 
 interface RoomPeerEntry {
   packet: ArcadePeerStatePacket;
   lastSeenMs: number;
+}
+
+interface ServerPresenceEntry {
+  roomId: string;
+  gameId: ArcadeGameId;
+  humanCount: number;
+  humanNames: string[];
+}
+
+interface QueuedArcadeEvent {
+  roomId: string;
+  json: string;
+  queuedAtMs: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
 function monotonicNow(): number {
@@ -110,117 +106,18 @@ function finiteNumber(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
-function varIntSize(len: number): number {
-  if (len < 128) return 1;
-  if (len < 16_384) return 2;
-  if (len < 2_097_152) return 3;
-  return 4;
-}
-
-function writeVarInt(buf: Uint8Array, offset: number, len: number): number {
-  let x = len;
-  do {
-    let b = x & 0x7f;
-    x >>>= 7;
-    if (x > 0) b |= 0x80;
-    buf[offset++] = b;
-  } while (x > 0);
-  return offset;
-}
-
-function writeMqttString(buf: Uint8Array, offset: number, bytes: Uint8Array): number {
-  const len = bytes.byteLength;
-  buf[offset++] = (len >>> 8) & 0xff;
-  buf[offset++] = len & 0xff;
-  buf.set(bytes, offset);
-  return offset + len;
-}
-
-function buildConnectPacket(
-  mqttClientId: string,
-  willTopic: string,
-  willPayload: Uint8Array
-): Uint8Array {
-  const cidBytes = textEncoder.encode(mqttClientId);
-  const willTopicBytes = textEncoder.encode(willTopic);
-  const remaining =
-    10 +
-    2 +
-    cidBytes.byteLength +
-    2 +
-    willTopicBytes.byteLength +
-    2 +
-    willPayload.byteLength;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = 0x10; // CONNECT
-  o = writeVarInt(pkt, o, remaining);
-  // Protocol Name "MQTT" + Protocol Level 4 (MQTT 3.1.1)
-  pkt[o++] = 0x00;
-  pkt[o++] = 0x04;
-  pkt[o++] = 0x4d; // 'M'
-  pkt[o++] = 0x51; // 'Q'
-  pkt[o++] = 0x54; // 'T'
-  pkt[o++] = 0x54; // 'T'
-  pkt[o++] = 0x04; // 3.1.1
-  // Flags: CleanSession (0x02) | WillFlag (0x04) | WillQoS 0 | WillRetain 0
-  pkt[o++] = 0x06;
-  // KeepAlive
-  pkt[o++] = (KEEPALIVE_SEC >>> 8) & 0xff;
-  pkt[o++] = KEEPALIVE_SEC & 0xff;
-  // Payload: ClientId, WillTopic, WillMessage
-  o = writeMqttString(pkt, o, cidBytes);
-  o = writeMqttString(pkt, o, willTopicBytes);
-  writeMqttString(pkt, o, willPayload);
-  return pkt;
-}
-
-function buildSubscribePacket(packetId: number, topicFilter: string): Uint8Array {
-  const topicBytes = textEncoder.encode(topicFilter);
-  const remaining = 2 + 2 + topicBytes.byteLength + 1;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = 0x82; // SUBSCRIBE (flags 0x02 required by MQTT 3.1.1)
-  o = writeVarInt(pkt, o, remaining);
-  pkt[o++] = (packetId >>> 8) & 0xff;
-  pkt[o++] = packetId & 0xff;
-  o = writeMqttString(pkt, o, topicBytes);
-  pkt[o++] = 0x00; // QoS 0
-  return pkt;
-}
-
-function buildUnsubscribePacket(packetId: number, topicFilter: string): Uint8Array {
-  const topicBytes = textEncoder.encode(topicFilter);
-  const remaining = 2 + 2 + topicBytes.byteLength;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = 0xa2; // UNSUBSCRIBE (flags 0x02 required by MQTT 3.1.1)
-  o = writeVarInt(pkt, o, remaining);
-  pkt[o++] = (packetId >>> 8) & 0xff;
-  pkt[o++] = packetId & 0xff;
-  writeMqttString(pkt, o, topicBytes);
-  return pkt;
-}
-
-function buildPublishPacket(topicBytes: Uint8Array, payloadBytes: Uint8Array, retain = false): Uint8Array {
-  const remaining = 2 + topicBytes.byteLength + payloadBytes.byteLength;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = retain ? 0x31 : 0x30;
-  o = writeVarInt(pkt, o, remaining);
-  o = writeMqttString(pkt, o, topicBytes);
-  if (payloadBytes.byteLength > 0) {
-    pkt.set(payloadBytes, o);
-  }
-  return pkt;
-}
-
-function parsePeerStatePacket(raw: unknown, fallbackRoomId: string, fallbackPeerId: string): ArcadePeerStatePacket | null {
+function parsePeerStatePacket(
+  raw: unknown,
+  fallbackRoomId: string,
+  fallbackGameId: ArcadeGameId | null
+): ArcadePeerStatePacket | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  const id = typeof o.id === 'string' && o.id.length > 0 ? o.id : fallbackPeerId;
+  const id = typeof o.id === 'string' && o.id.length > 0 ? o.id : '';
   const roomId = typeof o.roomId === 'string' && o.roomId.length > 0 ? o.roomId : fallbackRoomId;
-  const gameId = isValidGameId(o.gameId) ? o.gameId : null;
+  const gameId = isValidGameId(o.gameId)
+    ? o.gameId
+    : fallbackGameId ?? (roomId.startsWith('cs-') ? 'cs16' : 'snowball');
   if (!id || !roomId || !gameId) return null;
 
   const name = sanitizeName(typeof o.name === 'string' ? o.name : '', fallbackName(id));
@@ -230,7 +127,8 @@ function parsePeerStatePacket(raw: unknown, fallbackRoomId: string, fallbackPeer
   if (o.snow && typeof o.snow === 'object') {
     const s = o.snow as Record<string, unknown>;
     const rawCells = Array.isArray(s.cells) ? s.cells : [];
-    const cells: Array<{ id: number; x: number; y: number; vx: number; vy: number; mass: number }> = [];
+    const cells: Array<{ id: number; x: number; y: number; vx: number; vy: number; mass: number }> =
+      [];
     const maxCells = Math.min(rawCells.length, 32);
     for (let i = 0; i < maxCells; i++) {
       const c = rawCells[i];
@@ -274,10 +172,16 @@ function parsePeerStatePacket(raw: unknown, fallbackRoomId: string, fallbackPeer
   return packet;
 }
 
-function parseNetEvent(raw: unknown, fallbackRoomId: string): { event: ArcadeNetEvent; senderId: string | null } | null {
+function parseNetEvent(
+  raw: unknown,
+  fallbackRoomId: string,
+  envelopeFrom: string | null
+): { event: ArcadeNetEvent; senderId: string | null } | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  const senderId = typeof o._sender === 'string' && o._sender.length > 0 ? o._sender : null;
+  const senderId =
+    envelopeFrom ??
+    (typeof o._sender === 'string' && o._sender.length > 0 ? o._sender : null);
   const roomId = typeof o.roomId === 'string' && o.roomId.length > 0 ? o.roomId : fallbackRoomId;
   const ts = finiteNumber(o.ts, Date.now());
   const t = o.t;
@@ -291,9 +195,15 @@ function parseNetEvent(raw: unknown, fallbackRoomId: string): { event: ArcadeNet
           t: 'snow_eat',
           roomId,
           from: o.from,
-          fromName: sanitizeName(typeof o.fromName === 'string' ? o.fromName : '', fallbackName(o.from)),
+          fromName: sanitizeName(
+            typeof o.fromName === 'string' ? o.fromName : '',
+            fallbackName(o.from)
+          ),
           victimId: o.victimId,
-          victimName: sanitizeName(typeof o.victimName === 'string' ? o.victimName : '', fallbackName(o.victimId)),
+          victimName: sanitizeName(
+            typeof o.victimName === 'string' ? o.victimName : '',
+            fallbackName(o.victimId)
+          ),
           victimCellId: Math.trunc(finiteNumber(o.victimCellId, 0)),
           gainedMass: Math.max(0, finiteNumber(o.gainedMass, 0)),
           ts,
@@ -312,7 +222,8 @@ function parseNetEvent(raw: unknown, fallbackRoomId: string): { event: ArcadeNet
           y: finiteNumber(o.y, 0),
           vx: finiteNumber(o.vx, 0),
           vy: finiteNumber(o.vy, 0),
-          color: typeof o.color === 'string' && o.color.length > 0 ? o.color.slice(0, 24) : '#7ef7d4',
+          color:
+            typeof o.color === 'string' && o.color.length > 0 ? o.color.slice(0, 24) : '#7ef7d4',
           mass: Math.max(1, finiteNumber(o.mass, 14)),
           ts,
         },
@@ -356,7 +267,10 @@ function parseNetEvent(raw: unknown, fallbackRoomId: string): { event: ArcadeNet
           t: 'cs_hit',
           roomId,
           from: o.from,
-          fromName: sanitizeName(typeof o.fromName === 'string' ? o.fromName : '', fallbackName(o.from)),
+          fromName: sanitizeName(
+            typeof o.fromName === 'string' ? o.fromName : '',
+            fallbackName(o.from)
+          ),
           fromTeam: isValidTeam(o.fromTeam) ? o.fromTeam : 'CT',
           to: o.to,
           damage: Math.max(0, Math.min(300, finiteNumber(o.damage, 0))),
@@ -374,10 +288,16 @@ function parseNetEvent(raw: unknown, fallbackRoomId: string): { event: ArcadeNet
           t: 'cs_kill',
           roomId,
           killerId: o.killerId,
-          killerName: sanitizeName(typeof o.killerName === 'string' ? o.killerName : '', fallbackName(o.killerId)),
+          killerName: sanitizeName(
+            typeof o.killerName === 'string' ? o.killerName : '',
+            fallbackName(o.killerId)
+          ),
           killerTeam: isValidTeam(o.killerTeam) ? o.killerTeam : 'CT',
           victimId: o.victimId,
-          victimName: sanitizeName(typeof o.victimName === 'string' ? o.victimName : '', fallbackName(o.victimId)),
+          victimName: sanitizeName(
+            typeof o.victimName === 'string' ? o.victimName : '',
+            fallbackName(o.victimId)
+          ),
           victimTeam: isValidTeam(o.victimTeam) ? o.victimTeam : 'T',
           weapon: typeof o.weapon === 'string' ? o.weapon.slice(0, 24) : 'AK-47',
           headshot: Boolean(o.headshot),
@@ -393,62 +313,63 @@ function parseNetEvent(raw: unknown, fallbackRoomId: string): { event: ArcadeNet
 export class ArcadeMqttSync {
   readonly localId: string;
   private localName: string;
-  private readonly mqttClientId: string;
-  private readonly localPresenceTopic: string;
-  private readonly localPresenceTopicBytes: Uint8Array;
 
   private ws: WebSocket | null = null;
   private wantedConnected = false;
-  private mqttConnected = false;
+  private wsReady = false;
+  private unloading = false;
   private status: ArcadeConnectionStatus = 'offline';
-  private packetId = 1;
   private reconnectAttempt = 0;
-  private awaitingPingResp = false;
-  private pingSentAtMs = 0;
+
   private connectSentAtMs = 0;
+  private lastRxMs = 0;
+  private awaitingPongSinceMs = 0;
+  private smoothedRttMs: number | undefined = undefined;
   private measuredPingMs: number | undefined = undefined;
-  private rxRemainder: Uint8Array | null = null;
-  private readonly pubackBuf = new Uint8Array([0x40, 0x02, 0x00, 0x00]);
 
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private pingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private presenceTimer: ReturnType<typeof setInterval> | null = null;
-  private pruneTimer: ReturnType<typeof setInterval> | null = null;
 
   private currentRoom: ArcadeRoomSpec | null = null;
-  private subscribedRoomId: string | null = null;
-  private currentRoomStateTopicBytes: Uint8Array | null = null;
-  private currentRoomEvTopicBytes: Uint8Array | null = null;
+  private joinedRoomId: string | null = null;
+  private roomSeed: number | null = null;
+  private roomHostId: string | null = null;
+
   private lastStatePublishMs = -Infinity;
   private prevSnowAlive: boolean | null = null;
   private prevSnowCellCount = -1;
   private prevCsAlive: boolean | null = null;
 
-  private readonly presenceByPeer = new Map<string, PresenceEntry>();
+  private readonly serverPresence = new Map<string, ServerPresenceEntry>();
   private readonly roomPeers = new Map<string, RoomPeerEntry>();
+  private readonly pendingEvents: QueuedArcadeEvent[] = [];
 
   private readonly statusListeners = new Set<(status: ArcadeConnectionStatus) => void>();
-  private readonly presenceListeners = new Set<(presence: Record<string, ArcadeRoomPresence>) => void>();
+  private readonly presenceListeners = new Set<
+    (presence: Record<string, ArcadeRoomPresence>) => void
+  >();
   private readonly eventListeners = new Set<(event: ArcadeNetEvent) => void>();
   private readonly peersListeners = new Set<(peers: ArcadePeerStatePacket[]) => void>();
 
   private unloadBound = false;
   private readonly handleUnload = (): void => {
-    if (this.isConnected()) {
-      this.publishLeavePresence();
+    this.unloading = true;
+    if (this.isConnected() && this.currentRoom) {
+      this.sendJson({ t: 'leave' });
     }
+    this.closeSocketClean('bye');
   };
 
   constructor(localId: string, localName: string) {
-    const cleanId = localId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || `arc_${randomNonce(8)}`;
+    const cleanId =
+      localId
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 32) || `arc_${randomNonce(8)}`;
     this.localId = cleanId;
     this.localName = sanitizeName(localName, fallbackName(cleanId));
-    // Distinct MQTT clientId so we never evict the main-world MqttSync connection on EMQX
-    this.mqttClientId = `vma_${cleanId.slice(0, 14)}_${randomNonce(5)}`;
-    this.localPresenceTopic = `${PRESENCE_PREFIX}${this.localId}`;
-    this.localPresenceTopicBytes = textEncoder.encode(this.localPresenceTopic);
   }
 
   connect(): void {
@@ -456,6 +377,7 @@ export class ArcadeMqttSync {
       return;
     }
     this.wantedConnected = true;
+    this.unloading = false;
     this.reconnectAttempt = 0;
 
     if (typeof window !== 'undefined' && !this.unloadBound) {
@@ -464,7 +386,6 @@ export class ArcadeMqttSync {
       window.addEventListener('beforeunload', this.handleUnload);
     }
 
-    this.startMaintenanceTimers();
     this.openSocket();
   }
 
@@ -477,36 +398,20 @@ export class ArcadeMqttSync {
       window.removeEventListener('beforeunload', this.handleUnload);
     }
 
-    if (this.isConnected()) {
-      this.publishLeavePresence();
-      this.sendRaw(PKT_DISCONNECT);
+    if (this.isConnected() && this.currentRoom) {
+      this.sendJson({ t: 'leave' });
     }
 
     this.clearSocketTimers();
-    this.clearMaintenanceTimers();
+    this.closeSocketClean('disconnect');
 
-    if (this.ws) {
-      const ws = this.ws;
-      this.ws = null;
-      this.mqttConnected = false;
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      try {
-        ws.close(1000);
-      } catch {
-        // Ignore teardown errors
-      }
-    }
-
-    this.rxRemainder = null;
-    this.subscribedRoomId = null;
+    this.joinedRoomId = null;
     this.currentRoom = null;
-    this.currentRoomStateTopicBytes = null;
-    this.currentRoomEvTopicBytes = null;
-    this.presenceByPeer.clear();
+    this.roomSeed = null;
+    this.roomHostId = null;
+    this.serverPresence.clear();
     this.roomPeers.clear();
+    this.pendingEvents.length = 0;
     this.eventListeners.clear();
     this.peersListeners.clear();
     this.setStatus('offline');
@@ -517,8 +422,8 @@ export class ArcadeMqttSync {
     const next = sanitizeName(name, this.localName);
     if (next === this.localName) return;
     this.localName = next;
-    if (this.currentRoom && this.isConnected()) {
-      this.publishCurrentPresence();
+    if (this.isConnected()) {
+      this.sendJson({ t: 'set_name', name: this.localName });
     }
     this.emitPresence();
   }
@@ -527,8 +432,11 @@ export class ArcadeMqttSync {
     return this.status;
   }
 
+  getPingMs(): number | undefined {
+    return this.measuredPingMs;
+  }
+
   getLobbyPresence(): Record<string, ArcadeRoomPresence> {
-    const now = monotonicNow();
     const result: Record<string, ArcadeRoomPresence> = {};
 
     for (let i = 0; i < ALL_KNOWN_ROOMS.length; i++) {
@@ -542,45 +450,37 @@ export class ArcadeMqttSync {
       };
     }
 
-    const seenByRoom = new Map<string, Set<string>>();
-    const addHuman = (roomId: string, gameId: ArcadeGameId, id: string, name: string): void => {
-      let entry = result[roomId];
+    for (const [roomId, entry] of this.serverPresence) {
+      result[roomId] = {
+        roomId: entry.roomId,
+        gameId: entry.gameId,
+        humanCount: entry.humanCount,
+        humanNames: [...entry.humanNames],
+        pingMs: this.measuredPingMs,
+      };
+    }
+
+    // Ensure local player is reflected immediately while join is in flight or offline
+    if (this.currentRoom) {
+      const rid = this.currentRoom.id;
+      let entry = result[rid];
       if (!entry) {
         entry = {
-          roomId,
-          gameId,
+          roomId: rid,
+          gameId: this.currentRoom.gameId,
           humanCount: 0,
           humanNames: [],
           pingMs: this.measuredPingMs,
         };
-        result[roomId] = entry;
+        result[rid] = entry;
       }
-      let seen = seenByRoom.get(roomId);
-      if (!seen) {
-        seen = new Set<string>();
-        seenByRoom.set(roomId, seen);
-      }
-      if (seen.has(id)) return;
-      seen.add(id);
-      entry.humanCount += 1;
-      entry.humanNames.push(name);
-    };
-
-    if (this.currentRoom) {
-      addHuman(this.currentRoom.id, this.currentRoom.gameId, this.localId, this.localName);
-    }
-
-    for (const entry of this.presenceByPeer.values()) {
-      if (now - entry.lastSeenMs > PRESENCE_TTL_MS) continue;
-      addHuman(entry.roomId, entry.gameId, entry.id, entry.name);
-    }
-
-    // Also include active room peers in case state packet arrived before presence heartbeat
-    if (this.currentRoom) {
-      for (const peer of this.roomPeers.values()) {
-        if (now - peer.lastSeenMs > PEER_STATE_TTL_MS) continue;
-        if (peer.packet.roomId === this.currentRoom.id) {
-          addHuman(peer.packet.roomId, peer.packet.gameId, peer.packet.id, peer.packet.name);
+      if (entry.humanCount === 0) {
+        entry.humanCount = 1 + this.roomPeers.size;
+        entry.humanNames = [this.localName];
+        for (const p of this.roomPeers.values()) {
+          if (p.packet.roomId === rid) {
+            entry.humanNames.push(p.packet.name);
+          }
         }
       }
     }
@@ -589,13 +489,13 @@ export class ArcadeMqttSync {
   }
 
   joinRoom(room: ArcadeRoomSpec): ArcadeNetBridge {
-    const prevRoomId = this.subscribedRoomId;
-    if (prevRoomId && prevRoomId !== room.id && this.isConnected()) {
-      this.unsubscribeRoomTopics(prevRoomId);
-    }
-
-    if (this.currentRoom?.id !== room.id) {
+    const switching = this.currentRoom?.id !== room.id;
+    if (switching) {
       this.roomPeers.clear();
+      this.pendingEvents.length = 0;
+      this.joinedRoomId = null;
+      this.roomSeed = null;
+      this.roomHostId = null;
       this.lastStatePublishMs = -Infinity;
       this.prevSnowAlive = null;
       this.prevSnowCellCount = -1;
@@ -603,18 +503,11 @@ export class ArcadeMqttSync {
     }
 
     this.currentRoom = room;
-    this.currentRoomStateTopicBytes = textEncoder.encode(
-      `${ROOM_PREFIX}${room.id}/state/${this.localId}`
-    );
-    this.currentRoomEvTopicBytes = textEncoder.encode(`${ROOM_PREFIX}${room.id}/ev`);
 
     if (!this.wantedConnected) {
       this.connect();
     } else if (this.isConnected()) {
-      if (this.subscribedRoomId !== room.id) {
-        this.subscribeRoomTopics(room.id);
-      }
-      this.publishCurrentPresence();
+      this.sendJoin(room);
     }
 
     this.emitPresence();
@@ -624,18 +517,18 @@ export class ArcadeMqttSync {
   }
 
   leaveRoom(): void {
-    const prevRoomId = this.subscribedRoomId;
     const hadRoom = this.currentRoom !== null;
 
-    if (prevRoomId && this.isConnected()) {
-      this.unsubscribeRoomTopics(prevRoomId);
+    if (hadRoom && this.isConnected()) {
+      this.sendJson({ t: 'leave' });
     }
 
-    this.subscribedRoomId = null;
+    this.joinedRoomId = null;
     this.currentRoom = null;
-    this.currentRoomStateTopicBytes = null;
-    this.currentRoomEvTopicBytes = null;
+    this.roomSeed = null;
+    this.roomHostId = null;
     this.roomPeers.clear();
+    this.pendingEvents.length = 0;
     this.eventListeners.clear();
     this.peersListeners.clear();
     this.lastStatePublishMs = -Infinity;
@@ -643,9 +536,6 @@ export class ArcadeMqttSync {
     this.prevSnowCellCount = -1;
     this.prevCsAlive = null;
 
-    if (hadRoom && this.isConnected()) {
-      this.publishLeavePresence();
-    }
     if (hadRoom) {
       this.emitPresence();
     }
@@ -683,19 +573,24 @@ export class ArcadeMqttSync {
         return self.getRoomPeersList(roomId);
       },
       getRoomHumanCount(roomId: string): number {
-        return self.getRoomHumanIds(roomId).length;
+        return self.getRoomHumanCount(roomId);
       },
       getRoomSeed(roomId: string): number {
+        if (self.currentRoom?.id === roomId && self.roomSeed !== null) {
+          return self.roomSeed;
+        }
         const bucket = Math.floor(Date.now() / SEED_WINDOW_MS);
         return hashFnv1a32(`vmoto:arcade:seed:${roomId}:${bucket}`);
       },
       isRoomHost(roomId: string): boolean {
-        const ids = self.getRoomHumanIds(roomId);
-        if (ids.length === 0) return true;
+        if (self.currentRoom?.id === roomId && self.roomHostId) {
+          return self.roomHostId === self.localId;
+        }
+        const peers = self.getRoomPeersList(roomId);
         let smallest = self.localId;
-        for (let i = 0; i < ids.length; i++) {
-          if (ids[i] < smallest) {
-            smallest = ids[i];
+        for (let i = 0; i < peers.length; i++) {
+          if (peers[i].id < smallest) {
+            smallest = peers[i].id;
           }
         }
         return smallest === self.localId;
@@ -737,8 +632,11 @@ export class ArcadeMqttSync {
     if (this.currentRoom?.id !== roomId) return [];
     const now = monotonicNow();
     const list: ArcadePeerStatePacket[] = [];
-    for (const entry of this.roomPeers.values()) {
-      if (now - entry.lastSeenMs > PEER_STATE_TTL_MS) continue;
+    for (const [peerId, entry] of this.roomPeers) {
+      if (now - entry.lastSeenMs > PEER_SAFETY_TTL_MS) {
+        this.roomPeers.delete(peerId);
+        continue;
+      }
       if (entry.packet.roomId === roomId) {
         list.push(entry.packet);
       }
@@ -747,67 +645,28 @@ export class ArcadeMqttSync {
     return list;
   }
 
-  private getRoomHumanIds(roomId: string): string[] {
-    const now = monotonicNow();
-    const ids = new Set<string>();
-    if (this.currentRoom?.id === roomId) {
-      ids.add(this.localId);
-    }
-    for (const entry of this.presenceByPeer.values()) {
-      if (now - entry.lastSeenMs > PRESENCE_TTL_MS) continue;
-      if (entry.roomId === roomId) {
-        ids.add(entry.id);
-      }
-    }
-    if (this.currentRoom?.id === roomId) {
-      for (const peer of this.roomPeers.values()) {
-        if (now - peer.lastSeenMs > PEER_STATE_TTL_MS) continue;
-        if (peer.packet.roomId === roomId) {
-          ids.add(peer.packet.id);
-        }
-      }
-    }
-    return Array.from(ids);
+  private getRoomHumanCount(roomId: string): number {
+    const presCount = this.serverPresence.get(roomId)?.humanCount ?? 0;
+    const localCount =
+      this.currentRoom?.id === roomId ? 1 + this.getRoomPeersList(roomId).length : 0;
+    return Math.max(presCount, localCount);
   }
 
   // ---- Application Publishing ----
 
-  private publishCurrentPresence(): void {
-    if (!this.isConnected()) return;
-    if (!this.currentRoom) {
-      this.publishLeavePresence();
-      return;
-    }
-    const payload = textEncoder.encode(
-      JSON.stringify({
-        id: this.localId,
-        name: this.localName,
-        roomId: this.currentRoom.id,
-        gameId: this.currentRoom.gameId,
-        ts: Date.now(),
-      })
-    );
-    this.sendRaw(buildPublishPacket(this.localPresenceTopicBytes, payload, false));
-  }
-
-  private publishLeavePresence(): void {
-    if (!this.isConnected()) return;
-    const payload = textEncoder.encode(
-      JSON.stringify({
-        id: this.localId,
-        name: this.localName,
-        roomId: null,
-        ts: Date.now(),
-      })
-    );
-    this.sendRaw(buildPublishPacket(this.localPresenceTopicBytes, payload, false));
+  private sendJoin(room: ArcadeRoomSpec): void {
+    this.sendJson({
+      t: 'join',
+      roomId: room.id,
+      gameId: room.gameId,
+    });
   }
 
   private publishLocalState(
     roomId: string,
     packet: Omit<ArcadePeerStatePacket, 'id' | 'name' | 'ts'>
   ): void {
-    if (!this.isConnected() || !this.currentRoomStateTopicBytes) return;
+    if (!this.isConnected() || this.joinedRoomId !== roomId) return;
     if (this.ws && this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
 
     const now = monotonicNow();
@@ -831,180 +690,260 @@ export class ArcadeMqttSync {
       this.prevCsAlive = packet.cs.alive;
     }
 
-    const fullPacket: ArcadePeerStatePacket = {
-      id: this.localId,
-      name: this.localName,
+    const msg: Record<string, unknown> = {
+      t: 'state',
       roomId,
       gameId: packet.gameId,
-      ts: Date.now(),
-      snow: packet.snow,
-      cs: packet.cs,
     };
+    if (packet.snow !== undefined) msg.snow = packet.snow;
+    if (packet.cs !== undefined) msg.cs = packet.cs;
 
-    const payload = textEncoder.encode(JSON.stringify(fullPacket));
-    this.sendRaw(buildPublishPacket(this.currentRoomStateTopicBytes, payload, false));
+    this.sendJson(msg);
   }
 
   private publishRoomEvent(roomId: string, event: ArcadeNetEvent): void {
-    if (!this.isConnected() || !this.currentRoomEvTopicBytes) return;
-    const wire = {
-      ...event,
+    const json = JSON.stringify({
+      t: 'ev',
+      event: {
+        ...event,
+        roomId,
+        _sender: this.localId,
+      },
+    });
+    if (this.isConnected() && this.joinedRoomId === roomId && this.ws) {
+      try {
+        this.ws.send(json);
+        return;
+      } catch {
+        // Fall through to brief reconnect buffer
+      }
+    }
+    while (this.pendingEvents.length >= MAX_QUEUED_EVENTS) {
+      this.pendingEvents.shift();
+    }
+    this.pendingEvents.push({
       roomId,
-      _sender: this.localId,
-    };
-    const payload = textEncoder.encode(JSON.stringify(wire));
-    this.sendRaw(buildPublishPacket(this.currentRoomEvTopicBytes, payload, false));
+      json,
+      queuedAtMs: monotonicNow(),
+    });
   }
 
-  // ---- MQTT Subscriptions & Incoming Handling ----
-
-  private subscribeRoomTopics(roomId: string): void {
-    if (!this.isConnected()) return;
-    this.subscribedRoomId = roomId;
-    this.sendRaw(buildSubscribePacket(this.nextPacketId(), `${ROOM_PREFIX}${roomId}/state/+`));
-    this.sendRaw(buildSubscribePacket(this.nextPacketId(), `${ROOM_PREFIX}${roomId}/ev`));
-  }
-
-  private unsubscribeRoomTopics(roomId: string): void {
-    if (!this.isConnected()) return;
-    this.sendRaw(buildUnsubscribePacket(this.nextPacketId(), `${ROOM_PREFIX}${roomId}/state/+`));
-    this.sendRaw(buildUnsubscribePacket(this.nextPacketId(), `${ROOM_PREFIX}${roomId}/ev`));
-  }
-
-  private handleMessage(topic: string, payload: Uint8Array): void {
-    if (topic.startsWith(PRESENCE_PREFIX)) {
-      this.handlePresenceMessage(topic.slice(PRESENCE_PREFIX.length), payload);
-      return;
-    }
-
-    if (!topic.startsWith(ROOM_PREFIX)) return;
-    const rest = topic.slice(ROOM_PREFIX.length);
-    const slashIdx = rest.indexOf('/');
-    if (slashIdx <= 0) return;
-
-    const roomId = rest.slice(0, slashIdx);
-    const sub = rest.slice(slashIdx + 1);
-
-    if (!this.currentRoom || this.currentRoom.id !== roomId) return;
-
-    if (sub.startsWith('state/')) {
-      const peerId = sub.slice(6);
-      if (!peerId || peerId === this.localId) return;
-      this.handleRoomStateMessage(roomId, peerId, payload);
-    } else if (sub === 'ev') {
-      this.handleRoomEventMessage(roomId, payload);
+  private flushPendingEvents(roomId: string): void {
+    if (!this.isConnected() || !this.ws || this.pendingEvents.length === 0) return;
+    const now = monotonicNow();
+    const items = this.pendingEvents.splice(0, this.pendingEvents.length);
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.roomId !== roomId) continue;
+      if (now - it.queuedAtMs > QUEUED_EVENT_TTL_MS) continue;
+      try {
+        this.ws.send(it.json);
+      } catch {
+        break;
+      }
     }
   }
 
-  private handlePresenceMessage(topicPeerId: string, payload: Uint8Array): void {
-    if (!topicPeerId || topicPeerId === this.localId) return;
-    if (payload.byteLength === 0) {
-      const removedPresence = this.presenceByPeer.delete(topicPeerId);
-      const removedPeer = this.roomPeers.delete(topicPeerId);
-      if (removedPresence) this.emitPresence();
-      if (removedPeer) this.emitPeers();
-      return;
-    }
+  // ---- Incoming Self-Hosted WebSocket Frame Dispatch ----
 
+  private handleJsonFrame(raw: string): void {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(textDecoder.decode(payload));
+      parsed = JSON.parse(raw);
     } catch {
       return;
     }
     if (!parsed || typeof parsed !== 'object') return;
-    const obj = parsed as Record<string, unknown>;
-    const id = typeof obj.id === 'string' && obj.id.length > 0 ? obj.id : topicPeerId;
-    if (id === this.localId) return;
+    const msg = parsed as Record<string, unknown>;
+    const t = msg.t;
+    if (typeof t !== 'string') return;
 
-    if (obj.roomId === null || obj.roomId === '' || obj.roomId === undefined) {
-      const removedPresence = this.presenceByPeer.delete(id);
-      const removedPeer = this.roomPeers.delete(id);
-      if (removedPresence) this.emitPresence();
-      if (removedPeer) this.emitPeers();
-      return;
+    switch (t) {
+      case 'welcome':
+        this.handleWelcome(msg);
+        return;
+
+      case 'pong':
+        this.handlePong(msg);
+        return;
+
+      case 'presence':
+        this.applyPresenceMap(msg.presence);
+        this.emitPresence();
+        return;
+
+      case 'room_joined':
+        this.handleRoomJoined(msg);
+        return;
+
+      case 'room_states':
+        this.handleRoomStates(msg);
+        return;
+
+      case 'peer_leave':
+        this.handlePeerLeave(msg);
+        return;
+
+      case 'ev':
+        this.handleIncomingEvent(msg);
+        return;
+
+      default:
+        return;
+    }
+  }
+
+  private handleWelcome(msg: Record<string, unknown>): void {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
     }
 
-    if (typeof obj.roomId !== 'string') return;
-    const roomId = obj.roomId;
-    const gameId: ArcadeGameId = isValidGameId(obj.gameId)
-      ? obj.gameId
-      : roomId.startsWith('cs-')
-        ? 'cs16'
-        : 'snowball';
-    const name = sanitizeName(typeof obj.name === 'string' ? obj.name : '', fallbackName(id));
+    this.wsReady = true;
+    this.reconnectAttempt = 0;
 
-    const prev = this.presenceByPeer.get(id);
-    const changed =
-      !prev || prev.roomId !== roomId || prev.name !== name || prev.gameId !== gameId;
+    if (this.connectSentAtMs > 0 && this.smoothedRttMs === undefined) {
+      const handshakeRtt = clamp(monotonicNow() - this.connectSentAtMs, 1, 5_000);
+      this.smoothedRttMs = handshakeRtt;
+      this.measuredPingMs = Math.max(1, Math.round(handshakeRtt));
+    }
 
-    this.presenceByPeer.set(id, {
-      id,
-      name,
-      roomId,
-      gameId,
-      lastSeenMs: monotonicNow(),
-    });
+    this.applyPresenceMap(msg.presence);
+    this.setStatus('online');
+    this.startKeepalive();
+    this.emitPresence();
 
-    // If this peer switched away from our current room, evict them from roomPeers immediately
-    if (this.currentRoom && roomId !== this.currentRoom.id && this.roomPeers.delete(id)) {
+    // Auto re-join current room on connect or reconnect
+    if (this.currentRoom) {
+      this.sendJoin(this.currentRoom);
+    }
+  }
+
+  private handlePong(msg: Record<string, unknown>): void {
+    this.awaitingPongSinceMs = 0;
+    const sentTs = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : 0;
+    if (sentTs <= 0) return;
+
+    const sample = clamp(monotonicNow() - sentTs, 1, 5_000);
+    this.smoothedRttMs =
+      this.smoothedRttMs === undefined ? sample : this.smoothedRttMs * 0.7 + sample * 0.3;
+    const nextPing = Math.max(1, Math.round(this.smoothedRttMs));
+    if (nextPing !== this.measuredPingMs) {
+      this.measuredPingMs = nextPing;
+      this.emitPresence();
+    }
+  }
+
+  private applyPresenceMap(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const map = raw as Record<string, unknown>;
+    this.serverPresence.clear();
+
+    for (const key of Object.keys(map)) {
+      const item = map[key];
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      const roomId = typeof o.roomId === 'string' && o.roomId ? o.roomId : key;
+      const gameId: ArcadeGameId = isValidGameId(o.gameId)
+        ? o.gameId
+        : roomId.startsWith('cs-')
+          ? 'cs16'
+          : 'snowball';
+      const humanNames: string[] = [];
+      if (Array.isArray(o.humanNames)) {
+        for (let i = 0; i < o.humanNames.length && i < 64; i++) {
+          const n = o.humanNames[i];
+          if (typeof n === 'string' && n.trim().length > 0) {
+            humanNames.push(n.trim().slice(0, 16));
+          }
+        }
+      }
+      const rawCount =
+        typeof o.humanCount === 'number' && Number.isFinite(o.humanCount)
+          ? Math.max(0, Math.trunc(o.humanCount))
+          : humanNames.length;
+      this.serverPresence.set(roomId, {
+        roomId,
+        gameId,
+        humanCount: rawCount,
+        humanNames,
+      });
+    }
+  }
+
+  private handleRoomJoined(msg: Record<string, unknown>): void {
+    const roomId = typeof msg.roomId === 'string' ? msg.roomId : '';
+    if (!this.currentRoom || this.currentRoom.id !== roomId) return;
+
+    this.joinedRoomId = roomId;
+    if (typeof msg.seed === 'number' && Number.isFinite(msg.seed)) {
+      this.roomSeed = Math.trunc(msg.seed) >>> 0;
+    }
+    if (typeof msg.hostId === 'string' && msg.hostId.length > 0) {
+      this.roomHostId = msg.hostId;
+    }
+
+    this.roomPeers.clear();
+    const now = monotonicNow();
+    const peersArr = Array.isArray(msg.peers) ? msg.peers : [];
+    for (let i = 0; i < peersArr.length; i++) {
+      const packet = parsePeerStatePacket(peersArr[i], roomId, this.currentRoom.gameId);
+      if (!packet || packet.id === this.localId) continue;
+      if (packet.snow !== undefined || packet.cs !== undefined) {
+        this.roomPeers.set(packet.id, { packet, lastSeenMs: now });
+      }
+    }
+
+    this.emitPeers();
+    this.emitPresence();
+    this.flushPendingEvents(roomId);
+  }
+
+  private handleRoomStates(msg: Record<string, unknown>): void {
+    const roomId = typeof msg.roomId === 'string' ? msg.roomId : '';
+    if (!this.currentRoom || this.currentRoom.id !== roomId) return;
+
+    const peersArr = Array.isArray(msg.peers) ? msg.peers : [];
+    const now = monotonicNow();
+    let updated = false;
+
+    for (let i = 0; i < peersArr.length; i++) {
+      const packet = parsePeerStatePacket(peersArr[i], roomId, this.currentRoom.gameId);
+      if (!packet || packet.id === this.localId) continue;
+      if (packet.snow !== undefined || packet.cs !== undefined) {
+        this.roomPeers.set(packet.id, { packet, lastSeenMs: now });
+        updated = true;
+      }
+    }
+
+    if (updated) {
       this.emitPeers();
     }
-
-    if (changed) {
-      this.emitPresence();
-    }
   }
 
-  private handleRoomStateMessage(roomId: string, topicPeerId: string, payload: Uint8Array): void {
-    if (payload.byteLength === 0) {
-      if (this.roomPeers.delete(topicPeerId)) {
+  private handlePeerLeave(msg: Record<string, unknown>): void {
+    const roomId = typeof msg.roomId === 'string' ? msg.roomId : '';
+    const peerId = typeof msg.id === 'string' ? msg.id : '';
+    if (!peerId || peerId === this.localId) return;
+
+    if (this.currentRoom && (!roomId || this.currentRoom.id === roomId)) {
+      if (typeof msg.hostId === 'string' && msg.hostId.length > 0) {
+        this.roomHostId = msg.hostId;
+      }
+      if (this.roomPeers.delete(peerId)) {
         this.emitPeers();
       }
-      return;
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
-
-    const packet = parsePeerStatePacket(parsed, roomId, topicPeerId);
-    if (!packet || packet.id === this.localId) return;
-
-    const now = monotonicNow();
-    const hadPeer = this.roomPeers.has(packet.id);
-    this.roomPeers.set(packet.id, { packet, lastSeenMs: now });
-
-    // Keep lobby presence fresh from active room traffic as well
-    const prevPres = this.presenceByPeer.get(packet.id);
-    const presenceChanged = !prevPres || prevPres.roomId !== roomId || prevPres.name !== packet.name;
-    this.presenceByPeer.set(packet.id, {
-      id: packet.id,
-      name: packet.name,
-      roomId,
-      gameId: packet.gameId,
-      lastSeenMs: now,
-    });
-
-    if (presenceChanged || !hadPeer) {
       this.emitPresence();
     }
-    this.emitPeers();
   }
 
-  private handleRoomEventMessage(roomId: string, payload: Uint8Array): void {
-    if (payload.byteLength === 0) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
+  private handleIncomingEvent(msg: Record<string, unknown>): void {
+    if (!this.currentRoom) return;
+    const envelopeFrom =
+      typeof msg.from === 'string' && msg.from.length > 0 ? msg.from : null;
+    if (envelopeFrom === this.localId) return;
 
-    const decoded = parseNetEvent(parsed, roomId);
+    const decoded = parseNetEvent(msg.event, this.currentRoom.id, envelopeFrom);
     if (!decoded) return;
     if (decoded.senderId === this.localId) return;
 
@@ -1017,98 +956,44 @@ export class ArcadeMqttSync {
     }
   }
 
-  // ---- Maintenance & Expiry Timers ----
+  // ---- Self-Hosted Go WebSocket Transport (/ws/arcade) ----
 
-  private startMaintenanceTimers(): void {
-    if (this.presenceTimer === null) {
-      this.presenceTimer = setInterval(() => {
-        if (this.currentRoom && this.isConnected()) {
-          this.publishCurrentPresence();
-        }
-      }, PRESENCE_HEARTBEAT_MS);
-    }
-
-    if (this.pruneTimer === null) {
-      this.pruneTimer = setInterval(() => {
-        this.pruneStaleEntries();
-      }, PRUNE_INTERVAL_MS);
-    }
+  private buildWsUrl(): string {
+    const base = resolveRealtimeWsUrl('/ws/arcade');
+    const params = new URLSearchParams();
+    params.set('cid', this.localId);
+    params.set('name', this.localName);
+    return `${base}?${params.toString()}`;
   }
-
-  private clearMaintenanceTimers(): void {
-    if (this.presenceTimer !== null) {
-      clearInterval(this.presenceTimer);
-      this.presenceTimer = null;
-    }
-    if (this.pruneTimer !== null) {
-      clearInterval(this.pruneTimer);
-      this.pruneTimer = null;
-    }
-  }
-
-  private pruneStaleEntries(): void {
-    const now = monotonicNow();
-    let presenceChanged = false;
-    let peersChanged = false;
-
-    for (const [peerId, entry] of this.presenceByPeer) {
-      if (now - entry.lastSeenMs > PRESENCE_TTL_MS) {
-        this.presenceByPeer.delete(peerId);
-        presenceChanged = true;
-      }
-    }
-
-    for (const [peerId, entry] of this.roomPeers) {
-      if (now - entry.lastSeenMs > PEER_STATE_TTL_MS) {
-        this.roomPeers.delete(peerId);
-        peersChanged = true;
-      }
-    }
-
-    if (presenceChanged) {
-      this.emitPresence();
-    }
-    if (peersChanged) {
-      this.emitPeers();
-    }
-  }
-
-  // ---- Native MQTT 3.1.1 WebSocket Transport ----
 
   private isConnected(): boolean {
-    return this.mqttConnected && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
-  }
-
-  private nextPacketId(): number {
-    const id = this.packetId;
-    this.packetId = id >= 0xffff ? 1 : id + 1;
-    return id;
+    return this.wsReady && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
   private openSocket(): void {
-    if (!this.wantedConnected) return;
+    if (!this.wantedConnected || this.unloading) return;
 
     this.clearSocketTimers();
-    this.mqttConnected = false;
-    this.subscribedRoomId = null;
-    this.awaitingPingResp = false;
-    this.rxRemainder = null;
+    this.closeSocketClean('reconnect');
+    this.wsReady = false;
+    this.joinedRoomId = null;
+    this.awaitingPongSinceMs = 0;
     this.setStatus('connecting');
 
     let ws: WebSocket;
     try {
-      ws = new WebSocket(BROKER_URL, 'mqtt');
+      this.connectSentAtMs = monotonicNow();
+      ws = new WebSocket(this.buildWsUrl());
     } catch {
       this.setStatus('offline');
       this.scheduleReconnect();
       return;
     }
 
-    ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
     this.connectTimer = setTimeout(() => {
-      if (this.ws !== ws || this.mqttConnected) return;
+      if (this.ws !== ws || this.wsReady) return;
       try {
         ws.close();
       } catch {
@@ -1118,52 +1003,65 @@ export class ArcadeMqttSync {
 
     ws.onopen = () => {
       if (!this.wantedConnected || this.ws !== ws) return;
-      this.connectSentAtMs = monotonicNow();
-      const willPayload = textEncoder.encode(
-        JSON.stringify({ id: this.localId, roomId: null, ts: 0 })
-      );
-      this.sendRaw(buildConnectPacket(this.mqttClientId, this.localPresenceTopic, willPayload));
+      this.lastRxMs = monotonicNow();
     };
 
     ws.onmessage = (ev: MessageEvent) => {
       if (!this.wantedConnected || this.ws !== ws) return;
-      if (ev.data instanceof ArrayBuffer) {
-        this.processIncomingBytes(new Uint8Array(ev.data));
-      } else if (ev.data instanceof Blob) {
-        void ev.data.arrayBuffer().then((ab) => {
-          if (this.wantedConnected && this.ws === ws) {
-            this.processIncomingBytes(new Uint8Array(ab));
-          }
-        });
+      this.lastRxMs = monotonicNow();
+      if (typeof ev.data === 'string') {
+        this.handleJsonFrame(ev.data);
       }
     };
 
     ws.onerror = () => {
-      // Quietly handled; onclose triggers exponential backoff reconnect.
+      // Quietly handled; onclose drives exponential backoff reconnect.
     };
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
-      this.mqttConnected = false;
-      this.subscribedRoomId = null;
-      this.rxRemainder = null;
+      this.wsReady = false;
+      this.joinedRoomId = null;
+      this.awaitingPongSinceMs = 0;
       this.clearSocketTimers();
-      if (this.wantedConnected) {
+      if (this.wantedConnected && !this.unloading) {
         this.setStatus('offline');
         this.scheduleReconnect();
       }
     };
   }
 
+  private closeSocketClean(reason: string): void {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null;
+    this.wsReady = false;
+    this.joinedRoomId = null;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close(1000, reason);
+      }
+    } catch {
+      // Ignore teardown errors
+    }
+  }
+
   private scheduleReconnect(): void {
-    if (!this.wantedConnected || this.reconnectTimer !== null) return;
-    const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * (1 << Math.min(this.reconnectAttempt, 4)));
-    const jitter = base * (0.85 + Math.random() * 0.3);
+    if (!this.wantedConnected || this.unloading || this.reconnectTimer !== null) return;
+    const base = Math.min(
+      RECONNECT_MAX_MS,
+      RECONNECT_BASE_MS * (1 << Math.min(this.reconnectAttempt, 4))
+    );
+    const jitter = base * (0.8 + Math.random() * 0.4);
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.wantedConnected) {
+      if (this.wantedConnected && !this.unloading) {
         this.openSocket();
       }
     }, Math.round(jitter));
@@ -1171,23 +1069,42 @@ export class ArcadeMqttSync {
 
   private startKeepalive(): void {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
-    this.awaitingPingResp = false;
+    if (this.watchdogTimer !== null) clearInterval(this.watchdogTimer);
+
+    this.lastRxMs = monotonicNow();
+    this.awaitingPongSinceMs = 0;
+
+    // Immediate RTT sample right after welcome
+    this.sendPing();
+
     this.pingTimer = setInterval(() => {
       if (!this.wantedConnected || !this.isConnected()) return;
-      this.awaitingPingResp = true;
-      this.pingSentAtMs = monotonicNow();
-      this.sendRaw(PKT_PINGREQ);
-      if (this.pingTimeoutTimer !== null) clearTimeout(this.pingTimeoutTimer);
-      this.pingTimeoutTimer = setTimeout(() => {
-        if (this.wantedConnected && this.awaitingPingResp && this.ws) {
-          try {
-            this.ws.close();
-          } catch {
-            // Trigger clean reconnect
-          }
-        }
-      }, PING_TIMEOUT_MS);
+      this.sendPing();
     }, PING_INTERVAL_MS);
+
+    this.watchdogTimer = setInterval(() => {
+      if (!this.wantedConnected || !this.ws) return;
+      const now = monotonicNow();
+      const silentTooLong = now - this.lastRxMs > RESPONSE_TIMEOUT_MS;
+      const pongTimedOut =
+        this.awaitingPongSinceMs > 0 && now - this.awaitingPongSinceMs > RESPONSE_TIMEOUT_MS;
+      if (silentTooLong || pongTimedOut) {
+        try {
+          this.ws.close();
+        } catch {
+          // Trigger clean reconnect
+        }
+      }
+    }, WATCHDOG_INTERVAL_MS);
+  }
+
+  private sendPing(): void {
+    if (!this.isConnected()) return;
+    const now = monotonicNow();
+    if (this.awaitingPongSinceMs === 0) {
+      this.awaitingPongSinceMs = now;
+    }
+    this.sendJson({ t: 'ping', ts: now });
   }
 
   private clearSocketTimers(): void {
@@ -1199,9 +1116,9 @@ export class ArcadeMqttSync {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
-    if (this.pingTimeoutTimer !== null) {
-      clearTimeout(this.pingTimeoutTimer);
-      this.pingTimeoutTimer = null;
+    if (this.watchdogTimer !== null) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
     }
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
@@ -1209,158 +1126,14 @@ export class ArcadeMqttSync {
     }
   }
 
-  private sendRaw(buf: Uint8Array): void {
+  private sendJson(obj: Record<string, unknown>): boolean {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
-      ws.send(buf);
+      ws.send(JSON.stringify(obj));
+      return true;
     } catch {
-      // Socket closing; onclose will recover
-    }
-  }
-
-  private processIncomingBytes(chunk: Uint8Array): void {
-    let buf: Uint8Array;
-    if (this.rxRemainder !== null) {
-      const merged = new Uint8Array(this.rxRemainder.byteLength + chunk.byteLength);
-      merged.set(this.rxRemainder, 0);
-      merged.set(chunk, this.rxRemainder.byteLength);
-      this.rxRemainder = null;
-      buf = merged;
-    } else {
-      buf = chunk;
-    }
-
-    let offset = 0;
-    const total = buf.byteLength;
-
-    while (offset < total) {
-      const header = buf[offset];
-      let multiplier = 1;
-      let remaining = 0;
-      let pos = offset + 1;
-      let varintDone = false;
-
-      while (pos < total) {
-        const encoded = buf[pos++];
-        remaining += (encoded & 0x7f) * multiplier;
-        if ((encoded & 0x80) === 0) {
-          varintDone = true;
-          break;
-        }
-        multiplier *= 128;
-        if (multiplier > 2_097_152) {
-          this.ws?.close();
-          return;
-        }
-      }
-
-      if (!varintDone) {
-        this.rxRemainder = buf.slice(offset);
-        return;
-      }
-
-      if (remaining > MAX_INCOMING_PACKET_BYTES) {
-        this.ws?.close();
-        return;
-      }
-
-      const packetEnd = pos + remaining;
-      if (packetEnd > total) {
-        this.rxRemainder = buf.slice(offset);
-        return;
-      }
-
-      this.dispatchControlPacket(header, buf, pos, packetEnd);
-      offset = packetEnd;
-    }
-  }
-
-  private dispatchControlPacket(
-    header: number,
-    buf: Uint8Array,
-    bodyStart: number,
-    bodyEnd: number
-  ): void {
-    const type = header >>> 4;
-
-    switch (type) {
-      case 2: {
-        // CONNACK
-        if (bodyEnd - bodyStart < 2) return;
-        const returnCode = buf[bodyStart + 1];
-        if (this.connectTimer !== null) {
-          clearTimeout(this.connectTimer);
-          this.connectTimer = null;
-        }
-        if (returnCode !== 0) {
-          this.ws?.close();
-          return;
-        }
-        this.mqttConnected = true;
-        this.reconnectAttempt = 0;
-        if (this.connectSentAtMs > 0) {
-          this.measuredPingMs = Math.max(1, Math.round(monotonicNow() - this.connectSentAtMs));
-        }
-        this.setStatus('online');
-        this.startKeepalive();
-
-        // Always subscribe to arcade lobby presence
-        this.sendRaw(buildSubscribePacket(this.nextPacketId(), PRESENCE_FILTER));
-
-        // Re-subscribe and announce current room if already joined
-        if (this.currentRoom) {
-          this.subscribeRoomTopics(this.currentRoom.id);
-          this.publishCurrentPresence();
-        }
-        return;
-      }
-
-      case 3: {
-        // PUBLISH
-        if (bodyEnd - bodyStart < 2) return;
-        const qos = (header >>> 1) & 0x03;
-        const topicLen = (buf[bodyStart] << 8) | buf[bodyStart + 1];
-        const topicStart = bodyStart + 2;
-        let payloadStart = topicStart + topicLen;
-        if (payloadStart > bodyEnd) return;
-
-        const topic = textDecoder.decode(buf.subarray(topicStart, payloadStart));
-
-        if (qos > 0) {
-          if (payloadStart + 2 > bodyEnd) return;
-          if (qos === 1) {
-            this.pubackBuf[2] = buf[payloadStart];
-            this.pubackBuf[3] = buf[payloadStart + 1];
-            this.sendRaw(this.pubackBuf);
-          }
-          payloadStart += 2;
-        }
-
-        const payload = buf.subarray(payloadStart, bodyEnd);
-        this.handleMessage(topic, payload);
-        return;
-      }
-
-      case 9: // SUBACK
-      case 11: // UNSUBACK
-        return;
-
-      case 13: {
-        // PINGRESP
-        this.awaitingPingResp = false;
-        if (this.pingTimeoutTimer !== null) {
-          clearTimeout(this.pingTimeoutTimer);
-          this.pingTimeoutTimer = null;
-        }
-        if (this.pingSentAtMs > 0) {
-          this.measuredPingMs = Math.max(1, Math.round(monotonicNow() - this.pingSentAtMs));
-        }
-        return;
-      }
-
-      default:
-        return;
+      return false;
     }
   }
 

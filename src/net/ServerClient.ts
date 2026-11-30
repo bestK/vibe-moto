@@ -407,6 +407,62 @@ function toWsUrl(httpUrl: string): string {
   return httpUrl.replace(/^http:\/\//i, 'ws://');
 }
 
+function isLocalOrDevOrigin(loc: Location): boolean {
+  const host = (loc.hostname || '').toLowerCase();
+  const port = loc.port || '';
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  if (
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)
+  ) {
+    return true;
+  }
+  if (port === '5173' || port === '4173' || port === '5174' || port === '25580') {
+    return true;
+  }
+  return false;
+}
+
+export function resolveRealtimeWsUrl(path: string): string {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+
+  if (typeof window !== 'undefined' && window.location?.search) {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const paramServer = params.get('server')?.trim();
+      if (paramServer) {
+        const base = toWsUrl(normalizeServerUrl(paramServer)).replace(/\/+$/, '');
+        return `${base}${cleanPath}`;
+      }
+    } catch {
+      // Ignore malformed query string
+    }
+  }
+
+  const saved = safeRead(STORAGE_SERVER_URL_KEY)?.trim();
+  if (saved) {
+    const base = toWsUrl(normalizeServerUrl(saved)).replace(/\/+$/, '');
+    return `${base}${cleanPath}`;
+  }
+
+  if (typeof window !== 'undefined' && window.location?.host && isLocalOrDevOrigin(window.location)) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}${cleanPath}`;
+  }
+
+  return `${toWsUrl(normalizeServerUrl(DEFAULT_SERVER_URL)).replace(/\/+$/, '')}${cleanPath}`;
+}
+
 function safeRead(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
