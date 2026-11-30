@@ -2727,91 +2727,995 @@ def build_avatar_4_log():
 
 
 # -----------------------------------------------------------------------------
-# AVATAR 5: WHAT? (Seamless Smooth Chibi Confused Meme + Forehead '?' + 3 Crisp Comic Glowing '???')
+# AVATAR 5: WHAT? (问号人 — Faithful 3-View Toddler Sculpt: Chubby Domed Buzzcut Head,
+#           Knitted Furrowed Brows, Squinting Suspicious Eyes, Cute Button Nose, Protruding
+#           Pouty Downturned Lips, Prominent Toddler Ears, Dark Charcoal Fleece Zip-Up Hoodie
+#           with Draped Hood, Silver Metal Zipper, White Chest Lettering, Kangaroo Pockets &
+#           Grey Piping, Red Crew-Neck Tee w/ Yellow Graphic Stripe, Charcoal Jogger Sweatpants,
+#           and Chunky White & Light-Grey Sneakers!)
 # -----------------------------------------------------------------------------
+def _build_what_sculpted_head(arm: bpy.types.Object, anc: dict[str, Vector], h: Vector) -> tuple[bpy.types.Object, callable]:
+    """
+    Creates a pole-free high-resolution sculpted toddler head + ears + neck mesh (`Avatar5_What_Head`)
+    with face-concentrated topology, true 3D facial anatomy matching the 3-view turnaround,
+    and smooth vertex colors (warm toddler peach skin, rosy cheeks, brow furrow/lip crease shading,
+    and soft feathered buzzcut hair fade).
+    Returns (head_obj, eval_head_surface_fn).
+    """
+    inv_arm = arm.matrix_world.inverted()
+    # Upright oval-rounded toddler cranium (matching exact Front/Side/Back 3-view ratio!)
+    rx_base, ry_base, rz_base = 0.194, 0.204, 0.226
+
+    def gauss(dx: float, dz: float, sx: float, sz: float) -> float:
+        return math.exp(-0.5 * ((dx / sx) ** 2 + (dz / sz) ** 2))
+
+    def eval_hairline_z(ux: float, uy: float) -> float:
+        """
+        Smooth continuous buzzcut hairline height in normalized sphere Z (`uz`) around the head:
+          - Front (-Y): high gently curved toddler forehead hairline (~0.45), slight temple rise (~0.50)
+          - Side (|ux| ~ 1, near ears): sweeps smoothly down to neat sideburn in front of ear (~0.02),
+            arches cleanly just over the ear (~0.10), then drops smoothly behind ear to lower nape (-0.58)
+          - Back (+Y): even rounded low buzzcut nape (~-0.58)
+        """
+        ax = abs(ux)
+        # Front-to-back smooth angular azimuth around vertical Z axis: 0 = front (-Y), pi = back (+Y)
+        az = math.atan2(ax, -uy)  # [0, pi]
+        # Piecewise smooth cosine/smoothstep hairline curve vs azimuth:
+        # az=0.00 (center forehead): +0.44
+        # az=0.55 (temple corner):   +0.49
+        # az=1.18 (sideburn front of ear): +0.02
+        # az=1.52 (directly above ear): +0.08
+        # az=1.95 (behind ear):      -0.46
+        # az=3.14 (center back nape): -0.58
+        t_temple = math.exp(-((az - 0.52) / 0.28) ** 2)
+        t_side = smoothstep(0.72, 1.24, az)
+        t_ear_arch = math.exp(-((az - 1.54) / 0.24) ** 2)
+        t_back = smoothstep(1.56, 2.20, az)
+        hl = 0.44 + 0.055 * t_temple - 0.44 * t_side + 0.095 * t_ear_arch - 0.58 * t_back
+        return hl
+
+    def eval_head_point(u_in: Vector) -> Vector:
+        ux, uy, uz = u_in.x, u_in.y, u_in.z
+
+        x = ux * rx_base
+        y = uy * ry_base
+        z = uz * rz_base
+
+        # 1) High broad domed toddler forehead (Front & Side views!)
+        forehead_m = smoothstep(0.08, 0.62, uz) * smoothstep(0.35, -0.35, uy)
+        x *= 1.0 + 0.048 * forehead_m * (1.0 - smoothstep(0.72, 0.98, uz))
+        y -= 0.014 * forehead_m * math.exp(-((uz - 0.36) / 0.36) ** 2) * max(0.0, -uy)
+        z += 0.008 * smoothstep(0.45, 0.95, uz)
+
+        # 2) Natural plump toddler cheeks — soft rounded fullness (NOT balloon-wide hamster pouches!)
+        cheek_side = (
+            math.exp(-((abs(ux) - 0.68) / 0.32) ** 2)
+            * math.exp(-((uz + 0.24) / 0.28) ** 2)
+            * smoothstep(0.35, -0.25, uy)
+        )
+        x += math.copysign(0.011 * cheek_side, ux) if abs(ux) > 1e-4 else 0.0
+        y -= 0.014 * cheek_side
+
+        cheek_front = (
+            (gauss(ux - 0.40, uz + 0.22, 0.24, 0.22) + gauss(ux + 0.40, uz + 0.22, 0.24, 0.22))
+            * smoothstep(0.10, -0.45, uy)
+        )
+        y -= 0.015 * cheek_front
+
+        # 3) Smooth soft toddler jaw & chubby lower chin contour (graceful oval taper!)
+        chin_taper = smoothstep(-0.35, -0.92, uz)
+        x *= 1.0 - 0.17 * chin_taper
+        # Soft tucked chin underside blending smoothly into toddler neck
+        if uz < -0.78:
+            z += 0.014 * smoothstep(-0.78, -1.0, uz)
+
+        # 4) Full rounded toddler occiput (back of skull) + neat nape curve
+        occiput = smoothstep(0.15, 0.82, uy) * math.exp(-((uz - 0.08) / 0.46) ** 2)
+        y += 0.014 * occiput
+        nape_in = smoothstep(0.22, 0.78, uy) * smoothstep(-0.40, -0.82, uz)
+        y -= 0.022 * nape_in
+
+        # 5) Subtle +2mm tactile buzzcut cap volume smoothly following hairline
+        hl_z = eval_hairline_z(ux, uy)
+        hair_cap = smoothstep(hl_z - 0.05, hl_z + 0.08, uz)
+        x += ux * 0.0022 * hair_cap
+        y += uy * 0.0022 * hair_cap
+        z += uz * 0.0022 * hair_cap
+
+        # 6) Sculpted Front Facial Anatomy (STRICTLY on front face uy < -0.22!)
+        fm = smoothstep(-0.20, -0.58, uy)
+        if fm > 0.001:
+            fx = ux
+            fz = uz
+
+            # (a) Knitted furrowed brow ridges dipping DOWN toward nose bridge (八字皱眉)
+            brow_z_l = 0.048 + 0.140 * clamp01((abs(fx) - 0.06) / 0.34) - 0.03 * smoothstep(0.34, 0.50, abs(fx))
+            brow_ridge = (
+                math.exp(-((fz - brow_z_l) / 0.052) ** 2)
+                * smoothstep(0.035, 0.095, abs(fx))
+                * (1.0 - smoothstep(0.36, 0.52, abs(fx)))
+            )
+            y -= 0.0115 * brow_ridge * fm
+
+            # (b) Vertical glabella frown cleft + twin knitted vertical frown folds ("川" frown!)
+            glab_cleft = gauss(fx, fz - 0.060, 0.030, 0.080)
+            glab_knits = gauss(abs(fx) - 0.068, fz - 0.068, 0.028, 0.072)
+            y += 0.0080 * glab_cleft * fm
+            y -= 0.0060 * glab_knits * fm
+
+            # (c) Gentle orbital recesses + hooded squinting upper eyelid + puffy squint lower bag (卧蚕)
+            eye_sock = gauss(abs(fx) - 0.285, fz + 0.032, 0.118, 0.064)
+            y += 0.0135 * eye_sock * fm
+            upper_lid = gauss(abs(fx) - 0.285, fz - 0.018, 0.110, 0.028)
+            y -= 0.0080 * upper_lid * fm
+            lower_bag = gauss(abs(fx) - 0.295, fz + 0.098, 0.125, 0.042)
+            y -= 0.0105 * lower_bag * fm
+
+            # (d) Soft rounded toddler button nose (pug dome tip — NOT pointy cone!)
+            nose_bridge = gauss(fx, fz + 0.115, 0.068, 0.088)
+            # Soft broad rounded dome nose tip using quartic-blended Gaussian so profile tip is ROUND!
+            nr2 = (fx / 0.095) ** 2 + ((fz + 0.215) / 0.078) ** 2
+            nose_dome = math.exp(-0.5 * (nr2 ** 1.25))
+            nostril_wings = gauss(abs(fx) - 0.096, fz + 0.236, 0.048, 0.038)
+            nostril_under = gauss(abs(fx) - 0.052, fz + 0.275, 0.026, 0.018)
+            y -= (0.009 * nose_bridge + 0.0235 * nose_dome + 0.0125 * nostril_wings) * fm
+            y += 0.0065 * nostril_under * fm
+
+            # (e) Iconic PROTRUDING POUTY DOWNTURNED LIPS ("委屈撇嘴 / 嘟嘴" — Front & Side views!)
+            # Full soft oral mound so lips jut forward smoothly from cheeks in Side profile
+            muzzle = gauss(fx, fz + 0.400, 0.225, 0.135)
+            y -= 0.0155 * muzzle * fm
+
+            philtrum = gauss(fx, fz + 0.308, 0.036, 0.036)
+            y += 0.0040 * philtrum * fm
+
+            # Wider, unmistakable inverted-U downturned frown curve z_m(fx) (`︵`)!
+            fx_c = max(-0.26, min(0.26, fx))
+            z_m = -0.376 - 1.24 * (fx_c * fx_c)
+            mouth_w = math.exp(-((fx / 0.205) ** 4))
+
+            # Full soft protruding upper lip cushion (rounded in Side view!)
+            up_lip = math.exp(-((fz - (z_m + 0.032)) / 0.036) ** 2) * mouth_w
+            y -= 0.0195 * up_lip * fm
+
+            # Clean downturned frown seam crease + downturned corner dimples (soft enough in Side view so no beak!)
+            m_seam = math.exp(-((fz - z_m) / 0.0135) ** 2) * math.exp(-((fx / 0.220) ** 4))
+            m_corners = gauss(abs(fx) - 0.205, fz - (z_m - 0.008), 0.042, 0.034)
+            y += (0.0075 * m_seam + 0.0068 * m_corners) * fm
+
+            # Plump protruding pouty LOWER lip pillow kissing right beneath upper lip (true toddler double-lip pout!)
+            lo_lip = math.exp(-((fz - (z_m - 0.032)) / 0.042) ** 2) * math.exp(-((fx / 0.185) ** 4))
+            y -= 0.0235 * lo_lip * fm
+
+            # Clear concave mentolabial dip beneath lower lip + full cute rounded toddler chin!
+            chin_crease = gauss(fx, fz + 0.505, 0.145, 0.036)
+            chin_button = gauss(fx, fz + 0.610, 0.170, 0.105)
+            y += 0.0105 * chin_crease * fm
+            y -= 0.0205 * chin_button * fm
+
+        return h + Vector((x, y, z))
+
+    # Build pole-free high-res subdivided cube-sphere (`cuts=18` -> ~4,400 smooth face-concentrated tris!)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=18, use_grid_fill=True)
+
+    for v in bm.verts:
+        u = v.co.normalized()
+        theta = math.acos(max(-1.0, min(1.0, -u.y)))
+        if 1e-5 < theta < math.pi - 1e-5:
+            theta_new = theta - 0.22 * math.sin(theta)
+            scale_xz = math.sin(theta_new) / math.sin(theta)
+            u = Vector((u.x * scale_xz, -math.cos(theta_new), u.z * scale_xz)).normalized()
+        v.co = eval_head_point(u)
+
+    # Short, thick chubby toddler neck nestled deep inside the red crew-neck & charcoal hood collar!
+    neck_rings = [
+        (1.365, 0.128, 0.122, -0.028),
+        (1.415, 0.122, 0.118, -0.030),
+        (1.460, 0.120, 0.116, -0.032),
+        (1.505, 0.126, 0.120, -0.034),
+    ]
+    n_seg = 28
+    n_rows = []
+    for zn, rxn, ryn, yn in neck_rings:
+        row = []
+        for k in range(n_seg):
+            a = (2.0 * math.pi * k) / n_seg
+            row.append(bm.verts.new((math.cos(a) * rxn, yn + math.sin(a) * ryn, zn)))
+        n_rows.append(row)
+    for r in range(len(n_rows) - 1):
+        for k in range(n_seg):
+            k2 = (k + 1) % n_seg
+            bm.faces.new((n_rows[r][k], n_rows[r][k2], n_rows[r + 1][k2], n_rows[r + 1][k]))
+
+    # Sculpted prominent toddler ears (C-curved helix rim + recessed inner concha + soft earlobe!)
+    ear_vert_indices: set[int] = set()
+    for sgn in (-1.0, 1.0):
+        bm_e = bmesh.new()
+        bmesh.ops.create_uvsphere(bm_e, u_segments=20, v_segments=14, radius=1.0)
+        for ev in bm_e.verts:
+            ex, ey, ez = ev.co.x, ev.co.y, ev.co.z
+            w_z = 1.0 + 0.22 * smoothstep(-0.4, 0.6, ez) - 0.12 * smoothstep(0.65, 1.0, ez)
+            px = ex * 0.017
+            py = ey * 0.037 * w_z
+            pz = ez * 0.055
+            r_ear = math.hypot((ey + 0.12) / 0.62, (ez + 0.04) / 0.66)
+            if sgn * ex > 0.05:
+                bowl = (1.0 - smoothstep(0.35, 0.80, r_ear)) * smoothstep(0.05, 0.55, sgn * ex)
+                rim = math.exp(-((r_ear - 0.90) / 0.20) ** 2) * smoothstep(0.0, 0.5, sgn * ex) * smoothstep(-0.6, 0.4, ey)
+                px += sgn * (0.0055 * rim - 0.011 * bowl)
+            py += 0.010 * max(0.0, sgn * ex)
+            ev.co = Vector((px, py, pz))
+        ear_m = (
+            Matrix.Translation(h + Vector((sgn * 0.194, 0.014, -0.026)))
+            @ Euler((0.06, -sgn * 0.06, sgn * 0.36), "XYZ").to_matrix().to_4x4()
+        )
+        bmesh.ops.transform(bm_e, matrix=ear_m, verts=bm_e.verts)
+        bmesh.ops.recalc_face_normals(bm_e, faces=bm_e.faces)
+        ev_map = {}
+        for ev in bm_e.verts:
+            nv = bm.verts.new(ev.co)
+            ev_map[ev.index] = nv
+        bm.verts.ensure_lookup_table()
+        for nv in ev_map.values():
+            ear_vert_indices.add(nv.index)
+        for ef in bm_e.faces:
+            try:
+                bm.faces.new([ev_map[ev.index] for ev in ef.verts])
+            except ValueError:
+                pass
+        bm_e.free()
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    bm.verts.index_update()
+    # Preserve exact ear vertex mask after triangulation via spatial tagging on original ear vert indices
+    ear_flag_mask = [v.index in ear_vert_indices for v in bm.verts]
+
+    head_mesh = bpy.data.meshes.new("Avatar5_What_HeadMesh")
+    bm.to_mesh(head_mesh)
+    bm.free()
+    set_smooth_all(head_mesh, True)
+
+    world_cos = [v.co.copy() for v in head_mesh.vertices]
+    world_nrms = [v.normal.copy() for v in head_mesh.vertices]
+
+    # Authentic warm East-Asian toddler skin & cool-charcoal velvety buzzcut shading!
+    c_skin = hex_rgb_lin(0xE1A585)       # Healthy warm toddler peach-tan base (matching 3-view!)
+    c_skin_hi = hex_rgb_lin(0xF0BF9F)    # Soft sunlit forehead / nose / cheek highlight
+    c_skin_sh = hex_rgb_lin(0xAE6E51)    # Warm anatomical crease / under-eye / under-chin shade
+    c_blush = hex_rgb_lin(0xD8745E)      # Natural rosy toddler cheeks & subtle nose warmth
+    c_lip = hex_rgb_lin(0xC57061)        # Soft rosy-peach pouty lips
+    c_mouth_ln = hex_rgb_lin(0x5E2E22)   # Crisp dark downturned frown crease line (`︵`)
+    c_scalp_fade = hex_rgb_lin(0x94796B) # Soft buzzcut temple skin-hair fade
+    c_hair_mid = hex_rgb_lin(0x443F3E)   # Short buzzed cool charcoal-taupe sides
+    c_hair_dk = hex_rgb_lin(0x232020)    # Dense buzzcut crown & upper back deep charcoal
+
+    def paint_head(vi: int, p: Vector, n: Vector) -> tuple[float, float, float]:
+        d = p - h
+        u = Vector((d.x / rx_base, d.y / ry_base, d.z / rz_base))
+        ul = u.length or 1.0
+        ux, uy, uz = u.x / ul, u.y / ul, u.z / ul
+
+        # Neck shading below jaw
+        if p.z < h.z - 0.180 and not ear_flag_mask[vi]:
+            t_neck_ao = smoothstep(h.z - 0.25, h.z - 0.175, p.z)
+            return mix_rgb(c_skin_sh, c_skin, 0.44 + 0.42 * t_neck_ao)
+
+        # Base warm toddler skin with gentle upper-plane highlight
+        col = mix_rgb(c_skin, c_skin_hi, smoothstep(-0.1, 0.72, n.z) * 0.28)
+
+        # ONLY true ear geometry gets ear shading (ZERO bald square cutout on skull behind ear!)
+        if ear_flag_mask[vi]:
+            t_ear_w = smoothstep(0.185, 0.212, abs(d.x))
+            col = mix_rgb(col, c_blush, t_ear_w * 0.26)
+            t_bowl = smoothstep(0.018, -0.016, d.y - 0.014) * (1.0 - smoothstep(0.018, 0.042, abs(d.z + 0.026)))
+            col = mix_rgb(col, c_skin_sh, t_bowl * 0.56)
+            return col
+
+        # Front face shading (rosy cheeks, knitted frown lines, squint fold, button nose, downturned pout!)
+        fm = smoothstep(-0.20, -0.58, uy)
+        if fm > 0.001:
+            fx, fz = ux, uz
+            # Warm rosy cheek apples + cute slight rosy nose tip
+            t_chk = (gauss(fx - 0.38, fz + 0.21, 0.22, 0.18) + gauss(fx + 0.38, fz + 0.21, 0.22, 0.18)) * fm
+            t_nose_r = gauss(fx, fz + 0.215, 0.075, 0.058) * fm
+            col = mix_rgb(col, c_blush, clamp01(t_chk * 0.48 + t_nose_r * 0.24))
+
+            # Clear knitted glabella frown crease shadow right between inner brows ("||")
+            t_frown = (gauss(fx, fz - 0.052, 0.032, 0.082) + 0.52 * gauss(abs(fx) - 0.074, fz - 0.062, 0.024, 0.062)) * fm
+            col = mix_rgb(col, c_skin_sh, clamp01(t_frown * 0.56))
+
+            # Natural squinting eyelid shadow & lower cheek squint crease
+            t_orb = gauss(abs(fx) - 0.285, fz + 0.028, 0.118, 0.062) * fm
+            t_bag_sh = gauss(abs(fx) - 0.295, fz + 0.132, 0.105, 0.026) * fm
+            col = mix_rgb(col, c_skin_sh, clamp01(t_orb * 0.36 + t_bag_sh * 0.28))
+
+            # Warm nostril openings & under-nose tip shadow (crisp front-view nose read!)
+            t_nose_sh = gauss(fx, fz + 0.268, 0.090, 0.026) * fm
+            t_nostril = gauss(abs(fx) - 0.050, fz + 0.258, 0.022, 0.015) * fm
+            col = mix_rgb(col, c_skin_sh, clamp01(t_nose_sh * 0.46))
+            col = mix_rgb(col, c_mouth_ln, clamp01(t_nostril * 0.42))
+
+            # Downturned pouty lips (`︵`) + crisp darker frown seam + chin dimple shadow!
+            fx_c = max(-0.26, min(0.26, fx))
+            z_m = -0.376 - 1.24 * (fx_c * fx_c)
+            mouth_w = math.exp(-((fx / 0.205) ** 4))
+            t_lip = (
+                math.exp(-((fz - (z_m + 0.032)) / 0.034) ** 2) * mouth_w
+                + math.exp(-((fz - (z_m - 0.040)) / 0.040) ** 2) * math.exp(-((fx / 0.180) ** 4))
+            ) * fm
+            col = mix_rgb(col, c_lip, clamp01(t_lip * 0.66))
+
+            t_seam = math.exp(-((fz - z_m) / 0.0165) ** 2) * math.exp(-((fx / 0.220) ** 4)) * fm
+            t_corner = gauss(abs(fx) - 0.205, fz - (z_m - 0.010), 0.044, 0.034) * fm
+            col = mix_rgb(col, c_mouth_ln, clamp01(t_seam * 0.90 + t_corner * 0.56))
+
+            # Mentolabial dimple crease right beneath pouty lower lip
+            t_chin_sh = gauss(fx, fz + 0.528, 0.135, 0.036) * fm
+            col = mix_rgb(col, c_skin_sh, t_chin_sh * 0.52)
+
+        # Ultra-clean, smooth feathered cool-charcoal toddler buzzcut ("青皮寸头" — ZERO square cutouts!)
+        hl_z = eval_hairline_z(ux, uy)
+        t_hair_edge = smoothstep(hl_z - 0.070, hl_z + 0.100, uz)
+        if t_hair_edge > 0.004:
+            t_back_dense = smoothstep(-0.22, 0.65, uy)
+            t_top_dense = smoothstep(0.22, 0.85, uz)
+            t_temple_fade = smoothstep(0.38, 0.88, abs(ux)) * smoothstep(0.30, -0.22, uy) * (1.0 - smoothstep(0.34, 0.72, uz))
+            # Subtle crown top velvety light catch (matches exact 3-view photo buzzcut!)
+            t_crown_sheen = math.exp(-((ux / 0.48) ** 2 + ((uz - 0.78) / 0.28) ** 2)) * 0.22
+            # Very gentle micro buzzcut mottling (±4% only, zero aliasing!)
+            fuzz = 0.04 * math.sin(p.x * 95.0 + p.z * 83.0) * math.cos(p.y * 89.0)
+            t_dense = clamp01(0.46 + 0.34 * t_back_dense + 0.24 * t_top_dense - 0.34 * t_temple_fade - t_crown_sheen + fuzz)
+            hair_col = mix_rgb(c_hair_mid, c_hair_dk, t_dense)
+            hair_col = mix_rgb(c_scalp_fade, hair_col, smoothstep(0.05, 0.70, t_hair_edge))
+            col = mix_rgb(col, hair_col, t_hair_edge * (0.93 - 0.14 * t_temple_fade))
+
+        return col
+
+    vcol_layer = head_mesh.color_attributes.new(name="Col", type="BYTE_COLOR", domain="CORNER")
+    vert_rgbs = []
+    for vi, (p, n) in enumerate(zip(world_cos, world_nrms)):
+        r, g, b_c = paint_head(vi, p, n)
+        ao = 0.94 + 0.08 * clamp01(n.z * 0.5 + 0.5)
+        if p.z < h.z - 0.145 and n.z < -0.22:
+            ao *= 0.86
+        vert_rgbs.append((clamp01(r * ao), clamp01(g * ao), clamp01(b_c * ao)))
+
+    for poly in head_mesh.polygons:
+        for li in poly.loop_indices:
+            vi = head_mesh.loops[li].vertex_index
+            cr, cg, cb = vert_rgbs[vi]
+            vcol_layer.data[li].color = (cr, cg, cb, 1.0)
+
+    mat_head = make_vcol_mat("Avatar5_What_HeadSkinMat", roughness=0.74, coat=0.04)
+    head_mesh.materials.clear()
+    head_mesh.materials.append(mat_head)
+
+    head_mesh.transform(inv_arm)
+    head_mesh.update()
+
+    head_obj = bpy.data.objects.new("Avatar5_What_Head", head_mesh)
+    bpy.context.scene.collection.objects.link(head_obj)
+    head_obj.parent = arm
+
+    vg_head = head_obj.vertex_groups.new(name="Head")
+    vg_chest = head_obj.vertex_groups.new(name="Chest")
+    for vi, p in enumerate(world_cos):
+        if p.z >= 1.460:
+            vg_head.add([vi], 1.0, "REPLACE")
+        elif p.z <= 1.390:
+            vg_chest.add([vi], 1.0, "REPLACE")
+        else:
+            t_h = smoothstep(1.390, 1.460, p.z)
+            vg_head.add([vi], t_h, "REPLACE")
+            vg_chest.add([vi], 1.0 - t_h, "REPLACE")
+
+    hmod = head_obj.modifiers.new("Armature", "ARMATURE")
+    hmod.object = arm
+    return head_obj, eval_head_point
+
+
 def build_avatar_5_what():
     arm, anc = load_clean_armature()
     b = OrganicAvatarBuilder(arm, anc)
 
-    b.body_loft([
-        (0.75, 0.22, 0.20, -0.04),
-        (0.98, 0.27, 0.24, -0.04),
-        (1.24, 0.27, 0.23, -0.04),
-        (1.42, 0.20, 0.18, -0.04),
-    ])
-    h = anc["Head"] + Vector((0.0, 0.0, 0.13))
-    b.body_sphere(h, (0.220, 0.210, 0.210))
-    # Fluffy sculpted curly hair volume fused gently onto top/back of skull
-    b.body_sphere(h + Vector((0.0, 0.035, 0.068)), (0.228, 0.218, 0.165))
-    b.add_seamless_arms(r_sh=0.094, r_el=0.074, r_wr=0.052, hand_hex=0xAC7250, num_fingers=4, hand_scale=1.02)
-    b.add_seamless_legs(r_hip=0.104, r_kn=0.084, r_ank=0.072, foot_scale=(0.102, 0.155, 0.058))
+    # -------------------------------------------------------------------------
+    # 1) SEAMLESS COZY CHARCOAL ZIP-UP HOODIE + FULL BAGGY JOGGER SWEATPANTS + CHUNKY SNEAKERS
+    #    Natural toddler Side-View flow: gentle little front tummy, trim back, smooth seat/hips,
+    #    fuller elliptical sweatpants legs (expanded in Y & outer-X while keeping clean inseam gap!)
+    # -------------------------------------------------------------------------
+    torso_prof = [
+        (0.73, 0.214, 0.172, -0.042),  # hip / pelvis seat blending smoothly into full sweatpants!
+        (0.82, 0.236, 0.194, -0.048),  # ribbed hoodie waistband transition
+        (0.94, 0.258, 0.216, -0.056),  # cozy hoodie lower pouch & cute toddler belly curve
+        (1.08, 0.262, 0.220, -0.058),  # fullest front tummy / pocket zone (Side view!)
+        (1.22, 0.254, 0.208, -0.048),  # full chest (lettering & V-collar base)
+        (1.34, 0.240, 0.186, -0.038),  # cozy hoodie shoulders
+        (1.42, 0.182, 0.154, -0.030),  # shoulder slope into hood collar
+        (1.46, 0.132, 0.124, -0.026),  # collar base
+    ]
+    b.body_loft(torso_prof, segs=32)
 
-    c_skin = hex_rgb_lin(0xAC7250)
-    c_hair = hex_rgb_lin(0x221B1F)
-    c_tee = hex_rgb_lin(0xF3F1F6)
-    c_pants = hex_rgb_lin(0x26242E)
-    c_shoe = hex_rgb_lin(0xFFFFFF)
+    def sample_torso(z: float) -> tuple[float, float, float]:
+        if z <= torso_prof[0][0]:
+            _, rx, ry, yo = torso_prof[0]
+            return rx, ry, yo
+        if z >= torso_prof[-1][0]:
+            _, rx, ry, yo = torso_prof[-1]
+            return rx, ry, yo
+        for i in range(len(torso_prof) - 1):
+            z0, rx0, ry0, y0 = torso_prof[i]
+            z1, rx1, ry1, y1 = torso_prof[i + 1]
+            if z0 <= z <= z1:
+                t = (z - z0) / max(1e-5, z1 - z0)
+                return rx0 + (rx1 - rx0) * t, ry0 + (ry1 - ry0) * t, y0 + (y1 - y0) * t
+        _, rx, ry, yo = torso_prof[-1]
+        return rx, ry, yo
 
-    def paint_what(p: Vector, _n: Vector):
-        if p.z < 0.11:
-            return c_shoe
-        if p.z < 0.855:
-            return mix_rgb(c_pants, c_tee, smoothstep(0.838, 0.855, p.z))
-        if p.z > 1.44:
-            t_hair = smoothstep(h.z + 0.055, h.z + 0.080, p.z)
-            t_back = smoothstep(0.012, 0.042, p.y) * smoothstep(h.z - 0.10, h.z - 0.05, p.z)
-            return mix_rgb(c_skin, c_hair, max(t_hair, t_back))
-        t_skin = smoothstep(0.255, 0.285, abs(p.x)) * smoothstep(1.24, 1.28, p.z)
-        return mix_rgb(c_tee, c_skin, t_skin)
+    def torso_front_y(x: float, z: float, shrink: float = 0.968) -> float:
+        rx, ry, yo = sample_torso(z)
+        rx *= shrink
+        ry *= shrink
+        nx = max(-0.98, min(0.98, x / max(1e-4, rx)))
+        return yo - ry * math.sqrt(max(0.0, 1.0 - nx * nx))
 
-    m_hair = make_mat("what_hair", 0x221A1D, roughness=0.70)
-    m_wht = make_mat("what_white", 0xFFFFFF, roughness=0.18)
-    m_glint = make_mat("what_glint", 0xFFFFFF, roughness=0.10, emission_hex=0xFFFFFF, emission_strength=0.65)
-    m_blk = make_mat("what_blk", 0x101218, roughness=0.12, coat=0.9)
-    m_hood = make_mat("what_hood_accent", 0x3A3D52, roughness=0.58)
-    m_q_red = make_mat("what_q_red", 0xFF365C, roughness=0.22, emission_hex=0xFF2850, emission_strength=1.2)
-    m_q_cyn = make_mat("what_q_cyn", 0x36E8D8, roughness=0.22, emission_hex=0x2CE0D0, emission_strength=1.2)
-    m_q_wht = make_mat("what_q_wht", 0xFFFFFF, roughness=0.18, emission_hex=0xF5F8FF, emission_strength=1.2)
-    m_q_gld = make_mat("what_q_gld", 0xFFBE3B, roughness=0.22, emission_hex=0xFFB628, emission_strength=1.2)
+    # Cozy slouchy hoodie sleeves (tapered cleanly to 0.050 at wrist so 3D ribbed cuff wraps cleanly!)
+    b.add_seamless_arms(r_sh=0.096, r_el=0.084, r_wr=0.050, hand_hex=0xE1A585, num_fingers=4, hand_scale=0.94)
 
-    # Asymmetric quizzical brows + puzzled side-glancing eyes with luminous catchlights + tiny white '?' on forehead!
-    b.prop_box(h + Vector((-0.075, -0.205, 0.052)), (0.085, 0.025, 0.024), m_hair, "Head", rot=(0, -0.20, 0), bevel=0.008, subsurf=1)
-    b.prop_box(h + Vector((0.078, -0.205, 0.076)), (0.085, 0.025, 0.024), m_hair, "Head", rot=(0, 0.22, 0), bevel=0.008, subsurf=1)
-    for sx in (-1, 1):
-        b.prop_sphere(h + Vector((sx * 0.075, -0.205, 0.005)), (0.042, 0.024, 0.036), m_wht, "Head")
-        b.prop_sphere(h + Vector((sx * 0.075 + 0.012, -0.224, 0.005)), (0.020, 0.014, 0.022), m_blk, "Head")
-        b.prop_sphere(h + Vector((sx * 0.075 + 0.004, -0.236, 0.016)), (0.009, 0.007, 0.009), m_glint, "Head")
-    b.prop_box(h + Vector((0.0, -0.208, -0.078)), (0.092, 0.026, 0.020), m_hair, "Head", rot=(0, 0.12, 0), bevel=0.008, subsurf=1)
-    # Styled dark streetwear collar & relaxed folded hood on upper back (gives crisp chase-cam silhouette!)
-    b.prop_torus(h + Vector((0.0, 0.0, -0.195)), 0.175, 0.024, m_hood, "Chest", maj_s=28, min_s=12)
-    b.prop_box(anc["Chest"] + Vector((0.0, 0.215, 0.055)), (0.24, 0.09, 0.145), m_hood, "Chest", rot=(0.24, 0, 0), bevel=0.030, subsurf=1)
-    # Clean crisp forehead '?'
-    b.prop_box(h + Vector((0.0, -0.214, 0.112)), (0.044, 0.014, 0.018), m_wht, "Head", bevel=0.004, subsurf=0)
-    b.prop_box(h + Vector((0.012, -0.216, 0.092)), (0.018, 0.014, 0.028), m_wht, "Head", bevel=0.004, subsurf=0)
-    b.prop_box(h + Vector((0.0, -0.218, 0.064)), (0.020, 0.014, 0.020), m_wht, "Head", bevel=0.004, subsurf=0)
-
-    # 3 smooth sculpted glowing 3D '?' marks floating above head (visible front & back!)
-    for qx, qy, qz, qm, s in (
-        (-0.32, 0.04, 0.29, m_q_red, 0.95),
-        (0.0, 0.06, 0.45, m_q_cyn, 0.85),
-        (0.32, 0.04, 0.32, m_q_wht, 0.95),
-    ):
-        qc = h + Vector((qx, qy, qz))
-        b.prop_box(qc + Vector((0, 0, 0.01 * s)), (0.20 * s, 0.028, 0.22 * s), m_blk, "Head", bevel=0.024, subsurf=1)
-        b.prop_box(qc + Vector((0, 0, -0.14 * s)), (0.095 * s, 0.028, 0.095 * s), m_blk, "Head", bevel=0.020, subsurf=1)
-        b.prop_tube(
-            [
-                qc + Vector((-0.05 * s, 0, 0.055 * s)),
-                qc + Vector((0.0, 0, 0.085 * s)),
-                qc + Vector((0.055 * s, 0, 0.050 * s)),
-                qc + Vector((0.035 * s, 0, -0.005 * s)),
-                qc + Vector((0.0, 0, -0.052 * s)),
-            ],
-            [0.026 * s, 0.028 * s, 0.028 * s, 0.026 * s, 0.024 * s], qm, "Head", segs=14, subsurf=1
+    # Full relaxed elliptical charcoal sweatpants legs (stopped at ankle z=0.14 so crisp 3D sneakers sit below!)
+    for sgn, side in ((1.0, "L"), (-1.0, "R")):
+        p_hip = anc[f"UpperLeg.{side}"]
+        p_kn = anc[f"LowerLeg.{side}"]
+        p_ft = anc[f"Foot.{side}"]
+        p_ank = Vector((p_ft.x, p_ft.y, 0.140))
+        # Core leg shaft (strictly <= 0.090 hip radius so guaranteed >= 5cm X=0 air gap!)
+        b.body_tube(
+            [p_hip + Vector((0.0, 0.0, 0.06)), p_hip, p_hip.lerp(p_kn, 0.5), p_kn, p_kn.lerp(p_ank, 0.58), p_ank],
+            [0.092, 0.090, 0.086, 0.080, 0.072, 0.054],
+            segs=16,
         )
-        b.prop_sphere(qc + Vector((0, 0, -0.14 * s)), (0.032 * s, 0.032 * s, 0.032 * s), m_q_gld, "Head")
+        # Front-to-back sweatpants drape fullness (expanded in Y while staying clear of X=0!)
+        for dy_off, r_sc in ((-0.048, 0.90), (0.046, 0.94)):
+            b.body_tube(
+                [
+                    p_hip + Vector((sgn * 0.012, dy_off * 1.18, -0.02)),
+                    p_hip.lerp(p_kn, 0.42) + Vector((sgn * 0.016, dy_off * 1.08, 0.0)),
+                    p_kn + Vector((sgn * 0.012, dy_off * 0.85, 0.0)),
+                    p_kn.lerp(p_ank, 0.72) + Vector((sgn * 0.008, dy_off * 0.52, 0.0)),
+                ],
+                [0.082 * r_sc, 0.080 * r_sc, 0.072 * r_sc, 0.052 * r_sc],
+                segs=14,
+            )
+        # Outer hip & thigh relaxed jogger drape fullness
+        b.body_tube(
+            [
+                p_hip + Vector((sgn * 0.036, -0.002, -0.02)),
+                p_hip.lerp(p_kn, 0.45) + Vector((sgn * 0.032, 0.002, 0.0)),
+                p_kn + Vector((sgn * 0.022, 0.002, 0.0)),
+                p_kn.lerp(p_ank, 0.72) + Vector((sgn * 0.010, 0.002, 0.0)),
+            ],
+            [0.084, 0.080, 0.070, 0.050],
+            segs=14,
+        )
 
-    b.finish("Avatar5_What", paint_what, whole_head_blend=False)
+    # -------------------------------------------------------------------------
+    # 2) DEDICATED HIGH-RES SCULPTED TODDLER HEAD (NESTLED COZILY ON SHORT NECK!)
+    # -------------------------------------------------------------------------
+    h = anc["Head"] + Vector((0.0, -0.004, 0.136))
+    _head_obj, eval_head = _build_what_sculpted_head(arm, anc, h)
+
+    # -------------------------------------------------------------------------
+    # 3) CLEAN BODY VERTEX PAINTING (SMOOTH MATTE CHARCOAL FLEECE ONLY — SHOES ARE CRISP 3D PROPS!)
+    # -------------------------------------------------------------------------
+    c_fleece_hi = hex_rgb_lin(0x343940)   # Very subtle smooth fleece tone variation
+    c_fleece_lo = hex_rgb_lin(0x262A30)   # Subtle crease/shadow tone
+    c_skin_w = hex_rgb_lin(0xE1A585)      # Warm toddler wrist skin STRICTLY inside ribbed cuff
+
+    def paint_what_body(p: Vector, _n: Vector):
+        soft_var = 0.5 + 0.5 * math.sin(p.z * 24.0 + p.x * 18.0) * math.cos(p.y * 22.0)
+        fleece_col = mix_rgb(c_fleece_lo, c_fleece_hi, 0.36 + 0.28 * soft_var)
+        if p.z < 0.785:
+            t_hem = smoothstep(0.73, 0.785, p.z)
+            return mix_rgb(fleece_col, c_fleece_lo, t_hem * 0.32)
+        if abs(p.x) > 0.514 and p.z > 1.22:
+            return mix_rgb(fleece_col, c_skin_w, smoothstep(0.514, 0.536, abs(p.x)))
+        return fleece_col
+
+    # -------------------------------------------------------------------------
+    # 4) CRISP 3D MATERIALS (SAFE NAMES: NO 'dark'/'blk'/'gold' ON FABRIC; 'metal' ONLY ON ZIPPER!)
+    # -------------------------------------------------------------------------
+    m_hoodie = make_mat("what_hoodie_fleece", 0x2E3238, roughness=0.86, coat=0.0)
+    m_rib = make_mat("what_hoodie_rib", 0x25292F, roughness=0.88, coat=0.0)
+    m_piping = make_mat("what_piping_grey", 0xB8BEC6, roughness=0.70, coat=0.0)
+    m_zipper = make_mat("what_zipper_metal", 0xD0D5DC, metallic=0.84, roughness=0.26, coat=0.22)
+    m_tee = make_mat("what_tee_red", 0xCA2328, roughness=0.82, coat=0.0)
+    m_tee_yel = make_mat("what_tee_yellow", 0xE8B923, roughness=0.78, coat=0.0)
+    m_tee_gry = make_mat("what_tee_slate", 0x56606E, roughness=0.78, coat=0.0)
+    m_print = make_mat("what_print_white", 0xEEF1F5, roughness=0.76, coat=0.0)
+    m_shoe_w = make_mat("what_shoe_white", 0xF4F5F7, roughness=0.58, coat=0.08)
+    m_shoe_g = make_mat("what_shoe_grey", 0xA4A9B2, roughness=0.74, coat=0.0)
+    m_shoe_mid = make_mat("what_shoe_midsole", 0xEBECEB, roughness=0.66, coat=0.04)
+    m_shoe_out = make_mat("what_shoe_outsole", 0xCFCBC3, roughness=0.80, coat=0.0)
+    m_brow = make_mat("what_brow_hair", 0x352B27, roughness=0.82, coat=0.0)
+    m_lash = make_mat("what_lash_hair", 0x241B17, roughness=0.68, coat=0.0)
+    m_lid = make_mat("what_eyelid_skin", 0xD49677, roughness=0.74, coat=0.04)
+    m_sclera = make_mat("what_sclera_wht", 0xECE7E2, roughness=0.24, coat=0.30)
+    m_iris = make_mat("what_eye_iris", 0x1A120E, roughness=0.08, coat=0.96)
+    m_glint = make_mat("what_glint", 0xFFFFFF, roughness=0.05, emission_hex=0xFFFFFF, emission_strength=0.80)
+
+    def torso_w(co: Vector) -> dict[str, float]:
+        return b.compute_organic_weights(co, whole_head_blend=False)
+
+    # -------------------------------------------------------------------------
+    # 5) NATURAL SQUINTING SUSPICIOUS TODDLER EYES + SKIN EYELIDS + LOWER KNITTED BROWS!
+    # -------------------------------------------------------------------------
+    for sx in (-1.0, 1.0):
+        p_eye_surf = eval_head(Vector((sx * 0.288, -0.957, -0.028)).normalized())
+        # Compact narrow almond sclera tucked snugly inside orbital socket
+        b.prop_sphere(
+            p_eye_surf + Vector((0.0, 0.0020, 0.0)),
+            (0.025, 0.010, 0.0138), m_sclera, "Head",
+            rot=(0.0, 0.0, sx * 0.26), segs=16, rings=10,
+        )
+        # Focused dark espresso-brown iris clearly visible in the squinting almond opening!
+        b.prop_sphere(
+            p_eye_surf + Vector((-sx * 0.001, -0.0058, -0.0005)),
+            (0.0150, 0.0082, 0.0132), m_iris, "Head",
+            rot=(0.0, 0.0, sx * 0.26), segs=14, rings=10,
+        )
+        # Crisp bright catchlight speck on upper-left of iris
+        b.prop_sphere(
+            p_eye_surf + Vector((-0.0045, -0.0125, 0.0035)),
+            (0.0038, 0.0026, 0.0038), m_glint, "Head", segs=8, rings=6,
+        )
+        # Soft skin-colored squinting upper eyelid sloping down inward toward nose bridge (`\  /`)
+        up_lid_pts = [
+            eval_head(Vector((sx * 0.172, -0.985, -0.014)).normalized()) + Vector((0.0, -0.0052, 0.0)),
+            eval_head(Vector((sx * 0.288, -0.957,  0.014)).normalized()) + Vector((0.0, -0.0064, 0.0)),
+            eval_head(Vector((sx * 0.402, -0.915,  0.004)).normalized()) + Vector((0.0, -0.0044, 0.0)),
+        ]
+        b.prop_tube(up_lid_pts, [0.0045, 0.0062, 0.0045], m_lid, "Head", segs=8, subsurf=1)
+        # Subtle lower skin eyelid rim gently supporting lower eye without blocking iris!
+        lo_lid_pts = [
+            eval_head(Vector((sx * 0.192, -0.981, -0.066)).normalized()) + Vector((0.0, -0.0032, 0.0)),
+            eval_head(Vector((sx * 0.288, -0.957, -0.072)).normalized()) + Vector((0.0, -0.0042, 0.0)),
+            eval_head(Vector((sx * 0.388, -0.920, -0.056)).normalized()) + Vector((0.0, -0.0030, 0.0)),
+        ]
+        b.prop_tube(lo_lid_pts, [0.0028, 0.0038, 0.0028], m_lid, "Head", segs=8, subsurf=0)
+        # Delicate dark lash rim nestled right under the skin upper eyelid
+        lash_pts = [
+            eval_head(Vector((sx * 0.185, -0.982, -0.022)).normalized()) + Vector((0.0, -0.0048, 0.0)),
+            eval_head(Vector((sx * 0.288, -0.957,  0.002)).normalized()) + Vector((0.0, -0.0058, 0.0)),
+            eval_head(Vector((sx * 0.390, -0.920, -0.008)).normalized()) + Vector((0.0, -0.0040, 0.0)),
+        ]
+        b.prop_tube(lash_pts, [0.0024, 0.0036, 0.0024], m_lash, "Head", segs=8, subsurf=0)
+
+        # Lower, softer knitted toddler eyebrows pressed close above squinting inner eyes!
+        brow_pts = [
+            eval_head(Vector((sx * 0.105, -0.994, 0.024)).normalized()) + Vector((0.0, -0.0030, 0.0)),
+            eval_head(Vector((sx * 0.220, -0.975, 0.064)).normalized()) + Vector((0.0, -0.0038, 0.0)),
+            eval_head(Vector((sx * 0.345, -0.935, 0.090)).normalized()) + Vector((0.0, -0.0034, 0.0)),
+            eval_head(Vector((sx * 0.448, -0.890, 0.072)).normalized()) + Vector((0.0, -0.0022, 0.0)),
+        ]
+        b.prop_tube(brow_pts, [0.0056, 0.0066, 0.0054, 0.0030], m_brow, "Head", segs=8, subsurf=1)
+
+    # -------------------------------------------------------------------------
+    # 6) CRISP PROUD 3D RED CREW-NECK T-SHIRT INSERT + YELLOW STRIPE (ZERO CLIPPING!)
+    # -------------------------------------------------------------------------
+    # Placed cleanly proud (shrink=1.0, offset=-0.011m) so charcoal torso NEVER pokes through red shirt!
+    bm_tee = bmesh.new()
+    nt_u, nt_v = 9, 8
+    t_out, t_in = [], []
+    for iv in range(nt_v):
+        vv = iv / (nt_v - 1)
+        zt = 1.228 + vv * (1.452 - 1.228)
+        half_w = 0.014 + vv * 0.098
+        orow, irow = [], []
+        for iu in range(nt_u):
+            uu = -1.0 + 2.0 * (iu / (nt_u - 1))
+            xt = uu * half_w
+            yt = torso_front_y(xt, zt, shrink=1.00) - 0.011
+            orow.append(bm_tee.verts.new((xt, yt, zt)))
+            irow.append(bm_tee.verts.new((xt, yt + 0.018, zt)))
+        t_out.append(orow)
+        t_in.append(irow)
+    for iv in range(nt_v - 1):
+        for iu in range(nt_u - 1):
+            bm_tee.faces.new((t_out[iv][iu], t_out[iv][iu + 1], t_out[iv + 1][iu + 1], t_out[iv + 1][iu]))
+            bm_tee.faces.new((t_in[iv][iu], t_in[iv + 1][iu], t_in[iv + 1][iu + 1], t_in[iv][iu + 1]))
+    for iu in range(nt_u - 1):
+        bm_tee.faces.new((t_out[-1][iu], t_out[-1][iu + 1], t_in[-1][iu + 1], t_in[-1][iu]))
+    b._add_prop_bm(bm_tee, m_tee, torso_w, subsurf=1, smooth=True)
+
+    # Yellow horizontal band & slate-grey lower shield proud on front of red t-shirt!
+    for z_lo, z_hi, mat_g, off_y in ((1.268, 1.300, m_tee_yel, -0.0150), (1.236, 1.268, m_tee_gry, -0.0145)):
+        bm_g = bmesh.new()
+        g_rows = []
+        for zz in (z_lo, z_hi):
+            hw = 0.012 + ((zz - 1.228) / (1.452 - 1.228)) * 0.090
+            row = []
+            for iu in range(7):
+                uu = -1.0 + 2.0 * (iu / 6.0)
+                xg = uu * hw
+                yg = torso_front_y(xg, zz, shrink=1.00) + off_y
+                row.append(bm_g.verts.new((xg, yg, zz)))
+            g_rows.append(row)
+        for iu in range(6):
+            bm_g.faces.new((g_rows[0][iu], g_rows[0][iu + 1], g_rows[1][iu + 1], g_rows[1][iu]))
+        b._add_prop_bm(bm_g, mat_g, torso_w, subsurf=0, smooth=True)
+
+    # Front-only curved red crew-neck rim hugging the toddler's front neck (ZERO red peeking at back of neck!)
+    collar_pts = []
+    for i in range(11):
+        a = math.radians(-145.0 + i * 11.0)  # front arc around -Y only!
+        collar_pts.append(Vector((math.cos(a) * 0.120, -0.032 + math.sin(a) * 0.118, 1.454)))
+    b.prop_tube(collar_pts, [0.013] * 11, m_tee, "Chest", segs=10, subsurf=1)
+
+    # -------------------------------------------------------------------------
+    # 7) WIDE SOFT DRAPED 3D CHARCOAL HOOD (COVERS BACK NECK COMPLETELY + WIDE U/V BACK DRAPE!)
+    # -------------------------------------------------------------------------
+    bm_hd = bmesh.new()
+    n_hu = 24
+    hood_rows = [
+        # (x_span, y_front, y_back, z_front, z_back, thickness)
+        (0.146, -0.112, 0.102, 1.454, 1.472, 0.018),  # inner collar root rising cleanly up back & sides of neck!
+        (0.215, -0.128, 0.172, 1.452, 1.468, 0.026),  # broad shoulder-hugging hood rim
+        (0.258, -0.118, 0.244, 1.422, 1.428, 0.028),  # wide soft draped upper hood fold (Back view!)
+        (0.244, -0.095, 0.282, 1.385, 1.348, 0.026),  # cozy rounded mid-hood drape (Side view!)
+        (0.214, -0.055, 0.264, 1.355, 1.262, 0.022),  # soft wide lower drape
+        (0.152, -0.020, 0.214, 1.320, 1.196, 0.016),  # wide cozy U-rounded back hood hem (Back view!)
+    ]
+    h_out, h_in = [], []
+    for ri, (xsp, yf, yb, zf, zb, th) in enumerate(hood_rows):
+        orow, irow = [], []
+        # Taper front angular sweep smoothly toward shoulders on lower hood rows so hood drapes cleanly on BACK!
+        a_half = math.pi * (0.48 - 0.12 * (ri / 5.0))
+        for k in range(n_hu):
+            u = k / (n_hu - 1)
+            a = -a_half + u * (2.0 * a_half)
+            sa = math.sin(a)
+            ca = math.cos(a)
+            back_w = clamp01(ca)
+            x_cur = sa * xsp
+            y_cur = yf * (1.0 - back_w) + yb * back_w
+            y_cur += 0.012 * math.sin(ri * 1.45) * (back_w ** 1.3)
+            z_cur = zf * (1.0 - back_w) + zb * back_w
+            po = Vector((x_cur, y_cur, z_cur))
+            pi = Vector((x_cur * 0.93, y_cur - th * (0.45 + 0.55 * back_w), z_cur - th * 0.42))
+            orow.append(bm_hd.verts.new(po))
+            irow.append(bm_hd.verts.new(pi))
+        h_out.append(orow)
+        h_in.append(irow)
+
+    nhr = len(hood_rows)
+    for r in range(nhr - 1):
+        for k in range(n_hu - 1):
+            bm_hd.faces.new((h_out[r][k], h_out[r + 1][k], h_out[r + 1][k + 1], h_out[r][k + 1]))
+            bm_hd.faces.new((h_in[r][k], h_in[r][k + 1], h_in[r + 1][k + 1], h_in[r + 1][k]))
+    for k in range(n_hu - 1):
+        bm_hd.faces.new((h_out[0][k], h_out[0][k + 1], h_in[0][k + 1], h_in[0][k]))
+        bm_hd.faces.new((h_out[-1][k], h_in[-1][k], h_in[-1][k + 1], h_out[-1][k + 1]))
+    for r in range(nhr - 1):
+        bm_hd.faces.new((h_out[r][0], h_in[r][0], h_in[r + 1][0], h_out[r + 1][0]))
+        bm_hd.faces.new((h_out[r][-1], h_out[r + 1][-1], h_in[r + 1][-1], h_in[r][-1]))
+    b._add_prop_bm(bm_hd, m_hoodie, "Chest", subsurf=1, smooth=True)
+
+    # Thick cozy rolled V-collar lapels cleanly overlapping the outer edges of the red shirt!
+    for sx in (-1.0, 1.0):
+        lapel_pts = []
+        lapel_rads = []
+        for i in range(8):
+            t = i / 7.0
+            zl = 1.232 + t * 0.222
+            xl = sx * (0.016 + t * 0.114)
+            yl = torso_front_y(xl, zl, shrink=1.00) - 0.016 - 0.008 * math.sin(t * math.pi)
+            lapel_pts.append(Vector((xl, yl, zl)))
+            lapel_rads.append(0.014 + 0.008 * math.sin(t * math.pi * 0.90))
+        b.prop_tube(lapel_pts, lapel_rads, m_hoodie, torso_w, segs=10, subsurf=1)
+
+    # -------------------------------------------------------------------------
+    # 8) FULL-LENGTH SILVER METAL ZIPPER + SLIDER PULL + V-OPENING ZIPPER TEETH
+    # -------------------------------------------------------------------------
+    zip_pts = []
+    for i in range(11):
+        t = i / 10.0
+        zz = 0.772 + t * (1.236 - 0.772)
+        zy = torso_front_y(0.0, zz, shrink=0.985) - 0.008
+        zip_pts.append(Vector((0.0, zy, zz)))
+    b.prop_tube(zip_pts, [0.0080] * 11, m_zipper, torso_w, segs=8, subsurf=0)
+
+    z_pull = 1.234
+    y_pull = torso_front_y(0.0, z_pull, shrink=0.995) - 0.018
+    b.prop_box(Vector((0.0, y_pull, z_pull)), (0.020, 0.015, 0.022), m_zipper, torso_w, bevel=0.004, subsurf=0)
+    b.prop_box(Vector((0.0, y_pull - 0.005, z_pull - 0.022)), (0.013, 0.007, 0.030), m_zipper, torso_w, rot=(0.12, 0.0, 0.0), bevel=0.003, subsurf=0)
+
+    for sx in (-1.0, 1.0):
+        vz_pts = []
+        for i in range(6):
+            t = i / 5.0
+            zz = 1.236 + t * 0.178
+            zx = sx * (0.010 + t * 0.098)
+            zy = torso_front_y(zx, zz, shrink=1.00) - 0.022
+            vz_pts.append(Vector((zx, zy, zz)))
+        b.prop_tube(vz_pts, [0.0048] * 6, m_zipper, torso_w, segs=8, subsurf=0)
+
+    # -------------------------------------------------------------------------
+    # 9) FRONT KANGAROO POCKETS + ICONIC LIGHT-GREY HORIZONTAL PIPING TRIM!
+    # -------------------------------------------------------------------------
+    for sx in (-1.0, 1.0):
+        bm_pk = bmesh.new()
+        nu_p, nv_p = 7, 6
+        p_out, p_in = [], []
+        for iv in range(nv_p):
+            vv = iv / (nv_p - 1)
+            zp = 0.836 + vv * (1.052 - 0.836)
+            x_min = 0.016
+            x_max = 0.198 - 0.050 * (vv ** 1.15)
+            orow, irow = [], []
+            for iu in range(nu_p):
+                uu = iu / (nu_p - 1)
+                xp = sx * (x_min + uu * (x_max - x_min))
+                puff = 0.014 + 0.009 * math.sin(uu * math.pi) * math.sin(vv * math.pi)
+                yp = torso_front_y(xp, zp, shrink=0.980) - puff
+                orow.append(bm_pk.verts.new((xp, yp, zp)))
+                irow.append(bm_pk.verts.new((xp, yp + 0.014, zp)))
+            p_out.append(orow)
+            p_in.append(irow)
+        for iv in range(nv_p - 1):
+            for iu in range(nu_p - 1):
+                if sx > 0:
+                    bm_pk.faces.new((p_out[iv][iu], p_out[iv][iu + 1], p_out[iv + 1][iu + 1], p_out[iv + 1][iu]))
+                    bm_pk.faces.new((p_in[iv][iu], p_in[iv + 1][iu], p_in[iv + 1][iu + 1], p_in[iv][iu + 1]))
+                else:
+                    bm_pk.faces.new((p_out[iv][iu], p_out[iv + 1][iu], p_out[iv + 1][iu + 1], p_out[iv][iu + 1]))
+                    bm_pk.faces.new((p_in[iv][iu], p_in[iv][iu + 1], p_in[iv + 1][iu + 1], p_in[iv + 1][iu]))
+        for iu in range(nu_p - 1):
+            bm_pk.faces.new((p_out[0][iu], p_in[0][iu], p_in[0][iu + 1], p_out[0][iu + 1]))
+            bm_pk.faces.new((p_out[-1][iu], p_out[-1][iu + 1], p_in[-1][iu + 1], p_in[-1][iu]))
+        for iv in range(nv_p - 1):
+            bm_pk.faces.new((p_out[iv][0], p_out[iv + 1][0], p_in[iv + 1][0], p_in[iv][0]))
+            bm_pk.faces.new((p_out[iv][-1], p_in[iv][-1], p_in[iv + 1][-1], p_out[iv + 1][-1]))
+        b._add_prop_bm(bm_pk, m_hoodie, torso_w, subsurf=1, smooth=True)
+
+        ent_pts = []
+        for i in range(6):
+            t = i / 5.0
+            ze = 0.842 + t * 0.204
+            xe = sx * (0.198 - 0.050 * (t ** 1.15))
+            ye = torso_front_y(xe, ze, shrink=0.980) - 0.0155
+            ent_pts.append(Vector((xe, ye, ze)))
+        b.prop_tube(ent_pts, [0.0080] * 6, m_rib, torso_w, segs=8, subsurf=0)
+
+        # Crisp light-grey horizontal piping running across top seam of kangaroo pocket!
+        pipe_pts = []
+        for i in range(9):
+            t = i / 8.0
+            xp = sx * (0.012 + t * 0.186)
+            zp = 1.054
+            yp = torso_front_y(xp, zp, shrink=0.980) - 0.0155
+            pipe_pts.append(Vector((xp, yp, zp)))
+        b.prop_tube(pipe_pts, [0.0044] * 9, m_piping, torso_w, segs=8, subsurf=0)
+
+    # -------------------------------------------------------------------------
+    # 10) CRISP ULTRA-CLEAN WHITE CHEST PRINT ("ADE / WEICH / EXCEED / MAKE") ON RIGHT CHEST (-X)!
+    #     Flat screen-printed ink shell (extrude=0 -> 4x fewer tris!), shifted clear of V-lapel!
+    # -------------------------------------------------------------------------
+    font_path = "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf"
+    curve_data = bpy.data.curves.new(name="WhatChestTextCurve", type="FONT")
+    curve_data.body = "ADE\nWEICH\nEXCEED\nMAKE"
+    curve_data.align_x = "CENTER"
+    curve_data.align_y = "CENTER"
+    curve_data.space_line = 0.96
+    curve_data.space_character = 0.92
+    curve_data.size = 0.041
+    curve_data.extrude = 0.0012
+    curve_data.resolution_u = 1
+    if os.path.exists(font_path):
+        try:
+            curve_data.font = bpy.data.fonts.load(font_path)
+        except Exception:
+            pass
+    txt_obj = bpy.data.objects.new("WhatChestTextTmp", curve_data)
+    bpy.context.scene.collection.objects.link(txt_obj)
+    bpy.context.view_layer.update()
+    deps = bpy.context.evaluated_depsgraph_get()
+    eval_txt = txt_obj.evaluated_get(deps)
+    txt_mesh = bpy.data.meshes.new_from_object(eval_txt, depsgraph=deps)
+    bpy.data.objects.remove(txt_obj, do_unlink=True)
+    bpy.data.curves.remove(curve_data)
+
+    txt_mesh.validate(verbose=False)
+    bm_txt = bmesh.new()
+    bm_txt.from_mesh(txt_mesh)
+    bpy.data.meshes.remove(txt_mesh)
+    bmesh.ops.triangulate(bm_txt, faces=bm_txt.faces)
+    for v in bm_txt.verts:
+        # Positioned cleanly on right chest (-X) clear of V-lapel so ALL 4 lines ("ADE / WEICH / EXCEED / MAKE") read sharp!
+        tx = -0.138 + v.co.x * 0.56
+        tz = 1.182 + v.co.y * 0.94
+        depth_off = v.co.z
+        ty_surf = torso_front_y(tx, tz, shrink=1.012) - 0.0110
+        rx_c, _, _ = sample_torso(tz)
+        nx_c = max(-0.92, min(0.92, tx / max(1e-4, rx_c * 1.012)))
+        ny_c = -math.sqrt(max(0.05, 1.0 - nx_c * nx_c))
+        v.co = Vector((tx + nx_c * depth_off, ty_surf + ny_c * depth_off, tz))
+    b._add_prop_bm(bm_txt, m_print, torso_w, subsurf=0, smooth=False)
+
+    # -------------------------------------------------------------------------
+    # 11) RIBBED HOODIE WAISTBAND HEM, SLEEVE CUFFS, AND JOGGER ANKLE CUFFS!
+    # -------------------------------------------------------------------------
+    bm_hem = bmesh.new()
+    n_hu_h = 32
+    hem_rings = [
+        (0.764, 0.222, 0.184, -0.044),
+        (0.796, 0.236, 0.198, -0.048),
+        (0.834, 0.240, 0.202, -0.049),
+    ]
+    hm_rows = []
+    for zh, rxh, ryh, yoh in hem_rings:
+        row = []
+        for k in range(n_hu_h):
+            a = (2.0 * math.pi * k) / n_hu_h
+            rib_f = 1.0 + 0.010 * math.cos(k * math.pi)
+            row.append(bm_hem.verts.new((math.cos(a) * rxh * rib_f, yoh + math.sin(a) * ryh * rib_f, zh)))
+        hm_rows.append(row)
+    for r in range(len(hm_rows) - 1):
+        for k in range(n_hu_h):
+            k2 = (k + 1) % n_hu_h
+            bm_hem.faces.new((hm_rows[r][k], hm_rows[r][k2], hm_rows[r + 1][k2], hm_rows[r + 1][k]))
+    for idx_r, dz_c in ((0, 0.005), (-1, -0.005)):
+        in_row = [bm_hem.verts.new((v.co.x * 0.88, -0.046 + (v.co.y + 0.046) * 0.88, v.co.z + dz_c)) for v in hm_rows[idx_r]]
+        for k in range(n_hu_h):
+            k2 = (k + 1) % n_hu_h
+            if idx_r == 0:
+                bm_hem.faces.new((hm_rows[0][k2], hm_rows[0][k], in_row[k], in_row[k2]))
+            else:
+                bm_hem.faces.new((hm_rows[-1][k], hm_rows[-1][k2], in_row[k2], in_row[k]))
+    b._add_prop_bm(bm_hem, m_rib, torso_w, subsurf=1, smooth=True)
+
+    # Plump clean ribbed charcoal sleeve cuffs completely enclosing the wrist transition!
+    for sx, side in ((1.0, "L"), (-1.0, "R")):
+        p_wr = anc[f"Hand.{side}"]
+        b.prop_cone(
+            p_wr + Vector((-sx * 0.036, 0.0, 0.0)), 0.074, 0.062, 0.068,
+            m_rib, f"LowerArm.{side}", segs=16, rot=(0.0, sx * math.pi * 0.5, 0.0), subsurf=1,
+        )
+
+    # Crisp cozy ribbed charcoal sweatpants jogger ankle cuffs overhanging top of white sneakers!
+    for sgn, side in ((1.0, "L"), (-1.0, "R")):
+        p_ft = anc[f"Foot.{side}"]
+        b.prop_cone(
+            Vector((p_ft.x + sgn * 0.006, p_ft.y, 0.146)), 0.070, 0.078, 0.062,
+            m_rib, f"LowerLeg.{side}", segs=16, subsurf=1,
+        )
+
+    # -------------------------------------------------------------------------
+    # 12) STUDIO-SCULPTED CHUNKY WHITE & LIGHT-GREY TODDLER SNEAKERS (Foot.L / Foot.R)
+    #     Clean lofted flat-bottom rubber sole + rounded leather upper + grey U-heel counter +
+    #     white heel tab + grey side quarter stripe + double white velcro/lace straps + tongue!
+    # -------------------------------------------------------------------------
+    def build_sneaker_loft(cx: float, cy: float, stations: list[tuple[float, float, float, float]], n_s: int = 20):
+        """Builds a clean watertight rounded sneaker sole/upper loft from (z, half_x, y_front, y_back) rings."""
+        bm_s = bmesh.new()
+        rings_s = []
+        for zs, hx, yf, yb in stations:
+            yc = 0.5 * (yf + yb)
+            hy = 0.5 * (yb - yf)
+            ring = []
+            for k in range(n_s):
+                a = (2.0 * math.pi * k) / n_s
+                ca, sa = math.cos(a), math.sin(a)
+                # Slightly fuller rounded toe box (-Y, sa < 0) and sleeker heel (+Y, sa > 0)
+                w_tap = 1.0 + (0.06 if sa < 0 else -0.06) * abs(sa)
+                ring.append(bm_s.verts.new((cx + ca * hx * w_tap, yc + sa * hy, zs)))
+            rings_s.append(ring)
+        for r in range(len(rings_s) - 1):
+            for k in range(n_s):
+                k2 = (k + 1) % n_s
+                bm_s.faces.new((rings_s[r][k], rings_s[r][k2], rings_s[r + 1][k2], rings_s[r + 1][k]))
+        # Flat cap bottom & top cleanly
+        z0, _, yf0, yb0 = stations[0]
+        v_bot = bm_s.verts.new((cx, 0.5 * (yf0 + yb0), z0))
+        z1, _, yf1, yb1 = stations[-1]
+        v_top = bm_s.verts.new((cx, 0.5 * (yf1 + yb1), z1))
+        for k in range(n_s):
+            k2 = (k + 1) % n_s
+            bm_s.faces.new((rings_s[0][k2], rings_s[0][k], v_bot))
+            bm_s.faces.new((rings_s[-1][k], rings_s[-1][k2], v_top))
+        return bm_s
+
+    for sgn, side in ((1.0, "L"), (-1.0, "R")):
+        p_ft = anc[f"Foot.{side}"]
+        sx_c = p_ft.x + sgn * 0.008
+        sy_b = p_ft.y + 0.088   # heel back (+Y)
+        sy_f = p_ft.y - 0.210   # chunky rounded toe front (-Y)
+
+        # (a) Flat-bottom warm-putty rubber outsole (Z = 0.000 .. 0.016)
+        bm_out = build_sneaker_loft(sx_c, p_ft.y, [
+            (0.000, 0.082, sy_f + 0.006, sy_b - 0.004),
+            (0.016, 0.088, sy_f,         sy_b),
+        ], n_s=16)
+        b._add_prop_bm(bm_out, m_shoe_out, f"Foot.{side}", subsurf=1, smooth=True)
+
+        # (b) Crisp chunky white midsole (Z = 0.015 .. 0.044)
+        bm_mid = build_sneaker_loft(sx_c, p_ft.y, [
+            (0.015, 0.088, sy_f,         sy_b),
+            (0.030, 0.090, sy_f - 0.002, sy_b + 0.002),
+            (0.044, 0.086, sy_f + 0.004, sy_b - 0.002),
+        ], n_s=16)
+        b._add_prop_bm(bm_mid, m_shoe_mid, f"Foot.{side}", subsurf=1, smooth=True)
+
+        # (c) Clean rounded white leather sneaker upper (Z = 0.040 .. 0.122)
+        bm_up = build_sneaker_loft(sx_c, p_ft.y, [
+            (0.040, 0.084, sy_f + 0.006, sy_b - 0.004),
+            (0.068, 0.082, sy_f + 0.014, sy_b - 0.006),
+            (0.094, 0.076, sy_f + 0.056, sy_b - 0.010),
+            (0.118, 0.066, sy_f + 0.118, sy_b - 0.018),
+        ], n_s=16)
+        b._add_prop_bm(bm_up, m_shoe_w, f"Foot.{side}", subsurf=1, smooth=True)
+
+        # (d) Crisp curved light-grey U-shaped heel counter wrap (matches Back & Side views!)
+        bm_hc = bmesh.new()
+        n_hc = 12
+        hc_rows = [(0.040, 0.087, sy_b + 0.001), (0.062, 0.086, sy_b), (0.082, 0.080, sy_b - 0.006)]
+        ho_g, hi_g = [], []
+        for zh, rxh, yb_h in hc_rows:
+            orow, irow = [], []
+            for k in range(n_hc):
+                a = math.radians(-8.0 + (196.0 * k) / (n_hc - 1))
+                ca, sa = math.cos(a), math.sin(a)
+                yc_h = p_ft.y - 0.010
+                hy_h = yb_h - yc_h
+                orow.append(bm_hc.verts.new((sx_c + ca * rxh, yc_h + sa * hy_h, zh)))
+                irow.append(bm_hc.verts.new((sx_c + ca * (rxh - 0.012), yc_h + sa * (hy_h - 0.012), zh)))
+            ho_g.append(orow)
+            hi_g.append(irow)
+        for r in range(len(hc_rows) - 1):
+            for k in range(n_hc - 1):
+                bm_hc.faces.new((ho_g[r][k], ho_g[r][k + 1], ho_g[r + 1][k + 1], ho_g[r + 1][k]))
+                bm_hc.faces.new((hi_g[r][k], hi_g[r + 1][k], hi_g[r + 1][k + 1], hi_g[r][k + 1]))
+        for k in range(n_hc - 1):
+            bm_hc.faces.new((ho_g[-1][k], ho_g[-1][k + 1], hi_g[-1][k + 1], hi_g[-1][k]))
+            bm_hc.faces.new((ho_g[0][k], hi_g[0][k], hi_g[0][k + 1], ho_g[0][k + 1]))
+        b._add_prop_bm(bm_hc, m_shoe_g, f"Foot.{side}", subsurf=1, smooth=True)
+
+        # (e) Clean flush white curved heel collar pad right above grey counter (NO protruding rear nub!)
+        b.prop_box(
+            Vector((sx_c, sy_b - 0.020, 0.100)), (0.098, 0.032, 0.034),
+            m_shoe_w, f"Foot.{side}", bevel=0.014, subsurf=1,
+        )
+        # (f) Padded white sneaker tongue + twin crisp white velcro/lace straps across front instep!
+        b.prop_box(
+            Vector((sx_c, p_ft.y - 0.072, 0.118)), (0.078, 0.036, 0.052),
+            m_shoe_w, f"Foot.{side}", rot=(0.45, 0.0, 0.0), bevel=0.012, subsurf=1,
+        )
+        for y_st, z_st in ((p_ft.y - 0.108, 0.102), (p_ft.y - 0.142, 0.088)):
+            b.prop_box(
+                Vector((sx_c, y_st, z_st)), (0.118, 0.022, 0.017),
+                m_shoe_w, f"Foot.{side}", rot=(0.30, 0.0, 0.0), bevel=0.006, subsurf=1,
+            )
+        # (g) Sleek flush light-grey diagonal side quarter trim panels (matches Side view cleanly!)
+        for sd_x in (-1.0, 1.0):
+            b.prop_box(
+                Vector((sx_c + sd_x * 0.073, p_ft.y - 0.074, 0.066)), (0.011, 0.088, 0.020),
+                m_shoe_g, f"Foot.{side}", rot=(-0.22, 0.0, 0.0), bevel=0.005, subsurf=1,
+            )
+
+    b.finish(
+        "Avatar5_What",
+        paint_what_body,
+        voxel_size=0.014,
+        smooth_iters=10,
+        decimate_ratio=0.44,
+        whole_head_blend=False,
+        roughness=0.84,
+        coat=0.02,
+    )
+    props_obj = bpy.data.objects.get("Avatar5_What_Props")
+    if props_obj and props_obj.type == "MESH":
+        props_obj.data.validate(verbose=False)
     return export_glb("avatar_5.glb", export_skins=True)
 
 

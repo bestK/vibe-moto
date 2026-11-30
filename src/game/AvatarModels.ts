@@ -116,7 +116,7 @@ export function getSharedBasicVertexMat(): THREE.MeshBasicMaterial {
  * 2: SHOCK CAT — Orange tabby cat + tall striped ears + wide mint eyes + curled tabby tail
  * 3: NOODLE    — Black bowl-cut hair + fluttering ramen headband + ramen bowl & chopsticks pack
  * 4: LOG       — Tall wooden bark log head + wood grain crown + green leaf sprout
- * 5: WHAT?     — Curly fade hair + white streetwear tee + bobbing floating pixel `???`
+ * 5: WHAT?     — Buzzcut grumpy toddler + dark charcoal zip-up hoodie + red undershirt + white sneakers
  * 6: PHONE     — Yellow chick tuft + beak + glowing purple smartphone backpack
  * 7: ALIEN CAT — Yellow cat ears + twin glowing alien antennae + silver astro space pack
  * 8: COWBOY    — Wide-brimmed brown cowboy hat + white cat ears + red bandana + fluffy cat tail
@@ -324,54 +324,41 @@ const AVATAR_CHARACTER_SPECS: readonly {
     },
   },
 
-  // 5: WHAT? (Confused "???" meme — curly fade hair, white tee & 3 bobbing pixel question marks!)
+  // 5: WHAT? (Buzzcut grumpy toddler — dark charcoal zip-up hoodie, red undershirt & white sneakers!)
   {
     head: [
-      // Warm bronze head
-      { w: 0.36, h: 0.36, d: 0.36, x: 0, y: 0.01, z: 0, color: 0x9d6849 },
-      // Crisp dark curly fade hair cap
-      { w: 0.39, h: 0.14, d: 0.39, x: 0, y: 0.16, z: 0.01, color: 0x261d20 },
-      { w: 0.38, h: 0.18, d: 0.10, x: 0, y: 0.05, z: 0.16, color: 0x261d20 },
-      // Side ears
-      { w: 0.42, h: 0.10, d: 0.08, x: 0, y: 0.0, z: 0, color: 0x8f5b3f },
-      // Confused squinted eyes + furrowed brow + puzzled smirk
-      { w: 0.10, h: 0.04, d: 0.04, x: -0.08, y: 0.07, z: -0.18, color: 0x261d20 },
-      { w: 0.10, h: 0.04, d: 0.04, x: 0.09, y: 0.09, z: -0.18, color: 0x261d20 },
-      { w: 0.07, h: 0.05, d: 0.04, x: -0.08, y: 0.02, z: -0.18, color: 0xffffff },
-      { w: 0.07, h: 0.05, d: 0.04, x: 0.08, y: 0.02, z: -0.18, color: 0xffffff },
-      { w: 0.12, h: 0.04, d: 0.04, x: 0.02, y: -0.08, z: -0.18, color: 0x503426 },
+      // Warm chubby toddler head
+      { w: 0.38, h: 0.39, d: 0.38, x: 0, y: 0.01, z: 0, color: 0xe1a585 },
+      // Close-cropped cool-charcoal buzzcut crown & back
+      { w: 0.39, h: 0.11, d: 0.39, x: 0, y: 0.17, z: 0.01, color: 0x363130 },
+      { w: 0.39, h: 0.22, d: 0.12, x: 0, y: 0.05, z: 0.15, color: 0x2d2828 },
+      // Prominent toddler ears
+      { w: 0.44, h: 0.10, d: 0.07, x: 0, y: -0.01, z: 0.01, color: 0xd99b7b },
+      // Knitted furrowed brows + squinting eyes + rosy cheeks + downturned pouty mouth
+      { w: 0.10, h: 0.03, d: 0.03, x: -0.08, y: 0.04, z: -0.19, rz: -0.18, color: 0x352b27 },
+      { w: 0.10, h: 0.03, d: 0.03, x: 0.08, y: 0.04, z: -0.19, rz: 0.18, color: 0x352b27 },
+      { w: 0.07, h: 0.03, d: 0.03, x: -0.08, y: 0.0, z: -0.19, color: 0x1a120e },
+      { w: 0.07, h: 0.03, d: 0.03, x: 0.08, y: 0.0, z: -0.19, color: 0x1a120e },
+      { w: 0.12, h: 0.04, d: 0.05, x: 0, y: -0.10, z: -0.19, color: 0xc57061 },
     ],
-    // 3 iconic floating pixel '?' question marks with crisp dark comic outlines (readable from BOTH front & behind!)
-    floatParts: [
-      // Left '?' dark comic backing + bold crimson/gold foreground protruding both front & back
-      { w: 0.21, h: 0.23, d: 0.03, x: -0.34, y: 0.26, z: 0.02, color: 0x11131a },
-      { w: 0.10, h: 0.10, d: 0.03, x: -0.35, y: 0.11, z: 0.02, color: 0x11131a },
-      { w: 0.14, h: 0.05, d: 0.06, x: -0.34, y: 0.32, z: 0.02, color: 0xff3b5c },
-      { w: 0.05, h: 0.10, d: 0.06, x: -0.29, y: 0.25, z: 0.02, color: 0xff3b5c },
-      { w: 0.09, h: 0.05, d: 0.06, x: -0.34, y: 0.20, z: 0.02, color: 0xff3b5c },
-      { w: 0.05, h: 0.05, d: 0.06, x: -0.35, y: 0.11, z: 0.02, color: 0xffbe3b },
-      // Top-right '?' dark comic backing + bright white/gold foreground protruding both front & back
-      { w: 0.21, h: 0.23, d: 0.03, x: 0.34, y: 0.30, z: 0.04, color: 0x11131a },
-      { w: 0.10, h: 0.10, d: 0.03, x: 0.33, y: 0.15, z: 0.04, color: 0x11131a },
-      { w: 0.14, h: 0.05, d: 0.06, x: 0.34, y: 0.36, z: 0.04, color: 0xffffff },
-      { w: 0.05, h: 0.10, d: 0.06, x: 0.39, y: 0.29, z: 0.04, color: 0xffffff },
-      { w: 0.09, h: 0.05, d: 0.06, x: 0.34, y: 0.24, z: 0.04, color: 0xffffff },
-      { w: 0.05, h: 0.05, d: 0.06, x: 0.33, y: 0.15, z: 0.04, color: 0xffbe3b },
-      // Center-top '?' dark comic backing + vivid cyan/gold foreground protruding both front & back
-      { w: 0.17, h: 0.19, d: 0.03, x: 0.0, y: 0.43, z: 0.05, color: 0x11131a },
-      { w: 0.09, h: 0.09, d: 0.03, x: 0.0, y: 0.29, z: 0.05, color: 0x11131a },
-      { w: 0.11, h: 0.04, d: 0.06, x: 0.0, y: 0.47, z: 0.05, color: 0x38e2d4 },
-      { w: 0.04, h: 0.09, d: 0.06, x: 0.04, y: 0.41, z: 0.05, color: 0x38e2d4 },
-      { w: 0.05, h: 0.05, d: 0.06, x: 0.0, y: 0.29, z: 0.05, color: 0xffbe3b },
+    torsoExtra: [
+      // Red undershirt peek + yellow stripe at open hoodie V-neck
+      { w: 0.18, h: 0.16, d: 0.05, x: 0, y: 0.49, z: -0.20, rx: -0.42, color: 0xca2328 },
+      { w: 0.12, h: 0.04, d: 0.05, x: 0, y: 0.42, z: -0.22, rx: -0.42, color: 0xe8b923 },
+      // Silver front metal zipper & light-grey horizontal pocket piping
+      { w: 0.03, h: 0.38, d: 0.05, x: 0, y: 0.22, z: -0.21, rx: -0.42, color: 0xd0d5dc },
+      { w: 0.42, h: 0.025, d: 0.05, x: 0, y: 0.19, z: -0.21, rx: -0.42, color: 0xb8bec6 },
+      // Draped charcoal hood on upper back
+      { w: 0.36, h: 0.22, d: 0.14, x: 0, y: 0.48, z: 0.13, rx: -0.25, color: 0x2e3238 },
     ],
     outfit: {
-      jacket: '#ece8ef',
-      pants: '#252229',
-      stripe: '#2d2325',
-      bikePrimary: '#edf2f7',
-      bikeAccent: '#ff3b5c',
-      visor: '#ffffff',
-      hasFloatingMarks: true,
+      jacket: '#2d3137',
+      pants: '#262a30',
+      stripe: '#ca2328',
+      bikePrimary: '#2d3137',
+      bikeAccent: '#ca2328',
+      visor: '#f4f5f7',
+      hasFloatingMarks: false,
     },
   },
 
