@@ -1,5 +1,7 @@
 export type ArcadeGameId = 'snowball' | 'cs16';
 
+export type ArcadeConnectionStatus = 'offline' | 'connecting' | 'online';
+
 export interface ArcadeRoomSpec {
   id: string;              // e.g. 'snow-1', 'snow-2', 'snow-3', 'cs-1', 'cs-2', 'cs-3'
   gameId: ArcadeGameId;
@@ -7,7 +9,7 @@ export interface ArcadeRoomSpec {
   code: string;            // e.g. 'SNOW-01', 'CS-01'
   nameZh: string;
   nameEn: string;
-  mapName: string;         // e.g. 'FROST VILLAGE', 'de_dust2'
+  mapName: string;         // e.g. 'FROST FIELD', 'de_dust2'
   modeZh: string;
   modeEn: string;
   descZh: string;
@@ -16,6 +18,23 @@ export interface ArcadeRoomSpec {
   baseOccupancy: number;   // initial bot/player count for lobby display
   accentHex: string;
   rewardCoins: number;
+}
+
+export interface ArcadeRoomPresence {
+  roomId: string;
+  gameId: ArcadeGameId;
+  humanCount: number;
+  humanNames: string[];
+  pingMs?: number;
+}
+
+export interface ArcadeLeaderboardEntry {
+  id: string;
+  name: string;
+  score: number;
+  isLocal: boolean;
+  isHuman: boolean;
+  color?: string;
 }
 
 export interface ArcadeMatchResult {
@@ -50,11 +69,131 @@ export interface ArcadeHudSnapshot {
   killFeed: string[];
   matchOver: boolean;
   result?: ArcadeMatchResult;
+  rank?: number;
+  totalCompetitors?: number;
+  mass?: number;
+  cellCount?: number;
+  splitReady?: boolean;
+  ejectReady?: boolean;
+  leaderboard?: ArcadeLeaderboardEntry[];
+  onlineHumans?: number;
+  connectionStatus?: ArcadeConnectionStatus;
+}
+
+export interface ArcadePeerStatePacket {
+  id: string;
+  name: string;
+  roomId: string;
+  gameId: ArcadeGameId;
+  ts: number;
+  snow?: {
+    alive: boolean;
+    color: string;
+    kills: number;
+    totalMass: number;
+    cells: Array<{ id: number; x: number; y: number; vx: number; vy: number; mass: number }>;
+  };
+  cs?: {
+    team: 'CT' | 'T';
+    x: number;
+    y: number;
+    angle: number;
+    hp: number;
+    alive: boolean;
+    weaponId: 'ak47' | 'm4a1' | 'awp' | 'deagle';
+    walkPhase: number;
+    muzzle: boolean;
+    kills: number;
+    deaths: number;
+  };
+}
+
+export type ArcadeNetEvent =
+  | {
+      t: 'snow_eat';
+      roomId: string;
+      from: string;
+      fromName: string;
+      victimId: string;
+      victimName: string;
+      victimCellId: number;
+      gainedMass: number;
+      ts: number;
+    }
+  | {
+      t: 'snow_eject';
+      roomId: string;
+      from: string;
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      color: string;
+      mass: number;
+      ts: number;
+    }
+  | {
+      t: 'snow_pellet';
+      roomId: string;
+      from: string;
+      pelletId: number;
+      ts: number;
+    }
+  | {
+      t: 'cs_shot';
+      roomId: string;
+      from: string;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      weaponId: 'ak47' | 'm4a1' | 'awp' | 'deagle';
+      ts: number;
+    }
+  | {
+      t: 'cs_hit';
+      roomId: string;
+      from: string;
+      fromName: string;
+      fromTeam: 'CT' | 'T';
+      to: string;
+      damage: number;
+      headshot: boolean;
+      weapon: string;
+      ts: number;
+    }
+  | {
+      t: 'cs_kill';
+      roomId: string;
+      killerId: string;
+      killerName: string;
+      killerTeam: 'CT' | 'T';
+      victimId: string;
+      victimName: string;
+      victimTeam: 'CT' | 'T';
+      weapon: string;
+      headshot: boolean;
+      ts: number;
+    };
+
+export interface ArcadeNetBridge {
+  readonly localId: string;
+  readonly localName: string;
+  getStatus(): ArcadeConnectionStatus;
+  getRoomPeers(roomId: string): ArcadePeerStatePacket[];
+  getRoomHumanCount(roomId: string): number;
+  getRoomSeed(roomId: string): number;
+  isRoomHost(roomId: string): boolean;
+  publishState(packet: Omit<ArcadePeerStatePacket, 'id' | 'name' | 'ts'>): void;
+  publishEvent(event: ArcadeNetEvent): void;
+  onEvent(handler: (event: ArcadeNetEvent) => void): () => void;
+  onPeersChange(handler: (peers: ArcadePeerStatePacket[]) => void): () => void;
 }
 
 export interface ArcadeSessionCallbacks {
   onHudUpdate?: (snap: ArcadeHudSnapshot) => void;
   onMatchEnd?: (result: ArcadeMatchResult) => void;
+  net?: ArcadeNetBridge;
 }
 
 export interface ArcadeGameSession {
@@ -79,32 +218,32 @@ export const SNOWBALL_ROOMS: readonly ArcadeRoomSpec[] = [
     gameId: 'snowball',
     roomNumber: 1,
     code: 'SNOW-01',
-    nameZh: '1号房 · 冰湖雪镇',
-    nameEn: 'Room 1 · Frost Village',
-    mapName: 'FROST VILLAGE',
-    modeZh: '4v4 经典雪战',
-    modeEn: '4v4 Classic Snow Brawl',
-    descZh: '木屋雪人掩体林立，蓄力巨型雪球击退对手，先达15次淘汰获胜。',
-    descEn: 'Duck behind frosted cabins and snowmen, charge mega-snowballs, first to 15 KOs wins.',
-    maxPlayers: 8,
-    baseOccupancy: 7,
-    accentHex: '#38e2d4',
-    rewardCoins: 120,
+    nameZh: '1号房 · 冰原初雪',
+    nameEn: 'Room 1 · Frost Field',
+    mapName: 'FROST FIELD',
+    modeZh: '经典吞噬混战',
+    modeEn: 'Classic Snowball Devour',
+    descZh: '吞噬雪晶与比你小的对手越滚越大，支持分裂冲刺与喷雪。',
+    descEn: 'Devour snow crystals and smaller rivals to roll bigger, with split dash and snow eject.',
+    maxPlayers: 12,
+    baseOccupancy: 8,
+    accentHex: '#2ee6d6',
+    rewardCoins: 140,
   },
   {
     id: 'snow-2',
     gameId: 'snowball',
     roomNumber: 2,
     code: 'SNOW-02',
-    nameZh: '2号房 · 暴风雪堡',
-    nameEn: 'Room 2 · Blizzard Fort',
-    mapName: 'BLIZZARD FORT',
-    modeZh: '5v5 破墙据点',
-    modeEn: '5v5 Fort Siege',
-    descZh: '可击碎雪砖堡垒叠加周期性暴风雪狂风，重球破防强攻中路！',
-    descEn: 'Smash destructible snow-fort walls while battling periodic blizzard gusts across the courtyard.',
-    maxPlayers: 10,
-    baseOccupancy: 9,
+    nameZh: '2号房 · 霜刺裂谷',
+    nameEn: 'Room 2 · Spike Rift',
+    mapName: 'SPIKE RIFT',
+    modeZh: '冰刺分裂博弈',
+    modeEn: 'Frost Spike Tactics',
+    descZh: '高密度霜刺陷阱，巨球撞刺爆裂，小球逆袭翻盘。',
+    descEn: 'High-density frost spike traps burst giant snowballs on contact for tactical comebacks.',
+    maxPlayers: 14,
+    baseOccupancy: 10,
     accentHex: '#56c2ff',
     rewardCoins: 180,
   },
@@ -113,15 +252,15 @@ export const SNOWBALL_ROOMS: readonly ArcadeRoomSpec[] = [
     gameId: 'snowball',
     roomNumber: 3,
     code: 'SNOW-03',
-    nameZh: '3号房 · 极光雪巅',
-    nameEn: 'Room 3 · Aurora Summit',
-    mapName: 'AURORA SUMMIT',
-    modeZh: '6v6 滑冰狂热',
-    modeEn: '6v6 Ice Rink Frenzy',
-    descZh: '极光映照低摩擦冰湖，争夺金色三连雪球道具，极速漂移对轰！',
-    descEn: 'Low-friction aurora ice rink with golden triple-snowball powerups and high-speed drifts.',
-    maxPlayers: 12,
-    baseOccupancy: 11,
+    nameZh: '3号房 · 极光冰核',
+    nameEn: 'Room 3 · Aurora Core',
+    mapName: 'AURORA CORE',
+    modeZh: '极速冰面狂潮',
+    modeEn: 'Hyper Ice Frenzy',
+    descZh: '低摩擦滑行 + 金色高能雪核刷新，极致冲刺吞噬。',
+    descEn: 'Low-friction ice glide with golden high-energy snow cores for high-speed split devours.',
+    maxPlayers: 16,
+    baseOccupancy: 12,
     accentHex: '#7ef7d4',
     rewardCoins: 240,
   },
@@ -138,11 +277,11 @@ export const CS16_ROOMS: readonly ArcadeRoomSpec[] = [
     mapName: 'de_dust2',
     modeZh: '5v5 沙漠经典',
     modeEn: '5v5 Desert Classic',
-    descZh: '经典沙漠二木门、中路狙击线与A/B包点对枪，重温网吧黄金年代。',
+    descZh: '经典沙漠二木门、中路狙击线与A/B包点对枪，重温战术竞技黄金年代。',
     descEn: 'Iconic sandstone lanes, mid double doors, and A/B site gunfights from the golden era.',
     maxPlayers: 10,
     baseOccupancy: 9,
-    accentHex: '#ff9f1c',
+    accentHex: '#ff9429',
     rewardCoins: 150,
   },
   {
@@ -172,7 +311,7 @@ export const CS16_ROOMS: readonly ArcadeRoomSpec[] = [
     mapName: 'fy_iceworld',
     modeZh: '6v6 雪地乱斗',
     modeEn: '6v6 Iceworld Chaos',
-    descZh: '对称冰柱四方阵，开局瞬秒刚枪，极致爽快的雪地死亡竞赛！',
+    descZh: '对称冰柱四方阵，开局瞬秒刚枪，高节奏雪地死亡竞赛。',
     descEn: 'Symmetrical four-pillar ice arena built for instant sightlines and non-stop deathmatch.',
     maxPlayers: 12,
     baseOccupancy: 11,
