@@ -19,6 +19,7 @@ import {
   isValidWeatherId,
   type WeatherId,
 } from '../game/WeatherSystem';
+import { resolveRealtimeWsUrl } from './ServerClient';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -83,53 +84,25 @@ export interface MqttCallbacks {
   onLobbyRoomsChange?(rooms: LobbyRoomSummary[]): void;
 }
 
-const BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
-const TOPIC_VERSION = 'vmoto/v2';
-const META_TOPIC_PREFIX = `${TOPIC_VERSION}/meta/`;
-const META_QUERY_TOPIC_PREFIX = `${TOPIC_VERSION}/metaq/`;
-const LOBBY_ROOMS_TOPIC = `${TOPIC_VERSION}/lobby/rooms`;
-const LOBBY_QUERY_TOPIC = `${TOPIC_VERSION}/lobby/query`;
-const ROOM_META_TTL_MS = 86_400_000; // 24 hours
-const META_POST_SUBACK_WAIT_MS = 1_200;
-const META_PROBE_RETRY_MS = 450;
-const META_QUERY_HARD_TIMEOUT_MS = 2_500;
-const META_REPLY_MIN_INTERVAL_MS = 120;
-const LOBBY_ANNOUNCE_INTERVAL_MS = 8_000;
-const LOBBY_ANNOUNCE_MIN_INTERVAL_MS = 350;
-const LOBBY_PROBE_RETRY_MS = 500;
-const LOBBY_ROOM_TTL_MS = 18_000;
-const LOBBY_PRUNE_INTERVAL_MS = 4_000;
-const CONNECT_WAIT_TIMEOUT_MS = 5_000;
-
+// Binary frame opcodes aligned with server/internal/realtime/world.go
+const BIN_OP_CLIENT_STATE = 0x01;
+const BIN_OP_SERVER_BATCH = 0x02;
 const STATE_PACKET_MIN_BYTES = 32;
 const STATE_PACKET_BYTES = 34;
 
-const ACTIVE_PUBLISH_MS = 62; // ~16Hz while riding / attacking / wheelieing
-const IDLE_PUBLISH_MS = 400; // 2.5Hz while stationary so newcomers discover parked riders quickly
-const EDGE_PUBLISH_MIN_MS = 28;
-const OW_ACTIVE_PUBLISH_MS = 62; // ~16Hz while moving in open-world or on-foot (matches highway riding!)
-const OW_IDLE_PUBLISH_MS = 1_000; // 1Hz while idle in open-world or on-foot
-const OW_EDGE_PUBLISH_MS = 28; // immediate on freeRoam/onFoot transition, block change or swing
+// High-frequency sync & edge-trigger pacing (~20Hz active)
+const ACTIVE_PUBLISH_MS = 50;
+const IDLE_PUBLISH_MS = 400;
+const EDGE_PUBLISH_MIN_MS = 24;
+const OW_ACTIVE_PUBLISH_MS = 50;
+const OW_IDLE_PUBLISH_MS = 1_000;
+const OW_EDGE_PUBLISH_MS = 24;
+
+// Interpolation, dead-reckoning & parked-bike anchor tuning
 const OW_SNAP_DIST = 28.0;
-const STOP_LEAD_SPEED = 0.35; // Clamp dead-reckoning lead to 0 below this speed
+const STOP_LEAD_SPEED = 0.35;
 const MAX_OW_LEAD_SEC = 0.08;
 const PARKED_BIKE_LOCK_EPS = 0.08;
-const PROFILE_REFRESH_MS = 10_000;
-const PEER_TIMEOUT_MS = 6_500;
-
-const KEEPALIVE_SEC = 25;
-const PING_INTERVAL_MS = 20_000;
-const PING_TIMEOUT_MS = 9_000;
-const CONNECT_TIMEOUT_MS = 10_000;
-const RECONNECT_BASE_MS = 1_000;
-const RECONNECT_MAX_MS = 15_000;
-const MAX_WS_BUFFERED_BYTES = 65_536;
-const MAX_INCOMING_PACKET_BYTES = 32_768; // Supports up to 16KB+ custom base64 avatar frames safely
-const MAX_CACHED_CUSTOM_AVATARS = 64;
-
-const DISCOVERY_MAX_MS = 850;
-const DISCOVERY_AFTER_FIRST_PEER_MS = 380;
-
 const MAX_LEAD_S_SEC = 0.16;
 const MAX_LEAD_X_SEC = 0.12;
 const TELEPORT_SNAP_S = 28.0;
@@ -139,138 +112,23 @@ const SPAWN_X_LIMIT = ROAD_HALF_WIDTH - 1.4;
 const SPAWN_MIN_SPEED = 14.0;
 const WHEEL_RADIUS = 0.35;
 
-// MQTT 3.1.1 fixed control packets
-const PKT_PINGREQ = new Uint8Array([0xc0, 0x00]);
-const PKT_DISCONNECT = new Uint8Array([0xe0, 0x00]);
-const EMPTY_BYTES = new Uint8Array(0);
-const META_PROBE_PAYLOAD = new Uint8Array([0x31]);
+// Connection, keepalive, reconnect & queue budgets
+const PING_INTERVAL_MS = 8_000;
+const RESPONSE_TIMEOUT_MS = 12_000;
+const WATCHDOG_INTERVAL_MS = 2_000;
+const CONNECT_TIMEOUT_MS = 8_000;
+const CONNECT_WAIT_TIMEOUT_MS = 6_000;
+const JOIN_REQUEST_TIMEOUT_MS = 6_000;
+const RECONNECT_BASE_MS = 750;
+const RECONNECT_MAX_MS = 12_000;
+const MAX_WS_BUFFERED_BYTES = 65_536;
+const MAX_CACHED_CUSTOM_AVATARS = 64;
+const MAX_RELIABLE_QUEUE = 64;
+const RELIABLE_QUEUE_TTL_MS = 10_000;
+const PEER_SAFETY_TIMEOUT_MS = 15_000;
+const FALLBACK_SPAWN_WAIT_MS = 350;
 
-const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-const LOBBY_ROOMS_TOPIC_BYTES = textEncoder.encode(LOBBY_ROOMS_TOPIC);
-const LOBBY_QUERY_TOPIC_BYTES = textEncoder.encode(LOBBY_QUERY_TOPIC);
-
-// ---- Pure-TS Deterministic SHA-256 (works on HTTPS, localhost & plain HTTP LAN) ----
-
-const SHA256_K = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
-
-const SHA256_W = new Uint32Array(64);
-
-function hashHex(input: string, len = 12): string {
-  const bytes = textEncoder.encode(input);
-  const bitLen = bytes.byteLength * 8;
-  const paddedLen = (((bytes.byteLength + 9 + 63) >>> 6) << 6);
-  const buf = new Uint8Array(paddedLen);
-  buf.set(bytes, 0);
-  buf[bytes.byteLength] = 0x80;
-  const dv = new DataView(buf.buffer);
-  dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x1_0000_0000), false);
-  dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-
-  for (let off = 0; off < paddedLen; off += 64) {
-    for (let i = 0; i < 16; i++) {
-      SHA256_W[i] = dv.getUint32(off + i * 4, false);
-    }
-    for (let i = 16; i < 64; i++) {
-      const w15 = SHA256_W[i - 15];
-      const w2 = SHA256_W[i - 2];
-      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
-      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
-      SHA256_W[i] = (SHA256_W[i - 16] + s0 + SHA256_W[i - 7] + s1) >>> 0;
-    }
-
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-
-    for (let i = 0; i < 64; i++) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const t1 = (h + S1 + ch + SHA256_K[i] + SHA256_W[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const t2 = (S0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + t1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (t1 + t2) >>> 0;
-    }
-
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
-  }
-
-  const hex =
-    h0.toString(16).padStart(8, '0') +
-    h1.toString(16).padStart(8, '0') +
-    h2.toString(16).padStart(8, '0') +
-    h3.toString(16).padStart(8, '0') +
-    h4.toString(16).padStart(8, '0') +
-    h5.toString(16).padStart(8, '0') +
-    h6.toString(16).padStart(8, '0') +
-    h7.toString(16).padStart(8, '0');
-  return hex.slice(0, len);
-}
-
-function verifyHash(slug: string, pwd: string): string {
-  return hashHex(`vmoto:v2:verify:${slug}:${pwd}`, 16);
-}
-
-function channelHash(slug: string, pwd: string): string {
-  return hashHex(`vmoto:v2:chan:${slug}:${pwd}`, 12);
-}
-
-interface RoomMeta {
-  l: boolean;
-  h: string;
-  ts: number;
-}
-
-interface PendingMetaQuery {
-  topic: string;
-  queryTopicBytes: Uint8Array;
-  packetId: number;
-  subackReceived: boolean;
-  timer: ReturnType<typeof setTimeout> | null;
-  retryTimer: ReturnType<typeof setTimeout> | null;
-  hardTimer: ReturnType<typeof setTimeout> | null;
-  staleMeta: RoomMeta | null;
-  resolve: (meta: RoomMeta | null) => void;
-}
 
 interface RemoteLobbyRoom {
   slug: string;
@@ -278,7 +136,6 @@ interface RemoteLobbyRoom {
   count: number;
   locked: boolean;
   hostId: string;
-  updatedAt: number;
 }
 
 interface PeerProfile {
@@ -355,6 +212,21 @@ interface RemotePeer {
   render: RiderRenderState;
 }
 
+interface PendingJoinRequest {
+  reqId: string;
+  room: string;
+  password: string;
+  title: string;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (result: RoomJoinResult) => void;
+}
+
+interface QueuedReliableMsg {
+  room: string;
+  json: string;
+  queuedAtMs: number;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -391,100 +263,18 @@ function monotonicNow(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
-function varIntSize(len: number): number {
-  if (len < 128) return 1;
-  if (len < 16_384) return 2;
-  if (len < 2_097_152) return 3;
-  return 4;
-}
-
-function writeVarInt(buf: Uint8Array, offset: number, len: number): number {
-  let x = len;
-  do {
-    let b = x & 0x7f;
-    x >>>= 7;
-    if (x > 0) b |= 0x80;
-    buf[offset++] = b;
-  } while (x > 0);
-  return offset;
-}
-
-function writeMqttString(buf: Uint8Array, offset: number, bytes: Uint8Array): number {
-  const len = bytes.byteLength;
-  buf[offset++] = (len >>> 8) & 0xff;
-  buf[offset++] = len & 0xff;
-  buf.set(bytes, offset);
-  return offset + len;
-}
-
-function buildConnectPacket(clientId: string, willTopic: string): Uint8Array {
-  const cidBytes = textEncoder.encode(clientId);
-  const willTopicBytes = textEncoder.encode(willTopic);
-  // Variable header (10B) + ClientId (2+N) + WillTopic (2+M) + empty WillPayload (2B)
-  const remaining = 10 + 2 + cidBytes.byteLength + 2 + willTopicBytes.byteLength + 2;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = 0x10; // CONNECT
-  o = writeVarInt(pkt, o, remaining);
-  // Protocol Name "MQTT" + Protocol Level 4 (MQTT 3.1.1)
-  pkt[o++] = 0x00;
-  pkt[o++] = 0x04;
-  pkt[o++] = 0x4d; // 'M'
-  pkt[o++] = 0x51; // 'Q'
-  pkt[o++] = 0x54; // 'T'
-  pkt[o++] = 0x54; // 'T'
-  pkt[o++] = 0x04; // Level 4 (3.1.1)
-  // Connect Flags: CleanSession (0x02) | WillFlag (0x04) | WillQoS 0 | WillRetain (0x20)
-  pkt[o++] = 0x26;
-  // KeepAlive (25s)
-  pkt[o++] = (KEEPALIVE_SEC >>> 8) & 0xff;
-  pkt[o++] = KEEPALIVE_SEC & 0xff;
-  // Payload: ClientId, Will Topic, Empty Will Payload
-  o = writeMqttString(pkt, o, cidBytes);
-  o = writeMqttString(pkt, o, willTopicBytes);
-  pkt[o++] = 0x00;
-  pkt[o++] = 0x00;
-  return pkt;
-}
-
-function buildSubscribePacket(packetId: number, topicFilter: string): Uint8Array {
-  const topicBytes = textEncoder.encode(topicFilter);
-  const remaining = 2 + 2 + topicBytes.byteLength + 1;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = 0x82; // SUBSCRIBE (reserved flags MUST be 0x02 in MQTT 3.1.1)
-  o = writeVarInt(pkt, o, remaining);
-  pkt[o++] = (packetId >>> 8) & 0xff;
-  pkt[o++] = packetId & 0xff;
-  o = writeMqttString(pkt, o, topicBytes);
-  pkt[o++] = 0x00; // Requested QoS 0
-  return pkt;
-}
-
-function buildUnsubscribePacket(packetId: number, topicFilter: string): Uint8Array {
-  const topicBytes = textEncoder.encode(topicFilter);
-  const remaining = 2 + 2 + topicBytes.byteLength;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = 0xa2; // UNSUBSCRIBE (reserved flags MUST be 0x02 in MQTT 3.1.1)
-  o = writeVarInt(pkt, o, remaining);
-  pkt[o++] = (packetId >>> 8) & 0xff;
-  pkt[o++] = packetId & 0xff;
-  writeMqttString(pkt, o, topicBytes);
-  return pkt;
-}
-
-function buildPublishPacket(topicBytes: Uint8Array, payloadBytes: Uint8Array, retain: boolean): Uint8Array {
-  const remaining = 2 + topicBytes.byteLength + payloadBytes.byteLength;
-  const pkt = new Uint8Array(1 + varIntSize(remaining) + remaining);
-  let o = 0;
-  pkt[o++] = retain ? 0x31 : 0x30; // PUBLISH QoS 0, DUP 0, RETAIN bit 0
-  o = writeVarInt(pkt, o, remaining);
-  o = writeMqttString(pkt, o, topicBytes);
-  if (payloadBytes.byteLength > 0) {
-    pkt.set(payloadBytes, o);
+function decodeBase64ToBytes(b64: string): Uint8Array | null {
+  if (!b64 || typeof b64 !== 'string') return null;
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i) & 0xff;
+    }
+    return out;
+  } catch {
+    return null;
   }
-  return pkt;
 }
 
 function copySnapshot(dst: StateSnapshot, src: StateSnapshot): void {
@@ -545,7 +335,7 @@ function sanitizeRoom(raw: string | null | undefined): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/_{2,}/g, '_') // Reserve '__' exclusively for locked channel isolation
+    .replace(/_{2,}/g, '_')
     .replace(/^[-_]+|[-_]+$/g, '')
     .slice(0, 20)
     .replace(/[-_]+$/g, '');
@@ -622,30 +412,6 @@ function isValidAbilityId(val: unknown): val is AbilityId {
   return typeof val === 'string' && Object.prototype.hasOwnProperty.call(ABILITY_BY_ID, val);
 }
 
-function parseRoomMeta(payload: Uint8Array): RoomMeta | null {
-  if (payload.byteLength === 0) return null;
-  try {
-    const parsed = JSON.parse(textDecoder.decode(payload));
-    if (!parsed || typeof parsed !== 'object') return null;
-    const obj = parsed as Record<string, unknown>;
-    const l = Boolean(obj.l);
-    const h = typeof obj.h === 'string' ? obj.h : '';
-    const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : 0;
-    return { l, h, ts };
-  } catch {
-    return null;
-  }
-}
-
-function isFreshLockedMeta(meta: RoomMeta | null): boolean {
-  return (
-    meta !== null &&
-    meta.l === true &&
-    meta.h.length > 0 &&
-    Date.now() - meta.ts < ROOM_META_TTL_MS
-  );
-}
-
 function packCustomSkin(skin: CustomAvatarSkin): string[] {
   return [
     skin.head,
@@ -686,87 +452,66 @@ function customSkinSignature(skin: CustomAvatarSkin | null): string {
   return skin ? packCustomSkin(skin).join('|') : '';
 }
 
+function normalizeJoinError(
+  raw: unknown
+): 'password_required' | 'wrong_password' | 'invalid_room' {
+  if (raw === 'password_required' || raw === 'wrong_password' || raw === 'invalid_room') {
+    return raw;
+  }
+  return 'invalid_room';
+}
+
 export class MqttSync {
   readonly clientId: string;
 
   private _displayRoom: string;
   private _roomTitle: string;
   private _roomHostId = '';
-  private _roomInfoRev = 0;
-  private _roomInfoTs = 0;
+  private _isRoomHost = false;
   private _isRoomLocked = false;
   private _roomPassword = '';
-  private _roomLockHash = '';
-  private channelRoom: string;
 
   private readonly callbacks: MqttCallbacks;
 
-  // Dynamic room topic strings & pre-allocated zero-GC binary state PUBLISH packet
-  private topicPrefix = '';
-  private topicState = '';
-  private topicOpenWorld = '';
-  private topicProfile = '';
-  private topicAvatar = '';
-  private topicEvents = '';
-  private topicWeather = '';
-  private topicRoomInfo = '';
-  private topicWildcard = '';
-  private topicMeta = '';
-  private topicMetaBytes: Uint8Array | null = null;
-  private topicMetaQuery = '';
-  private lastMetaReplyMs = -Infinity;
-  private lastLobbyAnnounceMs = -Infinity;
-  private lastRoomInfoPublishMs = -Infinity;
-  private statePrefix = '';
-  private openWorldPrefix = '';
-  private profilePrefix = '';
-  private avatarPrefix = '';
-
-  private topicOpenWorldBytes!: Uint8Array;
-  private topicProfileBytes!: Uint8Array;
-  private topicAvatarBytes!: Uint8Array;
-  private topicEventsBytes!: Uint8Array;
-  private topicWeatherBytes!: Uint8Array;
-  private topicRoomInfoBytes!: Uint8Array;
-  private clearOpenWorldPacket!: Uint8Array;
-  private clearAvatarPacket!: Uint8Array;
-  private unloadCoalescedPacket!: Uint8Array;
-  private disposeCoalescedPacket!: Uint8Array;
-  private statePacketBuf!: Uint8Array;
-  private statePayloadView!: DataView;
-  private readonly pubackBuf = new Uint8Array([0x40, 0x02, 0x00, 0x00]);
+  // Pre-allocated zero-GC binary frame: [0x01][34B rider state]
+  private readonly stateFrameBuf = new Uint8Array(1 + STATE_PACKET_BYTES);
+  private readonly statePayloadView: DataView;
 
   private ws: WebSocket | null = null;
-  private mqttConnected = false;
+  private wsReady = false;
   private activeInRoom = false;
-  private pendingInitialMetaCheck = false;
-  private pendingInitialPassword = '';
   private awaitingPassword = false;
   private status: ConnectionStatus = 'offline';
   private disposed = false;
-  private didSendBye = false;
+  private unloading = false;
   private connectStarted = false;
 
-  private packetId = 1;
-  private roomSubPacketId = 0;
-  private lobbySubPacketId = 0;
   private lobbyBrowsing = false;
-  private lobbySubscribed = false;
-  private roomSwitchGen = 0;
   private reconnectAttempt = 0;
-  private awaitingPingResp = false;
-  private rxRemainder: Uint8Array | null = null;
+  private joinReqSeq = 0;
+  private pendingJoin: PendingJoinRequest | null = null;
+  private pendingConnectJoin: {
+    room: string;
+    password: string;
+    title: string;
+    resolve: (res: RoomJoinResult) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
 
   private connectWaiters: Array<() => void> = [];
-  private metaQuery: PendingMetaQuery | null = null;
-  private pendingMetaPacket: Uint8Array | null = null;
+  private readonly reliableQueue: QueuedReliableMsg[] = [];
+
+  // RTT & server clock offset tracking
+  private _rttMs: number | undefined = undefined;
+  private _serverClockOffsetMs = 0;
+  private hasClockSync = false;
+  private lastRxMs = 0;
+  private awaitingPongSinceMs = 0;
 
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private pingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private lobbyRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  private lobbyPruneTimer: ReturnType<typeof setInterval> | null = null;
 
   private name: string;
   private colorIdx: number;
@@ -779,9 +524,11 @@ export class MqttSync {
   private seq = 0;
   private lastStatePublishMs = -Infinity;
   private lastOwPublishMs = -Infinity;
-  private lastProfilePublishMs = -Infinity;
   private prevLocalAttackSide: 0 | 1 | 2 = 0;
   private prevLocalCrashed = false;
+  private prevLocalNitro = false;
+  private prevLocalWheelie = false;
+  private prevLocalWeapon: WeaponType = 0;
   private prevLocalOwActive = false;
   private prevLocalOnFoot = false;
   private prevLocalOwWx = Number.NaN;
@@ -795,11 +542,12 @@ export class MqttSync {
   private prevLocalFootBlock = -1;
   private prevLocalFootSwing = 0;
 
-  // Initial pack discovery window state (runs once per joined room)
+  // Instant 0ms spawn after welcome/join_res (with brief fallback if peers exist without state yet)
   private initialSpawnDone = false;
-  private subackAtMs: number | null = null;
-  private firstLivePeerAtMs: number | null = null;
+  private fallbackSpawnDeadlineMs: number | null = null;
 
+  private readonly roomMemberIds = new Set<string>();
+  private readonly announcedPeers = new Set<string>();
   private readonly profiles = new Map<string, PeerProfile>();
   private readonly openWorldPoses = new Map<string, OpenWorldPose>();
   private readonly customAvatars = new Map<string, string>();
@@ -810,7 +558,17 @@ export class MqttSync {
   private readonly remoteList: RiderRenderState[] = [];
 
   private readonly handleUnload = (): void => {
-    this.sendCleanDisconnect(false);
+    this.unloading = true;
+    this.closeSocketClean('bye');
+  };
+
+  private readonly handlePageShow = (ev: PageTransitionEvent): void => {
+    if (ev.persisted && !this.disposed && this.connectStarted) {
+      this.unloading = false;
+      if (!this.ws) {
+        this.openSocket();
+      }
+    }
   };
 
   constructor(
@@ -824,9 +582,7 @@ export class MqttSync {
     const initialSlug = readRoomFromLocation();
     this._displayRoom = initialSlug;
     this._roomTitle = initialSlug;
-    this.channelRoom = initialSlug;
-    this.pendingInitialMetaCheck = initialSlug !== 'global';
-    this.pendingInitialPassword = initialSlug !== 'global' ? readPasswordFromLocation() : '';
+    this._roomPassword = initialSlug !== 'global' ? readPasswordFromLocation() : '';
     this.callbacks = callbacks;
 
     this.name = sanitizeName(initialName, fallbackPeerName(this.clientId));
@@ -839,11 +595,12 @@ export class MqttSync {
         ? initialCustomAvatar
         : null;
 
-    this.configureTopics(this.channelRoom);
+    this.stateFrameBuf[0] = BIN_OP_CLIENT_STATE;
+    this.statePayloadView = new DataView(this.stateFrameBuf.buffer, 1, STATE_PACKET_BYTES);
   }
 
   get room(): string {
-    return this.channelRoom;
+    return this._displayRoom;
   }
 
   get displayRoom(): string {
@@ -851,7 +608,7 @@ export class MqttSync {
   }
 
   get isRoomLocked(): boolean {
-    return this._isRoomLocked;
+    return this._isRoomLocked && this._displayRoom !== 'global';
   }
 
   get roomPassword(): string {
@@ -866,15 +623,23 @@ export class MqttSync {
     return (
       this._displayRoom !== 'global' &&
       this.activeInRoom &&
-      this._roomHostId === this.clientId
+      (this._isRoomHost || this._roomHostId === this.clientId)
     );
+  }
+
+  get rttMs(): number | undefined {
+    return this._rttMs !== undefined ? Math.round(this._rttMs) : undefined;
+  }
+
+  get serverClockOffsetMs(): number {
+    return Math.round(this._serverClockOffsetMs);
   }
 
   getRoomInfo(): RoomInfoSnapshot {
     return {
       room: this._displayRoom,
       title: this.roomTitle,
-      locked: this._isRoomLocked && this._displayRoom !== 'global',
+      locked: this.isRoomLocked,
       isHost: this.isRoomHost,
     };
   }
@@ -888,10 +653,7 @@ export class MqttSync {
       return true;
     }
     this._roomTitle = nextTitle;
-    this._roomInfoRev += 1;
-    this._roomInfoTs = Date.now();
-    this.publishRoomInfo(monotonicNow());
-    this.announceLobbyRoom(true);
+    this.sendJson({ t: 'set_title', title: nextTitle });
     this.emitRoomInfo();
     if (this.lobbyBrowsing) {
       this.emitLobbyRooms();
@@ -901,54 +663,27 @@ export class MqttSync {
 
   setLobbyBrowsing(active: boolean): void {
     if (this.disposed) return;
-    if (this.lobbyBrowsing === active) {
-      if (active) {
-        this.refreshLobbyRooms();
-      }
-      return;
-    }
     this.lobbyBrowsing = active;
     if (active) {
       this.emitLobbyRooms();
-      if (this.isConnected()) {
-        this.subscribeLobbyRooms();
+      if (this.isSocketOpen()) {
+        this.sendJson({ t: 'lobby_req' });
       }
-      if (this.lobbyPruneTimer === null) {
-        this.lobbyPruneTimer = setInterval(() => {
-          this.pruneLobbyRooms();
-        }, LOBBY_PRUNE_INTERVAL_MS);
-      }
-    } else {
-      this.clearLobbyTimers();
-      if (this.lobbySubscribed && this.isConnected()) {
-        this.sendRaw(buildUnsubscribePacket(this.nextPacketId(), LOBBY_ROOMS_TOPIC));
-      }
-      this.lobbySubscribed = false;
-      this.lobbySubPacketId = 0;
     }
   }
 
   refreshLobbyRooms(): void {
     if (this.disposed) return;
-    this.pruneLobbyRooms(false);
-    if (!this.isConnected()) {
-      this.emitLobbyRooms();
-      return;
-    }
-    if (!this.lobbySubscribed) {
-      this.subscribeLobbyRooms();
-    } else {
-      this.sendLobbyProbe();
+    if (this.isSocketOpen()) {
+      this.sendJson({ t: 'lobby_req' });
     }
     this.emitLobbyRooms();
   }
 
   getLobbyRooms(): LobbyRoomSummary[] {
-    const now = monotonicNow();
     const bySlug = new Map<string, LobbyRoomSummary>();
 
     for (const [slug, entry] of this.lobbyRooms) {
-      if (now - entry.updatedAt > LOBBY_ROOM_TTL_MS) continue;
       if (entry.count <= 0) continue;
       bySlug.set(slug, {
         slug: entry.slug,
@@ -966,8 +701,8 @@ export class MqttSync {
         slug,
         title: this.roomTitle,
         count: this.getOnlineCount(),
-        locked: this._isRoomLocked && slug !== 'global',
-        hostId: this._roomHostId,
+        locked: this.isRoomLocked,
+        hostId: this._roomHostId || (this._isRoomHost ? this.clientId : ''),
         isCurrent: true,
       });
     }
@@ -986,11 +721,12 @@ export class MqttSync {
   connect(): void {
     if (this.disposed || this.connectStarted) return;
     this.connectStarted = true;
-    this.didSendBye = false;
+    this.unloading = false;
 
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', this.handleUnload);
       window.addEventListener('beforeunload', this.handleUnload);
+      window.addEventListener('pageshow', this.handlePageShow);
     }
 
     this.openSocket();
@@ -1006,136 +742,90 @@ export class MqttSync {
       return { ok: false, error: 'invalid_room', room: '', locked: false };
     }
 
+    const pwd = slug === 'global' ? '' : password.trim();
+    const cleanTitle = slug === 'global' ? 'global' : sanitizeRoomTitle(initialTitle, slug);
+
     if (!this.connectStarted) {
       this.connect();
     }
 
-    const gen = ++this.roomSwitchGen;
-    const pwd = password.trim();
-    const cleanTitle = sanitizeRoomTitle(initialTitle, slug);
+    // Cancel any previous in-flight join request
+    this.cancelPendingJoin({ ok: false, error: 'invalid_room', room: slug, locked: false });
 
-    // Public hall 'global' is always open & unlocked
-    if (slug === 'global') {
-      this.pendingInitialMetaCheck = false;
-      this.pendingInitialPassword = '';
-      this.awaitingPassword = false;
-      if (this.channelRoom === 'global' && this.activeInRoom) {
-        this._displayRoom = 'global';
-        this._isRoomLocked = false;
-        this._roomPassword = '';
-        this._roomLockHash = '';
-        this.topicMeta = '';
-        this.topicMetaBytes = null;
-        this.topicMetaQuery = '';
-        return { ok: true, room: 'global', locked: false, created: false };
-      }
-      await this.switchChannel('global', 'global', false, '', '', false, gen);
-      return { ok: true, room: 'global', locked: false, created: false };
-    }
-
-    // Ensure WebSocket is connected before querying room metadata
-    const online = await this.waitForConnected(CONNECT_WAIT_TIMEOUT_MS);
-    if (this.disposed || gen !== this.roomSwitchGen) {
-      return { ok: false, error: 'invalid_room', room: slug, locked: false };
-    }
-
-    const meta = online ? await this.queryRoomMeta(slug) : null;
-    if (this.disposed || gen !== this.roomSwitchGen) {
-      return { ok: false, error: 'invalid_room', room: slug, locked: false };
-    }
-
-    if (meta !== null && isFreshLockedMeta(meta)) {
-      if (!pwd) {
-        return { ok: false, error: 'password_required', room: slug, locked: true };
-      }
-      if (verifyHash(slug, pwd) !== meta.h) {
-        return { ok: false, error: 'wrong_password', room: slug, locked: true };
-      }
-      const isolatedChannel = `${slug}__${channelHash(slug, pwd)}`;
-      this.pendingInitialMetaCheck = false;
-      this.pendingInitialPassword = '';
-      this.awaitingPassword = false;
-      if (this.channelRoom === isolatedChannel && this.activeInRoom) {
-        this._displayRoom = slug;
-        this._isRoomLocked = true;
-        this._roomPassword = pwd;
-        this._roomLockHash = meta.h;
-        return { ok: true, room: slug, locked: true, created: false };
-      }
-      await this.switchChannel(slug, isolatedChannel, true, pwd, meta.h, false, gen);
-      return { ok: true, room: slug, locked: true, created: false };
-    }
-
-    // New or expired/unlocked room
-    this.pendingInitialMetaCheck = false;
-    this.pendingInitialPassword = '';
-    this.awaitingPassword = false;
-
-    if (pwd) {
-      // Lock the room with retained verifyHash metadata (NEVER plaintext password!)
-      const lockHash = verifyHash(slug, pwd);
-      const metaTopicBytes = textEncoder.encode(`${META_TOPIC_PREFIX}${slug}`);
-      const metaPayload = textEncoder.encode(
-        JSON.stringify({
-          l: true,
-          h: lockHash,
-          ts: Date.now(),
-        })
-      );
-      this.pendingMetaPacket = buildPublishPacket(metaTopicBytes, metaPayload, true);
-      const isolatedChannel = `${slug}__${channelHash(slug, pwd)}`;
-      await this.switchChannel(slug, isolatedChannel, true, pwd, lockHash, true, gen, cleanTitle);
-      return { ok: true, room: slug, locked: true, created: true };
-    }
-
-    // Clear stale expired lock metadata if present
-    if (meta !== null && meta.l) {
-      const metaTopicBytes = textEncoder.encode(`${META_TOPIC_PREFIX}${slug}`);
-      this.pendingMetaPacket = buildPublishPacket(metaTopicBytes, EMPTY_BYTES, true);
-      if (this.channelRoom === slug && this.activeInRoom && this.isConnected()) {
-        this.sendRaw(this.pendingMetaPacket);
-        this.pendingMetaPacket = null;
-      }
-    }
-
-    if (this.channelRoom === slug && this.activeInRoom) {
+    // If the socket was closed while awaiting password (or currently disconnected),
+    // reopen directly with the target room/password so handshake succeeds in one RTT.
+    if (!this.isSocketOpen() && (this.awaitingPassword || !this.ws)) {
       this._displayRoom = slug;
-      this._isRoomLocked = false;
-      this._roomPassword = '';
-      this._roomLockHash = '';
-      this.topicMeta = '';
-      this.topicMetaBytes = null;
-      this.topicMetaQuery = '';
-      return { ok: true, room: slug, locked: false, created: !meta };
+      this._roomTitle = cleanTitle;
+      this._roomPassword = pwd;
+      this.awaitingPassword = false;
+      this.reconnectAttempt = 0;
+
+      return new Promise<RoomJoinResult>((resolve) => {
+        const timer = setTimeout(() => {
+          if (this.pendingConnectJoin?.resolve === resolve) {
+            this.pendingConnectJoin = null;
+            resolve({ ok: false, error: 'invalid_room', room: slug, locked: false });
+          }
+        }, JOIN_REQUEST_TIMEOUT_MS);
+
+        this.pendingConnectJoin = {
+          room: slug,
+          password: pwd,
+          title: cleanTitle,
+          resolve,
+          timer,
+        };
+        this.openSocket();
+      });
     }
 
-    const isKnownOccupied = this.lobbyRooms.has(slug) && (this.lobbyRooms.get(slug)?.count ?? 0) > 0;
-    const creating = !meta && !isKnownOccupied;
-    await this.switchChannel(
-      slug,
-      slug,
-      false,
-      '',
-      '',
-      creating,
-      gen,
-      creating ? cleanTitle : slug
-    );
-    return { ok: true, room: slug, locked: false, created: creating };
+    const socketReady = await this.waitForSocketOpen(CONNECT_WAIT_TIMEOUT_MS);
+    if (this.disposed || !socketReady) {
+      return { ok: false, error: 'invalid_room', room: slug, locked: false };
+    }
+
+    const reqId = `jr_${++this.joinReqSeq}`;
+    return new Promise<RoomJoinResult>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingJoin?.reqId === reqId) {
+          this.pendingJoin = null;
+          resolve({ ok: false, error: 'invalid_room', room: slug, locked: false });
+        }
+      }, JOIN_REQUEST_TIMEOUT_MS);
+
+      this.pendingJoin = {
+        reqId,
+        room: slug,
+        password: pwd,
+        title: cleanTitle,
+        timer,
+        resolve,
+      };
+
+      const msg: Record<string, unknown> = {
+        t: 'join_room',
+        reqId,
+        room: slug,
+      };
+      if (pwd) msg.pwd = pwd;
+      if (slug !== 'global' && cleanTitle) msg.title = cleanTitle;
+      this.sendJson(msg);
+    });
   }
 
   setName(name: string): void {
     const cleaned = sanitizeName(name, this.name);
     if (cleaned === this.name) return;
     this.name = cleaned;
-    this.publishProfile(monotonicNow());
+    this.publishProfile();
   }
 
   setColor(colorIdx: number): void {
     const normalized = Math.abs(Math.trunc(colorIdx)) % BIKE_PALETTES.length;
     if (normalized === this.colorIdx) return;
     this.colorIdx = normalized;
-    this.publishProfile(monotonicNow());
+    this.publishProfile();
   }
 
   setAvatar(avatarIdx: number): void {
@@ -1143,7 +833,7 @@ export class MqttSync {
     const normalized = normalizeAvatar(avatarIdx);
     if (normalized === this.avatarIdx) return;
     this.avatarIdx = normalized;
-    this.publishProfile(monotonicNow());
+    this.publishProfile();
   }
 
   setCustomAvatar(dataUrl: string | null): void {
@@ -1159,7 +849,7 @@ export class MqttSync {
     if (nextSig === this.customSkinSig) return;
     this.customSkin = next;
     this.customSkinSig = nextSig;
-    this.publishProfile(monotonicNow());
+    this.publishCustomSkin();
   }
 
   tick(local: RiderRenderState, nowMs: number, dt: number): void {
@@ -1168,24 +858,18 @@ export class MqttSync {
     const clockMs = this.resolveClockMs(nowMs);
     const clampedDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
 
-    // 1. Check initial pack discovery window (fires at most once per room join)
-    this.checkInitialDiscovery(clockMs);
+    // 1. Check fallback initial pack spawn if welcome had peers without binary state yet
+    this.checkFallbackPackSpawn(clockMs);
 
-    // 2. Adaptive local state publish (15Hz active / 2.5Hz idle) & retained profile refresh
+    // 2. Publish local state (~20Hz active / 2.5Hz idle / immediate on edges) & open-world pose
     if (this.isRoomActive()) {
       const kos = Math.max(0, Math.trunc(local.kos));
-      if (kos !== this.lastPublishedKos || clockMs - this.lastProfilePublishMs >= PROFILE_REFRESH_MS) {
+      if (kos !== this.lastPublishedKos) {
         this.lastPublishedKos = kos;
-        this.publishProfile(clockMs);
-        if (this.isRoomHost && clockMs - this.lastRoomInfoPublishMs >= PROFILE_REFRESH_MS) {
-          this.publishRoomInfo(clockMs);
-        }
+        this.publishProfile();
       }
 
-      if (clockMs - this.lastLobbyAnnounceMs >= LOBBY_ANNOUNCE_INTERVAL_MS) {
-        this.announceLobbyRoom(false);
-      }
-
+      const isWheelie = local.wheelie > 0.15;
       const isActive =
         Math.abs(local.speed) > 0.6 ||
         Math.abs(local.vx) > 0.15 ||
@@ -1200,17 +884,27 @@ export class MqttSync {
 
       const edgeTriggered =
         (local.attackSide !== 0 && local.attackSide !== this.prevLocalAttackSide) ||
-        local.crashed !== this.prevLocalCrashed;
+        local.crashed !== this.prevLocalCrashed ||
+        local.nitroActive !== this.prevLocalNitro ||
+        isWheelie !== this.prevLocalWheelie ||
+        local.weapon !== this.prevLocalWeapon;
 
-      const minInterval = edgeTriggered ? EDGE_PUBLISH_MIN_MS : isActive ? ACTIVE_PUBLISH_MS : IDLE_PUBLISH_MS;
+      const minInterval = edgeTriggered
+        ? EDGE_PUBLISH_MIN_MS
+        : isActive
+          ? ACTIVE_PUBLISH_MS
+          : IDLE_PUBLISH_MS;
       if (clockMs - this.lastStatePublishMs >= minInterval) {
-        this.publishState(local);
+        this.publishBinaryState(local);
         this.lastStatePublishMs = clockMs;
         this.prevLocalAttackSide = local.attackSide;
         this.prevLocalCrashed = local.crashed;
+        this.prevLocalNitro = local.nitroActive;
+        this.prevLocalWheelie = isWheelie;
+        this.prevLocalWeapon = local.weapon;
       }
 
-      // Open-world & On-Foot pose sync (~10Hz moving / 1Hz idle / immediate on transitions & swings)
+      // Open-world & On-Foot pose sync (~20Hz moving / 1Hz idle / immediate on transitions & swings)
       const owFreeRoam = Boolean(local.freeRoam);
       const owOnFoot = Boolean(local.onFoot);
       const owActive = owFreeRoam || owOnFoot;
@@ -1288,47 +982,28 @@ export class MqttSync {
       }
     }
 
-    // 3. Prune stale remote peers & advance smooth dead-reckoning / interpolation (zero array alloc)
+    // 3. Advance smooth dead-reckoning / interpolation (zero array alloc)
+    // Primary removal is instant via server peer_leave; safety timeout handles silent stalls.
     this.remoteList.length = 0;
     let prunedAny = false;
-    let prunedHost = false;
     for (const [peerId, peer] of this.peers) {
-      if (clockMs - peer.lastStateAt > PEER_TIMEOUT_MS) {
-        this.peers.delete(peerId);
-        this.profiles.delete(peerId);
-        this.openWorldPoses.delete(peerId);
+      if (clockMs - peer.lastStateAt > PEER_SAFETY_TIMEOUT_MS) {
+        this.removePeerInternal(peerId, false);
         prunedAny = true;
-        if (peerId === this._roomHostId) {
-          prunedHost = true;
-        }
-        if (this.customAvatars.delete(peerId)) {
-          this.callbacks.onRemoteCustomAvatar?.(peerId, null);
-        }
-        if (this.customSkins.delete(peerId)) {
-          this.customSkinSigs.delete(peerId);
-          this.callbacks.onRemoteCustomSkin?.(peerId, null);
-        } else {
-          this.customSkinSigs.delete(peerId);
-        }
         continue;
       }
+      if (!peer.hasLiveState) continue;
       this.integrateRemotePeer(peer, clockMs, clampedDt);
       this.remoteList.push(peer.render);
     }
 
-    if (prunedHost) {
-      this.reconcileRoomHost();
-    }
-    if (prunedAny) {
-      this.announceLobbyRoom(false);
-      if (this.lobbyBrowsing) {
-        this.emitLobbyRooms();
-      }
+    if (prunedAny && this.lobbyBrowsing) {
+      this.emitLobbyRooms();
     }
   }
 
   publishHit(ev: Omit<CombatHitEvent, 't' | 'from' | 'fromName' | 'ts'>): void {
-    if (this.disposed || !this.isRoomActive()) return;
+    if (this.disposed) return;
     const packet: CombatHitEvent = {
       t: 'hit',
       from: this.clientId,
@@ -1341,50 +1016,46 @@ export class MqttSync {
       ko: ev.ko,
       s: ev.s,
       x: ev.x,
-      ts: Date.now(),
+      ts: this.serverNowMs(),
     };
-    const payload = textEncoder.encode(JSON.stringify(packet));
-    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+    this.sendReliableEvent('hit', packet);
   }
 
   publishItemEvent(ev: Omit<ItemNetEvent, 'from' | 'fromName' | 'ts'>): void {
-    if (this.disposed || !this.isRoomActive()) return;
+    if (this.disposed) return;
     const packet: ItemNetEvent = {
       ...ev,
       from: this.clientId,
       fromName: this.name,
-      ts: Date.now(),
+      ts: this.serverNowMs(),
     };
-    const payload = textEncoder.encode(JSON.stringify(packet));
-    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+    this.sendReliableEvent('item', packet);
   }
 
   publishSkillEvent(ev: Omit<SkillNetEvent, 'from' | 'fromName' | 'ts'>): void {
-    if (this.disposed || !this.isRoomActive()) return;
+    if (this.disposed) return;
     const packet: SkillNetEvent = {
       ...ev,
       from: this.clientId,
       fromName: this.name,
-      ts: Date.now(),
+      ts: this.serverNowMs(),
     };
-    const payload = textEncoder.encode(JSON.stringify(packet));
-    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+    this.sendReliableEvent('skill', packet);
   }
 
   publishRelicEvent(ev: Omit<RelicNetEvent, 'from' | 'fromName' | 'ts'>): void {
-    if (this.disposed || !this.isRoomActive()) return;
+    if (this.disposed) return;
     const packet: RelicNetEvent = {
       ...ev,
       from: this.clientId,
       fromName: this.name,
-      ts: Date.now(),
+      ts: this.serverNowMs(),
     };
-    const payload = textEncoder.encode(JSON.stringify(packet));
-    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+    this.sendReliableEvent('relic', packet);
   }
 
   publishVoxelEvent(ev: Omit<VoxelNetEvent, 't' | 'from' | 'ts'>): void {
-    if (this.disposed || !this.isRoomActive()) return;
+    if (this.disposed) return;
     const packet: VoxelNetEvent = {
       t: 'vox',
       from: this.clientId,
@@ -1395,10 +1066,9 @@ export class MqttSync {
       b: ev.b,
       ownerId: ev.ownerId,
       ownerName: ev.ownerName,
-      ts: Date.now(),
+      ts: this.serverNowMs(),
     };
-    const payload = textEncoder.encode(JSON.stringify(packet));
-    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
+    this.sendReliableEvent('vox', packet);
   }
 
   publishWeatherEvent(
@@ -1417,13 +1087,11 @@ export class MqttSync {
       fromName: this.name,
       weather,
       durationMs: safeDur,
-      ts: Date.now(),
+      ts: this.serverNowMs(),
     };
-    if (this.disposed || !this.isRoomActive()) return packet;
-    const payload = textEncoder.encode(JSON.stringify(packet));
-    // Live broadcast to room event stream + retained snapshot for late-joining room peers
-    this.sendRaw(buildPublishPacket(this.topicEventsBytes, payload, false));
-    this.sendRaw(buildPublishPacket(this.topicWeatherBytes, payload, true));
+    if (!this.disposed) {
+      this.sendReliableEvent('weather', packet);
+    }
     return packet;
   }
 
@@ -1432,7 +1100,7 @@ export class MqttSync {
   }
 
   getOnlineCount(): number {
-    return 1 + this.peers.size;
+    return 1 + Math.max(this.peers.size, this.roomMemberIds.size);
   }
 
   getStatus(): ConnectionStatus {
@@ -1448,7 +1116,7 @@ export class MqttSync {
     for (const peer of this.peers.values()) {
       if (!peer.hasLiveState) continue;
       const ageMs = clockMs - peer.lastStateAt;
-      if (ageMs > PEER_TIMEOUT_MS) continue;
+      if (ageMs > PEER_SAFETY_TIMEOUT_MS) continue;
 
       const ageSec = Math.max(0, (clockMs - peer.currSnap.arrivalMs) / 1000);
       const leadSec = Math.min(ageSec, MAX_LEAD_S_SEC);
@@ -1464,8 +1132,10 @@ export class MqttSync {
     if (!lastPeer || !Number.isFinite(minS)) return null;
 
     const spawnS = Math.max(0, minS - dsForMeters(minS, SPAWN_BEHIND_METERS));
-    const peerLiveX = lastPeer.currSnap.x + lastPeer.currSnap.vx * Math.min(lastPeerAgeSec, MAX_LEAD_X_SEC);
-    const shiftedX = peerLiveX >= 0 ? peerLiveX - SPAWN_LATERAL_SHIFT : peerLiveX + SPAWN_LATERAL_SHIFT;
+    const peerLiveX =
+      lastPeer.currSnap.x + lastPeer.currSnap.vx * Math.min(lastPeerAgeSec, MAX_LEAD_X_SEC);
+    const shiftedX =
+      peerLiveX >= 0 ? peerLiveX - SPAWN_LATERAL_SHIFT : peerLiveX + SPAWN_LATERAL_SHIFT;
     const spawnX = clamp(shiftedX, -SPAWN_X_LIMIT, SPAWN_X_LIMIT);
     const spawnSpeed = Math.max(SPAWN_MIN_SPEED, lastPeer.currSnap.speed * 0.96);
 
@@ -1485,580 +1155,62 @@ export class MqttSync {
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.handleUnload);
       window.removeEventListener('beforeunload', this.handleUnload);
+      window.removeEventListener('pageshow', this.handlePageShow);
     }
 
-    this.cancelMetaQuery(null);
+    this.cancelPendingJoin({ ok: false, error: 'invalid_room', room: '', locked: false });
     this.flushConnectWaiters();
-    this.clearLobbyTimers();
-    this.announceRoomEmptyIfSoleMember();
-    this.sendCleanDisconnect(true);
+    this.reliableQueue.length = 0;
     this.clearTimers();
-
-    if (this.ws) {
-      const ws = this.ws;
-      this.ws = null;
-      this.mqttConnected = false;
-      this.activeInRoom = false;
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      try {
-        ws.close(1000);
-      } catch {
-        // Ignore teardown errors
-      }
-    }
-
-    this.rxRemainder = null;
-    this.peers.clear();
-    this.profiles.clear();
-    this.openWorldPoses.clear();
-    this.customAvatars.clear();
-    this.customSkins.clear();
-    this.customSkinSigs.clear();
-    this.remoteList.length = 0;
+    this.closeSocketClean('dispose');
+    this.clearAllRemoteState(false);
     this.setStatus('offline');
   }
 
-  // ---- Room Switching & Lock Metadata Helpers ----
+  // ---- Self-Hosted Go WebSocket Transport (/ws/world) ----
 
-  private configureTopics(channelRoom: string): void {
-    this.channelRoom = channelRoom;
-    this.topicPrefix = `${TOPIC_VERSION}/${channelRoom}`;
-    this.topicState = `${this.topicPrefix}/s/${this.clientId}`;
-    this.topicOpenWorld = `${this.topicPrefix}/ow/${this.clientId}`;
-    this.topicProfile = `${this.topicPrefix}/p/${this.clientId}`;
-    this.topicAvatar = `${this.topicPrefix}/a/${this.clientId}`;
-    this.topicEvents = `${this.topicPrefix}/e`;
-    this.topicWeather = `${this.topicPrefix}/w`;
-    this.topicRoomInfo = `${this.topicPrefix}/r`;
-    this.topicWildcard = `${this.topicPrefix}/#`;
-    this.statePrefix = `${this.topicPrefix}/s/`;
-    this.openWorldPrefix = `${this.topicPrefix}/ow/`;
-    this.profilePrefix = `${this.topicPrefix}/p/`;
-    this.avatarPrefix = `${this.topicPrefix}/a/`;
-
-    this.topicOpenWorldBytes = textEncoder.encode(this.topicOpenWorld);
-    this.topicProfileBytes = textEncoder.encode(this.topicProfile);
-    this.topicAvatarBytes = textEncoder.encode(this.topicAvatar);
-    this.topicEventsBytes = textEncoder.encode(this.topicEvents);
-    this.topicWeatherBytes = textEncoder.encode(this.topicWeather);
-    this.topicRoomInfoBytes = textEncoder.encode(this.topicRoomInfo);
-    const clearProfilePacket = buildPublishPacket(this.topicProfileBytes, EMPTY_BYTES, true);
-    this.clearOpenWorldPacket = buildPublishPacket(this.topicOpenWorldBytes, EMPTY_BYTES, true);
-    this.clearAvatarPacket = buildPublishPacket(this.topicAvatarBytes, EMPTY_BYTES, true);
-    const byeEventPacket = buildPublishPacket(
-      this.topicEventsBytes,
-      textEncoder.encode(JSON.stringify({ t: 'bye', id: this.clientId })),
-      false
-    );
-
-    // Coalesce unload cleanup into a single atomic WS frame WITHOUT DISCONNECT so EMQX LWT always backs up tab close
-    const unloadLen =
-      byeEventPacket.byteLength +
-      clearProfilePacket.byteLength +
-      this.clearAvatarPacket.byteLength +
-      this.clearOpenWorldPacket.byteLength;
-    this.unloadCoalescedPacket = new Uint8Array(unloadLen);
-    let uOff = 0;
-    this.unloadCoalescedPacket.set(byeEventPacket, uOff);
-    uOff += byeEventPacket.byteLength;
-    this.unloadCoalescedPacket.set(clearProfilePacket, uOff);
-    uOff += clearProfilePacket.byteLength;
-    this.unloadCoalescedPacket.set(this.clearAvatarPacket, uOff);
-    uOff += this.clearAvatarPacket.byteLength;
-    this.unloadCoalescedPacket.set(this.clearOpenWorldPacket, uOff);
-
-    // Coalesce programmatic dispose / room-switch cleanup WITH MQTT DISCONNECT
-    this.disposeCoalescedPacket = new Uint8Array(unloadLen + PKT_DISCONNECT.byteLength);
-    this.disposeCoalescedPacket.set(this.unloadCoalescedPacket, 0);
-    this.disposeCoalescedPacket.set(PKT_DISCONNECT, unloadLen);
-
-    // Pre-allocate fixed PUBLISH frame for 34-byte binary state (0 bytes allocated per tick!)
-    const topicStateBytes = textEncoder.encode(this.topicState);
-    const stateRemaining = 2 + topicStateBytes.byteLength + STATE_PACKET_BYTES;
-    const headerLen = 1 + varIntSize(stateRemaining);
-    this.statePacketBuf = new Uint8Array(headerLen + stateRemaining);
-    let o = 0;
-    this.statePacketBuf[o++] = 0x30; // PUBLISH QoS 0, retain=false
-    o = writeVarInt(this.statePacketBuf, o, stateRemaining);
-    o = writeMqttString(this.statePacketBuf, o, topicStateBytes);
-    this.statePayloadView = new DataView(this.statePacketBuf.buffer, o, STATE_PACKET_BYTES);
+  private buildWsUrl(): string {
+    const base = resolveRealtimeWsUrl('/ws/world');
+    const params = new URLSearchParams();
+    params.set('cid', this.clientId);
+    params.set('name', this.name);
+    params.set('room', this._displayRoom || 'global');
+    if (this._displayRoom !== 'global' && this._roomPassword) {
+      params.set('pwd', this._roomPassword);
+    }
+    if (
+      this._displayRoom !== 'global' &&
+      this._roomTitle &&
+      this._roomTitle !== this._displayRoom
+    ) {
+      params.set('title', this._roomTitle);
+    }
+    params.set('color', String(this.colorIdx));
+    params.set('avatar', String(this.avatarIdx));
+    return `${base}?${params.toString()}`;
   }
 
-  private async switchChannel(
-    displayRoom: string,
-    newChannelRoom: string,
-    locked: boolean,
-    roomPassword: string,
-    roomLockHash: string,
-    claimHost: boolean,
-    gen: number,
-    initialTitle = ''
-  ): Promise<void> {
-    this.cancelMetaQuery(null);
-
-    // Cleanly announce departure & clear old retained profile/avatar if we were active in a previous room
-    if (this.activeInRoom && this.isConnected()) {
-      this.announceRoomEmptyIfSoleMember();
-      this.sendCleanDisconnect(true);
-    } else if (this.isConnected()) {
-      this.sendRaw(PKT_DISCONNECT);
-    }
-
-    // Tear down existing socket quietly before opening a fresh socket with updated LWT
-    this.clearTimers();
-    this.lobbySubscribed = false;
-    this.lobbySubPacketId = 0;
-    if (this.ws) {
-      const oldWs = this.ws;
-      this.ws = null;
-      this.mqttConnected = false;
-      this.activeInRoom = false;
-      oldWs.onopen = null;
-      oldWs.onmessage = null;
-      oldWs.onerror = null;
-      oldWs.onclose = null;
-      try {
-        oldWs.close(1000);
-      } catch {
-        // Ignore
-      }
-    }
-
-    // Clear all remote state from the previous room
-    for (const peerId of this.customAvatars.keys()) {
-      this.callbacks.onRemoteCustomAvatar?.(peerId, null);
-    }
-    for (const peerId of this.customSkins.keys()) {
-      this.callbacks.onRemoteCustomSkin?.(peerId, null);
-    }
-    this.peers.clear();
-    this.profiles.clear();
-    this.openWorldPoses.clear();
-    this.customAvatars.clear();
-    this.customSkins.clear();
-    this.customSkinSigs.clear();
-    this.remoteList.length = 0;
-
-    // Reconfigure topics, LWT & pre-allocated binary header, and re-arm 5m behind-last-player discovery
-    this._displayRoom = displayRoom;
-    const resolvedTitle =
-      displayRoom !== 'global' && claimHost
-        ? sanitizeRoomTitle(initialTitle, displayRoom)
-        : displayRoom;
-    this._roomTitle = resolvedTitle;
-    this._roomHostId = displayRoom !== 'global' && claimHost ? this.clientId : '';
-    this._roomInfoRev = displayRoom !== 'global' && claimHost && resolvedTitle !== displayRoom ? 1 : 0;
-    this._roomInfoTs = this._roomInfoRev > 0 ? Date.now() : 0;
-    this._isRoomLocked = locked;
-    this._roomPassword = locked ? roomPassword : '';
-    this._roomLockHash = locked ? roomLockHash : '';
-    if (locked && displayRoom !== 'global') {
-      this.topicMeta = `${META_TOPIC_PREFIX}${displayRoom}`;
-      this.topicMetaBytes = textEncoder.encode(this.topicMeta);
-      this.topicMetaQuery = `${META_QUERY_TOPIC_PREFIX}${displayRoom}`;
-    } else {
-      this.topicMeta = '';
-      this.topicMetaBytes = null;
-      this.topicMetaQuery = '';
-    }
-    this.lastMetaReplyMs = -Infinity;
-    this.lastLobbyAnnounceMs = -Infinity;
-    this.lastRoomInfoPublishMs = -Infinity;
-    this.configureTopics(newChannelRoom);
-
-    this.didSendBye = false;
-    this.initialSpawnDone = false;
-    this.subackAtMs = null;
-    this.firstLivePeerAtMs = null;
-    this.lastStatePublishMs = -Infinity;
-    this.lastOwPublishMs = -Infinity;
-    this.lastProfilePublishMs = -Infinity;
-    this.prevLocalOwActive = false;
-    this.prevLocalOnFoot = false;
-    this.prevLocalOwWx = Number.NaN;
-    this.prevLocalOwWy = Number.NaN;
-    this.prevLocalOwWs = Number.NaN;
-    this.prevLocalOwHd = Number.NaN;
-    this.prevLocalFootWx = Number.NaN;
-    this.prevLocalFootWy = Number.NaN;
-    this.prevLocalFootWs = Number.NaN;
-    this.prevLocalFootYaw = Number.NaN;
-    this.prevLocalFootBlock = -1;
-    this.prevLocalFootSwing = 0;
-    this.seq = 0;
-    this.roomSubPacketId = 0;
-
-    if (this.disposed || gen !== this.roomSwitchGen) return;
-
-    this.openSocket();
-    await this.waitForConnected(CONNECT_WAIT_TIMEOUT_MS);
-  }
-
-  private waitForConnected(timeoutMs: number): Promise<boolean> {
-    if (this.isConnected()) return Promise.resolve(true);
-    if (this.disposed) return Promise.resolve(false);
-    return new Promise<boolean>((resolve) => {
-      let done = false;
-      const finish = (ok: boolean) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve(ok);
-      };
-      const timer = setTimeout(() => finish(this.isConnected()), timeoutMs);
-      this.connectWaiters.push(() => finish(this.isConnected()));
-    });
-  }
-
-  private flushConnectWaiters(): void {
-    if (this.connectWaiters.length === 0) return;
-    const waiters = this.connectWaiters;
-    this.connectWaiters = [];
-    for (let i = 0; i < waiters.length; i++) {
-      waiters[i]();
-    }
-  }
-
-  private queryRoomMeta(slug: string): Promise<RoomMeta | null> {
-    this.cancelMetaQuery(null);
-    if (!this.isConnected() || this.disposed) {
-      return Promise.resolve(null);
-    }
-
-    const topic = `${META_TOPIC_PREFIX}${slug}`;
-    const queryTopicBytes = textEncoder.encode(`${META_QUERY_TOPIC_PREFIX}${slug}`);
-    const packetId = this.nextPacketId();
-
-    return new Promise<RoomMeta | null>((resolve) => {
-      const q: PendingMetaQuery = {
-        topic,
-        queryTopicBytes,
-        packetId,
-        subackReceived: false,
-        timer: null,
-        retryTimer: null,
-        hardTimer: null,
-        staleMeta: null,
-        resolve,
-      };
-      q.hardTimer = setTimeout(() => {
-        if (this.metaQuery === q) {
-          this.finishMetaQuery(q.staleMeta);
-        }
-      }, META_QUERY_HARD_TIMEOUT_MS);
-
-      this.metaQuery = q;
-      this.sendRaw(buildSubscribePacket(packetId, topic));
-    });
-  }
-
-  private finishMetaQuery(meta: RoomMeta | null): void {
-    const q = this.metaQuery;
-    if (!q) return;
-    this.metaQuery = null;
-    if (q.timer !== null) clearTimeout(q.timer);
-    if (q.retryTimer !== null) clearTimeout(q.retryTimer);
-    if (q.hardTimer !== null) clearTimeout(q.hardTimer);
-    if (this.isConnected()) {
-      this.sendRaw(buildUnsubscribePacket(this.nextPacketId(), q.topic));
-    }
-    q.resolve(meta);
-  }
-
-  private cancelMetaQuery(meta: RoomMeta | null): void {
-    const q = this.metaQuery;
-    if (!q) return;
-    this.metaQuery = null;
-    if (q.timer !== null) clearTimeout(q.timer);
-    if (q.retryTimer !== null) clearTimeout(q.retryTimer);
-    if (q.hardTimer !== null) clearTimeout(q.hardTimer);
-    q.resolve(meta);
-  }
-
-  private enterActiveRoom(): void {
-    if (this.disposed || !this.isConnected()) return;
-    if (this.pendingMetaPacket !== null) {
-      this.sendRaw(this.pendingMetaPacket);
-      this.pendingMetaPacket = null;
-    }
-    this.activeInRoom = true;
-    const pid = this.nextPacketId();
-    this.roomSubPacketId = pid;
-    this.sendRaw(buildSubscribePacket(pid, this.topicWildcard));
-    // Listen for live lobby queries so active rooms always appear in the lobby list
-    this.sendRaw(buildSubscribePacket(this.nextPacketId(), LOBBY_QUERY_TOPIC));
-    // Listen for live lock-metadata probes so locked rooms stay protected even when brokers disable retained messages
-    if (this._isRoomLocked && this._roomLockHash && this.topicMetaQuery) {
-      this.sendRaw(buildSubscribePacket(this.nextPacketId(), this.topicMetaQuery));
-    }
-    if (this.lobbyBrowsing) {
-      this.subscribeLobbyRooms();
-    }
-    const now = monotonicNow();
-    this.publishProfile(now);
-    if (this.customAvatar !== null) {
-      this.publishCustomAvatar();
-    }
-    if (this.isRoomHost) {
-      this.publishRoomInfo(now);
-    }
-    this.announceLobbyRoom(true);
-    this.emitRoomInfo();
-    if (this.lobbyBrowsing) {
-      this.emitLobbyRooms();
-    }
-    this.lastStatePublishMs = -Infinity;
-    this.lastOwPublishMs = -Infinity;
-    this.prevLocalOwActive = false;
-    this.prevLocalOnFoot = false;
-  }
-
-  private emitRoomInfo(): void {
-    this.callbacks.onRoomInfoChange?.(this.getRoomInfo());
-  }
-
-  private isLobbyRep(): boolean {
-    if (!this.isRoomActive()) return false;
-    if (this._displayRoom !== 'global') {
-      if (this._roomHostId === this.clientId) return true;
-      if (this._roomHostId && this.peers.has(this._roomHostId)) return false;
-    }
-    for (const peerId of this.peers.keys()) {
-      if (peerId < this.clientId) return false;
-    }
-    return true;
-  }
-
-  private publishRoomInfo(clockMs: number): void {
-    if (!this.isRoomActive() || this._displayRoom === 'global' || !this._roomHostId) return;
-    this.lastRoomInfoPublishMs = clockMs;
-    const payload = textEncoder.encode(
-      JSON.stringify({
-        t: this.roomTitle,
-        h: this._roomHostId,
-        rev: this._roomInfoRev,
-        ts: this._roomInfoTs || Date.now(),
-      })
-    );
-    this.sendRaw(buildPublishPacket(this.topicRoomInfoBytes, payload, true));
-  }
-
-  private announceLobbyRoom(force: boolean): void {
-    if (!this.isRoomActive() || !this.isLobbyRep()) return;
-    const now = monotonicNow();
-    if (!force && now - this.lastLobbyAnnounceMs < LOBBY_ANNOUNCE_MIN_INTERVAL_MS) return;
-    this.lastLobbyAnnounceMs = now;
-    const payload = textEncoder.encode(
-      JSON.stringify({
-        s: this._displayRoom,
-        t: this.roomTitle,
-        c: this.getOnlineCount(),
-        l: this._isRoomLocked && this._displayRoom !== 'global',
-        h: this._roomHostId,
-        ts: Date.now(),
-      })
-    );
-    this.sendRaw(buildPublishPacket(LOBBY_ROOMS_TOPIC_BYTES, payload, false));
-  }
-
-  private announceRoomEmptyIfSoleMember(): void {
-    if (!this.isRoomActive() || this.peers.size > 0) return;
-    const payload = textEncoder.encode(
-      JSON.stringify({
-        s: this._displayRoom,
-        t: this.roomTitle,
-        c: 0,
-        l: false,
-        h: '',
-        ts: Date.now(),
-      })
-    );
-    this.sendRaw(buildPublishPacket(LOBBY_ROOMS_TOPIC_BYTES, payload, false));
-  }
-
-  private subscribeLobbyRooms(): void {
-    if (!this.isConnected() || this.disposed) return;
-    const pid = this.nextPacketId();
-    this.lobbySubPacketId = pid;
-    this.lobbySubscribed = true;
-    this.sendRaw(buildSubscribePacket(pid, LOBBY_ROOMS_TOPIC));
-  }
-
-  private sendLobbyProbe(): void {
-    if (!this.isConnected() || this.disposed) return;
-    this.sendRaw(buildPublishPacket(LOBBY_QUERY_TOPIC_BYTES, META_PROBE_PAYLOAD, false));
-    if (this.lobbyRetryTimer !== null) {
-      clearTimeout(this.lobbyRetryTimer);
-    }
-    this.lobbyRetryTimer = setTimeout(() => {
-      this.lobbyRetryTimer = null;
-      if (this.lobbyBrowsing && this.isConnected() && !this.disposed) {
-        this.sendRaw(buildPublishPacket(LOBBY_QUERY_TOPIC_BYTES, META_PROBE_PAYLOAD, false));
-      }
-    }, LOBBY_PROBE_RETRY_MS);
-  }
-
-  private clearLobbyTimers(): void {
-    if (this.lobbyRetryTimer !== null) {
-      clearTimeout(this.lobbyRetryTimer);
-      this.lobbyRetryTimer = null;
-    }
-    if (this.lobbyPruneTimer !== null) {
-      clearInterval(this.lobbyPruneTimer);
-      this.lobbyPruneTimer = null;
-    }
-  }
-
-  private pruneLobbyRooms(emit = true): void {
-    const now = monotonicNow();
-    let changed = false;
-    for (const [slug, entry] of this.lobbyRooms) {
-      if (now - entry.updatedAt > LOBBY_ROOM_TTL_MS || entry.count <= 0) {
-        this.lobbyRooms.delete(slug);
-        changed = true;
-      }
-    }
-    if (changed && emit && this.lobbyBrowsing) {
-      this.emitLobbyRooms();
-    }
-  }
-
-  private emitLobbyRooms(): void {
-    this.callbacks.onLobbyRoomsChange?.(this.getLobbyRooms());
-  }
-
-  private reconcileRoomHost(): void {
-    if (!this.activeInRoom || this._displayRoom === 'global') return;
-    if (this._roomHostId === this.clientId) return;
-    if (this._roomHostId && (this.peers.has(this._roomHostId) || this.profiles.has(this._roomHostId))) {
-      return;
-    }
-    let nextHost = this.clientId;
-    for (const peerId of this.peers.keys()) {
-      if (peerId < nextHost) nextHost = peerId;
-    }
-    if (nextHost !== this._roomHostId) {
-      this._roomHostId = nextHost;
-      this.emitRoomInfo();
-      if (this.isRoomHost) {
-        this._roomInfoRev += 1;
-        this._roomInfoTs = Date.now();
-        this.publishRoomInfo(monotonicNow());
-        this.announceLobbyRoom(true);
-      }
-    }
-  }
-
-  private replyRoomLockMeta(): void {
-    if (!this.isRoomActive() || !this._isRoomLocked || !this._roomLockHash || !this.topicMetaBytes) {
-      return;
-    }
-    const now = monotonicNow();
-    if (now - this.lastMetaReplyMs < META_REPLY_MIN_INTERVAL_MS) return;
-    this.lastMetaReplyMs = now;
-    const payload = textEncoder.encode(
-      JSON.stringify({
-        l: true,
-        h: this._roomLockHash,
-        ts: Date.now(),
-      })
-    );
-    this.sendRaw(buildPublishPacket(this.topicMetaBytes, payload, true));
-  }
-
-  private async runInitialUrlLockCheck(slug: string, gen: number): Promise<void> {
-    const meta = await this.queryRoomMeta(slug);
-    if (this.disposed || gen !== this.roomSwitchGen || !this.isConnected()) return;
-
-    const initialPwd = this.pendingInitialPassword;
-    this.pendingInitialMetaCheck = false;
-    this.pendingInitialPassword = '';
-
-    if (meta !== null && isFreshLockedMeta(meta)) {
-      if (!initialPwd) {
-        this._isRoomLocked = true;
-        this._roomPassword = '';
-        this._roomLockHash = '';
-        this.awaitingPassword = true;
-        this.activeInRoom = false;
-        this.callbacks.onRoomPasswordRequired?.(slug, 'password_required');
-        return;
-      }
-      if (verifyHash(slug, initialPwd) !== meta.h) {
-        this._isRoomLocked = true;
-        this._roomPassword = '';
-        this._roomLockHash = '';
-        this.awaitingPassword = true;
-        this.activeInRoom = false;
-        this.callbacks.onRoomPasswordRequired?.(slug, 'wrong_password');
-        return;
-      }
-      const isolatedChannel = `${slug}__${channelHash(slug, initialPwd)}`;
-      this.awaitingPassword = false;
-      await this.switchChannel(slug, isolatedChannel, true, initialPwd, meta.h, false, gen);
-      if (this.disposed || gen !== this.roomSwitchGen) return;
-      this.emitRoomInfo();
-      return;
-    }
-
-    if (initialPwd) {
-      const lockHash = verifyHash(slug, initialPwd);
-      const metaTopicBytes = textEncoder.encode(`${META_TOPIC_PREFIX}${slug}`);
-      const metaPayload = textEncoder.encode(
-        JSON.stringify({
-          l: true,
-          h: lockHash,
-          ts: Date.now(),
-        })
-      );
-      this.pendingMetaPacket = buildPublishPacket(metaTopicBytes, metaPayload, true);
-      const isolatedChannel = `${slug}__${channelHash(slug, initialPwd)}`;
-      this.awaitingPassword = false;
-      await this.switchChannel(slug, isolatedChannel, true, initialPwd, lockHash, true, gen);
-      if (this.disposed || gen !== this.roomSwitchGen) return;
-      this.emitRoomInfo();
-      return;
-    }
-
-    this._isRoomLocked = false;
-    this._roomPassword = '';
-    this._roomLockHash = '';
-    this.awaitingPassword = false;
-    this.enterActiveRoom();
-  }
-
-  // ---- Native MQTT 3.1.1 WebSocket Transport ----
-
-  private isConnected(): boolean {
-    return this.mqttConnected && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  private isSocketOpen(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
   private isRoomActive(): boolean {
-    return this.activeInRoom && this.isConnected();
-  }
-
-  private nextPacketId(): number {
-    const id = this.packetId;
-    this.packetId = id >= 0xffff ? 1 : id + 1;
-    return id;
+    return this.activeInRoom && this.wsReady && this.isSocketOpen();
   }
 
   private openSocket(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.unloading) return;
 
     this.clearTimers();
-    this.mqttConnected = false;
+    this.closeSocketClean('reconnect');
+    this.wsReady = false;
     this.activeInRoom = false;
-    this.awaitingPingResp = false;
-    this.rxRemainder = null;
+    this.awaitingPongSinceMs = 0;
     this.setStatus('connecting');
 
     let ws: WebSocket;
     try {
-      ws = new WebSocket(BROKER_URL, 'mqtt');
+      ws = new WebSocket(this.buildWsUrl());
     } catch {
       this.setStatus('offline');
       this.scheduleReconnect();
@@ -2069,7 +1221,7 @@ export class MqttSync {
     this.ws = ws;
 
     this.connectTimer = setTimeout(() => {
-      if (this.ws !== ws || this.mqttConnected) return;
+      if (this.ws !== ws || this.wsReady) return;
       try {
         ws.close();
       } catch {
@@ -2079,17 +1231,21 @@ export class MqttSync {
 
     ws.onopen = () => {
       if (this.disposed || this.ws !== ws) return;
-      this.sendRaw(buildConnectPacket(this.clientId, this.topicProfile));
+      this.lastRxMs = monotonicNow();
+      this.flushConnectWaiters();
     };
 
     ws.onmessage = (ev: MessageEvent) => {
       if (this.disposed || this.ws !== ws) return;
-      if (ev.data instanceof ArrayBuffer) {
-        this.processIncomingBytes(new Uint8Array(ev.data));
+      this.lastRxMs = monotonicNow();
+      if (typeof ev.data === 'string') {
+        this.handleJsonFrame(ev.data);
+      } else if (ev.data instanceof ArrayBuffer) {
+        this.handleBinaryFrame(ev.data);
       } else if (ev.data instanceof Blob) {
         void ev.data.arrayBuffer().then((ab) => {
           if (!this.disposed && this.ws === ws) {
-            this.processIncomingBytes(new Uint8Array(ab));
+            this.handleBinaryFrame(ab);
           }
         });
       }
@@ -2102,28 +1258,52 @@ export class MqttSync {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
-      this.mqttConnected = false;
+      this.wsReady = false;
       this.activeInRoom = false;
-      this.lobbySubscribed = false;
-      this.lobbySubPacketId = 0;
-      this.rxRemainder = null;
-      this.cancelMetaQuery(null);
+      this.awaitingPongSinceMs = 0;
       this.clearTimers();
-      if (!this.disposed) {
+      this.cancelPendingJoin({ ok: false, error: 'invalid_room', room: this._displayRoom, locked: false });
+      this.flushConnectWaiters();
+      if (!this.disposed && !this.unloading) {
         this.setStatus('offline');
-        this.scheduleReconnect();
+        // Don't spam reconnects while the user is typing a room password in the modal
+        if (!this.awaitingPassword) {
+          this.scheduleReconnect();
+        }
       }
     };
   }
 
+  private closeSocketClean(reason: string): void {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null;
+    this.wsReady = false;
+    this.activeInRoom = false;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close(1000, reason);
+      }
+    } catch {
+      // Ignore teardown errors
+    }
+  }
+
   private scheduleReconnect(): void {
-    if (this.disposed || this.reconnectTimer !== null) return;
-    const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * (1 << Math.min(this.reconnectAttempt, 4)));
-    const jitter = base * (0.85 + Math.random() * 0.3);
-    this.reconnectAttempt++;
+    if (this.disposed || this.unloading || this.reconnectTimer !== null) return;
+    const base = Math.min(
+      RECONNECT_MAX_MS,
+      RECONNECT_BASE_MS * (1 << Math.min(this.reconnectAttempt, 4))
+    );
+    const jitter = base * (0.8 + Math.random() * 0.4);
+    this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.disposed) {
+      if (!this.disposed && !this.unloading && !this.awaitingPassword) {
         this.openSocket();
       }
     }, Math.round(jitter));
@@ -2131,22 +1311,42 @@ export class MqttSync {
 
   private startKeepalive(): void {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
-    this.awaitingPingResp = false;
+    if (this.watchdogTimer !== null) clearInterval(this.watchdogTimer);
+
+    this.lastRxMs = monotonicNow();
+    this.awaitingPongSinceMs = 0;
+
+    // Immediate initial RTT probe right after welcome
+    this.sendPing();
+
     this.pingTimer = setInterval(() => {
-      if (this.disposed || !this.isConnected()) return;
-      this.awaitingPingResp = true;
-      this.sendRaw(PKT_PINGREQ);
-      if (this.pingTimeoutTimer !== null) clearTimeout(this.pingTimeoutTimer);
-      this.pingTimeoutTimer = setTimeout(() => {
-        if (!this.disposed && this.awaitingPingResp && this.ws) {
-          try {
-            this.ws.close();
-          } catch {
-            // Trigger clean reconnect
-          }
-        }
-      }, PING_TIMEOUT_MS);
+      if (this.disposed || !this.isSocketOpen()) return;
+      this.sendPing();
     }, PING_INTERVAL_MS);
+
+    this.watchdogTimer = setInterval(() => {
+      if (this.disposed || !this.ws) return;
+      const now = monotonicNow();
+      const silentTooLong = now - this.lastRxMs > RESPONSE_TIMEOUT_MS;
+      const pongTimedOut =
+        this.awaitingPongSinceMs > 0 && now - this.awaitingPongSinceMs > RESPONSE_TIMEOUT_MS;
+      if (silentTooLong || pongTimedOut) {
+        try {
+          this.ws.close();
+        } catch {
+          // onclose will drive reconnect
+        }
+      }
+    }, WATCHDOG_INTERVAL_MS);
+  }
+
+  private sendPing(): void {
+    if (!this.isSocketOpen()) return;
+    const now = monotonicNow();
+    if (this.awaitingPongSinceMs === 0) {
+      this.awaitingPongSinceMs = now;
+    }
+    this.sendJson({ t: 'ping', ts: now });
   }
 
   private clearTimers(): void {
@@ -2158,9 +1358,9 @@ export class MqttSync {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
-    if (this.pingTimeoutTimer !== null) {
-      clearTimeout(this.pingTimeoutTimer);
-      this.pingTimeoutTimer = null;
+    if (this.watchdogTimer !== null) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
     }
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
@@ -2168,254 +1368,130 @@ export class MqttSync {
     }
   }
 
-  private sendRaw(buf: Uint8Array): void {
+  private waitForSocketOpen(timeoutMs: number): Promise<boolean> {
+    if (this.isSocketOpen()) return Promise.resolve(true);
+    if (this.disposed) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(this.isSocketOpen()), timeoutMs);
+      this.connectWaiters.push(() => finish(this.isSocketOpen()));
+    });
+  }
+
+  private flushConnectWaiters(): void {
+    if (this.connectWaiters.length === 0) return;
+    const waiters = this.connectWaiters;
+    this.connectWaiters = [];
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i]();
+    }
+  }
+
+  private cancelPendingJoin(result: RoomJoinResult): void {
+    if (this.pendingJoin) {
+      const p = this.pendingJoin;
+      this.pendingJoin = null;
+      clearTimeout(p.timer);
+      p.resolve(result);
+    }
+    if (this.pendingConnectJoin) {
+      const p = this.pendingConnectJoin;
+      this.pendingConnectJoin = null;
+      clearTimeout(p.timer);
+      p.resolve(result);
+    }
+  }
+
+  private sendJson(obj: Record<string, unknown>): boolean {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
-      ws.send(buf);
+      ws.send(JSON.stringify(obj));
+      return true;
     } catch {
-      // Socket closing; onclose will recover
+      return false;
     }
   }
 
-  private processIncomingBytes(chunk: Uint8Array): void {
-    let buf: Uint8Array;
-    if (this.rxRemainder !== null) {
-      const merged = new Uint8Array(this.rxRemainder.byteLength + chunk.byteLength);
-      merged.set(this.rxRemainder, 0);
-      merged.set(chunk, this.rxRemainder.byteLength);
-      this.rxRemainder = null;
-      buf = merged;
-    } else {
-      buf = chunk;
+  private sendReliableEvent(
+    kind: 'hit' | 'item' | 'skill' | 'relic' | 'vox' | 'weather',
+    payload: unknown
+  ): void {
+    const json = JSON.stringify({ t: kind, payload });
+    if (this.isRoomActive() && this.ws) {
+      try {
+        this.ws.send(json);
+        return;
+      } catch {
+        // Fall through to queue for brief reconnect recovery
+      }
     }
+    if (this.awaitingPassword) return;
+    const now = monotonicNow();
+    while (this.reliableQueue.length >= MAX_RELIABLE_QUEUE) {
+      this.reliableQueue.shift();
+    }
+    this.reliableQueue.push({
+      room: this._displayRoom,
+      json,
+      queuedAtMs: now,
+    });
+  }
 
-    let offset = 0;
-    const total = buf.byteLength;
-
-    while (offset < total) {
-      const header = buf[offset];
-      let multiplier = 1;
-      let remaining = 0;
-      let pos = offset + 1;
-      let varintDone = false;
-
-      while (pos < total) {
-        const encoded = buf[pos++];
-        remaining += (encoded & 0x7f) * multiplier;
-        if ((encoded & 0x80) === 0) {
-          varintDone = true;
-          break;
-        }
-        multiplier *= 128;
-        if (multiplier > 2_097_152) {
-          // Malformed MQTT remaining length -> reset connection
-          this.ws?.close();
-          return;
-        }
+  private flushReliableQueue(): void {
+    if (!this.isRoomActive() || !this.ws || this.reliableQueue.length === 0) return;
+    const now = monotonicNow();
+    const pending = this.reliableQueue.splice(0, this.reliableQueue.length);
+    for (let i = 0; i < pending.length; i++) {
+      const item = pending[i];
+      if (item.room !== this._displayRoom) continue;
+      if (now - item.queuedAtMs > RELIABLE_QUEUE_TTL_MS) continue;
+      try {
+        this.ws.send(item.json);
+      } catch {
+        break;
       }
-
-      if (!varintDone) {
-        this.rxRemainder = buf.slice(offset);
-        return;
-      }
-
-      if (remaining > MAX_INCOMING_PACKET_BYTES) {
-        // Protect memory against oversized frames on public broker
-        this.ws?.close();
-        return;
-      }
-
-      const packetEnd = pos + remaining;
-      if (packetEnd > total) {
-        this.rxRemainder = buf.slice(offset);
-        return;
-      }
-
-      this.dispatchControlPacket(header, buf, pos, packetEnd);
-      offset = packetEnd;
     }
   }
 
-  private dispatchControlPacket(header: number, buf: Uint8Array, bodyStart: number, bodyEnd: number): void {
-    const type = header >>> 4;
+  // ---- Outgoing Application Frames ----
 
-    switch (type) {
-      case 2: {
-        // CONNACK
-        if (bodyEnd - bodyStart < 2) return;
-        const returnCode = buf[bodyStart + 1];
-        if (this.connectTimer !== null) {
-          clearTimeout(this.connectTimer);
-          this.connectTimer = null;
-        }
-        if (returnCode !== 0) {
-          this.ws?.close();
-          return;
-        }
-        this.mqttConnected = true;
-        this.reconnectAttempt = 0;
-        this.didSendBye = false;
-        this.setStatus('online');
-        this.startKeepalive();
-
-        if (this.pendingInitialMetaCheck) {
-          this.flushConnectWaiters();
-          // Verify whether initial URL ?room=<slug> is password-locked before entering
-          void this.runInitialUrlLockCheck(this._displayRoom, this.roomSwitchGen);
-        } else if (!this.awaitingPassword) {
-          this.enterActiveRoom();
-          this.flushConnectWaiters();
-        } else {
-          if (this.lobbyBrowsing && !this.lobbySubscribed) {
-            this.subscribeLobbyRooms();
-          }
-          this.flushConnectWaiters();
-        }
-        return;
-      }
-
-      case 9: {
-        // SUBACK
-        if (bodyEnd - bodyStart < 3) return;
-        const pid = (buf[bodyStart] << 8) | buf[bodyStart + 1];
-        const granted = buf[bodyStart + 2];
-
-        if (this.metaQuery && this.metaQuery.packetId === pid) {
-          const q = this.metaQuery;
-          q.subackReceived = true;
-          if (granted === 0x80) {
-            this.finishMetaQuery(q.staleMeta);
-          } else if (q.timer === null) {
-            // Actively probe live members of the locked room in case the broker ignores retained messages
-            this.sendRaw(buildPublishPacket(q.queryTopicBytes, META_PROBE_PAYLOAD, false));
-            q.retryTimer = setTimeout(() => {
-              if (this.metaQuery === q && this.isConnected()) {
-                this.sendRaw(buildPublishPacket(q.queryTopicBytes, META_PROBE_PAYLOAD, false));
-              }
-            }, META_PROBE_RETRY_MS);
-            q.timer = setTimeout(() => {
-              if (this.metaQuery === q) {
-                this.finishMetaQuery(q.staleMeta);
-              }
-            }, META_POST_SUBACK_WAIT_MS);
-          }
-          return;
-        }
-
-        if (this.lobbyBrowsing && pid === this.lobbySubPacketId && granted !== 0x80) {
-          this.sendLobbyProbe();
-          return;
-        }
-
-        if (
-          this.activeInRoom &&
-          pid === this.roomSubPacketId &&
-          granted !== 0x80 &&
-          !this.initialSpawnDone &&
-          this.subackAtMs === null
-        ) {
-          this.subackAtMs = monotonicNow();
-        }
-        return;
-      }
-
-      case 3: {
-        // PUBLISH
-        if (bodyEnd - bodyStart < 2) return;
-        const qos = (header >>> 1) & 0x03;
-        const isRetained = (header & 0x01) !== 0;
-        const topicLen = (buf[bodyStart] << 8) | buf[bodyStart + 1];
-        const topicStart = bodyStart + 2;
-        let payloadStart = topicStart + topicLen;
-        if (payloadStart > bodyEnd) return;
-
-        const topic = textDecoder.decode(buf.subarray(topicStart, payloadStart));
-
-        if (qos > 0) {
-          if (payloadStart + 2 > bodyEnd) return;
-          if (qos === 1) {
-            this.pubackBuf[2] = buf[payloadStart];
-            this.pubackBuf[3] = buf[payloadStart + 1];
-            this.sendRaw(this.pubackBuf);
-          }
-          payloadStart += 2;
-        }
-
-        const payload = buf.subarray(payloadStart, bodyEnd);
-        this.handleMessage(topic, payload, isRetained);
-        return;
-      }
-
-      case 11: {
-        // UNSUBACK
-        return;
-      }
-
-      case 13: {
-        // PINGRESP
-        this.awaitingPingResp = false;
-        if (this.pingTimeoutTimer !== null) {
-          clearTimeout(this.pingTimeoutTimer);
-          this.pingTimeoutTimer = null;
-        }
-        return;
-      }
-
-      default:
-        return;
-    }
-  }
-
-  // ---- Application Sync Protocol ----
-
-  private resolveClockMs(nowMs: number): number {
-    const mono = monotonicNow();
-    return Number.isFinite(nowMs) && Math.abs(nowMs - mono) < 5000 ? nowMs : mono;
-  }
-
-  private setStatus(next: ConnectionStatus): void {
-    if (this.status === next) return;
-    this.status = next;
-    this.callbacks.onStatus(next);
-  }
-
-  private sendCleanDisconnect(includeMqttDisconnect: boolean): void {
-    if (this.didSendBye || !this.isRoomActive()) return;
-    this.didSendBye = true;
-    this.sendRaw(includeMqttDisconnect ? this.disposeCoalescedPacket : this.unloadCoalescedPacket);
-  }
-
-  private publishProfile(clockMs: number): void {
+  private publishProfile(): void {
     if (!this.isRoomActive()) return;
-    this.lastProfilePublishMs = clockMs;
-    const body: Record<string, unknown> = {
-      n: this.name,
-      c: this.colorIdx,
-      a: this.avatarIdx,
-      ko: this.lastPublishedKos,
-      ts: Date.now(),
-    };
-    if (this.customSkin !== null) {
-      body.sk = packCustomSkin(this.customSkin);
-    }
-    const payload = textEncoder.encode(JSON.stringify(body));
-    this.sendRaw(buildPublishPacket(this.topicProfileBytes, payload, true));
+    this.sendJson({
+      t: 'profile',
+      name: this.name,
+      colorIdx: this.colorIdx,
+      avatarIdx: this.avatarIdx,
+      kos: this.lastPublishedKos,
+    });
   }
 
   private publishCustomAvatar(): void {
     if (!this.isRoomActive()) return;
-    if (this.customAvatar === null) {
-      this.sendRaw(this.clearAvatarPacket);
-      return;
-    }
-    const payload = textEncoder.encode(this.customAvatar);
-    this.sendRaw(buildPublishPacket(this.topicAvatarBytes, payload, true));
+    this.sendJson({
+      t: 'custom_avatar',
+      dataUrl: this.customAvatar ?? '',
+    });
   }
 
-  private publishState(local: RiderRenderState): void {
+  private publishCustomSkin(): void {
+    if (!this.isRoomActive()) return;
+    this.sendJson({
+      t: 'custom_skin',
+      skin: this.customSkin,
+    });
+  }
+
+  private publishBinaryState(local: RiderRenderState): void {
     const ws = this.ws;
-    if (!this.activeInRoom || !this.mqttConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!this.activeInRoom || !this.wsReady || !ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
 
     const view = this.statePayloadView;
@@ -2455,12 +1531,12 @@ export class MqttSync {
     view.setUint8(25, flags);
     view.setUint8(26, attackPhaseByte);
     view.setUint8(27, seqByte);
-    view.setUint32(28, Date.now() >>> 0, true);
+    view.setUint32(28, this.serverNowMs() >>> 0, true);
     view.setUint8(32, wheelieChargeByte);
     view.setUint8(33, itemBits);
 
     try {
-      ws.send(this.statePacketBuf);
+      ws.send(this.stateFrameBuf);
     } catch {
       // Socket closing; onclose will recover
     }
@@ -2468,23 +1544,32 @@ export class MqttSync {
 
   private publishOpenWorldPose(local: RiderRenderState): void {
     const ws = this.ws;
-    if (!this.activeInRoom || !this.mqttConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!this.activeInRoom || !this.wsReady || !ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
 
-    const body: Record<string, number> = {
+    const body: Record<string, unknown> = {
+      t: 'ow',
       f: local.freeRoam ? 1 : 0,
       of: local.onFoot ? 1 : 0,
     };
     if (local.worldX !== undefined && Number.isFinite(local.worldX)) body.wx = round3(local.worldX);
     if (local.worldY !== undefined && Number.isFinite(local.worldY)) body.wy = round3(local.worldY);
-    if (local.worldS !== undefined && Number.isFinite(local.worldS)) body.ws = round3(wrapTrackS(local.worldS));
-    if (local.heading !== undefined && Number.isFinite(local.heading)) body.hd = round3(normalizeAngle(local.heading));
+    if (local.worldS !== undefined && Number.isFinite(local.worldS)) {
+      body.ws = round3(wrapTrackS(local.worldS));
+    }
+    if (local.heading !== undefined && Number.isFinite(local.heading)) {
+      body.hd = round3(normalizeAngle(local.heading));
+    }
 
     if (local.onFoot) {
       if (local.footWx !== undefined && Number.isFinite(local.footWx)) body.fx = round3(local.footWx);
       if (local.footWy !== undefined && Number.isFinite(local.footWy)) body.fy = round3(local.footWy);
-      if (local.footWs !== undefined && Number.isFinite(local.footWs)) body.fs = round3(wrapTrackS(local.footWs));
-      if (local.footYaw !== undefined && Number.isFinite(local.footYaw)) body.fyaw = round3(normalizeAngle(local.footYaw));
+      if (local.footWs !== undefined && Number.isFinite(local.footWs)) {
+        body.fs = round3(wrapTrackS(local.footWs));
+      }
+      if (local.footYaw !== undefined && Number.isFinite(local.footYaw)) {
+        body.fyaw = round3(normalizeAngle(local.footYaw));
+      }
       if (local.footWalkPhase !== undefined && Number.isFinite(local.footWalkPhase)) {
         body.wp = round2(local.footWalkPhase);
       }
@@ -2496,93 +1581,602 @@ export class MqttSync {
       }
     }
 
-    const payload = textEncoder.encode(JSON.stringify(body));
-    this.sendRaw(buildPublishPacket(this.topicOpenWorldBytes, payload, true));
+    this.sendJson(body);
   }
 
   private publishOpenWorldClear(): void {
     if (!this.isRoomActive()) return;
-    const payload = textEncoder.encode('{"f":0,"of":0}');
-    this.sendRaw(buildPublishPacket(this.topicOpenWorldBytes, payload, true));
+    this.sendJson({ t: 'ow', f: 0, of: 0 });
   }
 
-  private handleMessage(topic: string, payload: Uint8Array, isRetained: boolean): void {
-    // Intercept room lock metadata query responses first
-    if (this.metaQuery && topic === this.metaQuery.topic) {
-      const parsed = parseRoomMeta(payload);
-      if (parsed !== null && isFreshLockedMeta(parsed)) {
-        this.finishMetaQuery(parsed);
-      } else if (parsed !== null) {
-        this.metaQuery.staleMeta = parsed;
-      }
-      return;
-    }
+  // ---- Incoming Frames (Binary 0x02 & JSON) ----
 
-    if (this.lobbyBrowsing && topic === LOBBY_ROOMS_TOPIC) {
-      this.handleLobbyRoomPacket(payload);
-      return;
-    }
-
+  private handleBinaryFrame(ab: ArrayBuffer): void {
     if (!this.activeInRoom) return;
+    const bytes = new Uint8Array(ab);
+    if (bytes.byteLength < 3) return;
+    if (bytes[0] !== BIN_OP_SERVER_BATCH) return;
 
-    if (topic === LOBBY_QUERY_TOPIC) {
-      this.announceLobbyRoom(false);
-      return;
-    }
+    const view = new DataView(ab, 0, bytes.byteLength);
+    const count = view.getUint16(1, true);
+    let pos = 3;
 
-    if (this._isRoomLocked && this.topicMetaQuery && topic === this.topicMetaQuery) {
-      this.replyRoomLockMeta();
-      return;
-    }
-
-    if (topic === this.topicRoomInfo) {
-      this.handleRoomInfoPacket(payload);
-      return;
-    }
-
-    if (topic.startsWith(this.statePrefix)) {
-      if (isRetained) return; // Never accept retained state ghosts as live riders
-      const peerId = topic.slice(this.statePrefix.length);
-      if (!peerId || peerId === this.clientId) return;
-      this.handleStatePacket(peerId, payload);
-      return;
-    }
-
-    if (topic.startsWith(this.openWorldPrefix)) {
-      const peerId = topic.slice(this.openWorldPrefix.length);
-      if (!peerId || peerId === this.clientId) return;
-      this.handleOpenWorldPacket(peerId, payload);
-      return;
-    }
-
-    if (topic.startsWith(this.profilePrefix)) {
-      const peerId = topic.slice(this.profilePrefix.length);
-      if (!peerId || peerId === this.clientId) return;
-      this.handleProfilePacket(peerId, payload);
-      return;
-    }
-
-    if (topic.startsWith(this.avatarPrefix)) {
-      const peerId = topic.slice(this.avatarPrefix.length);
-      if (!peerId || peerId === this.clientId) return;
-      this.handleCustomAvatarPacket(peerId, payload);
-      return;
-    }
-
-    if (topic === this.topicEvents) {
-      if (isRetained) return;
-      this.handleEventPacket(payload);
-      return;
-    }
-
-    if (topic === this.topicWeather) {
-      // Live updates arrive via topicEvents; retained topicWeather syncs late-joining room peers
-      if (!isRetained) return;
-      this.handleRetainedWeatherPacket(payload);
+    for (let i = 0; i < count; i++) {
+      if (pos + 1 > bytes.byteLength) break;
+      const idLen = bytes[pos++];
+      if (idLen === 0 || pos + idLen + STATE_PACKET_BYTES > bytes.byteLength) break;
+      const peerId = textDecoder.decode(bytes.subarray(pos, pos + idLen));
+      pos += idLen;
+      const stateSlice = bytes.subarray(pos, pos + STATE_PACKET_BYTES);
+      pos += STATE_PACKET_BYTES;
+      if (peerId && peerId !== this.clientId) {
+        this.roomMemberIds.add(peerId);
+        this.handleStateBytes(peerId, stateSlice, false);
+      }
     }
   }
 
-  private handleStatePacket(peerId: string, payload: Uint8Array): void {
+  private handleJsonFrame(raw: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    const msg = parsed as Record<string, unknown>;
+    const t = msg.t;
+    if (typeof t !== 'string') return;
+
+    switch (t) {
+      case 'pong':
+        this.handlePong(msg);
+        return;
+
+      case 'welcome':
+        this.handleWelcome(msg);
+        return;
+
+      case 'room_error':
+        this.handleRoomError(msg);
+        return;
+
+      case 'join_res':
+        this.handleJoinRes(msg);
+        return;
+
+      case 'peer_join':
+        if (msg.peer && typeof msg.peer === 'object') {
+          this.hydrateWirePeer(msg.peer as Record<string, unknown>, false);
+          if (this.lobbyBrowsing) this.emitLobbyRooms();
+        }
+        return;
+
+      case 'peer_leave':
+        if (typeof msg.id === 'string' && msg.id && msg.id !== this.clientId) {
+          this.removePeerInternal(msg.id, true);
+        }
+        return;
+
+      case 'peer_profile':
+        if (typeof msg.id === 'string' && msg.id && msg.id !== this.clientId) {
+          this.applyPeerProfile(msg.id, msg);
+        }
+        return;
+
+      case 'peer_avatar':
+        if (typeof msg.id === 'string' && msg.id && msg.id !== this.clientId) {
+          this.applyPeerCustomAvatar(
+            msg.id,
+            typeof msg.dataUrl === 'string' ? msg.dataUrl : null
+          );
+        }
+        return;
+
+      case 'peer_skin':
+        if (typeof msg.id === 'string' && msg.id && msg.id !== this.clientId) {
+          this.applyPeerCustomSkin(msg.id, msg.skin);
+        }
+        return;
+
+      case 'peer_ow':
+        if (typeof msg.id === 'string' && msg.id && msg.id !== this.clientId) {
+          const poseSrc =
+            msg.pose && typeof msg.pose === 'object'
+              ? (msg.pose as Record<string, unknown>)
+              : msg;
+          this.handleOpenWorldObject(msg.id, poseSrc);
+        }
+        return;
+
+      case 'room_info':
+        this.handleRoomInfoMessage(msg);
+        return;
+
+      case 'lobby':
+        this.applyLobbySnapshot(msg.rooms ?? msg.lobby);
+        return;
+
+      case 'ev':
+        this.handleServerEventEnvelope(msg);
+        return;
+
+      default:
+        return;
+    }
+  }
+
+  private handlePong(msg: Record<string, unknown>): void {
+    this.awaitingPongSinceMs = 0;
+    const sentTs = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : 0;
+    const st = typeof msg.st === 'number' && Number.isFinite(msg.st) ? msg.st : 0;
+
+    if (sentTs > 0) {
+      const sampleRtt = clamp(monotonicNow() - sentTs, 1, 5_000);
+      this._rttMs = this._rttMs === undefined ? sampleRtt : this._rttMs * 0.7 + sampleRtt * 0.3;
+      if (st > 0) {
+        const estOffset = st - (Date.now() - sampleRtt * 0.5);
+        this._serverClockOffsetMs = this.hasClockSync
+          ? this._serverClockOffsetMs * 0.8 + estOffset * 0.2
+          : estOffset;
+        this.hasClockSync = true;
+      }
+    } else if (st > 0) {
+      const estOffset = st - Date.now();
+      this._serverClockOffsetMs = this.hasClockSync
+        ? this._serverClockOffsetMs * 0.8 + estOffset * 0.2
+        : estOffset;
+      this.hasClockSync = true;
+    }
+  }
+
+  private handleWelcome(msg: Record<string, unknown>): void {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+
+    this.wsReady = true;
+    this.reconnectAttempt = 0;
+    this.setStatus('online');
+    this.startKeepalive();
+
+    const st = typeof msg.st === 'number' && Number.isFinite(msg.st) ? msg.st : 0;
+    if (st > 0 && !this.hasClockSync) {
+      this._serverClockOffsetMs = st - Date.now();
+      this.hasClockSync = true;
+    }
+
+    if (msg.lobby !== undefined) {
+      this.applyLobbySnapshot(msg.lobby);
+    }
+
+    // If a room_error already arrived before welcome (e.g. server fell back to global while
+    // prompting password), keep the password modal open until user submits joinRoom().
+    if (this.awaitingPassword && !this.pendingConnectJoin) {
+      this.flushConnectWaiters();
+      return;
+    }
+
+    const roomSlug =
+      sanitizeRoom(typeof msg.room === 'string' ? msg.room : '') || this._displayRoom || 'global';
+    const locked = roomSlug !== 'global' && Boolean(msg.locked);
+    const title =
+      roomSlug === 'global'
+        ? 'global'
+        : sanitizeRoomTitle(typeof msg.title === 'string' ? msg.title : '', roomSlug);
+    const isHost = roomSlug !== 'global' && Boolean(msg.isHost);
+    const hostId =
+      typeof msg.hostId === 'string' && msg.hostId
+        ? msg.hostId
+        : isHost
+          ? this.clientId
+          : '';
+
+    const prevRoom = this._displayRoom;
+    this.clearAllRemoteState(true);
+
+    this._displayRoom = roomSlug;
+    this._roomTitle = title;
+    this._isRoomLocked = locked;
+    this._isRoomHost = isHost;
+    this._roomHostId = hostId;
+    if (!locked) {
+      this._roomPassword = '';
+    }
+    this.activeInRoom = true;
+    this.awaitingPassword = false;
+
+    this.resetLocalPublishTracking();
+    if (prevRoom !== roomSlug) {
+      this.reliableQueue.length = 0;
+    }
+
+    // 0ms instant hydration of all peers in the room
+    const peersArr = Array.isArray(msg.peers) ? msg.peers : [];
+    for (let i = 0; i < peersArr.length; i++) {
+      const item = peersArr[i];
+      if (item && typeof item === 'object') {
+        this.hydrateWirePeer(item as Record<string, unknown>, true);
+      }
+    }
+
+    // Apply authoritative room weather if present & active
+    if (msg.weather && typeof msg.weather === 'object') {
+      this.dispatchWeatherSyncObject(msg.weather as Record<string, unknown>, true);
+    }
+
+    // Sync local custom cosmetics that aren't passed via WS query params
+    if (this.customAvatar !== null) {
+      this.publishCustomAvatar();
+    }
+    if (this.customSkin !== null) {
+      this.publishCustomSkin();
+    }
+    if (this.lastPublishedKos > 0) {
+      this.publishProfile();
+    }
+
+    this.emitRoomInfo();
+    if (this.lobbyBrowsing) {
+      this.emitLobbyRooms();
+    }
+
+    // Trigger 0ms pack spawn on initial join or room change (avoid jarring warp on brief same-room reconnect)
+    if (!this.initialSpawnDone || prevRoom !== roomSlug) {
+      this.initialSpawnDone = false;
+      this.triggerImmediateOrFallbackPackSpawn(peersArr.length);
+    }
+
+    // Resolve pending connect-based joinRoom (if reconnecting after room_error)
+    if (this.pendingConnectJoin) {
+      const p = this.pendingConnectJoin;
+      this.pendingConnectJoin = null;
+      clearTimeout(p.timer);
+      p.resolve({
+        ok: true,
+        room: roomSlug,
+        locked,
+        created: Boolean(msg.created),
+      });
+    }
+
+    this.flushReliableQueue();
+    this.flushConnectWaiters();
+  }
+
+  private handleRoomError(msg: Record<string, unknown>): void {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+
+    const roomSlug =
+      sanitizeRoom(typeof msg.room === 'string' ? msg.room : '') || this._displayRoom || 'global';
+    const err = normalizeJoinError(msg.error);
+
+    if (this.pendingConnectJoin) {
+      const p = this.pendingConnectJoin;
+      this.pendingConnectJoin = null;
+      clearTimeout(p.timer);
+      this.awaitingPassword = err === 'password_required' || err === 'wrong_password';
+      this._roomPassword = '';
+      p.resolve({
+        ok: false,
+        error: err,
+        room: roomSlug,
+        locked: err === 'password_required' || err === 'wrong_password',
+      });
+      this.flushConnectWaiters();
+      return;
+    }
+
+    this._displayRoom = roomSlug;
+    this._isRoomLocked = true;
+    this._roomPassword = '';
+    this._isRoomHost = false;
+    this._roomHostId = '';
+    this.awaitingPassword = true;
+    this.activeInRoom = false;
+
+    if (err === 'password_required' || err === 'wrong_password') {
+      this.callbacks.onRoomPasswordRequired?.(roomSlug, err);
+    } else {
+      this.callbacks.onRoomPasswordRequired?.(roomSlug, 'password_required');
+    }
+    this.flushConnectWaiters();
+  }
+
+  private handleJoinRes(msg: Record<string, unknown>): void {
+    const reqId = typeof msg.reqId === 'string' ? msg.reqId : '';
+    const pending =
+      this.pendingJoin && (!reqId || this.pendingJoin.reqId === reqId) ? this.pendingJoin : null;
+    if (pending) {
+      this.pendingJoin = null;
+      clearTimeout(pending.timer);
+    }
+
+    const ok = Boolean(msg.ok);
+    const roomSlug =
+      sanitizeRoom(typeof msg.room === 'string' ? msg.room : '') ||
+      pending?.room ||
+      this._displayRoom ||
+      'global';
+    const locked = roomSlug !== 'global' && Boolean(msg.locked);
+
+    if (!ok) {
+      const err = normalizeJoinError(msg.error);
+      pending?.resolve({
+        ok: false,
+        error: err,
+        room: roomSlug,
+        locked: locked || err === 'password_required' || err === 'wrong_password',
+      });
+      return;
+    }
+
+    const title =
+      roomSlug === 'global'
+        ? 'global'
+        : sanitizeRoomTitle(
+            typeof msg.title === 'string' ? msg.title : pending?.title ?? '',
+            roomSlug
+          );
+    const isHost = roomSlug !== 'global' && Boolean(msg.isHost);
+    const hostId =
+      typeof msg.hostId === 'string' && msg.hostId
+        ? msg.hostId
+        : isHost
+          ? this.clientId
+          : '';
+    const created = Boolean(msg.created);
+
+    this.clearAllRemoteState(true);
+    this.reliableQueue.length = 0;
+
+    this._displayRoom = roomSlug;
+    this._roomTitle = title;
+    this._isRoomLocked = locked;
+    this._isRoomHost = isHost;
+    this._roomHostId = hostId;
+    this._roomPassword = locked ? pending?.password ?? this._roomPassword : '';
+    this.activeInRoom = true;
+    this.awaitingPassword = false;
+    this.wsReady = true;
+
+    this.resetLocalPublishTracking();
+    this.initialSpawnDone = false;
+    this.fallbackSpawnDeadlineMs = null;
+
+    const peersArr = Array.isArray(msg.peers) ? msg.peers : [];
+    for (let i = 0; i < peersArr.length; i++) {
+      const item = peersArr[i];
+      if (item && typeof item === 'object') {
+        this.hydrateWirePeer(item as Record<string, unknown>, true);
+      }
+    }
+
+    if (msg.lobby !== undefined) {
+      this.applyLobbySnapshot(msg.lobby);
+    }
+
+    if (msg.weather && typeof msg.weather === 'object') {
+      this.dispatchWeatherSyncObject(msg.weather as Record<string, unknown>, true);
+    }
+
+    // Re-publish local profile/custom cosmetics so the new room has fresh state
+    this.publishProfile();
+    if (this.customAvatar !== null) {
+      this.publishCustomAvatar();
+    }
+    if (this.customSkin !== null) {
+      this.publishCustomSkin();
+    }
+
+    this.emitRoomInfo();
+    if (this.lobbyBrowsing) {
+      this.emitLobbyRooms();
+    }
+
+    this.triggerImmediateOrFallbackPackSpawn(peersArr.length);
+
+    pending?.resolve({
+      ok: true,
+      room: roomSlug,
+      locked,
+      created,
+    });
+  }
+
+  private handleRoomInfoMessage(msg: Record<string, unknown>): void {
+    const roomSlug = sanitizeRoom(typeof msg.room === 'string' ? msg.room : '') || this._displayRoom;
+    if (roomSlug !== this._displayRoom) return;
+
+    const locked = roomSlug !== 'global' && Boolean(msg.locked);
+    const title =
+      roomSlug === 'global'
+        ? 'global'
+        : sanitizeRoomTitle(typeof msg.title === 'string' ? msg.title : '', roomSlug);
+    const isHost = roomSlug !== 'global' && Boolean(msg.isHost);
+    const hostId =
+      typeof msg.hostId === 'string' && msg.hostId
+        ? msg.hostId
+        : isHost
+          ? this.clientId
+          : this._roomHostId;
+
+    const changed =
+      title !== this._roomTitle ||
+      locked !== this._isRoomLocked ||
+      isHost !== this._isRoomHost ||
+      hostId !== this._roomHostId;
+
+    this._roomTitle = title;
+    this._isRoomLocked = locked;
+    this._isRoomHost = isHost;
+    this._roomHostId = hostId;
+
+    if (changed && !this.awaitingPassword) {
+      this.emitRoomInfo();
+      if (this.lobbyBrowsing) {
+        this.emitLobbyRooms();
+      }
+    }
+  }
+
+  private applyLobbySnapshot(raw: unknown): void {
+    if (!Array.isArray(raw)) return;
+    this.lobbyRooms.clear();
+    for (let i = 0; i < raw.length; i++) {
+      const item = raw[i];
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const slug = sanitizeRoom(
+        typeof obj.slug === 'string' ? obj.slug : typeof obj.s === 'string' ? obj.s : ''
+      );
+      if (!slug) continue;
+      const countRaw = typeof obj.count === 'number' ? obj.count : typeof obj.c === 'number' ? obj.c : 0;
+      const count = Number.isFinite(countRaw) ? Math.max(0, Math.trunc(countRaw)) : 0;
+      if (count <= 0) continue;
+      const locked = slug !== 'global' && Boolean(obj.locked ?? obj.l);
+      const rawTitle =
+        typeof obj.title === 'string' ? obj.title : typeof obj.t === 'string' ? obj.t : '';
+      const title = slug === 'global' ? 'global' : sanitizeRoomTitle(rawTitle, slug);
+      const hostId =
+        typeof obj.hostId === 'string' ? obj.hostId : typeof obj.h === 'string' ? obj.h : '';
+
+      this.lobbyRooms.set(slug, { slug, title, count, locked, hostId });
+    }
+    if (this.lobbyBrowsing) {
+      this.emitLobbyRooms();
+    }
+  }
+
+  private hydrateWirePeer(raw: Record<string, unknown>, fromSnapshot: boolean): void {
+    const peerId = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!peerId || peerId === this.clientId) return;
+
+    const alreadyMember = this.roomMemberIds.has(peerId);
+    this.roomMemberIds.add(peerId);
+
+    this.applyPeerProfile(peerId, raw);
+
+    if (typeof raw.customAvatar === 'string' && raw.customAvatar.length > 0) {
+      this.applyPeerCustomAvatar(peerId, raw.customAvatar);
+    }
+
+    if (raw.customSkin !== undefined && raw.customSkin !== null) {
+      this.applyPeerCustomSkin(peerId, raw.customSkin);
+    }
+
+    if (raw.ow && typeof raw.ow === 'object') {
+      this.handleOpenWorldObject(peerId, raw.ow as Record<string, unknown>);
+    }
+
+    if (typeof raw.stateB64 === 'string' && raw.stateB64.length > 0) {
+      const bytes = decodeBase64ToBytes(raw.stateB64);
+      if (bytes && bytes.byteLength >= STATE_PACKET_MIN_BYTES) {
+        this.handleStateBytes(peerId, bytes, fromSnapshot);
+      }
+    }
+
+    if (fromSnapshot) {
+      this.announcedPeers.add(peerId);
+    } else if (!alreadyMember && this.initialSpawnDone && !this.announcedPeers.has(peerId)) {
+      this.announcedPeers.add(peerId);
+      const name = this.profiles.get(peerId)?.name ?? fallbackPeerName(peerId);
+      this.callbacks.onPeerEvent?.(`${name} JOINED`);
+    }
+  }
+
+  private applyPeerProfile(peerId: string, obj: Record<string, unknown>): void {
+    const rawName =
+      typeof obj.name === 'string' ? obj.name : typeof obj.n === 'string' ? obj.n : '';
+    const existingProfile = this.profiles.get(peerId);
+    const name = rawName
+      ? sanitizeName(rawName, existingProfile?.name ?? fallbackPeerName(peerId))
+      : existingProfile?.name ?? fallbackPeerName(peerId);
+
+    const rawColor = obj.colorIdx ?? obj.c;
+    const colorIdx =
+      typeof rawColor === 'number' && Number.isFinite(rawColor)
+        ? Math.abs(Math.trunc(rawColor)) % BIKE_PALETTES.length
+        : existingProfile?.colorIdx ?? hashString(peerId) % BIKE_PALETTES.length;
+
+    const rawAvatar = obj.avatarIdx ?? obj.a;
+    const avatarIdx =
+      typeof rawAvatar === 'number' && Number.isFinite(rawAvatar)
+        ? normalizeAvatar(rawAvatar)
+        : existingProfile?.avatarIdx ?? colorIdx % AVATAR_COUNT;
+
+    const rawKos = obj.kos ?? obj.ko;
+    const kos =
+      typeof rawKos === 'number' && Number.isFinite(rawKos) && rawKos >= 0
+        ? Math.trunc(rawKos)
+        : existingProfile?.kos ?? 0;
+
+    this.profiles.set(peerId, {
+      name,
+      colorIdx,
+      avatarIdx,
+      kos,
+      updatedAt: monotonicNow(),
+    });
+
+    const peer = this.peers.get(peerId);
+    if (peer) {
+      peer.render.name = name;
+      peer.render.colorIdx = colorIdx;
+      peer.render.avatarIdx = avatarIdx;
+      peer.render.kos = kos;
+    }
+  }
+
+  private applyPeerCustomAvatar(peerId: string, raw: string | null): void {
+    const valid = raw && isValidCustomAvatarDataUrl(raw) ? raw : null;
+    if (valid !== null) {
+      if (!this.customAvatars.has(peerId) && this.customAvatars.size >= MAX_CACHED_CUSTOM_AVATARS) {
+        const oldestKey = this.customAvatars.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.customAvatars.delete(oldestKey);
+        }
+      }
+      this.customAvatars.set(peerId, valid);
+    } else {
+      this.customAvatars.delete(peerId);
+    }
+
+    const peer = this.peers.get(peerId);
+    if (peer) {
+      peer.customAvatar = valid;
+    }
+    this.callbacks.onRemoteCustomAvatar?.(peerId, valid);
+  }
+
+  private applyPeerCustomSkin(peerId: string, raw: unknown): void {
+    const nextSkin = raw !== undefined && raw !== null ? unpackCustomSkin(raw) : null;
+    const nextSig = customSkinSignature(nextSkin);
+    const prevSig = this.customSkinSigs.get(peerId) ?? '';
+    if (nextSig === prevSig) return;
+
+    if (nextSkin) {
+      if (!this.customSkins.has(peerId) && this.customSkins.size >= MAX_CACHED_CUSTOM_AVATARS) {
+        const oldestKey = this.customSkins.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.customSkins.delete(oldestKey);
+          this.customSkinSigs.delete(oldestKey);
+        }
+      }
+      this.customSkins.set(peerId, nextSkin);
+      this.customSkinSigs.set(peerId, nextSig);
+    } else {
+      this.customSkins.delete(peerId);
+      this.customSkinSigs.delete(peerId);
+    }
+    this.callbacks.onRemoteCustomSkin?.(peerId, nextSkin);
+  }
+
+  private handleStateBytes(peerId: string, payload: Uint8Array, fromSnapshot: boolean): void {
     if (payload.byteLength < STATE_PACKET_MIN_BYTES) return;
 
     const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
@@ -2590,7 +2184,12 @@ export class MqttSync {
     const x = view.getFloat32(8, true);
     const y = view.getFloat32(12, true);
     const speed = view.getFloat32(16, true);
-    if (!Number.isFinite(s) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(speed)) {
+    if (
+      !Number.isFinite(s) ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(speed)
+    ) {
       return;
     }
 
@@ -2598,8 +2197,7 @@ export class MqttSync {
     const lean = view.getInt16(22, true) / 1000;
     const hp = clamp(view.getUint8(24), 0, 100);
     const flags = view.getUint8(25);
-    const weaponLow = flags & 0x03;
-    let weaponRaw = weaponLow;
+    let weaponRaw = flags & 0x03;
     const attackSideRaw = (flags >> 2) & 0x03;
     const attackSide: 0 | 1 | 2 = attackSideRaw === 1 || attackSideRaw === 2 ? attackSideRaw : 0;
     const nitroActive = (flags & (1 << 4)) !== 0;
@@ -2611,7 +2209,6 @@ export class MqttSync {
     const sentTs = view.getUint32(28, true);
     const arrivalMs = monotonicNow();
 
-    // Extended 34-byte fields (gracefully falls back for legacy 32-byte packets)
     let wheelieCharge = wheelie ? 0.65 : 0;
     let heldItem: ItemType | null = null;
     let magnetActive = false;
@@ -2642,12 +2239,14 @@ export class MqttSync {
 
     const existing = this.peers.get(peerId);
     if (existing) {
-      // Ignore stale / duplicate out-of-order packets (wrapping 8-bit seq) unless quiet for > 2s
-      if (arrivalMs - existing.lastStateAt < 2000) {
+      if (!fromSnapshot && arrivalMs - existing.lastStateAt < 2000) {
         const diff = (seq - existing.lastSeq) & 0xff;
-        if (diff === 0 || diff >= 128) return;
+        if (diff === 0 || diff >= 128) {
+          // Keep peer alive even if server re-broadcasts identical seq
+          existing.lastStateAt = arrivalMs;
+          return;
+        }
       }
-      // Zero-GC in-place snapshot update
       copySnapshot(existing.prevSnap, existing.currSnap);
       const dst = existing.currSnap;
       dst.s = s;
@@ -2672,6 +2271,7 @@ export class MqttSync {
       dst.seq = seq;
       dst.sentTs = sentTs;
       dst.arrivalMs = arrivalMs;
+      existing.hasLiveState = true;
       existing.lastSeq = seq;
       existing.lastStateAt = arrivalMs;
       return;
@@ -2803,22 +2403,23 @@ export class MqttSync {
       this.callbacks.onRemoteCustomSkin?.(peerId, pendingCustomSkin);
     }
 
-    if (this.isRoomHost) {
-      this.publishRoomInfo(arrivalMs);
-    }
-    this.announceLobbyRoom(false);
     if (this.lobbyBrowsing) {
       this.emitLobbyRooms();
     }
 
-    if (!this.initialSpawnDone) {
-      if (this.firstLivePeerAtMs === null) {
-        this.firstLivePeerAtMs = arrivalMs;
+    if (fromSnapshot) {
+      this.announcedPeers.add(peerId);
+    } else if (!this.initialSpawnDone) {
+      // If we were waiting briefly for the first state of an existing peer, spawn immediately
+      const target = this.computeSpawnBehindLastPlayer();
+      if (target) {
+        this.initialSpawnDone = true;
+        this.fallbackSpawnDeadlineMs = null;
+        this.callbacks.onInitialPackSpawn(target);
       }
-      if (this.subackAtMs === null) {
-        this.subackAtMs = arrivalMs;
-      }
-    } else {
+      this.announcedPeers.add(peerId);
+    } else if (!this.announcedPeers.has(peerId)) {
+      this.announcedPeers.add(peerId);
       this.callbacks.onPeerEvent?.(`${name} JOINED`);
     }
   }
@@ -2846,25 +2447,9 @@ export class MqttSync {
     r.footSwing = undefined;
   }
 
-  private handleOpenWorldPacket(peerId: string, payload: Uint8Array): void {
-    if (payload.byteLength === 0) {
-      this.openWorldPoses.delete(peerId);
-      const peer = this.peers.get(peerId);
-      if (peer) this.clearPeerOpenWorld(peer);
-      return;
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
-    if (!parsed || typeof parsed !== 'object') return;
-    const obj = parsed as Record<string, unknown>;
-
-    const freeRoam = Boolean(obj.f);
-    const onFoot = Boolean(obj.of);
+  private handleOpenWorldObject(peerId: string, obj: Record<string, unknown>): void {
+    const freeRoam = Boolean(obj.f ?? obj.freeRoam);
+    const onFoot = Boolean(obj.of ?? obj.onFoot);
     if (!freeRoam && !onFoot) {
       this.openWorldPoses.delete(peerId);
       const peer = this.peers.get(peerId);
@@ -2906,12 +2491,12 @@ export class MqttSync {
     this.openWorldPoses.set(peerId, pose);
     const peer = this.peers.get(peerId);
     if (peer) {
+      peer.lastStateAt = nowMs;
       const dtSec = prevPose ? (nowMs - prevPose.arrivalMs) / 1000 : 0;
 
-      // Estimate smooth open-world / on-foot velocities for short-horizon lead
       if (
         prevPose &&
-        dtSec >= 0.025 &&
+        dtSec >= 0.02 &&
         dtSec <= 0.45 &&
         pose.onFoot &&
         prevPose.onFoot &&
@@ -2936,7 +2521,6 @@ export class MqttSync {
       }
 
       if (pose.onFoot) {
-        // Keep parked bike position rock-steady while peer walks around
         peer.bikeVx = 0;
         peer.bikeVs = 0;
         if (pose.wx !== undefined && pose.wy !== undefined && pose.ws !== undefined) {
@@ -2950,7 +2534,6 @@ export class MqttSync {
             );
             const dy = Math.abs(pose.wy - peer.parkedBike.wy);
             if (moved > PARKED_BIKE_LOCK_EPS || dy > PARKED_BIKE_LOCK_EPS) {
-              // Bike was legitimately moved/summoned
               peer.parkedBike.wx = pose.wx;
               peer.parkedBike.wy = pose.wy;
               peer.parkedBike.ws = pose.ws;
@@ -2963,7 +2546,7 @@ export class MqttSync {
         if (
           prevPose &&
           !prevPose.onFoot &&
-          dtSec >= 0.025 &&
+          dtSec >= 0.02 &&
           dtSec <= 0.45 &&
           pose.wx !== undefined &&
           prevPose.wx !== undefined &&
@@ -2996,135 +2579,42 @@ export class MqttSync {
     }
   }
 
-  private handleProfilePacket(peerId: string, payload: Uint8Array): void {
-    if (payload.byteLength === 0) {
-      this.removePeer(peerId);
-      return;
+  private handleServerEventEnvelope(msg: Record<string, unknown>): void {
+    const sender = typeof msg.from === 'string' ? msg.from : '';
+    if (sender === this.clientId) return;
+
+    const kind = typeof msg.kind === 'string' ? msg.kind : '';
+    const st = typeof msg.st === 'number' && Number.isFinite(msg.st) ? msg.st : undefined;
+    const rawPayload = msg.payload;
+    if (!rawPayload || typeof rawPayload !== 'object') return;
+
+    const payloadObj: Record<string, unknown> = { ...(rawPayload as Record<string, unknown>) };
+    if (typeof payloadObj.from !== 'string' && sender) {
+      payloadObj.from = sender;
+    }
+    if (typeof payloadObj.ts !== 'number' && st !== undefined) {
+      payloadObj.ts = st;
+    }
+    if (typeof payloadObj.t !== 'string') {
+      if (kind === 'hit') payloadObj.t = 'hit';
+      else if (kind === 'vox') payloadObj.t = 'vox';
+      else if (kind === 'weather') payloadObj.t = 'weather_sync';
     }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
-
-    if (!parsed || typeof parsed !== 'object') return;
-    const obj = parsed as Record<string, unknown>;
-    const rawName = typeof obj.n === 'string' ? obj.n : '';
-    const name = sanitizeName(rawName, fallbackPeerName(peerId));
-    const colorIdx =
-      typeof obj.c === 'number' && Number.isFinite(obj.c)
-        ? Math.abs(Math.trunc(obj.c)) % BIKE_PALETTES.length
-        : hashString(peerId) % BIKE_PALETTES.length;
-    const avatarIdx =
-      typeof obj.a === 'number' && Number.isFinite(obj.a)
-        ? normalizeAvatar(obj.a)
-        : colorIdx % AVATAR_COUNT;
-    const kos =
-      typeof obj.ko === 'number' && Number.isFinite(obj.ko) && obj.ko >= 0
-        ? Math.trunc(obj.ko)
-        : 0;
-
-    const isNewProfile = !this.profiles.has(peerId);
-    this.profiles.set(peerId, {
-      name,
-      colorIdx,
-      avatarIdx,
-      kos,
-      updatedAt: monotonicNow(),
-    });
-
-    if (isNewProfile && this.isRoomHost) {
-      this.publishRoomInfo(monotonicNow());
-    }
-
-    const peer = this.peers.get(peerId);
-    if (peer) {
-      peer.render.name = name;
-      peer.render.colorIdx = colorIdx;
-      peer.render.avatarIdx = avatarIdx;
-      peer.render.kos = kos;
-    }
-
-    const nextSkin = obj.sk !== undefined ? unpackCustomSkin(obj.sk) : null;
-    const nextSig = customSkinSignature(nextSkin);
-    const prevSig = this.customSkinSigs.get(peerId) ?? '';
-    if (nextSig !== prevSig) {
-      if (nextSkin) {
-        if (!this.customSkins.has(peerId) && this.customSkins.size >= MAX_CACHED_CUSTOM_AVATARS) {
-          const oldestKey = this.customSkins.keys().next().value;
-          if (oldestKey !== undefined) {
-            this.customSkins.delete(oldestKey);
-            this.customSkinSigs.delete(oldestKey);
-          }
-        }
-        this.customSkins.set(peerId, nextSkin);
-        this.customSkinSigs.set(peerId, nextSig);
-      } else {
-        this.customSkins.delete(peerId);
-        this.customSkinSigs.delete(peerId);
-      }
-      this.callbacks.onRemoteCustomSkin?.(peerId, nextSkin);
-    }
+    this.handleEventObject(payloadObj);
   }
 
-  private handleCustomAvatarPacket(peerId: string, payload: Uint8Array): void {
-    if (payload.byteLength === 0) {
-      this.customAvatars.delete(peerId);
-      const peer = this.peers.get(peerId);
-      if (peer) peer.customAvatar = null;
-      this.callbacks.onRemoteCustomAvatar?.(peerId, null);
-      return;
-    }
-
-    const raw = textDecoder.decode(payload);
-    const valid = isValidCustomAvatarDataUrl(raw) ? raw : null;
-    if (valid !== null) {
-      if (!this.customAvatars.has(peerId) && this.customAvatars.size >= MAX_CACHED_CUSTOM_AVATARS) {
-        const oldestKey = this.customAvatars.keys().next().value;
-        if (oldestKey !== undefined) {
-          this.customAvatars.delete(oldestKey);
-        }
-      }
-      this.customAvatars.set(peerId, valid);
-    } else {
-      this.customAvatars.delete(peerId);
-    }
-
-    const peer = this.peers.get(peerId);
-    if (peer) {
-      peer.customAvatar = valid;
-    }
-    this.callbacks.onRemoteCustomAvatar?.(peerId, valid);
-  }
-
-  private handleEventPacket(payload: Uint8Array): void {
-    if (payload.byteLength === 0) return;
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
-
-    if (!parsed || typeof parsed !== 'object') return;
-    const obj = parsed as Record<string, unknown>;
-
-    if (obj.t === 'bye') {
-      if (typeof obj.id === 'string' && obj.id !== this.clientId) {
-        this.removePeer(obj.id);
-      }
-      return;
-    }
-
+  private handleEventObject(obj: Record<string, unknown>): void {
     if (obj.t === 'hit') {
       if (typeof obj.from !== 'string' || obj.from === this.clientId) return;
       if (obj.to !== this.clientId) return;
 
-      const dmg = typeof obj.dmg === 'number' && Number.isFinite(obj.dmg) ? clamp(obj.dmg, 0, 200) : 0;
-      const knockX = typeof obj.knockX === 'number' && Number.isFinite(obj.knockX) ? clamp(obj.knockX, -30, 30) : 0;
+      const dmg =
+        typeof obj.dmg === 'number' && Number.isFinite(obj.dmg) ? clamp(obj.dmg, 0, 200) : 0;
+      const knockX =
+        typeof obj.knockX === 'number' && Number.isFinite(obj.knockX)
+          ? clamp(obj.knockX, -30, 30)
+          : 0;
       const side: 1 | 2 = obj.side === 1 ? 1 : 2;
       const rawWeapon = Number(obj.weapon);
       const weapon: WeaponType =
@@ -3198,7 +2688,12 @@ export class MqttSync {
       return;
     }
 
-    if (obj.t === 'item_pick' || obj.t === 'item_use' || obj.t === 'item_hit' || obj.t === 'item_miss') {
+    if (
+      obj.t === 'item_pick' ||
+      obj.t === 'item_use' ||
+      obj.t === 'item_hit' ||
+      obj.t === 'item_miss'
+    ) {
       if (typeof obj.from !== 'string' || obj.from === this.clientId) return;
       if (!isValidItemType(obj.item)) return;
 
@@ -3317,30 +2812,62 @@ export class MqttSync {
       ) {
         ev.phase = obj.phase;
       }
-      if (typeof obj.wave === 'number' && Number.isFinite(obj.wave)) ev.wave = Math.max(0, Math.floor(obj.wave));
-      if (typeof obj.relicHp === 'number' && Number.isFinite(obj.relicHp)) ev.relicHp = Math.max(0, obj.relicHp);
-      if (typeof obj.relicMaxHp === 'number' && Number.isFinite(obj.relicMaxHp)) ev.relicMaxHp = Math.max(1, obj.relicMaxHp);
-      if (typeof obj.score === 'number' && Number.isFinite(obj.score)) ev.score = Math.max(0, Math.floor(obj.score));
-      if (typeof obj.kills === 'number' && Number.isFinite(obj.kills)) ev.kills = Math.max(0, Math.floor(obj.kills));
-      if (typeof obj.pending === 'number' && Number.isFinite(obj.pending)) ev.pending = Math.max(0, Math.floor(obj.pending));
-      if (typeof obj.coopCount === 'number' && Number.isFinite(obj.coopCount)) ev.coopCount = clamp(Math.floor(obj.coopCount), 1, 16);
-      if (typeof obj.enemyId === 'number' && Number.isFinite(obj.enemyId)) ev.enemyId = Math.floor(obj.enemyId);
-      if (typeof obj.dmg === 'number' && Number.isFinite(obj.dmg)) ev.dmg = clamp(obj.dmg, 0, 1500);
+      if (typeof obj.wave === 'number' && Number.isFinite(obj.wave)) {
+        ev.wave = Math.max(0, Math.floor(obj.wave));
+      }
+      if (typeof obj.relicHp === 'number' && Number.isFinite(obj.relicHp)) {
+        ev.relicHp = Math.max(0, obj.relicHp);
+      }
+      if (typeof obj.relicMaxHp === 'number' && Number.isFinite(obj.relicMaxHp)) {
+        ev.relicMaxHp = Math.max(1, obj.relicMaxHp);
+      }
+      if (typeof obj.score === 'number' && Number.isFinite(obj.score)) {
+        ev.score = Math.max(0, Math.floor(obj.score));
+      }
+      if (typeof obj.kills === 'number' && Number.isFinite(obj.kills)) {
+        ev.kills = Math.max(0, Math.floor(obj.kills));
+      }
+      if (typeof obj.pending === 'number' && Number.isFinite(obj.pending)) {
+        ev.pending = Math.max(0, Math.floor(obj.pending));
+      }
+      if (typeof obj.coopCount === 'number' && Number.isFinite(obj.coopCount)) {
+        ev.coopCount = clamp(Math.floor(obj.coopCount), 1, 16);
+      }
+      if (typeof obj.enemyId === 'number' && Number.isFinite(obj.enemyId)) {
+        ev.enemyId = Math.floor(obj.enemyId);
+      }
+      if (typeof obj.dmg === 'number' && Number.isFinite(obj.dmg)) {
+        ev.dmg = clamp(obj.dmg, 0, 1500);
+      }
       if (typeof obj.isCrit === 'boolean') ev.isCrit = obj.isCrit;
-      if (typeof obj.slowFactor === 'number' && Number.isFinite(obj.slowFactor)) ev.slowFactor = clamp(obj.slowFactor, 0.15, 1);
-      if (typeof obj.slowDur === 'number' && Number.isFinite(obj.slowDur)) ev.slowDur = clamp(obj.slowDur, 0, 8);
+      if (typeof obj.slowFactor === 'number' && Number.isFinite(obj.slowFactor)) {
+        ev.slowFactor = clamp(obj.slowFactor, 0.15, 1);
+      }
+      if (typeof obj.slowDur === 'number' && Number.isFinite(obj.slowDur)) {
+        ev.slowDur = clamp(obj.slowDur, 0, 8);
+      }
       if (typeof obj.pullX === 'number' && Number.isFinite(obj.pullX)) ev.pullX = obj.pullX;
       if (typeof obj.pullZ === 'number' && Number.isFinite(obj.pullZ)) ev.pullZ = obj.pullZ;
-      if (typeof obj.pullStrength === 'number' && Number.isFinite(obj.pullStrength)) ev.pullStrength = clamp(obj.pullStrength, -40, 40);
-      if (typeof obj.knockback === 'number' && Number.isFinite(obj.knockback)) ev.knockback = clamp(obj.knockback, 0, 40);
-      if (typeof obj.amount === 'number' && Number.isFinite(obj.amount)) ev.amount = clamp(obj.amount, 0, 1000);
-      if (typeof obj.bonusCoins === 'number' && Number.isFinite(obj.bonusCoins)) ev.bonusCoins = clamp(Math.floor(obj.bonusCoins), 0, 5000);
+      if (typeof obj.pullStrength === 'number' && Number.isFinite(obj.pullStrength)) {
+        ev.pullStrength = clamp(obj.pullStrength, -40, 40);
+      }
+      if (typeof obj.knockback === 'number' && Number.isFinite(obj.knockback)) {
+        ev.knockback = clamp(obj.knockback, 0, 40);
+      }
+      if (typeof obj.amount === 'number' && Number.isFinite(obj.amount)) {
+        ev.amount = clamp(obj.amount, 0, 1000);
+      }
+      if (typeof obj.bonusCoins === 'number' && Number.isFinite(obj.bonusCoins)) {
+        ev.bonusCoins = clamp(Math.floor(obj.bonusCoins), 0, 5000);
+      }
       if (Array.isArray(obj.enemies)) {
         const list: RelicEnemySyncTuple[] = [];
         for (let i = 0; i < obj.enemies.length && i < 48; i++) {
           const item = obj.enemies[i];
           if (Array.isArray(item) && item.length >= 7) {
-            const nums = item.slice(0, 7).map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
+            const nums = item
+              .slice(0, 7)
+              .map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
             list.push([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5], nums[6]]);
           }
         }
@@ -3351,34 +2878,31 @@ export class MqttSync {
     }
   }
 
-  private handleRetainedWeatherPacket(payload: Uint8Array): void {
-    if (payload.byteLength === 0) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
-    if (!parsed || typeof parsed !== 'object') return;
-    this.dispatchWeatherSyncObject(parsed as Record<string, unknown>, true);
-  }
-
-  private dispatchWeatherSyncObject(obj: Record<string, unknown>, isRetained: boolean): void {
-    if (typeof obj.from !== 'string' || obj.from === this.clientId) return;
+  private dispatchWeatherSyncObject(raw: Record<string, unknown>, isSnapshot: boolean): void {
+    const obj =
+      raw.payload && typeof raw.payload === 'object'
+        ? (raw.payload as Record<string, unknown>)
+        : raw;
     if (!isValidWeatherId(obj.weather)) return;
+
+    const from = typeof obj.from === 'string' && obj.from ? obj.from : 'server';
+    if (!isSnapshot && from === this.clientId) return;
+
     const durationMs =
       typeof obj.durationMs === 'number' && Number.isFinite(obj.durationMs)
         ? clamp(Math.round(obj.durationMs), 1_000, 3_600_000)
         : WEATHER_MANUAL_HOLD_MS;
-    const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : Date.now();
-    if (isRetained && ts + durationMs <= Date.now()) return;
+    const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : this.serverNowMs();
+    if (isSnapshot && ts + durationMs <= this.serverNowMs()) return;
+
     const fromName =
       typeof obj.fromName === 'string' && obj.fromName.trim().length > 0
-        ? sanitizeName(obj.fromName, fallbackPeerName(obj.from))
-        : this.profiles.get(obj.from)?.name ?? fallbackPeerName(obj.from);
+        ? sanitizeName(obj.fromName, fallbackPeerName(from))
+        : this.profiles.get(from)?.name ?? fallbackPeerName(from);
+
     this.callbacks.onWeatherEvent?.({
       t: 'weather_sync',
-      from: obj.from,
+      from,
       fromName,
       weather: obj.weather,
       durationMs,
@@ -3386,82 +2910,38 @@ export class MqttSync {
     });
   }
 
-  private handleRoomInfoPacket(payload: Uint8Array): void {
-    if (this._displayRoom === 'global' || payload.byteLength === 0) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
-    if (!parsed || typeof parsed !== 'object') return;
-    const obj = parsed as Record<string, unknown>;
-    const hostId = typeof obj.h === 'string' ? obj.h.trim() : '';
-    if (!hostId) return;
-    const rev = typeof obj.rev === 'number' && Number.isFinite(obj.rev) ? Math.trunc(obj.rev) : 0;
-    const ts = typeof obj.ts === 'number' && Number.isFinite(obj.ts) ? obj.ts : 0;
-    const rawTitle = typeof obj.t === 'string' ? obj.t : '';
-    const title = sanitizeRoomTitle(rawTitle, this._displayRoom);
+  // ---- Peer Lifecycle & Pack Spawn ----
 
-    if (rev < this._roomInfoRev) return;
-    if (rev === this._roomInfoRev && ts < this._roomInfoTs && this._roomHostId) return;
-
-    const changed = title !== this._roomTitle || hostId !== this._roomHostId;
-    this._roomTitle = title;
-    this._roomHostId = hostId;
-    this._roomInfoRev = rev;
-    this._roomInfoTs = ts;
-
-    if (changed) {
-      this.emitRoomInfo();
-      if (this.lobbyBrowsing) {
-        this.emitLobbyRooms();
+  private clearAllRemoteState(notifyCosmetics: boolean): void {
+    if (notifyCosmetics) {
+      for (const peerId of this.customAvatars.keys()) {
+        this.callbacks.onRemoteCustomAvatar?.(peerId, null);
+      }
+      for (const peerId of this.customSkins.keys()) {
+        this.callbacks.onRemoteCustomSkin?.(peerId, null);
       }
     }
+    this.roomMemberIds.clear();
+    this.announcedPeers.clear();
+    this.peers.clear();
+    this.profiles.clear();
+    this.openWorldPoses.clear();
+    this.customAvatars.clear();
+    this.customSkins.clear();
+    this.customSkinSigs.clear();
+    this.remoteList.length = 0;
   }
 
-  private handleLobbyRoomPacket(payload: Uint8Array): void {
-    if (payload.byteLength === 0) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textDecoder.decode(payload));
-    } catch {
-      return;
-    }
-    if (!parsed || typeof parsed !== 'object') return;
-    const obj = parsed as Record<string, unknown>;
-    const slug = sanitizeRoom(typeof obj.s === 'string' ? obj.s : '');
-    if (!slug) return;
-    const count = typeof obj.c === 'number' && Number.isFinite(obj.c) ? Math.max(0, Math.trunc(obj.c)) : 0;
-    if (count <= 0) {
-      if (this.lobbyRooms.delete(slug)) {
-        this.emitLobbyRooms();
-      }
-      return;
-    }
-    const locked = slug !== 'global' && Boolean(obj.l);
-    const title =
-      slug === 'global'
-        ? 'global'
-        : sanitizeRoomTitle(typeof obj.t === 'string' ? obj.t : '', slug);
-    const hostId = typeof obj.h === 'string' ? obj.h : '';
-
-    this.lobbyRooms.set(slug, {
-      slug,
-      title,
-      count,
-      locked,
-      hostId,
-      updatedAt: monotonicNow(),
-    });
-    this.emitLobbyRooms();
-  }
-
-  private removePeer(peerId: string): void {
+  private removePeerInternal(peerId: string, emitToast: boolean): void {
     const existing = this.peers.get(peerId);
+    const existingProfile = this.profiles.get(peerId);
+    const wasPresent = this.roomMemberIds.delete(peerId) || existing !== undefined;
+
+    this.announcedPeers.delete(peerId);
     this.peers.delete(peerId);
     this.profiles.delete(peerId);
     this.openWorldPoses.delete(peerId);
+
     if (this.customAvatars.delete(peerId)) {
       this.callbacks.onRemoteCustomAvatar?.(peerId, null);
     }
@@ -3471,35 +2951,91 @@ export class MqttSync {
     } else {
       this.customSkinSigs.delete(peerId);
     }
-    if (peerId === this._roomHostId) {
-      this.reconcileRoomHost();
-    }
-    if (existing) {
-      this.announceLobbyRoom(false);
+
+    if (wasPresent) {
       if (this.lobbyBrowsing) {
         this.emitLobbyRooms();
       }
-      if (this.initialSpawnDone) {
-        this.callbacks.onPeerEvent?.(`${existing.render.name} LEFT`);
+      if (emitToast && this.initialSpawnDone) {
+        const displayName =
+          existing?.render.name ?? existingProfile?.name ?? fallbackPeerName(peerId);
+        this.callbacks.onPeerEvent?.(`${displayName} LEFT`);
       }
     }
   }
 
-  private checkInitialDiscovery(clockMs: number): void {
-    if (!this.activeInRoom || this.initialSpawnDone || this.subackAtMs === null) return;
-
-    const sinceSuback = clockMs - this.subackAtMs;
-    const sinceFirstLive = this.firstLivePeerAtMs !== null ? clockMs - this.firstLivePeerAtMs : -1;
-
-    if (sinceSuback >= DISCOVERY_MAX_MS || (this.firstLivePeerAtMs !== null && sinceFirstLive >= DISCOVERY_AFTER_FIRST_PEER_MS)) {
+  private triggerImmediateOrFallbackPackSpawn(snapshotPeerCount: number): void {
+    const target = this.computeSpawnBehindLastPlayer();
+    if (target) {
       this.initialSpawnDone = true;
-      this.reconcileRoomHost();
+      this.fallbackSpawnDeadlineMs = null;
+      this.callbacks.onInitialPackSpawn(target);
+      return;
+    }
+    if (snapshotPeerCount > 0) {
+      // Peers exist in room but hadn't published their first binary state yet; wait briefly
+      this.initialSpawnDone = false;
+      this.fallbackSpawnDeadlineMs = monotonicNow() + FALLBACK_SPAWN_WAIT_MS;
+    } else {
+      this.initialSpawnDone = true;
+      this.fallbackSpawnDeadlineMs = null;
+    }
+  }
+
+  private checkFallbackPackSpawn(clockMs: number): void {
+    if (this.initialSpawnDone || this.fallbackSpawnDeadlineMs === null) return;
+    if (clockMs >= this.fallbackSpawnDeadlineMs) {
+      this.initialSpawnDone = true;
+      this.fallbackSpawnDeadlineMs = null;
       const target = this.computeSpawnBehindLastPlayer();
       if (target) {
         this.callbacks.onInitialPackSpawn(target);
       }
     }
   }
+
+  private resetLocalPublishTracking(): void {
+    this.lastStatePublishMs = -Infinity;
+    this.lastOwPublishMs = -Infinity;
+    this.prevLocalOwActive = false;
+    this.prevLocalOnFoot = false;
+    this.prevLocalOwWx = Number.NaN;
+    this.prevLocalOwWy = Number.NaN;
+    this.prevLocalOwWs = Number.NaN;
+    this.prevLocalOwHd = Number.NaN;
+    this.prevLocalFootWx = Number.NaN;
+    this.prevLocalFootWy = Number.NaN;
+    this.prevLocalFootWs = Number.NaN;
+    this.prevLocalFootYaw = Number.NaN;
+    this.prevLocalFootBlock = -1;
+    this.prevLocalFootSwing = 0;
+    this.seq = 0;
+  }
+
+  private serverNowMs(): number {
+    return Date.now() + this._serverClockOffsetMs;
+  }
+
+  private resolveClockMs(nowMs: number): number {
+    const mono = monotonicNow();
+    return Number.isFinite(nowMs) && Math.abs(nowMs - mono) < 5000 ? nowMs : mono;
+  }
+
+  private setStatus(next: ConnectionStatus): void {
+    if (this.status === next) return;
+    this.status = next;
+    this.callbacks.onStatus(next);
+  }
+
+  private emitRoomInfo(): void {
+    this.callbacks.onRoomInfoChange?.(this.getRoomInfo());
+  }
+
+  private emitLobbyRooms(): void {
+    this.callbacks.onLobbyRoomsChange?.(this.getLobbyRooms());
+  }
+
+  // ---- Smooth Interpolation, Clamped Extrapolation & Parked-Bike Anchor ----
 
   private integrateRemotePeer(peer: RemotePeer, clockMs: number, dt: number): void {
     const snap = peer.currSnap;
@@ -3508,7 +3044,6 @@ export class MqttSync {
     const isOnFoot = Boolean(ow && ow.onFoot);
 
     const ageSec = Math.max(0, (clockMs - snap.arrivalMs) / 1000);
-    // Clamp lead extrapolation cleanly to 0 when remote player is stopped or dismounted
     const speedMoving = !isOnFoot && Math.abs(snap.speed) >= STOP_LEAD_SPEED;
     const lateralMoving = speedMoving && Math.abs(snap.vx) >= 0.15;
     const leadS = speedMoving ? Math.min(ageSec, MAX_LEAD_S_SEC) : 0;
@@ -3520,7 +3055,6 @@ export class MqttSync {
 
     const errS = targetS - r.s;
     if (Math.abs(errS) > TELEPORT_SNAP_S) {
-      // Peer regrouped or teleported; snap cleanly without streaking across highway
       r.s = targetS;
       r.x = targetX;
       r.y = targetY;
@@ -3528,7 +3062,6 @@ export class MqttSync {
       r.vx = lateralMoving ? snap.vx : 0;
       r.lean = snap.lean;
     } else {
-      // Smooth velocity dead-reckoning + frame-rate-independent exponential spring pull
       const alphaS = 1 - Math.exp(-12 * dt);
       const alphaX = 1 - Math.exp(-15 * dt);
       const alphaY = 1 - Math.exp(-18 * dt);
@@ -3587,7 +3120,6 @@ export class MqttSync {
     }
     r.incomingLockName = null;
 
-    // Smooth melee swing progression between state snapshots
     if (snap.attackSide !== 0) {
       if (r.attackSide !== snap.attackSide) {
         r.attackSide = snap.attackSide;
@@ -3602,7 +3134,6 @@ export class MqttSync {
       r.attackPhase = 0;
     }
 
-    // Track wipeout tumble animation & post-recovery blink locally
     if (snap.crashed) {
       if (!r.crashed) {
         r.crashed = true;
@@ -3630,7 +3161,6 @@ export class MqttSync {
       const alphaBike = 1 - Math.exp(-15 * dt);
       const alphaBikeY = 1 - Math.exp(-18 * dt);
 
-      // Parked bike stays rock-steady when peer is on foot; open-world riding uses short clamped lead
       const parked = ow.onFoot ? peer.parkedBike : null;
       const goalBikeWx = parked ? parked.wx : ow.wx;
       const goalBikeWy = parked ? parked.wy : ow.wy;
@@ -3648,7 +3178,10 @@ export class MqttSync {
           const dy = goalBikeWy - r.worldY;
           const ds = signedTrackDelta(goalBikeWs, r.worldS);
           const dist = Math.hypot(dx, ds);
-          if (dist > OW_SNAP_DIST || (dist < PARKED_BIKE_LOCK_EPS && Math.abs(dy) < PARKED_BIKE_LOCK_EPS)) {
+          if (
+            dist > OW_SNAP_DIST ||
+            (dist < PARKED_BIKE_LOCK_EPS && Math.abs(dy) < PARKED_BIKE_LOCK_EPS)
+          ) {
             r.worldX = goalBikeWx;
             r.worldY = goalBikeWy;
             r.worldS = wrapTrackS(goalBikeWs);

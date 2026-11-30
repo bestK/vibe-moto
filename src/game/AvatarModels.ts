@@ -518,6 +518,85 @@ const AVATAR_CHARACTER_SPECS: readonly {
       visor: '#4ac0ff',
     },
   },
+
+  // 10: FAN DEBIAO (范德彪 — Slicked-back oil hair + gold-rimmed shades + chunky gold chain + burgundy boss suit!)
+  {
+    head: [
+      // Round portly boss face
+      { w: 0.40, h: 0.38, d: 0.38, x: 0, y: 0.0, z: 0, color: 0xe4ad89 },
+      // Glossy jet-black 3/7 slicked-back pompadour & sideburns
+      { w: 0.42, h: 0.14, d: 0.42, x: -0.02, y: 0.16, z: 0.01, color: 0x15151a },
+      { w: 0.42, h: 0.24, d: 0.14, x: 0, y: 0.02, z: 0.15, color: 0x15151a },
+      { w: 0.06, h: 0.12, d: 0.08, x: -0.20, y: 0.02, z: -0.02, color: 0x15151a },
+      { w: 0.06, h: 0.12, d: 0.08, x: 0.20, y: 0.02, z: -0.02, color: 0x15151a },
+      // Wide-frame gold-rimmed black sunglasses + double nose bridge
+      { w: 0.36, h: 0.10, d: 0.06, x: 0, y: 0.03, z: -0.20, color: 0xf5c242 },
+      { w: 0.13, h: 0.08, d: 0.05, x: -0.09, y: 0.03, z: -0.22, color: 0x0b0e16 },
+      { w: 0.13, h: 0.08, d: 0.05, x: 0.09, y: 0.03, z: -0.22, color: 0x0b0e16 },
+      // Confident boss smirk
+      { w: 0.13, h: 0.03, d: 0.04, x: 0.01, y: -0.10, z: -0.19, color: 0x5a2820 },
+      // Open retro cream shirt collar + chunky gold chain base around neck
+      { w: 0.38, h: 0.08, d: 0.36, x: 0, y: -0.19, z: 0.0, color: 0xeed7af },
+      { w: 0.26, h: 0.06, d: 0.06, x: 0, y: -0.22, z: -0.18, color: 0xffd04a },
+    ],
+    torsoExtra: [
+      // Open retro shirt front + iconic chunky gold Cuban chain & gold medallion on chest!
+      { w: 0.18, h: 0.44, d: 0.06, x: 0, y: 0.30, z: -0.20, rx: -0.42, color: 0xeed7af },
+      { w: 0.14, h: 0.16, d: 0.05, x: 0, y: 0.40, z: -0.22, rx: -0.42, color: 0xffd04a },
+      { w: 0.08, h: 0.08, d: 0.05, x: 0, y: 0.31, z: -0.23, rx: -0.42, color: 0xffd04a },
+      // Burgundy peak lapels & white pocket square
+      { w: 0.08, h: 0.38, d: 0.06, x: -0.12, y: 0.34, z: -0.20, rx: -0.42, color: 0x52101e },
+      { w: 0.08, h: 0.38, d: 0.06, x: 0.12, y: 0.34, z: -0.20, rx: -0.42, color: 0x52101e },
+      { w: 0.07, h: 0.04, d: 0.05, x: 0.16, y: 0.40, z: -0.21, rx: -0.42, color: 0xffffff },
+    ],
+    outfit: {
+      jacket: '#6d1729',
+      pants: '#222633',
+      stripe: '#ffd04a',
+      bikePrimary: '#7b1b2e',
+      bikeAccent: '#ffd04a',
+      visor: '#0b0e16',
+    },
+  },
+
+  // 11: MA DASHUAI (马大帅 — Deep navy-slate vintage flat cap + 90s olive-khaki work jacket + twin chest pockets!)
+  {
+    head: [
+      // Honest tanned working-man face
+      { w: 0.36, h: 0.38, d: 0.36, x: 0, y: -0.01, z: 0, color: 0xd89d76 },
+      // Trim short dark hair peeking under cap at back & sides
+      { w: 0.38, h: 0.16, d: 0.14, x: 0, y: 0.0, z: 0.13, color: 0x221f1e },
+      { w: 0.06, h: 0.10, d: 0.12, x: -0.18, y: 0.02, z: 0.02, color: 0x221f1e },
+      { w: 0.06, h: 0.10, d: 0.12, x: 0.18, y: 0.02, z: 0.02, color: 0x221f1e },
+      // Classic navy-slate 90s flat cap (前进帽) crown + pressed visor brim!
+      { w: 0.42, h: 0.14, d: 0.44, x: 0, y: 0.16, z: -0.02, color: 0x2f4058 },
+      { w: 0.36, h: 0.05, d: 0.38, x: 0, y: 0.23, z: -0.01, color: 0x3b4f6b },
+      { w: 0.36, h: 0.04, d: 0.16, x: 0, y: 0.10, z: -0.24, rx: 0.18, color: 0x253348 },
+      // Thick earnest eyebrows + warm friendly eyes + honest smile
+      { w: 0.10, h: 0.03, d: 0.04, x: -0.08, y: 0.05, z: -0.18, color: 0x201b19 },
+      { w: 0.10, h: 0.03, d: 0.04, x: 0.08, y: 0.05, z: -0.18, color: 0x201b19 },
+      { w: 0.06, h: 0.05, d: 0.04, x: -0.08, y: 0.0, z: -0.18, color: 0x18120e },
+      { w: 0.06, h: 0.05, d: 0.04, x: 0.08, y: 0.0, z: -0.18, color: 0x18120e },
+      { w: 0.12, h: 0.03, d: 0.04, x: 0, y: -0.10, z: -0.18, color: 0x52271d },
+      // Vintage work-jacket turn-down collar + plain crewneck undershirt peek
+      { w: 0.38, h: 0.08, d: 0.36, x: 0, y: -0.19, z: 0.0, color: 0x7a7e61 },
+      { w: 0.16, h: 0.07, d: 0.06, x: 0, y: -0.20, z: -0.16, color: 0xece5d4 },
+    ],
+    torsoExtra: [
+      // Center button placket + twin buttoned work-jacket chest pockets
+      { w: 0.06, h: 0.46, d: 0.05, x: 0, y: 0.28, z: -0.21, rx: -0.42, color: 0x62664d },
+      { w: 0.12, h: 0.12, d: 0.05, x: -0.13, y: 0.38, z: -0.21, rx: -0.42, color: 0x62664d },
+      { w: 0.12, h: 0.12, d: 0.05, x: 0.13, y: 0.38, z: -0.21, rx: -0.42, color: 0x62664d },
+    ],
+    outfit: {
+      jacket: '#7a7e61',
+      pants: '#2c323b',
+      stripe: '#62664d',
+      bikePrimary: '#6a7254',
+      bikeAccent: '#2f4058',
+      visor: '#ece5d4',
+    },
+  },
 ];
 
 function parseCssHex(cssHex: string): number {

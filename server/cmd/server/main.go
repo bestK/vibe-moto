@@ -18,6 +18,7 @@ import (
 	"vibe-moto-server/internal/hub"
 	"vibe-moto-server/internal/intruders"
 	"vibe-moto-server/internal/mcproto"
+	"vibe-moto-server/internal/realtime"
 	"vibe-moto-server/internal/sshproxy"
 	"vibe-moto-server/internal/world"
 )
@@ -104,6 +105,32 @@ func buildHandler(
 	startedAt time.Time,
 	publicHost string,
 ) http.Handler {
+	return buildHandlerWithRealtime(
+		accounts, worlds, econ, intruderStore, buildingStore,
+		wsHub, mcSrv, realtime.NewWorldEngine(), realtime.NewArcadeEngine(),
+		startedAt, publicHost,
+	)
+}
+
+func buildHandlerWithRealtime(
+	accounts *auth.Store,
+	worlds *world.Store,
+	econ *economy.Store,
+	intruderStore *intruders.Store,
+	buildingStore *buildings.Store,
+	wsHub *hub.Hub,
+	mcSrv *mcproto.Server,
+	rtWorld *realtime.WorldEngine,
+	rtArcade *realtime.ArcadeEngine,
+	startedAt time.Time,
+	publicHost string,
+) http.Handler {
+	if rtWorld == nil {
+		rtWorld = realtime.NewWorldEngine()
+	}
+	if rtArcade == nil {
+		rtArcade = realtime.NewArcadeEngine()
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -111,17 +138,41 @@ func buildHandler(
 		if mcSrv != nil {
 			mcOnline = mcSrv.OnlineCount()
 		}
+		worldStats := rtWorld.Stats()
+		arcadeStats := rtArcade.Stats()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"service":     "vibe-moto-server",
-			"uptimeSec":   int(time.Since(startedAt).Seconds()),
-			"webOnline":   wsHub.OnlineCount(),
-			"mcOnline":    mcOnline,
-			"online":      wsHub.OnlineCount() + mcOnline,
-			"accounts":    accounts.Count(),
-			"totalBlocks": worlds.TotalBlocks(),
-			"mcProtocol":  mcproto.DefaultVersionName,
-			"mcPort":      25565,
+			"ok":                   true,
+			"service":              "vibe-moto-server",
+			"uptimeSec":            int(time.Since(startedAt).Seconds()),
+			"webOnline":            wsHub.OnlineCount(),
+			"mcOnline":             mcOnline,
+			"online":               wsHub.OnlineCount() + mcOnline,
+			"realtimeWorldOnline":  worldStats.Online,
+			"realtimeWorldRooms":   worldStats.Rooms,
+			"realtimeArcadeOnline": arcadeStats.Online,
+			"accounts":             accounts.Count(),
+			"totalBlocks":          worlds.TotalBlocks(),
+			"mcProtocol":           mcproto.DefaultVersionName,
+			"mcPort":               25565,
+		})
+	})
+
+	mux.HandleFunc("/api/realtime/stats", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		ws := rtWorld.Stats()
+		as := rtArcade.Stats()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"serverTimeMs": time.Now().UnixMilli(),
+			"world":        ws,
+			"arcade":       as,
+			"worldRooms":   ws.Rooms,
+			"worldOnline":  ws.Online,
+			"arcadeOnline": as.Online,
+			"arcadeRooms":  as.Rooms,
 		})
 	})
 
@@ -1057,6 +1108,8 @@ func buildHandler(
 
 	mux.HandleFunc("/ws", wsHub.ServeWS)
 	mux.HandleFunc("/ws/ssh", sshproxy.ServeWS)
+	mux.HandleFunc("/ws/world", rtWorld.ServeWS)
+	mux.HandleFunc("/ws/arcade", rtArcade.ServeWS)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -1064,12 +1117,15 @@ func buildHandler(
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"service":     "VIBE MOTO Open World Server (Golang)",
-			"mcProtocol":  mcproto.DefaultVersionName,
-			"mcAddress":   publicHost + ":25565",
-			"wsEndpoint":  "/ws",
-			"sshEndpoint": "/ws/ssh",
-			"health":      "/api/health",
+			"service":          "VIBE MOTO Open World Server (Golang)",
+			"mcProtocol":       mcproto.DefaultVersionName,
+			"mcAddress":        publicHost + ":25565",
+			"wsEndpoint":       "/ws",
+			"worldWsEndpoint":  "/ws/world",
+			"arcadeWsEndpoint": "/ws/arcade",
+			"sshEndpoint":      "/ws/ssh",
+			"realtimeStats":    "/api/realtime/stats",
+			"health":           "/api/health",
 		})
 	})
 
@@ -1106,12 +1162,17 @@ func main() {
 	}
 
 	wsHub := hub.New(worlds, accounts, intruderStore)
+	rtWorld := realtime.NewWorldEngine()
+	rtArcade := realtime.NewArcadeEngine()
 	mcSrv := mcproto.NewServer(mcAddr, mcMotd, publicHost, worlds, wsHub)
 	if err := mcSrv.Start(); err != nil {
 		log.Printf("[mc] warning: failed to start Minecraft protocol listener on %s: %v", mcAddr, err)
 	}
 
-	handler := buildHandler(accounts, worlds, econ, intruderStore, buildingStore, wsHub, mcSrv, startedAt, publicHost)
+	handler := buildHandlerWithRealtime(
+		accounts, worlds, econ, intruderStore, buildingStore,
+		wsHub, mcSrv, rtWorld, rtArcade, startedAt, publicHost,
+	)
 
 	srv := &http.Server{
 		Addr:              httpAddr,
@@ -1120,7 +1181,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("[http] Vibe Moto Go server listening on %s", httpAddr)
+		log.Printf("[http] Vibe Moto Go server listening on %s (realtime: /ws/world, /ws/arcade)", httpAddr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server error: %v", err)
 		}
@@ -1131,6 +1192,8 @@ func main() {
 	<-sigCh
 
 	log.Printf("[main] shutting down gracefully...")
+	rtWorld.Close()
+	rtArcade.Close()
 	worlds.FlushAll()
 	_ = mcSrv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
