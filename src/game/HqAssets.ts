@@ -35,8 +35,8 @@ export interface HqAssetBank {
   crystal: HqInstancedMeshSpec;
   // 5 Distinct Zelda Cel-Shaded Sculpted Animals
   animals: Record<HqAnimalKind, HqInstancedMeshSpec>;
-  // 9 Unique Sculpted Rigged 3D Avatars (avatar_0.glb .. avatar_8.glb) + Fallback Human & Delivery Pod
-  avatarScenes: THREE.Group[];
+  // 10 Unique Sculpted Rigged 3D Avatars (avatar_0.glb .. avatar_9.glb, lazy-loaded on demand) + Fallback Human & Delivery Pod
+  avatarScenes: (THREE.Group | null)[];
   characterHumanScene: THREE.Group;
   deliveryBoxScene: THREE.Group;
   // Real CC0 + Blender AO-Baked Landmark Buildings (Zelda Toon Shaded)
@@ -254,6 +254,8 @@ interface InstancedToonProfile {
 
 let _cachedBank: HqAssetBank | null = null;
 let _loadPromise: Promise<HqAssetBank> | null = null;
+let _sharedAvatarLoader: GLTFLoader | null = null;
+const _avatarLoadPromises = new Map<number, Promise<THREE.Group | null>>();
 
 function resolveModelUrl(filename: string): string {
   const rawBase = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL;
@@ -943,9 +945,34 @@ export function getHqAssetBankSync(): HqAssetBank | null {
 }
 
 /**
- * Asynchronously loads all CC0 + Blender BVH-AO Zelda cel-shaded GLB models once,
- * including all 9 unique sculpted rigged avatars (avatar_0..8.glb), 5 sculpted animals,
- * and sleek race car with graceful fallbacks.
+ * Lazily fetches and caches a sculpted rigged avatar GLB (`avatar_0..9.glb`) on demand.
+ * Returns the prepared master group immediately if cached, or kicks off a deduplicated
+ * background download and returns null (callers fall back to `characterHumanScene` until ready).
+ */
+export function ensureHqAvatarLoaded(
+  bank: HqAssetBank,
+  avatarIdx: number
+): THREE.Group | null {
+  const idx = Math.max(0, Math.min(AVATAR_COUNT - 1, Math.floor(avatarIdx)));
+  const cached = bank.avatarScenes[idx];
+  if (cached) return cached;
+
+  if (!_avatarLoadPromises.has(idx)) {
+    const loader = _sharedAvatarLoader ?? (_sharedAvatarLoader = new GLTFLoader());
+    const p = loadOptionalGlbScene(loader, `avatar_${idx}.glb`).then((raw) => {
+      if (!raw) return null;
+      const prepared = prepareRiggedAvatarMaster(raw);
+      bank.avatarScenes[idx] = prepared;
+      return prepared;
+    });
+    _avatarLoadPromises.set(idx, p);
+  }
+  return null;
+}
+
+/**
+ * Asynchronously loads all core CC0 + Blender BVH-AO GLB models once.
+ * Sculpted avatars (`avatar_0..9.glb`) are lazy-loaded on demand via `ensureHqAvatarLoaded`.
  */
 export function loadHqAssetBank(): Promise<HqAssetBank> {
   if (_cachedBank) return Promise.resolve(_cachedBank);
@@ -976,10 +1003,6 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
     loadGlbScene(loader, 'arch_computer.glb'),
   ]);
 
-  const avatarPromises = Promise.all(
-    Array.from({ length: AVATAR_COUNT }, (_, i) => loadOptionalGlbScene(loader, `avatar_${i}.glb`))
-  );
-
   const extraPromise = Promise.all([
     loadOptionalGlbScene(loader, 'race_car.glb'),
     loadOptionalGlbScene(loader, 'animal_cow.glb'),
@@ -994,7 +1017,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
     loadOptionalGlbScene(loader, 'weapon_chain.glb'),
   ]);
 
-  _loadPromise = Promise.all([corePromise, avatarPromises, extraPromise])
+  _loadPromise = Promise.all([corePromise, extraPromise])
     .then(
       ([
         [
@@ -1019,7 +1042,6 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           archNeonRaw,
           archComputerRaw,
         ],
-        avatarRaws,
         [
           raceCarRaw,
           cowRaw,
@@ -1078,16 +1100,13 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
             : createFallbackAnimalSpec(0xffffff, 0.88, 0.82, 0.42),
         };
 
-        const preparedFallbackChar = characterHumanRaw
+        const characterHumanScene = characterHumanRaw
           ? prepareRiggedAvatarMaster(characterHumanRaw)
-          : avatarRaws.find((a): a is THREE.Group => a !== null)
-            ? prepareRiggedAvatarMaster(avatarRaws.find((a): a is THREE.Group => a !== null)!)
-            : new THREE.Group();
-
-        const avatarScenes: THREE.Group[] = avatarRaws.map((raw) =>
-          raw ? prepareRiggedAvatarMaster(raw) : preparedFallbackChar
+          : new THREE.Group();
+        const avatarScenes: (THREE.Group | null)[] = Array.from(
+          { length: AVATAR_COUNT },
+          () => null
         );
-        const characterHumanScene = characterHumanRaw ? preparedFallbackChar : avatarScenes[2];
 
         const archGlassSpec = extractInstancedSpec(archGlassRaw, {
           surfaceKind: 'glass',
@@ -1409,10 +1428,9 @@ export function cloneHqHumanCharacter(
       ? preserveModelColors
       : !isCustomSkin && avatarIdx !== undefined;
 
-  const sourceScene =
-    avatarIdx !== undefined && bank.avatarScenes[clampedAvatar]
-      ? bank.avatarScenes[clampedAvatar]
-      : bank.characterHumanScene;
+  const loadedAvatar =
+    avatarIdx !== undefined ? ensureHqAvatarLoaded(bank, clampedAvatar) : null;
+  const sourceScene = loadedAvatar ?? bank.characterHumanScene;
 
   const root = new THREE.Group();
   const model = cloneSkinned(sourceScene) as THREE.Group;

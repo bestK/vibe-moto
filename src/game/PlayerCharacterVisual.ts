@@ -10,6 +10,7 @@ import {
 import {
   cloneCustomWeaponMesh,
   cloneHqHumanCharacter,
+  ensureHqAvatarLoaded,
   poseHqHumanWalking,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
@@ -145,6 +146,7 @@ export class PlayerCharacterVisual {
   private hqBank: HqAssetBank | null = null;
   private hqHumanRig: HqHumanRig | null = null;
   private hqAvatarKey = '';
+  private hqPendingAvatarIdx: number | null = null;
   private currentCharPalette: HqCharacterPalette = {
     jacket: 0x232838,
     accent: 0x38e2d4,
@@ -369,7 +371,13 @@ export class PlayerCharacterVisual {
     const rawIdx = this.lastAvatarIdx >= 0 ? this.lastAvatarIdx : 0;
     const normIdx = ((Math.floor(rawIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
     const isCustom = this.lastCustomSkinKey !== '';
-    const desiredKey = `${normIdx}|${isCustom}`;
+    const targetIdx = isCustom ? undefined : normIdx;
+    const loadedAvatar =
+      targetIdx !== undefined ? ensureHqAvatarLoaded(this.hqBank, targetIdx) : null;
+    const avatarReady = targetIdx === undefined || loadedAvatar !== null ? 1 : 0;
+    this.hqPendingAvatarIdx =
+      avatarReady === 0 && targetIdx !== undefined ? targetIdx : null;
+    const desiredKey = `${normIdx}|${isCustom}|${avatarReady}`;
 
     if (this.hqHumanRig && this.hqAvatarKey === desiredKey) {
       this.hqHumanRig.root.visible = true;
@@ -385,7 +393,6 @@ export class PlayerCharacterVisual {
       this.hqHumanRig = null;
     }
 
-    const targetIdx = isCustom ? undefined : normIdx;
     this.hqHumanRig = cloneHqHumanCharacter(
       this.hqBank,
       this.currentCharPalette,
@@ -704,6 +711,13 @@ export class PlayerCharacterVisual {
     vy = 0,
     groundClearance = 0
   ): void {
+    if (
+      this.hqPendingAvatarIdx !== null &&
+      this.hqBank &&
+      this.hqBank.avatarScenes[this.hqPendingAvatarIdx] !== null
+    ) {
+      this.ensureHqHumanRig();
+    }
     const dt = this.animInit
       ? Math.max(0.001, Math.min(0.05, timeSec - this.lastAnimTime))
       : 1 / 60;

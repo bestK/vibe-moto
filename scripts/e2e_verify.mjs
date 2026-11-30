@@ -30,16 +30,7 @@ const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR || '';
 const SKIP_BUILD = process.argv.includes('--skip-build');
 
 const REQUIRED_GLBS = [
-  'avatar_0.glb',
-  'avatar_1.glb',
-  'avatar_2.glb',
-  'avatar_3.glb',
-  'avatar_4.glb',
-  'avatar_5.glb',
-  'avatar_6.glb',
-  'avatar_7.glb',
-  'avatar_8.glb',
-  'avatar_9.glb',
+  'character_human.glb',
   'animal_cow.glb',
   'animal_sheep.glb',
   'animal_dog.glb',
@@ -701,9 +692,15 @@ async function main() {
       assert(missingGlbs.length === 0, `Missing fetched GLBs: ${missingGlbs.join(', ')}`);
       assert(non200Glbs.length === 0, `Non-200 GLBs: ${non200Glbs.join(', ')}`);
 
+      const bootAvatarGlbs = [...glbResponses.keys()].filter((k) => /^avatar_\d+\.glb$/.test(k));
+      assert(
+        bootAvatarGlbs.length < 10,
+        `Expected lazy avatar loading at boot (<10 avatar GLBs), but all ${bootAvatarGlbs.length} were fetched eagerly`
+      );
+
       recordPass(
         'Boot & All GLB Assets HTTP 200',
-        `${glbResponses.size} models/*.glb fetched 200 OK (all ${REQUIRED_GLBS.length} required verified), 0 pageerrors, 0 shader errors, ${blockedFontRequests} external font reqs blocked`
+        `${glbResponses.size} models/*.glb fetched 200 OK (all ${REQUIRED_GLBS.length} required verified, ${bootAvatarGlbs.length}/10 lazy avatars on boot), 0 pageerrors, 0 shader errors, ${blockedFontRequests} external font reqs blocked`
       );
     } catch (err) {
       recordFail('Boot & All GLB Assets HTTP 200', err.message);
@@ -1106,6 +1103,16 @@ async function main() {
           `Expected avatar #${target.idx} label "${target.name}", got "${clicked.label}"`
         );
         await cdp.mouseClick(clicked.x, clicked.y, 'left');
+        const avatarGlbName = `avatar_${target.idx}.glb`;
+        const avatarDeadline = Date.now() + 5000;
+        while (Date.now() < avatarDeadline && !glbResponses.has(avatarGlbName)) {
+          await sleep(80);
+        }
+        const avatarResp = glbResponses.get(avatarGlbName);
+        assert(
+          avatarResp && avatarResp.status === 200,
+          `Expected lazy-loaded ${avatarGlbName} to return HTTP 200, got ${avatarResp ? avatarResp.status : 'not fetched'}`
+        );
         await cdp.waitFrames(10);
 
         const state = await cdp.eval(`({

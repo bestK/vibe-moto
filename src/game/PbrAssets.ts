@@ -15,7 +15,6 @@ export interface RealPbrBank {
   wood: PbrTextureSet;
   brick: PbrTextureSet;
   stone: PbrTextureSet;
-  bark: PbrTextureSet;
 }
 
 let _cachedBank: RealPbrBank | null = null;
@@ -67,9 +66,9 @@ export function getRealPbrBank(renderer?: THREE.WebGLRenderer): RealPbrBank {
   const maxAniso = renderer ? renderer.capabilities.getMaxAnisotropy() : 8;
 
   const makeSet = (prefix: string): PbrTextureSet => ({
-    map: loadPbrTex(loader, `textures/${prefix}_diff.jpg`, true, maxAniso),
-    normalMap: loadPbrTex(loader, `textures/${prefix}_nor.jpg`, false, maxAniso),
-    roughnessMap: loadPbrTex(loader, `textures/${prefix}_rough.jpg`, false, maxAniso),
+    map: loadPbrTex(loader, `textures/${prefix}_diff.webp`, true, maxAniso),
+    normalMap: loadPbrTex(loader, `textures/${prefix}_nor.webp`, false, maxAniso),
+    roughnessMap: loadPbrTex(loader, `textures/${prefix}_rough.webp`, false, maxAniso),
   });
 
   _cachedBank = {
@@ -80,7 +79,6 @@ export function getRealPbrBank(renderer?: THREE.WebGLRenderer): RealPbrBank {
     wood: makeSet('wood'),
     brick: makeSet('brick'),
     stone: makeSet('stone'),
-    bark: makeSet('bark'),
   };
   return _cachedBank;
 }

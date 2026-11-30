@@ -22,6 +22,7 @@ import {
   cloneHqDeliveryBox,
   cloneHqHumanCharacter,
   cloneHqSuperbike,
+  ensureHqAvatarLoaded,
   poseHqHumanRiding,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
@@ -430,6 +431,7 @@ export class BikeVisual {
   private readonly hqOwnedMats = new Set<THREE.Material>();
   private hqHumanRig: HqHumanRig | null = null;
   private hqAvatarKey = '';
+  private hqPendingAvatarIdx: number | null = null;
   private hqBikeKey = '';
   private hqDeliveryPod: {
     group: THREE.Group;
@@ -694,7 +696,19 @@ export class BikeVisual {
     const isCustomSkin = !this.isBot && !isDelivery && this.lastCustomSkinKey !== '';
     const rawAvatar = this.lastAvatarIdx >= 0 ? this.lastAvatarIdx : 0;
     const normAvatar = ((Math.floor(rawAvatar) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
-    const desiredKey = `${normAvatar}|${isCustomSkin ? 1 : 0}|${this.deliveryRole ?? ''}`;
+    const targetAvatarIdx = isDelivery
+      ? this.deliveryRole === 'meituan'
+        ? 3
+        : 2
+      : isCustomSkin
+        ? undefined
+        : normAvatar;
+    const loadedAvatar =
+      targetAvatarIdx !== undefined ? ensureHqAvatarLoaded(this.hqBank, targetAvatarIdx) : null;
+    const avatarReady = targetAvatarIdx === undefined || loadedAvatar !== null ? 1 : 0;
+    this.hqPendingAvatarIdx =
+      avatarReady === 0 && targetAvatarIdx !== undefined ? targetAvatarIdx : null;
+    const desiredKey = `${normAvatar}|${isCustomSkin ? 1 : 0}|${this.deliveryRole ?? ''}|${avatarReady}`;
 
     if (this.hqHumanRig && this.hqAvatarKey === desiredKey) {
       this.hqHumanRig.root.visible = true;
@@ -710,13 +724,6 @@ export class BikeVisual {
       this.hqHumanRig = null;
     }
 
-    const targetAvatarIdx = isDelivery
-      ? this.deliveryRole === 'meituan'
-        ? 3
-        : 2
-      : isCustomSkin
-        ? undefined
-        : normAvatar;
     const preserveModelColors = !isDelivery && !isCustomSkin;
 
     this.hqHumanRig = cloneHqHumanCharacter(
@@ -1113,6 +1120,13 @@ export class BikeVisual {
       this.cachedPeerSkin = !state.isBot && !role ? getPeerCustomSkin(state.id) : null;
     }
     this.setPalette(state.colorIdx, state.isBot, role, state.avatarIdx, this.cachedPeerSkin);
+    if (
+      this.hqPendingAvatarIdx !== null &&
+      this.hqBank &&
+      this.hqBank.avatarScenes[this.hqPendingAvatarIdx] !== null
+    ) {
+      this.ensureHqHumanRig();
+    }
     const enraged = Boolean(state.enraged);
 
     // Enraged glowing red/amber visor flash for delivery riders
