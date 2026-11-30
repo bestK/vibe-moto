@@ -1,117 +1,226 @@
 import {
+  type ArcadeConnectionStatus,
   type ArcadeGameId,
   type ArcadeGameSession,
   type ArcadeHudSnapshot,
+  type ArcadeLeaderboardEntry,
   type ArcadeMatchResult,
+  type ArcadeNetBridge,
+  type ArcadeNetEvent,
+  type ArcadePeerStatePacket,
   type ArcadeRoomSpec,
   type ArcadeSessionCallbacks,
 } from './arcadeTypes';
 
-type Team = 'blue' | 'red';
+// ============================================================================
+// Constants & Tuning
+// ============================================================================
 
-type ObstacleKind = 'cabin' | 'pine' | 'snowman' | 'fortWall' | 'icePillar' | 'boulder';
+const WORLD_SIZE = 2600;
+const WORLD_HALF = WORLD_SIZE * 0.5;
+const MATCH_DURATION_SEC = 120;
+const TARGET_MASS = 1600;
 
-interface Obstacle {
+const START_MASS = 32;
+const SPLIT_MIN_MASS = 36;
+const EJECT_MIN_MASS = 32;
+const EJECT_COST_MASS = 12;
+const EJECT_GIVE_MASS = 10;
+const MAX_LOCAL_CELLS = 8;
+const MAX_BOT_CELLS = 4;
+
+const EAT_MASS_RATIO = 1.18;
+const RESPAWN_DELAY_SEC = 2.4;
+const EJECT_COOLDOWN_SEC = 0.13;
+const NET_STATE_INTERVAL_SEC = 1 / 18; // ~18 Hz
+const HUD_EMIT_INTERVAL_SEC = 0.1;
+
+const PELLET_COUNT = 260;
+const PELLET_RESPAWN_SEC = 6.5;
+
+const SPIKE_BASE_MASS = 95;
+const SPIKE_FEED_THRESHOLD = 5;
+const SPIKE_RESPAWN_SEC = 10.5;
+
+const GOLDEN_CORE_MASS = 45;
+const MAX_PARTICLES = 220;
+
+const PLAYER_PALETTE = [
+  '#2ee6d6', // Frost Cyan
+  '#45b6ff', // Glacier Blue
+  '#ff6b8b', // Coral Frost
+  '#ffb84d', // Solar Amber
+  '#a78bfa', // Aurora Violet
+  '#35e07b', // Signal Mint
+  '#f472b6', // Rose Quartz
+  '#38bdf8', // Sky Ice
+  '#fb923c', // Tangerine
+  '#4ade80', // Emerald
+  '#e879f9', // Orchid
+  '#facc15', // Polar Gold
+];
+
+const BOT_NAMES = [
+  'FrostByte',
+  'Polaris',
+  'Glacier',
+  'Mochi',
+  'Skadi',
+  'Icicle',
+  'YetiKing',
+  'Blizzard',
+  'Avalanche',
+  'SnowFox',
+  'Nordic',
+  'Cryo',
+  'Boreal',
+  'Tundra',
+  'Permafrost',
+  'Vortex',
+];
+
+const PELLET_COLORS = [
+  '#38f2e6',
+  '#60c5ff',
+  '#7ef7d4',
+  '#a5b4fc',
+  '#f9a8d4',
+  '#fcd34d',
+  '#6ee7b7',
+  '#93c5fd',
+];
+
+// ============================================================================
+// Internal Types
+// ============================================================================
+
+interface SnowCell {
   id: number;
-  kind: ObstacleKind;
   x: number;
   y: number;
-  w: number;
-  h: number;
+  vx: number;
+  vy: number;
+  boostVx: number;
+  boostVy: number;
+  mass: number;
   radius: number;
-  isCircle: boolean;
-  destructible: boolean;
-  hp: number;
-  maxHp: number;
-  broken: boolean;
-  rebuildTimer: number;
-  tint: string;
+  mergeTimer: number;
+  scaleX: number;
+  scaleY: number;
+  rollPhase: number;
 }
 
-interface Fighter {
+interface BotPlayer {
   id: string;
   name: string;
-  team: Team;
-  isPlayer: boolean;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  aimAngle: number;
-  hp: number;
-  maxHp: number;
+  color: string;
+  cells: SnowCell[];
   alive: boolean;
   respawnTimer: number;
-  spawnShieldTimer: number;
-  dashTimer: number;
-  dashCooldown: number;
-  dashDirX: number;
-  dashDirY: number;
-  charging: boolean;
-  chargeTime: number;
-  fireCooldown: number;
-  hitFlashTimer: number;
-  outOfCombatTimer: number;
-  tripleTimer: number;
   kills: number;
-  deaths: number;
-  streak: number;
-  walkPhase: number;
-  // AI fields
-  aiStrafeDir: number;
-  aiStrafeTimer: number;
-  aiDesiredCharge: number;
+  aiDirX: number;
+  aiDirY: number;
+  aiDecisionTimer: number;
+  aiSplitCooldown: number;
   aiWanderX: number;
   aiWanderY: number;
-  aiDecisionTimer: number;
+  nextCellId: number;
 }
 
-interface Snowball {
+interface RemoteCellVisual {
   id: number;
-  ownerId: string;
-  ownerName: string;
-  team: Team;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  vx: number;
+  vy: number;
+  mass: number;
+  targetMass: number;
+  radius: number;
+  rollPhase: number;
+}
+
+interface RemotePeerVisual {
+  id: string;
+  name: string;
+  color: string;
+  alive: boolean;
+  kills: number;
+  totalMass: number;
+  lastSeenLocalMs: number;
+  cells: Map<number, RemoteCellVisual>;
+}
+
+interface Pellet {
+  id: number;
+  x: number;
+  y: number;
+  mass: number;
+  radius: number;
+  color: string;
+  shape: 0 | 1 | 2;
+  active: boolean;
+  respawnTimer: number;
+  respawnCount: number;
+  phase: number;
+  popScale: number;
+}
+
+interface GoldenCore {
+  id: number;
+  x: number;
+  y: number;
+  mass: number;
+  radius: number;
+  active: boolean;
+  respawnTimer: number;
+  phase: number;
+}
+
+interface FrostSpike {
+  id: number;
   x: number;
   y: number;
   vx: number;
   vy: number;
-  z: number;
-  vz: number;
+  mass: number;
   radius: number;
-  damage: number;
-  knockback: number;
-  mega: boolean;
-  golden: boolean;
-  life: number;
-  maxLife: number;
-  trail: Array<{ x: number; y: number; z: number }>;
+  active: boolean;
+  respawnTimer: number;
+  feedCount: number;
+  lastFeedDirX: number;
+  lastFeedDirY: number;
+  rotAngle: number;
+  pulse: number;
+  isDynamic: boolean;
+}
+
+interface EjectedSnow {
+  id: number;
+  ownerId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  mass: number;
+  radius: number;
+  color: string;
+  age: number;
+  maxAge: number;
 }
 
 interface Particle {
   x: number;
   y: number;
-  z: number;
   vx: number;
   vy: number;
-  vz: number;
   radius: number;
   color: string;
   alpha: number;
   life: number;
   maxLife: number;
-  gravity: number;
-  kind: 'snow' | 'spark' | 'chunk' | 'ring';
-}
-
-interface SplatDecal {
-  x: number;
-  y: number;
-  radius: number;
-  color: string;
-  alpha: number;
-  life: number;
-  maxLife: number;
+  kind: 'shard' | 'ring' | 'spark';
 }
 
 interface FloatingPopup {
@@ -125,49 +234,121 @@ interface FloatingPopup {
   maxLife: number;
 }
 
-interface Powerup {
-  id: number;
-  x: number;
-  y: number;
-  active: boolean;
-  respawnTimer: number;
-  bobPhase: number;
-}
-
-interface Snowflake {
+interface AmbientFlake {
   x: number;
   y: number;
   r: number;
   speedY: number;
   driftX: number;
-  phase: number;
   alpha: number;
+  phase: number;
 }
 
-const WORLD_W = 1200;
-const WORLD_H = 740;
-const TARGET_SCORE = 15;
-const MATCH_DURATION_SEC = 90;
-const MAX_CHARGE_SEC = 0.85;
-const RESPAWN_SEC = 2.5;
-const DASH_DURATION = 0.22;
-const DASH_COOLDOWN = 2.2;
-const DASH_SPEED = 690;
+interface RenderableCell {
+  ownerId: string;
+  ownerName: string;
+  color: string;
+  kind: 'local' | 'human' | 'bot';
+  x: number;
+  y: number;
+  radius: number;
+  mass: number;
+  scaleX: number;
+  scaleY: number;
+  rollPhase: number;
+  isLeaderBiggest: boolean;
+}
 
-const BLUE_BOT_NAMES = ['FrostByte', 'Polaris', 'Glacier', 'Mochi', 'Skadi', 'Icicle'];
-const RED_BOT_NAMES = ['YetiKing', 'Blizzard', 'Avalanche', 'SnowFox', 'Crimson', 'Nord'];
+// ============================================================================
+// Pure Math & PRNG Helpers
+// ============================================================================
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-function hypot2(dx: number, dy: number): number {
-  return Math.hypot(dx, dy);
-}
-
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
+
+function hashString(input: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function massToRadius(mass: number): number {
+  return Math.sqrt(Math.max(8, mass)) * 4.2 + 8;
+}
+
+function massToSpeed(mass: number, isIceRoom: boolean): number {
+  const base = 375 / Math.pow(Math.max(18, mass) / 28, 0.34);
+  const clamped = clamp(base, 108, 425);
+  return isIceRoom ? clamped * 1.14 : clamped;
+}
+
+function canCellEat(attackerMass: number, attackerR: number, victimMass: number, victimR: number, distSq: number): boolean {
+  if (attackerMass < victimMass * EAT_MASS_RATIO) return false;
+  const coverDist = Math.max(attackerR * 0.42, attackerR - victimR * 0.35);
+  return distSq <= coverDist * coverDist;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3
+    ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+    : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(46, 230, 214, ${alpha})`;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function mixWithWhite(hex: string, ratio: number): string {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3
+    ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+    : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return '#e6ffff';
+  const r = Math.round(((num >> 16) & 255) + (255 - ((num >> 16) & 255)) * ratio);
+  const g = Math.round(((num >> 8) & 255) + (255 - ((num >> 8) & 255)) * ratio);
+  const b = Math.round((num & 255) + (255 - (num & 255)) * ratio);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function darkenHex(hex: string, ratio: number): string {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3
+    ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+    : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return '#0b3a4a';
+  const f = 1 - ratio;
+  const r = Math.round(((num >> 16) & 255) * f);
+  const g = Math.round(((num >> 8) & 255) * f);
+  const b = Math.round((num & 255) * f);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+// ============================================================================
+// SnowballArenaGame (Agar.io / Ball Battle Style + MQTT Multiplayer)
+// ============================================================================
 
 export class SnowballArenaGame implements ArcadeGameSession {
   public readonly gameId: ArcadeGameId = 'snowball';
@@ -177,64 +358,93 @@ export class SnowballArenaGame implements ArcadeGameSession {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly playerName: string;
   private readonly callbacks: ArcadeSessionCallbacks;
+  private readonly net?: ArcadeNetBridge;
+  private readonly localId: string;
+  private readonly localColor: string;
+  private readonly roomSeed: number;
 
+  // Viewport & camera
   private viewW = 960;
   private viewH = 580;
   private dpr = 1;
-  private camX = WORLD_W * 0.5;
-  private camY = WORLD_H * 0.5;
-  private camZoom = 0.8;
+  private camX = WORLD_HALF;
+  private camY = WORLD_HALF;
+  private camZoom = 0.85;
   private shakeTime = 0;
   private shakeStrength = 0;
 
+  // Loop & match state
   private running = false;
   private destroyed = false;
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private elapsedSec = 0;
-  private hudEmitAccum = 0;
-
-  private blueScore = 0;
-  private redScore = 0;
   private timeRemainingSec = MATCH_DURATION_SEC;
   private matchOver = false;
   private matchResult: ArcadeMatchResult | undefined;
+  private hudEmitAccum = 0;
+  private netPubAccum = 0;
 
-  private fighters: Fighter[] = [];
-  private player!: Fighter;
-  private obstacles: Obstacle[] = [];
-  private snowballs: Snowball[] = [];
+  // Local player state
+  private localCells: SnowCell[] = [];
+  private localAlive = true;
+  private localRespawnTimer = 0;
+  private localKills = 0;
+  private localDeaths = 0;
+  private localStreak = 0;
+  private localPeakMass = START_MASS;
+  private nextLocalCellId = 1;
+  private ejectCooldown = 0;
+
+  // World entities
+  private pellets: Pellet[] = [];
+  private goldenCores: GoldenCore[] = [];
+  private spikes: FrostSpike[] = [];
+  private ejected: EjectedSnow[] = [];
+  private bots: BotPlayer[] = [];
+  private remotePeers = new Map<string, RemotePeerVisual>();
+  private recentEatenRemote = new Map<string, number>();
+
   private particles: Particle[] = [];
-  private decals: SplatDecal[] = [];
   private popups: FloatingPopup[] = [];
-  private powerups: Powerup[] = [];
-  private snowflakes: Snowflake[] = [];
+  private ambientFlakes: AmbientFlake[] = [];
   private killFeed: string[] = [];
 
-  // Room-specific mechanics
-  private blizzardCooldown = 12;
+  private nextEjectId = 1;
+  private nextSpikeId = 1;
+  private nextBotIndex = 0;
+
+  // Room-specific mechanics (snow-2 blizzard gusts)
+  private blizzardCooldown = 14;
   private blizzardActiveTimer = 0;
   private blizzardWindX = 0;
   private blizzardWindY = 0;
-  private windDirSign = 1;
+  private blizzardAngle = 0.35;
+
+  // Leaderboard cache
+  private cachedLeaderboard: ArcadeLeaderboardEntry[] = [];
+  private cachedRank = 1;
+  private cachedTotalCompetitors = 1;
+  private leaderOwnerId = '';
 
   // Input state
+  private inputMode: 'mouse' | 'keyboard' | 'touch' = 'mouse';
   private keys = new Set<string>();
   private mouseCanvasX = 480;
   private mouseCanvasY = 290;
   private hasMouseMoved = false;
-  private mouseDown = false;
   private touchMoveX = 0;
   private touchMoveY = 0;
-  private touchAimX = 0;
-  private touchAimY = 0;
-  private touchFireHeld = false;
+  private lastAimDirX = 1;
+  private lastAimDirY = 0;
+  private primaryHeld = false;
+  private ejectKeyHeld = false;
 
-  private nextProjectileId = 1;
+  // Subscriptions & DOM listeners
   private listenersAttached = false;
-  private groundPatternCanvas: HTMLCanvasElement | null = null;
+  private unsubNetEvents: (() => void) | null = null;
+  private unsubNetPeers: (() => void) | null = null;
 
-  // Bound event listeners
   private readonly onKeyDown: (e: KeyboardEvent) => void;
   private readonly onKeyUp: (e: KeyboardEvent) => void;
   private readonly onMouseMove: (e: MouseEvent) => void;
@@ -242,6 +452,9 @@ export class SnowballArenaGame implements ArcadeGameSession {
   private readonly onMouseUp: (e: MouseEvent) => void;
   private readonly onContextMenu: (e: MouseEvent) => void;
   private readonly onWindowBlur: () => void;
+
+  // Reusable scratch array to minimize per-frame GC
+  private readonly renderCellScratch: RenderableCell[] = [];
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -258,6 +471,10 @@ export class SnowballArenaGame implements ArcadeGameSession {
     this.room = room;
     this.playerName = (playerName || 'Rider').trim().slice(0, 14) || 'Rider';
     this.callbacks = callbacks;
+    this.net = callbacks.net;
+    this.localId = this.net?.localId || `local-${hashString(this.playerName).toString(16)}`;
+    this.localColor = PLAYER_PALETTE[hashString(this.localId) % PLAYER_PALETTE.length];
+    this.roomSeed = this.net ? this.net.getRoomSeed(room.id) : hashString(`vmoto-snow-${room.id}`);
 
     this.onKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
     this.onKeyUp = (e: KeyboardEvent) => this.handleKeyUp(e);
@@ -269,18 +486,22 @@ export class SnowballArenaGame implements ArcadeGameSession {
     };
     this.onWindowBlur = () => {
       this.keys.clear();
-      this.mouseDown = false;
-      this.touchFireHeld = false;
+      this.primaryHeld = false;
+      this.ejectKeyHeld = false;
     };
 
-    this.buildGroundTexture();
-    this.initSnowflakes();
+    this.initAmbientFlakes();
     this.resize(
       canvas.clientWidth || canvas.width || 960,
       canvas.clientHeight || canvas.height || 580,
     );
+    this.attachNetBridge();
     this.resetMatchState();
   }
+
+  // ============================================================================
+  // Public ArcadeGameSession Lifecycle
+  // ============================================================================
 
   public start(): void {
     if (this.destroyed) return;
@@ -288,6 +509,7 @@ export class SnowballArenaGame implements ArcadeGameSession {
     if (this.running) return;
     this.running = true;
     this.lastTimestamp = performance.now();
+    this.publishLocalNetState();
     this.emitHudSnapshot(true);
     this.rafId = requestAnimationFrame(this.tick);
   }
@@ -295,6 +517,7 @@ export class SnowballArenaGame implements ArcadeGameSession {
   public restart(): void {
     if (this.destroyed) return;
     this.resetMatchState();
+    this.publishLocalNetState();
     this.emitHudSnapshot(true);
     if (!this.running) {
       this.start();
@@ -310,21 +533,14 @@ export class SnowballArenaGame implements ArcadeGameSession {
     this.canvas.width = Math.max(1, Math.floor(safeW * this.dpr));
     this.canvas.height = Math.max(1, Math.floor(safeH * this.dpr));
 
-    const fitScale = Math.min(safeW / WORLD_W, safeH / WORLD_H);
-    if (safeW < 640) {
-      // Mobile: slightly closer zoom with smooth camera follow so fighters stay crisp & readable
-      this.camZoom = clamp(Math.max(fitScale * 1.35, 0.56), 0.52, 0.95);
-    } else {
-      this.camZoom = clamp(fitScale * 1.02, 0.52, 1.25);
-    }
-
     if (!this.hasMouseMoved) {
-      this.mouseCanvasX = safeW * 0.68;
+      this.mouseCanvasX = safeW * 0.65;
       this.mouseCanvasY = safeH * 0.5;
     }
   }
 
   public destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
     this.running = false;
     if (this.rafId !== null) {
@@ -332,106 +548,332 @@ export class SnowballArenaGame implements ArcadeGameSession {
       this.rafId = null;
     }
     this.detachListeners();
+    if (this.net) {
+      this.net.publishState({
+        roomId: this.room.id,
+        gameId: 'snowball',
+        snow: {
+          alive: false,
+          color: this.localColor,
+          kills: this.localKills,
+          totalMass: 0,
+          cells: [],
+        },
+      });
+    }
+    if (this.unsubNetEvents) {
+      this.unsubNetEvents();
+      this.unsubNetEvents = null;
+    }
+    if (this.unsubNetPeers) {
+      this.unsubNetPeers();
+      this.unsubNetPeers = null;
+    }
     this.keys.clear();
   }
 
   public getHudSnapshot(): ArcadeHudSnapshot {
-    const chargeRatio = this.player?.charging
-      ? clamp(this.player.chargeTime / MAX_CHARGE_SEC, 0, 1)
-      : 0;
+    const localMass = Math.round(this.getLocalTotalMass());
+    const topRivalMass = this.getTopRivalMass();
+    const splitReady = this.isSplitReady();
+    const ejectReady = this.isEjectReady();
+    const cellCount = this.localCells.length;
+    const onlineHumans = this.getOnlineHumansCount();
+    const connectionStatus: ArcadeConnectionStatus = this.net ? this.net.getStatus() : 'offline';
 
-    let statusHintZh = 'WASD 移动 · 按住左键蓄力雪球 · 空格/右键雪地翻滚';
-    let statusHintEn = 'WASD Move · Hold Click Charge Snowball · Space/R-Click Dash';
+    let statusHintZh = '鼠标或WASD控制滚动 · SPACE分裂冲刺 · W/E吐雪喂刺';
+    let statusHintEn = 'Mouse/WASD Steer · SPACE Split Dash · W/E Eject Snow';
 
     if (this.matchOver && this.matchResult) {
-      statusHintZh = this.matchResult.won ? '胜利！雪球大师诞生！' : '惜败！再来一局雪地复仇！';
-      statusHintEn = this.matchResult.won ? 'Victory! Snowball Champion!' : 'Defeat! Ready for a rematch?';
-    } else if (!this.player.alive) {
-      const sec = Math.max(0.1, this.player.respawnTimer).toFixed(1);
-      statusHintZh = `被冻住啦！${sec}s 后重返雪场...`;
-      statusHintEn = `Frozen out! Respawning in ${sec}s...`;
-    } else if (this.player.tripleTimer > 0) {
-      statusHintZh = `金色三连雪球狂热！剩余 ${this.player.tripleTimer.toFixed(1)}s`;
-      statusHintEn = `Golden Triple-Snowball Frenzy! ${this.player.tripleTimer.toFixed(1)}s`;
+      statusHintZh = this.matchResult.won
+        ? '登顶冰原！雪球吞噬霸主诞生！'
+        : `对局结束！最终排名 #${this.cachedRank}，再来一局冲刺榜首！`;
+      statusHintEn = this.matchResult.won
+        ? 'Arena Dominated! Snowball Champion!'
+        : `Match finished at Rank #${this.cachedRank}. Ready for a rematch?`;
+    } else if (!this.localAlive) {
+      const sec = Math.max(0.1, this.localRespawnTimer).toFixed(1);
+      statusHintZh = `雪球已被吞噬！${sec}s 后重新入场...`;
+      statusHintEn = `Devoured! Respawning in ${sec}s...`;
     } else if (this.room.id === 'snow-2' && this.blizzardActiveTimer > 0) {
-      statusHintZh = '暴风雪来袭！强风会吹偏雪球弹道！';
-      statusHintEn = 'Blizzard Gust! Crosswinds curve snowball arcs!';
+      statusHintZh = '暴风雪气流来袭！注意霜刺裂谷漂移与炸刺时机！';
+      statusHintEn = 'Blizzard Gust active! Watch drift and Frost Spikes!';
     } else if (this.room.id === 'snow-3') {
-      statusHintZh = '极光冰湖低摩擦漂移 · 抢夺金色雪星三连发！';
-      statusHintEn = 'Low-friction Aurora Ice · Grab Golden Stars for Triple Volley!';
+      statusHintZh = '极光低摩擦冰面 · 抢夺金色极光冰核 (+45 Mass)！';
+      statusHintEn = 'Low-friction Aurora Ice · Capture Golden Cores (+45 Mass)!';
+    } else if (splitReady) {
+      statusHintZh = '质量达标！按 SPACE 或左键分裂突袭吞噬小型雪球！';
+      statusHintEn = 'Split ready! Press SPACE or Click to split-ambush smaller foes!';
     }
 
-    const weaponLabel = this.player.tripleTimer > 0
-      ? 'TRIPLE SNOW'
-      : chargeRatio >= 0.8
-        ? 'MEGA SNOWBALL'
-        : 'SNOWBALL';
-
-    const dashReady = this.player.dashCooldown <= 0.05;
-    const ammoLabel = dashReady
-      ? 'DASH READY'
-      : `DASH ${this.player.dashCooldown.toFixed(1)}s`;
+    const largestMass = this.getLargestLocalMass();
+    const weaponLabel =
+      this.room.id === 'snow-2' && this.blizzardActiveTimer > 0
+        ? 'BLIZZARD GUST'
+        : `CELLS ${cellCount}/${MAX_LOCAL_CELLS}`;
+    const ammoLabel = splitReady
+      ? 'SPLIT READY'
+      : `GROW ${Math.min(SPLIT_MIN_MASS, Math.round(largestMass))}/${SPLIT_MIN_MASS}`;
 
     return {
-      playerScore: this.blueScore,
-      enemyScore: this.redScore,
-      targetScore: TARGET_SCORE,
+      playerScore: localMass,
+      enemyScore: topRivalMass,
+      targetScore: TARGET_MASS,
       timeRemainingSec: Math.max(0, Math.ceil(this.timeRemainingSec)),
-      hp: Math.max(0, Math.round(this.player.hp)),
-      maxHp: this.player.maxHp,
-      kills: this.player.kills,
-      deaths: this.player.deaths,
-      streak: this.player.streak,
+      hp: localMass,
+      maxHp: TARGET_MASS,
+      kills: this.localKills,
+      deaths: this.localDeaths,
+      streak: this.localStreak,
       weaponLabel,
       ammoLabel,
-      chargeRatio,
+      chargeRatio: clamp(largestMass / SPLIT_MIN_MASS, 0, 1),
       statusHintZh,
       statusHintEn,
       killFeed: [...this.killFeed],
       matchOver: this.matchOver,
       result: this.matchResult,
+      rank: this.cachedRank,
+      totalCompetitors: this.cachedTotalCompetitors,
+      mass: localMass,
+      cellCount,
+      splitReady,
+      ejectReady,
+      leaderboard: this.cachedLeaderboard.map((e) => ({ ...e })),
+      onlineHumans,
+      connectionStatus,
     };
   }
 
   public setTouchMove(dx: number, dy: number): void {
-    const len = hypot2(dx, dy);
-    if (len > 1) {
-      this.touchMoveX = dx / len;
-      this.touchMoveY = dy / len;
+    const len = Math.hypot(dx, dy);
+    if (len > 0.06) {
+      const clampedLen = Math.min(1, len);
+      this.touchMoveX = (dx / len) * clampedLen;
+      this.touchMoveY = (dy / len) * clampedLen;
+      this.lastAimDirX = dx / len;
+      this.lastAimDirY = dy / len;
+      this.inputMode = 'touch';
     } else {
-      this.touchMoveX = dx;
-      this.touchMoveY = dy;
+      this.touchMoveX = 0;
+      this.touchMoveY = 0;
     }
   }
 
   public setTouchAim(dx: number, dy: number): void {
-    const len = hypot2(dx, dy);
+    const len = Math.hypot(dx, dy);
     if (len > 0.08) {
-      this.touchAimX = dx / len;
-      this.touchAimY = dy / len;
-    } else {
-      this.touchAimX = 0;
-      this.touchAimY = 0;
+      this.lastAimDirX = dx / len;
+      this.lastAimDirY = dy / len;
     }
   }
 
   public triggerPrimaryAction(active: boolean): void {
-    const prev = this.touchFireHeld;
-    this.touchFireHeld = active;
-    if (this.matchOver || !this.player?.alive) return;
-    if (active && !prev) {
-      this.beginCharge(this.player);
-    } else if (!active && prev) {
-      this.releaseThrow(this.player);
+    const prev = this.primaryHeld;
+    this.primaryHeld = active;
+    if (active && !prev && !this.matchOver && this.localAlive) {
+      this.tryLocalSplit();
     }
   }
 
   public triggerSecondaryAction(): void {
-    if (this.matchOver || !this.player?.alive) return;
-    this.tryDash(this.player);
+    if (this.matchOver || !this.localAlive) return;
+    this.tryLocalEject();
   }
 
-  // ---- Lifecycle & Events ----
+  // ============================================================================
+  // Network Bridge (MQTT Multiplayer)
+  // ============================================================================
+
+  private attachNetBridge(): void {
+    if (!this.net) return;
+    this.unsubNetEvents = this.net.onEvent((ev) => this.handleNetEvent(ev));
+    this.unsubNetPeers = this.net.onPeersChange((peers) => this.syncRemotePeers(peers));
+    this.syncRemotePeers(this.net.getRoomPeers(this.room.id));
+  }
+
+  private syncRemotePeers(peers: ArcadePeerStatePacket[]): void {
+    const nowLocal = performance.now();
+    const seenIds = new Set<string>();
+
+    for (const pkt of peers) {
+      if (pkt.roomId !== this.room.id || pkt.gameId !== 'snowball') continue;
+      if (pkt.id === this.localId || !pkt.snow) continue;
+
+      seenIds.add(pkt.id);
+      let visual = this.remotePeers.get(pkt.id);
+      if (!visual) {
+        visual = {
+          id: pkt.id,
+          name: (pkt.name || 'Player').slice(0, 14),
+          color: pkt.snow.color || PLAYER_PALETTE[hashString(pkt.id) % PLAYER_PALETTE.length],
+          alive: pkt.snow.alive,
+          kills: pkt.snow.kills,
+          totalMass: pkt.snow.totalMass,
+          lastSeenLocalMs: nowLocal,
+          cells: new Map(),
+        };
+        this.remotePeers.set(pkt.id, visual);
+      } else {
+        visual.name = (pkt.name || visual.name).slice(0, 14);
+        if (pkt.snow.color) visual.color = pkt.snow.color;
+        visual.alive = pkt.snow.alive;
+        visual.kills = pkt.snow.kills;
+        visual.totalMass = pkt.snow.totalMass;
+        visual.lastSeenLocalMs = nowLocal;
+      }
+
+      const incomingIds = new Set<number>();
+      for (const rc of pkt.snow.cells) {
+        const eatenKey = `${pkt.id}:${rc.id}`;
+        if (this.recentEatenRemote.has(eatenKey)) continue;
+        incomingIds.add(rc.id);
+        const existing = visual.cells.get(rc.id);
+        if (existing) {
+          existing.targetX = clamp(rc.x, 12, WORLD_SIZE - 12);
+          existing.targetY = clamp(rc.y, 12, WORLD_SIZE - 12);
+          existing.vx = rc.vx;
+          existing.vy = rc.vy;
+          existing.targetMass = Math.max(10, rc.mass);
+        } else {
+          const safeMass = Math.max(10, rc.mass);
+          visual.cells.set(rc.id, {
+            id: rc.id,
+            x: clamp(rc.x, 12, WORLD_SIZE - 12),
+            y: clamp(rc.y, 12, WORLD_SIZE - 12),
+            targetX: clamp(rc.x, 12, WORLD_SIZE - 12),
+            targetY: clamp(rc.y, 12, WORLD_SIZE - 12),
+            vx: rc.vx,
+            vy: rc.vy,
+            mass: safeMass,
+            targetMass: safeMass,
+            radius: massToRadius(safeMass),
+            rollPhase: 0,
+          });
+        }
+      }
+
+      for (const existingId of visual.cells.keys()) {
+        if (!incomingIds.has(existingId)) {
+          visual.cells.delete(existingId);
+        }
+      }
+    }
+
+    for (const peerId of this.remotePeers.keys()) {
+      if (!seenIds.has(peerId)) {
+        this.remotePeers.delete(peerId);
+      }
+    }
+
+    this.rebalanceBotCount();
+  }
+
+  private handleNetEvent(ev: ArcadeNetEvent): void {
+    if (ev.roomId !== this.room.id) return;
+
+    if (ev.t === 'snow_pellet') {
+      if (ev.from === this.localId) return;
+      const pellet = this.pellets[ev.pelletId - 1];
+      if (pellet && pellet.id === ev.pelletId && pellet.active) {
+        pellet.active = false;
+        pellet.respawnTimer = PELLET_RESPAWN_SEC;
+        this.spawnBurst(pellet.x, pellet.y, pellet.color, 3, 75);
+      }
+      return;
+    }
+
+    if (ev.t === 'snow_eject') {
+      if (ev.from === this.localId) return;
+      this.ejected.push({
+        id: this.nextEjectId++,
+        ownerId: ev.from,
+        x: clamp(ev.x, 16, WORLD_SIZE - 16),
+        y: clamp(ev.y, 16, WORLD_SIZE - 16),
+        vx: ev.vx,
+        vy: ev.vy,
+        mass: clamp(ev.mass || EJECT_GIVE_MASS, 6, 16),
+        radius: massToRadius(clamp(ev.mass || EJECT_GIVE_MASS, 6, 16)) * 0.65,
+        color: ev.color || '#7ef7d4',
+        age: 0,
+        maxAge: 28,
+      });
+      return;
+    }
+
+    if (ev.t === 'snow_eat') {
+      if (ev.from === this.localId) return;
+      if (ev.victimId === this.localId) {
+        if (!this.localAlive || this.localCells.length === 0) return;
+        let idx = this.localCells.findIndex((c) => c.id === ev.victimCellId);
+        if (idx === -1 && this.localCells.length === 1) {
+          idx = 0;
+        }
+        if (idx !== -1) {
+          const eaten = this.localCells[idx];
+          this.localCells.splice(idx, 1);
+          this.spawnBurst(eaten.x, eaten.y, this.localColor, 14, 240);
+          this.spawnShockRing(eaten.x, eaten.y, eaten.radius * 1.4, '#ff6b8b');
+          this.addShake(0.24, 7);
+          this.addPopup(eaten.x, eaten.y - 12, `DEVOURED BY ${ev.fromName}`, '#ff6b8b', 1.15);
+
+          if (this.localCells.length === 0) {
+            this.localAlive = false;
+            this.localRespawnTimer = RESPAWN_DELAY_SEC;
+            this.localDeaths += 1;
+            this.localStreak = 0;
+            this.pushKillFeed(`${ev.fromName} >> ${this.playerName}`);
+          }
+          this.publishLocalNetState();
+          this.emitHudSnapshot(true);
+        }
+      } else {
+        // Peer-vs-peer eat: remove visual cell immediately and show feed
+        const victimPeer = this.remotePeers.get(ev.victimId);
+        if (victimPeer) {
+          const vc = victimPeer.cells.get(ev.victimCellId);
+          if (vc) {
+            this.spawnBurst(vc.x, vc.y, victimPeer.color, 10, 190);
+            victimPeer.cells.delete(ev.victimCellId);
+          }
+        }
+        this.pushKillFeed(`${ev.fromName} >> ${ev.victimName}`);
+      }
+    }
+  }
+
+  private publishLocalNetState(): void {
+    if (!this.net || this.destroyed) return;
+    const totalMass = Math.round(this.getLocalTotalMass());
+    this.net.publishState({
+      roomId: this.room.id,
+      gameId: 'snowball',
+      snow: {
+        alive: this.localAlive && this.localCells.length > 0,
+        color: this.localColor,
+        kills: this.localKills,
+        totalMass,
+        cells: this.localCells.map((c) => ({
+          id: c.id,
+          x: Math.round(c.x * 10) / 10,
+          y: Math.round(c.y * 10) / 10,
+          vx: Math.round(c.vx + c.boostVx),
+          vy: Math.round(c.vy + c.boostVy),
+          mass: Math.round(c.mass * 10) / 10,
+        })),
+      },
+    });
+  }
+
+  private getOnlineHumansCount(): number {
+    if (!this.net) return 1;
+    const reported = this.net.getRoomHumanCount(this.room.id);
+    return Math.max(1, reported, 1 + this.remotePeers.size);
+  }
+
+  // ============================================================================
+  // DOM Event Handling
+  // ============================================================================
 
   private attachListeners(): void {
     if (this.listenersAttached) return;
@@ -460,18 +902,20 @@ export class SnowballArenaGame implements ArcadeGameSession {
   private handleKeyDown(e: KeyboardEvent): void {
     const code = e.code;
     if (
-      code === 'KeyW' ||
-      code === 'KeyA' ||
-      code === 'KeyS' ||
-      code === 'KeyD' ||
+      code === 'Space' ||
       code === 'ArrowUp' ||
       code === 'ArrowDown' ||
       code === 'ArrowLeft' ||
       code === 'ArrowRight' ||
-      code === 'Space'
+      code === 'KeyW' ||
+      code === 'KeyA' ||
+      code === 'KeyS' ||
+      code === 'KeyD' ||
+      code === 'KeyE'
     ) {
       e.preventDefault();
     }
+
     this.keys.add(code);
 
     if (this.matchOver) {
@@ -481,370 +925,693 @@ export class SnowballArenaGame implements ArcadeGameSession {
       return;
     }
 
-    if ((code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight') && this.player.alive) {
-      this.tryDash(this.player);
+    if (
+      code === 'ArrowUp' ||
+      code === 'ArrowDown' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowRight' ||
+      code === 'KeyA' ||
+      code === 'KeyS' ||
+      code === 'KeyD'
+    ) {
+      this.inputMode = 'keyboard';
     }
-    if ((code === 'KeyJ' || code === 'Enter') && this.player.alive && !this.player.charging) {
-      this.beginCharge(this.player);
+
+    if (code === 'Space' && !e.repeat && this.localAlive) {
+      this.tryLocalSplit();
+    }
+
+    if (code === 'KeyE') {
+      this.ejectKeyHeld = true;
+      if (!e.repeat && this.localAlive) {
+        this.tryLocalEject();
+      }
+    }
+
+    if (code === 'KeyW') {
+      // Classic Agar.io W eject: always triggers eject on tap; in mouse mode holding W rapid-ejects
+      if (!e.repeat && this.localAlive) {
+        this.tryLocalEject();
+      }
+      if (this.inputMode === 'mouse') {
+        this.ejectKeyHeld = true;
+      }
     }
   }
 
   private handleKeyUp(e: KeyboardEvent): void {
     const code = e.code;
     this.keys.delete(code);
-    if ((code === 'KeyJ' || code === 'Enter') && this.player.charging && !this.mouseDown && !this.touchFireHeld) {
-      this.releaseThrow(this.player);
+    if (code === 'KeyE' || code === 'KeyW') {
+      if (!this.keys.has('KeyE') && !(this.inputMode === 'mouse' && this.keys.has('KeyW'))) {
+        this.ejectKeyHeld = false;
+      }
     }
   }
 
   private handleMouseMove(e: MouseEvent): void {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    this.mouseCanvasX = ((e.clientX - rect.left) / rect.width) * this.viewW;
-    this.mouseCanvasY = ((e.clientY - rect.top) / rect.height) * this.viewH;
+    const x = ((e.clientX - rect.left) / rect.width) * this.viewW;
+    const y = ((e.clientY - rect.top) / rect.height) * this.viewH;
+    this.mouseCanvasX = x;
+    this.mouseCanvasY = y;
     this.hasMouseMoved = true;
+    this.inputMode = 'mouse';
   }
 
   private handleMouseDown(e: MouseEvent): void {
     this.handleMouseMove(e);
-    if (this.matchOver || !this.player.alive) return;
+    if (this.matchOver || !this.localAlive) return;
     if (e.button === 0) {
       e.preventDefault();
-      this.mouseDown = true;
-      this.beginCharge(this.player);
+      this.tryLocalSplit();
     } else if (e.button === 2) {
       e.preventDefault();
-      this.tryDash(this.player);
+      this.tryLocalEject();
     }
   }
 
   private handleMouseUp(e: MouseEvent): void {
-    if (e.button === 0 && this.mouseDown) {
-      this.mouseDown = false;
-      if (this.player.alive && this.player.charging) {
-        this.releaseThrow(this.player);
-      }
+    if (e.button === 0) {
+      this.primaryHeld = false;
     }
   }
 
-  // ---- Setup & Map Builders ----
+  // ============================================================================
+  // World Initialization & Reset
+  // ============================================================================
 
-  private buildGroundTexture(): void {
-    const tile = document.createElement('canvas');
-    tile.width = 160;
-    tile.height = 160;
-    const tctx = tile.getContext('2d');
-    if (!tctx) return;
-
-    if (this.room.id === 'snow-3') {
-      // Aurora icy rink texture
-      tctx.fillStyle = '#0f273c';
-      tctx.fillRect(0, 0, 160, 160);
-      tctx.strokeStyle = 'rgba(130, 236, 255, 0.08)';
-      tctx.lineWidth = 1;
-      for (let i = 0; i < 12; i++) {
-        const sx = (i * 37) % 160;
-        const sy = (i * 53) % 160;
-        tctx.beginPath();
-        tctx.moveTo(sx, sy);
-        tctx.quadraticCurveTo(sx + 22, sy - 10, sx + 48, sy + 14);
-        tctx.stroke();
-      }
-      tctx.fillStyle = 'rgba(190, 250, 255, 0.06)';
-      for (let i = 0; i < 24; i++) {
-        tctx.beginPath();
-        tctx.arc((i * 41) % 160, (i * 67) % 160, 1.5 + (i % 3), 0, Math.PI * 2);
-        tctx.fill();
-      }
-    } else if (this.room.id === 'snow-2') {
-      // Blizzard fort packed snow & stone flagstones
-      tctx.fillStyle = '#c8daea';
-      tctx.fillRect(0, 0, 160, 160);
-      tctx.strokeStyle = 'rgba(130, 160, 192, 0.22)';
-      tctx.lineWidth = 1.2;
-      tctx.strokeRect(0, 0, 80, 80);
-      tctx.strokeRect(80, 80, 80, 80);
-      tctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-      for (let i = 0; i < 32; i++) {
-        tctx.beginPath();
-        tctx.arc((i * 29) % 160, (i * 59) % 160, 2 + (i % 4), 0, Math.PI * 2);
-        tctx.fill();
-      }
-    } else {
-      // Frost village fluffy snow
-      tctx.fillStyle = '#d9ecf7';
-      tctx.fillRect(0, 0, 160, 160);
-      tctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-      for (let i = 0; i < 38; i++) {
-        tctx.beginPath();
-        tctx.arc((i * 31) % 160, (i * 47) % 160, 2 + (i % 5), 0, Math.PI * 2);
-        tctx.fill();
-      }
-      tctx.fillStyle = 'rgba(150, 194, 224, 0.22)';
-      for (let i = 0; i < 18; i++) {
-        tctx.beginPath();
-        tctx.ellipse((i * 43) % 160, (i * 71) % 160, 9, 4, 0.2, 0, Math.PI * 2);
-        tctx.fill();
-      }
-    }
-    this.groundPatternCanvas = tile;
-  }
-
-  private initSnowflakes(): void {
-    this.snowflakes = [];
-    const count = this.room.id === 'snow-2' ? 95 : 64;
+  private initAmbientFlakes(): void {
+    this.ambientFlakes = [];
+    const count = this.room.id === 'snow-2' ? 90 : 58;
     for (let i = 0; i < count; i++) {
-      this.snowflakes.push({
-        x: Math.random() * WORLD_W,
-        y: Math.random() * WORLD_H,
-        r: 1.4 + Math.random() * 2.6,
-        speedY: 26 + Math.random() * 44,
-        driftX: (Math.random() - 0.5) * 28,
+      this.ambientFlakes.push({
+        x: Math.random() * 1400,
+        y: Math.random() * 900,
+        r: 1.1 + Math.random() * 2.2,
+        speedY: 22 + Math.random() * 40,
+        driftX: (Math.random() - 0.5) * 26,
+        alpha: 0.2 + Math.random() * 0.45,
         phase: Math.random() * Math.PI * 2,
-        alpha: 0.35 + Math.random() * 0.55,
       });
     }
   }
 
   private resetMatchState(): void {
-    this.blueScore = 0;
-    this.redScore = 0;
+    this.elapsedSec = 0;
     this.timeRemainingSec = MATCH_DURATION_SEC;
     this.matchOver = false;
     this.matchResult = undefined;
-    this.elapsedSec = 0;
     this.hudEmitAccum = 0;
+    this.netPubAccum = 0;
     this.shakeTime = 0;
     this.shakeStrength = 0;
-    this.snowballs = [];
+
+    this.localKills = 0;
+    this.localDeaths = 0;
+    this.localStreak = 0;
+    this.localPeakMass = START_MASS;
+    this.ejectCooldown = 0;
+    this.nextLocalCellId = 1;
+
+    this.ejected = [];
     this.particles = [];
-    this.decals = [];
     this.popups = [];
     this.killFeed = [];
-    this.powerups = [];
-    this.blizzardCooldown = 10;
+    this.recentEatenRemote.clear();
+
+    this.blizzardCooldown = 12;
     this.blizzardActiveTimer = 0;
     this.blizzardWindX = 0;
     this.blizzardWindY = 0;
 
-    this.buildArenaLayout();
-    this.spawnTeams();
-    this.camX = this.player.x;
-    this.camY = this.player.y;
+    this.buildDeterministicPellets();
+    this.buildDeterministicSpikes();
+    this.buildGoldenCores();
+    this.spawnLocalPlayer();
+
+    this.bots = [];
+    this.nextBotIndex = 0;
+    this.rebalanceBotCount();
+    this.updateLeaderboard();
   }
 
-  private buildArenaLayout(): void {
-    this.obstacles = [];
-    let oid = 1;
-    const addRect = (
-      kind: ObstacleKind,
-      x: number,
-      y: number,
-      w: number,
-      h: number,
-      destructible = false,
-      hp = 90,
-      tint = '#ffffff',
-    ) => {
-      this.obstacles.push({
-        id: oid++,
-        kind,
-        x,
-        y,
-        w,
-        h,
-        radius: Math.max(w, h) * 0.5,
-        isCircle: false,
-        destructible,
-        hp,
-        maxHp: hp,
-        broken: false,
-        rebuildTimer: 0,
-        tint,
+  private buildDeterministicPellets(): void {
+    this.pellets = [];
+    const rng = mulberry32(this.roomSeed ^ 0x9e3779b9);
+    const margin = 70;
+    for (let i = 1; i <= PELLET_COUNT; i++) {
+      const mass = 2.4 + rng() * 2.4;
+      this.pellets.push({
+        id: i,
+        x: margin + rng() * (WORLD_SIZE - margin * 2),
+        y: margin + rng() * (WORLD_SIZE - margin * 2),
+        mass,
+        radius: 5.5 + mass * 0.9,
+        color: PELLET_COLORS[Math.floor(rng() * PELLET_COLORS.length)],
+        shape: (Math.floor(rng() * 3) as 0 | 1 | 2),
+        active: true,
+        respawnTimer: 0,
+        respawnCount: 0,
+        phase: rng() * Math.PI * 2,
+        popScale: 1,
       });
-    };
-    const addCircle = (kind: ObstacleKind, x: number, y: number, radius: number, tint = '#ffffff') => {
-      this.obstacles.push({
-        id: oid++,
-        kind,
-        x,
-        y,
-        w: radius * 2,
-        h: radius * 2,
-        radius,
-        isCircle: true,
-        destructible: false,
-        hp: 999,
-        maxHp: 999,
-        broken: false,
-        rebuildTimer: 0,
-        tint,
-      });
-    };
+    }
+  }
 
-    if (this.room.id === 'snow-2') {
-      // Blizzard Fort: solid stone bastions + destructible snow-brick fort walls!
-      addRect('cabin', 310, 150, 92, 66, false, 999, '#6c849f');
-      addRect('cabin', 310, 524, 92, 66, false, 999, '#6c849f');
-      addRect('cabin', 798, 150, 92, 66, false, 999, '#6c849f');
-      addRect('cabin', 798, 524, 92, 66, false, 999, '#6c849f');
+  private buildDeterministicSpikes(): void {
+    this.spikes = [];
+    this.nextSpikeId = 1;
+    const rng = mulberry32(this.roomSeed ^ 0x517cc1b7);
+    const count = this.room.id === 'snow-2' ? 20 : this.room.id === 'snow-3' ? 8 : 11;
+    const margin = 200;
 
-      // Central destructible fort walls (frontline & mid)
-      const wallCoords: Array<[number, number, number, number]> = [
-        [470, 210, 34, 92],
-        [470, 438, 34, 92],
-        [696, 210, 34, 92],
-        [696, 438, 34, 92],
-        [564, 148, 72, 34],
-        [564, 340, 72, 60],
-        [564, 558, 72, 34],
-      ];
-      for (const [wx, wy, ww, wh] of wallCoords) {
-        addRect('fortWall', wx, wy, ww, wh, true, 85, '#e8f5ff');
+    for (let i = 0; i < count; i++) {
+      let sx = WORLD_HALF;
+      let sy = WORLD_HALF;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const cx = margin + rng() * (WORLD_SIZE - margin * 2);
+        const cy = margin + rng() * (WORLD_SIZE - margin * 2);
+        // Avoid exact center shrine
+        if (Math.hypot(cx - WORLD_HALF, cy - WORLD_HALF) < 160) continue;
+        let tooClose = false;
+        for (const existing of this.spikes) {
+          if (Math.hypot(cx - existing.x, cy - existing.y) < 250) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) {
+          sx = cx;
+          sy = cy;
+          break;
+        }
       }
+      this.spikes.push({
+        id: this.nextSpikeId++,
+        x: sx,
+        y: sy,
+        vx: 0,
+        vy: 0,
+        mass: SPIKE_BASE_MASS,
+        radius: massToRadius(SPIKE_BASE_MASS),
+        active: true,
+        respawnTimer: 0,
+        feedCount: 0,
+        lastFeedDirX: 1,
+        lastFeedDirY: 0,
+        rotAngle: rng() * Math.PI * 2,
+        pulse: 0,
+        isDynamic: false,
+      });
+    }
+  }
 
-      addCircle('pine', 200, 100, 26, '#215f5b');
-      addCircle('pine', 200, 640, 26, '#215f5b');
-      addCircle('pine', 1000, 100, 26, '#215f5b');
-      addCircle('pine', 1000, 640, 26, '#215f5b');
-    } else if (this.room.id === 'snow-3') {
-      // Aurora Summit: ice rink with glowing crystal pillars & 3 golden triple-snowball powerups
-      addCircle('icePillar', 360, 215, 32, '#5ae8ff');
-      addCircle('icePillar', 360, 525, 32, '#5ae8ff');
-      addCircle('icePillar', 840, 215, 32, '#5ae8ff');
-      addCircle('icePillar', 840, 525, 32, '#5ae8ff');
-      addCircle('icePillar', 600, 145, 28, '#80ffdb');
-      addCircle('icePillar', 600, 595, 28, '#80ffdb');
-      addCircle('boulder', 240, 370, 24, '#3c6f91');
-      addCircle('boulder', 960, 370, 24, '#3c6f91');
-
-      this.powerups = [
-        { id: 1, x: 600, y: 370, active: true, respawnTimer: 0, bobPhase: 0 },
-        { id: 2, x: 485, y: 170, active: true, respawnTimer: 0, bobPhase: 2.1 },
-        { id: 3, x: 715, y: 570, active: true, respawnTimer: 0, bobPhase: 4.2 },
+  private buildGoldenCores(): void {
+    this.goldenCores = [];
+    if (this.room.id === 'snow-3') {
+      // Aurora Core room: 4 high-value golden aurora shrines!
+      const offsets: Array<[number, number]> = [
+        [WORLD_HALF, WORLD_HALF],
+        [WORLD_HALF - 560, WORLD_HALF - 460],
+        [WORLD_HALF + 560, WORLD_HALF - 460],
+        [WORLD_HALF, WORLD_HALF + 560],
       ];
+      offsets.forEach(([x, y], idx) => {
+        this.goldenCores.push({
+          id: idx + 1,
+          x,
+          y,
+          mass: GOLDEN_CORE_MASS,
+          radius: 17,
+          active: true,
+          respawnTimer: 0,
+          phase: idx * 1.5,
+        });
+      });
     } else {
-      // snow-1: Frost Village — timber snow-capped cabins, pine trees, festive snowmen
-      addRect('cabin', 290, 130, 108, 74, false, 999, '#8b5a3c');
-      addRect('cabin', 802, 536, 108, 74, false, 999, '#8b5a3c');
-      addRect('cabin', 290, 536, 108, 74, false, 999, '#7c4f35');
-      addRect('cabin', 802, 130, 108, 74, false, 999, '#7c4f35');
-
-      // Festive snowmen flanking the central frozen pond
-      addCircle('snowman', 495, 270, 24, '#f8fdff');
-      addCircle('snowman', 705, 470, 24, '#f8fdff');
-      addCircle('snowman', 495, 470, 24, '#f8fdff');
-      addCircle('snowman', 705, 270, 24, '#f8fdff');
-
-      // Snowy pine trees
-      addCircle('pine', 600, 128, 28, '#1e6450');
-      addCircle('pine', 600, 612, 28, '#1e6450');
-      addCircle('pine', 190, 250, 24, '#1e6450');
-      addCircle('pine', 1010, 490, 24, '#1e6450');
+      // snow-1 & snow-2: single contested golden frost core in the center
+      this.goldenCores.push({
+        id: 1,
+        x: WORLD_HALF,
+        y: WORLD_HALF,
+        mass: 36,
+        radius: 15,
+        active: true,
+        respawnTimer: 0,
+        phase: 0,
+      });
     }
   }
 
-  private spawnTeams(): void {
-    this.fighters = [];
-    const teamSize = Math.max(3, Math.floor(this.room.maxPlayers / 2));
+  private findSafeSpawnPoint(desiredRadius = 35): { x: number; y: number } {
+    const margin = 160;
+    let bestX = WORLD_HALF;
+    let bestY = WORLD_HALF;
+    let bestScore = -1;
 
-    for (let i = 0; i < teamSize; i++) {
-      const isPlayer = i === 0;
-      const spawn = this.getSpawnPoint('blue', i, teamSize);
-      const fighter = this.createFighter(
-        isPlayer ? 'player' : `blue-${i}`,
-        isPlayer ? this.playerName : BLUE_BOT_NAMES[(i - 1) % BLUE_BOT_NAMES.length],
-        'blue',
-        isPlayer,
-        spawn.x,
-        spawn.y,
-      );
-      this.fighters.push(fighter);
-      if (isPlayer) {
-        this.player = fighter;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const x = margin + Math.random() * (WORLD_SIZE - margin * 2);
+      const y = margin + Math.random() * (WORLD_SIZE - margin * 2);
+      let nearestDanger = 9999;
+
+      for (const spike of this.spikes) {
+        if (!spike.active) continue;
+        const d = Math.hypot(x - spike.x, y - spike.y) - spike.radius - desiredRadius;
+        if (d < nearestDanger) nearestDanger = d;
       }
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        for (const c of bot.cells) {
+          const d = Math.hypot(x - c.x, y - c.y) - c.radius - desiredRadius;
+          if (d < nearestDanger) nearestDanger = d;
+        }
+      }
+      for (const peer of this.remotePeers.values()) {
+        if (!peer.alive) continue;
+        for (const c of peer.cells.values()) {
+          const d = Math.hypot(x - c.x, y - c.y) - c.radius - desiredRadius;
+          if (d < nearestDanger) nearestDanger = d;
+        }
+      }
+
+      if (nearestDanger > bestScore) {
+        bestScore = nearestDanger;
+        bestX = x;
+        bestY = y;
+      }
+      if (nearestDanger > 260) break;
     }
 
-    for (let i = 0; i < teamSize; i++) {
-      const spawn = this.getSpawnPoint('red', i, teamSize);
-      const fighter = this.createFighter(
-        `red-${i}`,
-        RED_BOT_NAMES[i % RED_BOT_NAMES.length],
-        'red',
-        false,
-        spawn.x,
-        spawn.y,
-      );
-      this.fighters.push(fighter);
-    }
+    return { x: bestX, y: bestY };
   }
 
-  private getSpawnPoint(team: Team, index: number, total: number): { x: number; y: number } {
-    const baseX = team === 'blue' ? 96 : WORLD_W - 96;
-    const marginY = 110;
-    const span = WORLD_H - marginY * 2;
-    const frac = total <= 1 ? 0.5 : index / (total - 1);
-    const offsetX = (index % 2 === 0 ? 0 : team === 'blue' ? 38 : -38);
-    return {
-      x: baseX + offsetX,
-      y: marginY + span * frac,
-    };
-  }
-
-  private createFighter(
-    id: string,
-    name: string,
-    team: Team,
-    isPlayer: boolean,
-    x: number,
-    y: number,
-  ): Fighter {
-    return {
-      id,
-      name,
-      team,
-      isPlayer,
-      x,
-      y,
+  private spawnLocalPlayer(): void {
+    const pos = this.findSafeSpawnPoint(massToRadius(START_MASS));
+    const cell: SnowCell = {
+      id: this.nextLocalCellId++,
+      x: pos.x,
+      y: pos.y,
       vx: 0,
       vy: 0,
-      radius: 17,
-      aimAngle: team === 'blue' ? 0 : Math.PI,
-      hp: 100,
-      maxHp: 100,
-      alive: true,
-      respawnTimer: 0,
-      spawnShieldTimer: 1.4,
-      dashTimer: 0,
-      dashCooldown: 0,
-      dashDirX: team === 'blue' ? 1 : -1,
-      dashDirY: 0,
-      charging: false,
-      chargeTime: 0,
-      fireCooldown: 0,
-      hitFlashTimer: 0,
-      outOfCombatTimer: 0,
-      tripleTimer: 0,
-      kills: 0,
-      deaths: 0,
-      streak: 0,
-      walkPhase: Math.random() * Math.PI * 2,
-      aiStrafeDir: Math.random() < 0.5 ? -1 : 1,
-      aiStrafeTimer: 1 + Math.random() * 1.6,
-      aiDesiredCharge: 0.25 + Math.random() * 0.55,
-      aiWanderX: WORLD_W * 0.5,
-      aiWanderY: WORLD_H * 0.5,
-      aiDecisionTimer: 0.2 + Math.random() * 0.4,
+      boostVx: 0,
+      boostVy: 0,
+      mass: START_MASS,
+      radius: massToRadius(START_MASS),
+      mergeTimer: 0,
+      scaleX: 1.18,
+      scaleY: 0.84,
+      rollPhase: 0,
     };
+    this.localCells = [cell];
+    this.localAlive = true;
+    this.localRespawnTimer = 0;
+    this.camX = pos.x;
+    this.camY = pos.y;
+    this.spawnShockRing(pos.x, pos.y, cell.radius * 1.6, this.localColor);
   }
 
-  // ---- Main Loop ----
+  private getTargetCompetitorCount(): number {
+    if (this.room.id === 'snow-3') return 13;
+    if (this.room.id === 'snow-2') return 12;
+    return 11;
+  }
+
+  private rebalanceBotCount(): void {
+    const targetTotal = this.getTargetCompetitorCount();
+    const humans = 1 + this.remotePeers.size;
+    const desiredBots = Math.max(0, targetTotal - humans);
+
+    while (this.bots.length < desiredBots) {
+      const idx = this.nextBotIndex++;
+      const name = BOT_NAMES[idx % BOT_NAMES.length];
+      const color = PLAYER_PALETTE[(idx * 5 + 3) % PLAYER_PALETTE.length];
+      const startMass = 26 + Math.random() * 52;
+      const pos = this.findSafeSpawnPoint(massToRadius(startMass));
+      this.bots.push({
+        id: `bot-${idx}`,
+        name,
+        color,
+        alive: true,
+        respawnTimer: 0,
+        kills: 0,
+        aiDirX: Math.cos(idx),
+        aiDirY: Math.sin(idx),
+        aiDecisionTimer: Math.random() * 0.2,
+        aiSplitCooldown: 4 + Math.random() * 6,
+        aiWanderX: WORLD_HALF + (Math.random() - 0.5) * 1600,
+        aiWanderY: WORLD_HALF + (Math.random() - 0.5) * 1600,
+        nextCellId: 2,
+        cells: [
+          {
+            id: 1,
+            x: pos.x,
+            y: pos.y,
+            vx: 0,
+            vy: 0,
+            boostVx: 0,
+            boostVy: 0,
+            mass: startMass,
+            radius: massToRadius(startMass),
+            mergeTimer: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rollPhase: Math.random() * Math.PI * 2,
+          },
+        ],
+      });
+    }
+
+    while (this.bots.length > desiredBots) {
+      // Remove smallest or dead bot first so removing a bot doesn't feel abrupt
+      let removeIdx = this.bots.length - 1;
+      let lowestMass = Infinity;
+      for (let i = 0; i < this.bots.length; i++) {
+        const m = this.getBotTotalMass(this.bots[i]);
+        if (!this.bots[i].alive || m < lowestMass) {
+          lowestMass = this.bots[i].alive ? m : -1;
+          removeIdx = i;
+        }
+      }
+      this.bots.splice(removeIdx, 1);
+    }
+  }
+
+  // ============================================================================
+  // Core Mechanics: Split & Eject
+  // ============================================================================
+
+  private getLocalTotalMass(): number {
+    let total = 0;
+    for (const c of this.localCells) total += c.mass;
+    return total;
+  }
+
+  private getLargestLocalMass(): number {
+    let maxM = 0;
+    for (const c of this.localCells) {
+      if (c.mass > maxM) maxM = c.mass;
+    }
+    return maxM;
+  }
+
+  private getLocalCentroid(): { x: number; y: number } {
+    if (this.localCells.length === 0) return { x: this.camX, y: this.camY };
+    let sumX = 0;
+    let sumY = 0;
+    let sumM = 0;
+    for (const c of this.localCells) {
+      sumX += c.x * c.mass;
+      sumY += c.y * c.mass;
+      sumM += c.mass;
+    }
+    if (sumM <= 0) return { x: this.localCells[0].x, y: this.localCells[0].y };
+    return { x: sumX / sumM, y: sumY / sumM };
+  }
+
+  private isSplitReady(): boolean {
+    if (!this.localAlive || this.localCells.length === 0 || this.localCells.length >= MAX_LOCAL_CELLS) {
+      return false;
+    }
+    for (const c of this.localCells) {
+      if (c.mass >= SPLIT_MIN_MASS) return true;
+    }
+    return false;
+  }
+
+  private isEjectReady(): boolean {
+    if (!this.localAlive || this.localCells.length === 0 || this.ejectCooldown > 0.02) {
+      return false;
+    }
+    for (const c of this.localCells) {
+      if (c.mass >= EJECT_MIN_MASS) return true;
+    }
+    return false;
+  }
+
+  private getAimWorldTarget(): { x: number; y: number } {
+    const centroid = this.getLocalCentroid();
+    if (this.inputMode === 'mouse') {
+      const worldX = this.camX + (this.mouseCanvasX - this.viewW * 0.5) / this.camZoom;
+      const worldY = this.camY + (this.mouseCanvasY - this.viewH * 0.5) / this.camZoom;
+      const dx = worldX - centroid.x;
+      const dy = worldY - centroid.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 6) {
+        this.lastAimDirX = dx / dist;
+        this.lastAimDirY = dy / dist;
+      }
+      return { x: worldX, y: worldY };
+    }
+
+    if (this.inputMode === 'touch') {
+      if (Math.hypot(this.touchMoveX, this.touchMoveY) > 0.05) {
+        return {
+          x: centroid.x + this.touchMoveX * 420,
+          y: centroid.y + this.touchMoveY * 420,
+        };
+      }
+      return { x: centroid.x, y: centroid.y };
+    }
+
+    // Keyboard mode
+    let kx = 0;
+    let ky = 0;
+    if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) kx -= 1;
+    if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) kx += 1;
+    if (this.keys.has('ArrowUp') || this.keys.has('KeyW')) ky -= 1;
+    if (this.keys.has('ArrowDown') || this.keys.has('KeyS')) ky += 1;
+    const len = Math.hypot(kx, ky);
+    if (len > 0.01) {
+      this.lastAimDirX = kx / len;
+      this.lastAimDirY = ky / len;
+      return {
+        x: centroid.x + (kx / len) * 420,
+        y: centroid.y + (ky / len) * 420,
+      };
+    }
+    return { x: centroid.x, y: centroid.y };
+  }
+
+  private tryLocalSplit(): void {
+    if (!this.localAlive || this.localCells.length === 0 || this.localCells.length >= MAX_LOCAL_CELLS) {
+      return;
+    }
+
+    const aimTarget = this.getAimWorldTarget();
+    const snapshot = [...this.localCells];
+    // Split largest cells first for best gameplay feel
+    snapshot.sort((a, b) => b.mass - a.mass);
+
+    let splitCount = 0;
+    for (const cell of snapshot) {
+      if (this.localCells.length >= MAX_LOCAL_CELLS) break;
+      if (cell.mass < SPLIT_MIN_MASS) continue;
+
+      let dx = aimTarget.x - cell.x;
+      let dy = aimTarget.y - cell.y;
+      let dist = Math.hypot(dx, dy);
+      if (dist < 4) {
+        dx = this.lastAimDirX;
+        dy = this.lastAimDirY;
+        dist = Math.hypot(dx, dy) || 1;
+      }
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      const halfMass = cell.mass * 0.5;
+      const newRadius = massToRadius(halfMass);
+      const mergeSec = clamp(10 + halfMass * 0.024, 10, 22);
+
+      cell.mass = halfMass;
+      cell.radius = newRadius;
+      cell.mergeTimer = mergeSec;
+      cell.scaleX = 0.84;
+      cell.scaleY = 1.18;
+
+      const lungeSpeed = 660 + newRadius * 2.1;
+      const child: SnowCell = {
+        id: this.nextLocalCellId++,
+        x: clamp(cell.x + nx * (newRadius * 0.7), newRadius, WORLD_SIZE - newRadius),
+        y: clamp(cell.y + ny * (newRadius * 0.7), newRadius, WORLD_SIZE - newRadius),
+        vx: cell.vx,
+        vy: cell.vy,
+        boostVx: nx * lungeSpeed,
+        boostVy: ny * lungeSpeed,
+        mass: halfMass,
+        radius: newRadius,
+        mergeTimer: mergeSec,
+        scaleX: 1.26,
+        scaleY: 0.78,
+        rollPhase: cell.rollPhase,
+      };
+      this.localCells.push(child);
+      this.spawnBurst(cell.x + nx * newRadius * 0.4, cell.y + ny * newRadius * 0.4, this.localColor, 7, 180);
+      splitCount++;
+    }
+
+    if (splitCount > 0) {
+      const c = this.getLocalCentroid();
+      this.addPopup(c.x, c.y - 26, 'SPLIT DASH', '#2ee6d6', 0.95);
+      this.addShake(0.11, 3.2);
+      this.publishLocalNetState();
+    }
+  }
+
+  private tryLocalEject(): void {
+    if (!this.localAlive || this.localCells.length === 0 || this.ejectCooldown > 0) return;
+
+    const aimTarget = this.getAimWorldTarget();
+    let ejectedAny = false;
+
+    for (const cell of this.localCells) {
+      if (cell.mass < EJECT_MIN_MASS) continue;
+
+      let dx = aimTarget.x - cell.x;
+      let dy = aimTarget.y - cell.y;
+      let dist = Math.hypot(dx, dy);
+      if (dist < 4) {
+        dx = this.lastAimDirX;
+        dy = this.lastAimDirY;
+        dist = Math.hypot(dx, dy) || 1;
+      }
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      cell.mass -= EJECT_COST_MASS;
+      cell.radius = massToRadius(cell.mass);
+      cell.scaleX = 0.9;
+      cell.scaleY = 1.12;
+      // Subtle recoil
+      cell.boostVx -= nx * 42;
+      cell.boostVy -= ny * 42;
+
+      const spawnX = clamp(cell.x + nx * (cell.radius + 10), 18, WORLD_SIZE - 18);
+      const spawnY = clamp(cell.y + ny * (cell.radius + 10), 18, WORLD_SIZE - 18);
+      const speed = 640;
+      const vx = nx * speed;
+      const vy = ny * speed;
+
+      this.ejected.push({
+        id: this.nextEjectId++,
+        ownerId: this.localId,
+        x: spawnX,
+        y: spawnY,
+        vx,
+        vy,
+        mass: EJECT_GIVE_MASS,
+        radius: massToRadius(EJECT_GIVE_MASS) * 0.65,
+        color: this.localColor,
+        age: 0,
+        maxAge: 28,
+      });
+
+      this.spawnBurst(spawnX, spawnY, this.localColor, 4, 120);
+
+      if (this.net) {
+        this.net.publishEvent({
+          t: 'snow_eject',
+          roomId: this.room.id,
+          from: this.localId,
+          x: Math.round(spawnX * 10) / 10,
+          y: Math.round(spawnY * 10) / 10,
+          vx: Math.round(vx),
+          vy: Math.round(vy),
+          color: this.localColor,
+          mass: EJECT_GIVE_MASS,
+          ts: Date.now(),
+        });
+      }
+      ejectedAny = true;
+    }
+
+    if (ejectedAny) {
+      this.ejectCooldown = EJECT_COOLDOWN_SEC;
+    }
+  }
+
+  private shatterCellOnSpike(
+    cells: SnowCell[],
+    cellIndex: number,
+    maxCells: number,
+    nextIdFn: () => number,
+    color: string,
+    spike: FrostSpike,
+    isLocal: boolean,
+  ): void {
+    const cell = cells[cellIndex];
+    const extraMass = 40;
+    const totalMass = cell.mass + extraMass;
+
+    if (cells.length >= maxCells) {
+      // Already at max cells: absorb spike cleanly
+      cell.mass = totalMass;
+      cell.radius = massToRadius(cell.mass);
+      cell.scaleX = 1.2;
+      cell.scaleY = 0.84;
+      this.spawnBurst(spike.x, spike.y, '#5ef2d6', 14, 240);
+      if (isLocal) {
+        this.addPopup(cell.x, cell.y - cell.radius - 10, '+40 SPIKE EATEN', '#5ef2d6', 1.05);
+      }
+      return;
+    }
+
+    const slotsAvailable = maxCells - cells.length;
+    const piecesToSpawn = Math.min(slotsAvailable, 4);
+    const totalPieces = piecesToSpawn + 1;
+    const perMass = Math.max(16, totalMass / totalPieces);
+    const pieceR = massToRadius(perMass);
+    const mergeSec = clamp(11 + perMass * 0.025, 11, 22);
+
+    cell.mass = perMass;
+    cell.radius = pieceR;
+    cell.mergeTimer = mergeSec;
+    cell.scaleX = 0.78;
+    cell.scaleY = 1.24;
+
+    const baseAngle = Math.atan2(cell.y - spike.y, cell.x - spike.x);
+    for (let i = 0; i < piecesToSpawn; i++) {
+      const angle = baseAngle + ((i + 1) * Math.PI * 2) / totalPieces + (Math.random() - 0.5) * 0.2;
+      const nx = Math.cos(angle);
+      const ny = Math.sin(angle);
+      const speed = 440 + Math.random() * 190;
+      cells.push({
+        id: nextIdFn(),
+        x: clamp(cell.x + nx * pieceR * 0.65, pieceR, WORLD_SIZE - pieceR),
+        y: clamp(cell.y + ny * pieceR * 0.65, pieceR, WORLD_SIZE - pieceR),
+        vx: 0,
+        vy: 0,
+        boostVx: nx * speed,
+        boostVy: ny * speed,
+        mass: perMass,
+        radius: pieceR,
+        mergeTimer: mergeSec,
+        scaleX: 1.24,
+        scaleY: 0.78,
+        rollPhase: Math.random() * Math.PI * 2,
+      });
+    }
+
+    this.spawnBurst(spike.x, spike.y, '#5ef2d6', 22, 310);
+    this.spawnBurst(cell.x, cell.y, color, 14, 260);
+    this.spawnShockRing(spike.x, spike.y, spike.radius * 2.4, '#5ef2d6');
+
+    if (isLocal) {
+      this.addShake(0.32, 9.5);
+      this.addPopup(cell.x, cell.y - 24, 'SPIKE SHATTER!', '#5ef2d6', 1.25);
+    }
+  }
+
+  // ============================================================================
+  // Main Simulation Tick
+  // ============================================================================
 
   private readonly tick = (now: number): void => {
     if (!this.running || this.destroyed) return;
     const rawDt = (now - this.lastTimestamp) / 1000;
     this.lastTimestamp = now;
-    const dt = clamp(Number.isFinite(rawDt) ? rawDt : 0.016, 0.001, 0.05);
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
     this.update(dt);
     this.render();
@@ -855,929 +1622,1261 @@ export class SnowballArenaGame implements ArcadeGameSession {
   private update(dt: number): void {
     this.elapsedSec += dt;
 
+    // Expire recently-eaten remote cell guards
+    if (this.recentEatenRemote.size > 0) {
+      const now = Date.now();
+      for (const [key, expiresAt] of this.recentEatenRemote.entries()) {
+        if (now >= expiresAt) {
+          this.recentEatenRemote.delete(key);
+        }
+      }
+    }
+
+    // Update ambient snowflakes & FX even if match over
+    this.updateAmbientFlakes(dt);
+    this.updateParticlesAndPopups(dt);
+
     if (this.shakeTime > 0) {
       this.shakeTime = Math.max(0, this.shakeTime - dt);
     }
 
-    this.updateSnowflakes(dt);
-    this.updateParticles(dt);
-    this.updateDecals(dt);
-    this.updatePopups(dt);
+    if (this.matchOver) {
+      this.updateCamera(dt);
+      return;
+    }
 
-    if (!this.matchOver) {
-      this.timeRemainingSec = Math.max(0, this.timeRemainingSec - dt);
-      if (this.timeRemainingSec <= 0) {
-        this.finishMatch();
+    // Match timer
+    this.timeRemainingSec = Math.max(0, this.timeRemainingSec - dt);
+    if (this.ejectCooldown > 0) {
+      this.ejectCooldown = Math.max(0, this.ejectCooldown - dt);
+    }
+    if (this.ejectKeyHeld && this.localAlive && this.ejectCooldown <= 0) {
+      this.tryLocalEject();
+    }
+
+    // Room-specific blizzard gust (snow-2)
+    this.updateBlizzard(dt);
+
+    // Local respawn or simulation
+    if (!this.localAlive) {
+      this.localRespawnTimer -= dt;
+      if (this.localRespawnTimer <= 0) {
+        this.spawnLocalPlayer();
+        this.publishLocalNetState();
       }
+    } else {
+      this.updateLocalCells(dt);
     }
 
-    // Room 2: periodic blizzard gusts & destructible wall rebuild
-    if (this.room.id === 'snow-2' && !this.matchOver) {
-      this.updateBlizzard(dt);
-      for (const obs of this.obstacles) {
-        if (obs.destructible && obs.broken) {
-          obs.rebuildTimer -= dt;
-          if (obs.rebuildTimer <= 0) {
-            obs.broken = false;
-            obs.hp = obs.maxHp;
-            this.spawnSnowBurst(obs.x + obs.w * 0.5, obs.y + obs.h * 0.5, 14, '#e6f7ff', 140);
-          }
-        }
-      }
+    // Bots AI & physics
+    this.updateBots(dt);
+
+    // Remote MQTT peer smooth interpolation
+    this.updateRemotePeers(dt);
+
+    // Pellets, Golden Cores, Ejected snowballs, Frost Spikes
+    this.updatePellets(dt);
+    this.updateGoldenCores(dt);
+    this.updateEjected(dt);
+    this.updateSpikes(dt);
+
+    // Resolve all eating & combat interactions
+    this.resolveAllInteractions();
+
+    // Track peak mass & leaderboard
+    const localMass = this.getLocalTotalMass();
+    if (localMass > this.localPeakMass) {
+      this.localPeakMass = localMass;
+    }
+    this.updateLeaderboard();
+
+    // Check match end conditions
+    if (this.timeRemainingSec <= 0 || localMass >= TARGET_MASS) {
+      this.finishMatch(localMass >= TARGET_MASS);
     }
 
-    // Room 3: golden triple-snowball powerups
-    if (this.room.id === 'snow-3' && !this.matchOver) {
-      this.updatePowerups(dt);
-    }
-
-    // Update fighters
-    for (let i = 0; i < this.fighters.length; i++) {
-      const f = this.fighters[i];
-      this.updateFighter(f, i, dt);
-    }
-
-    // Soft fighter-vs-fighter separation
-    for (let i = 0; i < this.fighters.length; i++) {
-      const a = this.fighters[i];
-      if (!a.alive) continue;
-      for (let j = i + 1; j < this.fighters.length; j++) {
-        const b = this.fighters[j];
-        if (!b.alive) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = hypot2(dx, dy);
-        const minDist = a.radius + b.radius + 2;
-        if (dist > 0.001 && dist < minDist) {
-          const push = (minDist - dist) * 0.5;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          a.x -= nx * push;
-          a.y -= ny * push;
-          b.x += nx * push;
-          b.y += ny * push;
-        }
-      }
-    }
-
-    this.updateSnowballs(dt);
+    // Smooth dynamic camera
     this.updateCamera(dt);
 
+    // Periodic MQTT state broadcast (~18Hz)
+    this.netPubAccum += dt;
+    if (this.netPubAccum >= NET_STATE_INTERVAL_SEC) {
+      this.netPubAccum = 0;
+      this.publishLocalNetState();
+    }
+
+    // Periodic HUD emit (~10Hz)
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.085) {
+    if (this.hudEmitAccum >= HUD_EMIT_INTERVAL_SEC) {
       this.hudEmitAccum = 0;
       this.emitHudSnapshot(false);
     }
   }
 
   private updateBlizzard(dt: number): void {
+    if (this.room.id !== 'snow-2') {
+      this.blizzardWindX = 0;
+      this.blizzardWindY = 0;
+      return;
+    }
+
     if (this.blizzardActiveTimer > 0) {
-      this.blizzardActiveTimer -= dt;
-      const targetWindX = 185 * this.windDirSign;
-      const targetWindY = 38 * Math.sin(this.elapsedSec * 1.8);
-      this.blizzardWindX = lerp(this.blizzardWindX, targetWindX, dt * 3.5);
-      this.blizzardWindY = lerp(this.blizzardWindY, targetWindY, dt * 3.5);
-      if (this.blizzardActiveTimer <= 0) {
-        this.blizzardCooldown = 12 + Math.random() * 5;
-        this.windDirSign *= -1;
-      }
+      this.blizzardActiveTimer = Math.max(0, this.blizzardActiveTimer - dt);
+      const ramp = Math.min(1, this.blizzardActiveTimer / 0.8);
+      const strength = 95 * ramp;
+      this.blizzardWindX = Math.cos(this.blizzardAngle) * strength;
+      this.blizzardWindY = Math.sin(this.blizzardAngle) * strength;
     } else {
-      this.blizzardWindX = lerp(this.blizzardWindX, 0, dt * 2.8);
-      this.blizzardWindY = lerp(this.blizzardWindY, 0, dt * 2.8);
+      this.blizzardWindX = lerp(this.blizzardWindX, 0, Math.min(1, dt * 4));
+      this.blizzardWindY = lerp(this.blizzardWindY, 0, Math.min(1, dt * 4));
       this.blizzardCooldown -= dt;
       if (this.blizzardCooldown <= 0) {
         this.blizzardActiveTimer = 5.5;
-        this.addPopup(WORLD_W * 0.5, 110, 'BLIZZARD GUST!', '#8ee8ff', 1.3);
+        this.blizzardCooldown = 16;
+        this.blizzardAngle += 1.35 + (this.roomSeed % 7) * 0.12;
       }
     }
   }
 
-  private updatePowerups(dt: number): void {
-    for (const p of this.powerups) {
-      p.bobPhase += dt * 3.2;
-      if (!p.active) {
-        p.respawnTimer -= dt;
-        if (p.respawnTimer <= 0) {
-          p.active = true;
-          this.spawnSnowBurst(p.x, p.y, 12, '#ffe066', 120);
+  private updateLocalCells(dt: number): void {
+    const isIce = this.room.id === 'snow-3';
+    const steerLerp = isIce ? 4.4 : 11.5;
+    const aimTarget = this.getAimWorldTarget();
+
+    for (const cell of this.localCells) {
+      // Gentle mass decay above 120
+      if (cell.mass > 120) {
+        cell.mass = Math.max(120, cell.mass - (cell.mass - 100) * 0.0018 * dt);
+      }
+      cell.radius = massToRadius(cell.mass);
+      if (cell.mergeTimer > 0) {
+        cell.mergeTimer = Math.max(0, cell.mergeTimer - dt);
+      }
+
+      // Steer toward aim target
+      const dx = aimTarget.x - cell.x;
+      const dy = aimTarget.y - cell.y;
+      const dist = Math.hypot(dx, dy);
+      const maxSpeed = massToSpeed(cell.mass, isIce);
+
+      let desiredVx = 0;
+      let desiredVy = 0;
+      if (dist > 4) {
+        const speedFactor = this.inputMode === 'mouse' ? clamp(dist / Math.max(55, cell.radius * 1.4), 0.12, 1) : 1;
+        desiredVx = (dx / dist) * maxSpeed * speedFactor;
+        desiredVy = (dy / dist) * maxSpeed * speedFactor;
+      }
+
+      const blend = 1 - Math.exp(-steerLerp * dt);
+      cell.vx = lerp(cell.vx, desiredVx, blend);
+      cell.vy = lerp(cell.vy, desiredVy, blend);
+
+      // Exponential boost decay
+      const boostDecay = Math.exp(-4.9 * dt);
+      cell.boostVx *= boostDecay;
+      cell.boostVy *= boostDecay;
+
+      // Apply blizzard wind (snow-2)
+      const totalVx = cell.vx + cell.boostVx + this.blizzardWindX * 0.55;
+      const totalVy = cell.vy + cell.boostVy + this.blizzardWindY * 0.55;
+
+      cell.x += totalVx * dt;
+      cell.y += totalVy * dt;
+
+      // Arena wall clamp
+      const r = cell.radius;
+      if (cell.x < r) {
+        cell.x = r;
+        cell.boostVx = Math.abs(cell.boostVx) * 0.3;
+      } else if (cell.x > WORLD_SIZE - r) {
+        cell.x = WORLD_SIZE - r;
+        cell.boostVx = -Math.abs(cell.boostVx) * 0.3;
+      }
+      if (cell.y < r) {
+        cell.y = r;
+        cell.boostVy = Math.abs(cell.boostVy) * 0.3;
+      } else if (cell.y > WORLD_SIZE - r) {
+        cell.y = WORLD_SIZE - r;
+        cell.boostVy = -Math.abs(cell.boostVy) * 0.3;
+      }
+
+      // Roll phase & elastic squash-stretch recovery
+      const speedMag = Math.hypot(totalVx, totalVy);
+      cell.rollPhase += (speedMag * dt) / Math.max(20, r);
+      const spring = 1 - Math.exp(-12 * dt);
+      cell.scaleX = lerp(cell.scaleX, 1, spring);
+      cell.scaleY = lerp(cell.scaleY, 1, spring);
+    }
+
+    // Own-cell pairwise separation & merge
+    this.resolveOwnCellPairwise(this.localCells, dt, true);
+  }
+
+  private resolveOwnCellPairwise(cells: SnowCell[], dt: number, isLocal: boolean): void {
+    const count = cells.length;
+    if (count < 2) return;
+
+    for (let i = 0; i < cells.length; i++) {
+      for (let j = i + 1; j < cells.length; j++) {
+        const a = cells[i];
+        const b = cells[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 0.001;
+        const minDist = a.radius + b.radius;
+
+        const readyToMerge = a.mergeTimer <= 0 && b.mergeTimer <= 0;
+        if (readyToMerge) {
+          // Pull together smoothly
+          const pull = 120 * dt;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          a.x += nx * pull;
+          a.y += ny * pull;
+          b.x -= nx * pull;
+          b.y -= ny * pull;
+
+          const mergeDist = Math.max(a.radius, b.radius) * 0.72;
+          if (dist < mergeDist) {
+            if (a.mass >= b.mass) {
+              a.mass += b.mass;
+              a.radius = massToRadius(a.mass);
+              a.scaleX = 1.16;
+              a.scaleY = 0.86;
+              cells.splice(j, 1);
+            } else {
+              b.mass += a.mass;
+              b.radius = massToRadius(b.mass);
+              b.scaleX = 1.16;
+              b.scaleY = 0.86;
+              cells.splice(i, 1);
+              i--;
+              break;
+            }
+            if (isLocal) {
+              this.spawnShockRing(a.x, a.y, a.radius * 1.1, this.localColor);
+            }
+            j--;
+          }
+        } else if (dist < minDist) {
+          // Elastic non-overlap push
+          const overlap = (minDist - dist) * 0.45;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          a.x = clamp(a.x - nx * overlap, a.radius, WORLD_SIZE - a.radius);
+          a.y = clamp(a.y - ny * overlap, a.radius, WORLD_SIZE - a.radius);
+          b.x = clamp(b.x + nx * overlap, b.radius, WORLD_SIZE - b.radius);
+          b.y = clamp(b.y + ny * overlap, b.radius, WORLD_SIZE - b.radius);
+        }
+      }
+    }
+  }
+
+  private updateBots(dt: number): void {
+    const isIce = this.room.id === 'snow-3';
+    const steerLerp = isIce ? 4.2 : 9.0;
+
+    for (const bot of this.bots) {
+      if (!bot.alive) {
+        bot.respawnTimer -= dt;
+        if (bot.respawnTimer <= 0) {
+          const mass = 26 + Math.random() * 28;
+          const pos = this.findSafeSpawnPoint(massToRadius(mass));
+          bot.alive = true;
+          bot.cells = [
+            {
+              id: bot.nextCellId++,
+              x: pos.x,
+              y: pos.y,
+              vx: 0,
+              vy: 0,
+              boostVx: 0,
+              boostVy: 0,
+              mass,
+              radius: massToRadius(mass),
+              mergeTimer: 0,
+              scaleX: 1,
+              scaleY: 1,
+              rollPhase: 0,
+            },
+          ];
         }
         continue;
       }
-      for (const f of this.fighters) {
-        if (!f.alive) continue;
-        if (hypot2(f.x - p.x, f.y - p.y) < f.radius + 20) {
-          p.active = false;
-          p.respawnTimer = 11.5;
-          f.tripleTimer = 8.5;
-          f.hp = Math.min(f.maxHp, f.hp + 25);
-          this.spawnSnowBurst(p.x, p.y, 18, '#ffd95e', 180);
-          this.addPopup(f.x, f.y - 26, 'TRIPLE SNOW!', '#ffe066', 1.15);
-          if (f.isPlayer) {
-            this.emitHudSnapshot(true);
+
+      if (bot.aiSplitCooldown > 0) {
+        bot.aiSplitCooldown = Math.max(0, bot.aiSplitCooldown - dt);
+      }
+
+      bot.aiDecisionTimer -= dt;
+      if (bot.aiDecisionTimer <= 0) {
+        bot.aiDecisionTimer = 0.14 + Math.random() * 0.1;
+        this.runBotDecision(bot);
+      }
+
+      for (const cell of bot.cells) {
+        if (cell.mass > 125) {
+          cell.mass = Math.max(125, cell.mass - (cell.mass - 100) * 0.0018 * dt);
+        }
+        cell.radius = massToRadius(cell.mass);
+        if (cell.mergeTimer > 0) {
+          cell.mergeTimer = Math.max(0, cell.mergeTimer - dt);
+        }
+
+        const speed = massToSpeed(cell.mass, isIce) * 0.94;
+        const blend = 1 - Math.exp(-steerLerp * dt);
+        cell.vx = lerp(cell.vx, bot.aiDirX * speed, blend);
+        cell.vy = lerp(cell.vy, bot.aiDirY * speed, blend);
+
+        const boostDecay = Math.exp(-4.9 * dt);
+        cell.boostVx *= boostDecay;
+        cell.boostVy *= boostDecay;
+
+        const tvx = cell.vx + cell.boostVx + this.blizzardWindX * 0.5;
+        const tvy = cell.vy + cell.boostVy + this.blizzardWindY * 0.5;
+
+        cell.x = clamp(cell.x + tvx * dt, cell.radius, WORLD_SIZE - cell.radius);
+        cell.y = clamp(cell.y + tvy * dt, cell.radius, WORLD_SIZE - cell.radius);
+
+        cell.rollPhase += (Math.hypot(tvx, tvy) * dt) / Math.max(20, cell.radius);
+        const spring = 1 - Math.exp(-12 * dt);
+        cell.scaleX = lerp(cell.scaleX, 1, spring);
+        cell.scaleY = lerp(cell.scaleY, 1, spring);
+      }
+
+      this.resolveOwnCellPairwise(bot.cells, dt, false);
+    }
+  }
+
+  private runBotDecision(bot: BotPlayer): void {
+    if (bot.cells.length === 0) return;
+    // Use largest cell as tactical anchor
+    let main = bot.cells[0];
+    for (const c of bot.cells) {
+      if (c.mass > main.mass) main = c;
+    }
+
+    let steerX = 0;
+    let steerY = 0;
+    let threatScore = 0;
+    let bestPreyDist = 420;
+    let bestPreyX = 0;
+    let bestPreyY = 0;
+    let bestPreyMass = 0;
+    let hasPrey = false;
+
+    const considerCell = (ox: number, oy: number, omass: number, orad: number) => {
+      const dx = ox - main.x;
+      const dy = oy - main.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1 || dist > 560) return;
+
+      if (omass >= main.mass * 1.16) {
+        const dangerRange = orad + main.radius + 210;
+        if (dist < dangerRange) {
+          const weight = ((dangerRange - dist) / dangerRange) * 3.8;
+          steerX -= (dx / dist) * weight;
+          steerY -= (dy / dist) * weight;
+          threatScore += weight;
+        }
+      } else if (main.mass >= omass * 1.24 && dist < bestPreyDist) {
+        bestPreyDist = dist;
+        bestPreyX = ox;
+        bestPreyY = oy;
+        bestPreyMass = omass;
+        hasPrey = true;
+      }
+    };
+
+    // Scan local player cells
+    if (this.localAlive) {
+      for (const lc of this.localCells) {
+        considerCell(lc.x, lc.y, lc.mass, lc.radius);
+      }
+    }
+    // Scan remote human peers
+    for (const peer of this.remotePeers.values()) {
+      if (!peer.alive) continue;
+      for (const rc of peer.cells.values()) {
+        considerCell(rc.x, rc.y, rc.mass, rc.radius);
+      }
+    }
+    // Scan other bots
+    for (const other of this.bots) {
+      if (other.id === bot.id || !other.alive) continue;
+      for (const oc of other.cells) {
+        considerCell(oc.x, oc.y, oc.mass, oc.radius);
+      }
+    }
+
+    // Avoid frost spikes when big
+    if (main.mass >= SPIKE_BASE_MASS * 1.06) {
+      for (const spike of this.spikes) {
+        if (!spike.active) continue;
+        const dx = spike.x - main.x;
+        const dy = spike.y - main.y;
+        const dist = Math.hypot(dx, dy);
+        const safeDist = main.radius + spike.radius + 85;
+        if (dist > 1 && dist < safeDist) {
+          const w = ((safeDist - dist) / safeDist) * 4.5;
+          steerX -= (dx / dist) * w;
+          steerY -= (dy / dist) * w;
+        }
+      }
+    }
+
+    if (threatScore < 0.7) {
+      if (hasPrey) {
+        const dx = bestPreyX - main.x;
+        const dy = bestPreyY - main.y;
+        const d = Math.hypot(dx, dy) || 1;
+        steerX += (dx / d) * 2.2;
+        steerY += (dy / d) * 2.2;
+
+        // Opportunistic bot split ambush
+        if (
+          bot.aiSplitCooldown <= 0 &&
+          bot.cells.length < MAX_BOT_CELLS &&
+          main.mass >= 58 &&
+          main.mass * 0.5 >= bestPreyMass * 1.26 &&
+          d > main.radius + 45 &&
+          d < 235 &&
+          Math.random() < 0.22
+        ) {
+          this.triggerBotSplit(bot, main, dx / d, dy / d);
+          bot.aiSplitCooldown = 7 + Math.random() * 6;
+        }
+      } else {
+        // Seek nearest golden core or ejected mass or pellet
+        let targetX = bot.aiWanderX;
+        let targetY = bot.aiWanderY;
+        let bestValue = 0;
+
+        for (const core of this.goldenCores) {
+          if (!core.active) continue;
+          const d = Math.hypot(core.x - main.x, core.y - main.y);
+          if (d < 520) {
+            const val = 180 / (d + 40);
+            if (val > bestValue) {
+              bestValue = val;
+              targetX = core.x;
+              targetY = core.y;
+            }
           }
+        }
+
+        for (const ej of this.ejected) {
+          const d = Math.hypot(ej.x - main.x, ej.y - main.y);
+          if (d < 340) {
+            const val = 60 / (d + 30);
+            if (val > bestValue) {
+              bestValue = val;
+              targetX = ej.x;
+              targetY = ej.y;
+            }
+          }
+        }
+
+        if (bestValue === 0) {
+          let bestPelletDistSq = 360 * 360;
+          for (let i = 0; i < this.pellets.length; i += 2) {
+            const p = this.pellets[i];
+            if (!p.active) continue;
+            const dx = p.x - main.x;
+            const dy = p.y - main.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestPelletDistSq) {
+              bestPelletDistSq = dSq;
+              targetX = p.x;
+              targetY = p.y;
+            }
+          }
+          if (bestPelletDistSq >= 360 * 360) {
+            if (Math.hypot(bot.aiWanderX - main.x, bot.aiWanderY - main.y) < 120) {
+              bot.aiWanderX = 240 + Math.random() * (WORLD_SIZE - 480);
+              bot.aiWanderY = 240 + Math.random() * (WORLD_SIZE - 480);
+            }
+          }
+        }
+
+        const dx = targetX - main.x;
+        const dy = targetY - main.y;
+        const d = Math.hypot(dx, dy) || 1;
+        steerX += (dx / d) * 1.4;
+        steerY += (dy / d) * 1.4;
+      }
+    }
+
+    // Gentle border avoidance
+    const borderMargin = 190;
+    if (main.x < borderMargin) steerX += ((borderMargin - main.x) / borderMargin) * 2.2;
+    if (main.x > WORLD_SIZE - borderMargin) steerX -= ((main.x - (WORLD_SIZE - borderMargin)) / borderMargin) * 2.2;
+    if (main.y < borderMargin) steerY += ((borderMargin - main.y) / borderMargin) * 2.2;
+    if (main.y > WORLD_SIZE - borderMargin) steerY -= ((main.y - (WORLD_SIZE - borderMargin)) / borderMargin) * 2.2;
+
+    const len = Math.hypot(steerX, steerY);
+    if (len > 0.01) {
+      bot.aiDirX = steerX / len;
+      bot.aiDirY = steerY / len;
+    }
+  }
+
+  private triggerBotSplit(bot: BotPlayer, cell: SnowCell, nx: number, ny: number): void {
+    const half = cell.mass * 0.5;
+    const r = massToRadius(half);
+    const mergeSec = clamp(10 + half * 0.025, 10, 20);
+    cell.mass = half;
+    cell.radius = r;
+    cell.mergeTimer = mergeSec;
+
+    bot.cells.push({
+      id: bot.nextCellId++,
+      x: clamp(cell.x + nx * r * 0.6, r, WORLD_SIZE - r),
+      y: clamp(cell.y + ny * r * 0.6, r, WORLD_SIZE - r),
+      vx: cell.vx,
+      vy: cell.vy,
+      boostVx: nx * (620 + r * 2),
+      boostVy: ny * (620 + r * 2),
+      mass: half,
+      radius: r,
+      mergeTimer: mergeSec,
+      scaleX: 1.22,
+      scaleY: 0.8,
+      rollPhase: cell.rollPhase,
+    });
+  }
+
+  private updateRemotePeers(dt: number): void {
+    const nowLocal = performance.now();
+    const posBlend = 1 - Math.exp(-13 * dt);
+    const massBlend = 1 - Math.exp(-10 * dt);
+
+    for (const [peerId, peer] of this.remotePeers.entries()) {
+      if (nowLocal - peer.lastSeenLocalMs > 7500) {
+        this.remotePeers.delete(peerId);
+        continue;
+      }
+      for (const cell of peer.cells.values()) {
+        // Subtle velocity lead + exponential smoothing
+        const leadX = clamp(cell.targetX + cell.vx * 0.035, 12, WORLD_SIZE - 12);
+        const leadY = clamp(cell.targetY + cell.vy * 0.035, 12, WORLD_SIZE - 12);
+        const prevX = cell.x;
+        const prevY = cell.y;
+        cell.x = lerp(cell.x, leadX, posBlend);
+        cell.y = lerp(cell.y, leadY, posBlend);
+        cell.mass = lerp(cell.mass, cell.targetMass, massBlend);
+        cell.radius = massToRadius(cell.mass);
+        const moved = Math.hypot(cell.x - prevX, cell.y - prevY);
+        cell.rollPhase += moved / Math.max(20, cell.radius);
+      }
+    }
+  }
+
+  private updatePellets(dt: number): void {
+    for (const p of this.pellets) {
+      if (p.active) {
+        if (p.popScale < 1) {
+          p.popScale = Math.min(1, p.popScale + dt * 5);
+        }
+      } else {
+        p.respawnTimer -= dt;
+        if (p.respawnTimer <= 0) {
+          p.respawnCount += 1;
+          // Deterministic shifted respawn position so synced clients stay close
+          const rng = mulberry32(this.roomSeed ^ (p.id * 73856093) ^ (p.respawnCount * 19349663));
+          const margin = 70;
+          p.x = margin + rng() * (WORLD_SIZE - margin * 2);
+          p.y = margin + rng() * (WORLD_SIZE - margin * 2);
+          p.active = true;
+          p.popScale = 0.1;
+        }
+      }
+    }
+  }
+
+  private updateGoldenCores(dt: number): void {
+    const respawnTime = this.room.id === 'snow-3' ? 14 : 26;
+    for (const core of this.goldenCores) {
+      core.phase += dt * 2.8;
+      if (!core.active) {
+        core.respawnTimer -= dt;
+        if (core.respawnTimer <= 0) {
+          core.active = true;
+          core.respawnTimer = respawnTime;
+          this.spawnShockRing(core.x, core.y, 44, '#facc15');
+        }
+      }
+    }
+  }
+
+  private updateEjected(dt: number): void {
+    const drag = Math.exp(-(this.room.id === 'snow-3' ? 2.8 : 4.6) * dt);
+    for (let i = this.ejected.length - 1; i >= 0; i--) {
+      const ej = this.ejected[i];
+      ej.age += dt;
+      if (ej.age >= ej.maxAge) {
+        this.ejected.splice(i, 1);
+        continue;
+      }
+      ej.vx *= drag;
+      ej.vy *= drag;
+      ej.x += (ej.vx + this.blizzardWindX * 0.7) * dt;
+      ej.y += (ej.vy + this.blizzardWindY * 0.7) * dt;
+
+      if (ej.x < ej.radius) {
+        ej.x = ej.radius;
+        ej.vx = Math.abs(ej.vx) * 0.5;
+      } else if (ej.x > WORLD_SIZE - ej.radius) {
+        ej.x = WORLD_SIZE - ej.radius;
+        ej.vx = -Math.abs(ej.vx) * 0.5;
+      }
+      if (ej.y < ej.radius) {
+        ej.y = ej.radius;
+        ej.vy = Math.abs(ej.vy) * 0.5;
+      } else if (ej.y > WORLD_SIZE - ej.radius) {
+        ej.y = WORLD_SIZE - ej.radius;
+        ej.vy = -Math.abs(ej.vy) * 0.5;
+      }
+    }
+  }
+
+  private updateSpikes(dt: number): void {
+    const drag = Math.exp(-3.4 * dt);
+    for (let i = this.spikes.length - 1; i >= 0; i--) {
+      const s = this.spikes[i];
+      if (!s.active) {
+        if (s.isDynamic) {
+          this.spikes.splice(i, 1);
+          continue;
+        }
+        s.respawnTimer -= dt;
+        if (s.respawnTimer <= 0) {
+          const pos = this.findSafeSpawnPoint(s.radius + 40);
+          s.x = pos.x;
+          s.y = pos.y;
+          s.vx = 0;
+          s.vy = 0;
+          s.feedCount = 0;
+          s.mass = SPIKE_BASE_MASS;
+          s.radius = massToRadius(SPIKE_BASE_MASS);
+          s.active = true;
+          this.spawnShockRing(s.x, s.y, s.radius * 1.4, '#5ef2d6');
+        }
+        continue;
+      }
+
+      s.rotAngle += dt * 0.48;
+      if (s.pulse > 0) s.pulse = Math.max(0, s.pulse - dt * 2.5);
+
+      if (Math.abs(s.vx) > 1 || Math.abs(s.vy) > 1) {
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vx *= drag;
+        s.vy *= drag;
+        if (s.x < s.radius + 20 || s.x > WORLD_SIZE - s.radius - 20) {
+          s.x = clamp(s.x, s.radius + 20, WORLD_SIZE - s.radius - 20);
+          s.vx *= -0.5;
+        }
+        if (s.y < s.radius + 20 || s.y > WORLD_SIZE - s.radius - 20) {
+          s.y = clamp(s.y, s.radius + 20, WORLD_SIZE - s.radius - 20);
+          s.vy *= -0.5;
+        }
+      }
+    }
+  }
+
+  // ============================================================================
+  // Collision & Eating Resolution
+  // ============================================================================
+
+  private resolveAllInteractions(): void {
+    // 1. Pellets eaten by local cells & bots
+    for (const p of this.pellets) {
+      if (!p.active) continue;
+      let consumed = false;
+
+      if (this.localAlive) {
+        for (const c of this.localCells) {
+          const dx = p.x - c.x;
+          const dy = p.y - c.y;
+          const eatR = c.radius + p.radius * 0.45;
+          if (dx * dx + dy * dy <= eatR * eatR) {
+            p.active = false;
+            p.respawnTimer = PELLET_RESPAWN_SEC;
+            c.mass += p.mass;
+            c.radius = massToRadius(c.mass);
+            c.scaleX = Math.min(1.12, c.scaleX + 0.045);
+            c.scaleY = Math.max(0.88, c.scaleY - 0.045);
+            this.spawnBurst(p.x, p.y, p.color, 3, 95);
+            if (this.net) {
+              this.net.publishEvent({
+                t: 'snow_pellet',
+                roomId: this.room.id,
+                from: this.localId,
+                pelletId: p.id,
+                ts: Date.now(),
+              });
+            }
+            consumed = true;
+            break;
+          }
+        }
+      }
+      if (consumed) continue;
+
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        for (const c of bot.cells) {
+          const dx = p.x - c.x;
+          const dy = p.y - c.y;
+          const eatR = c.radius + p.radius * 0.4;
+          if (dx * dx + dy * dy <= eatR * eatR) {
+            p.active = false;
+            p.respawnTimer = PELLET_RESPAWN_SEC;
+            c.mass += p.mass;
+            c.radius = massToRadius(c.mass);
+            consumed = true;
+            break;
+          }
+        }
+        if (consumed) break;
+      }
+    }
+
+    // 2. Golden Aurora Cores eaten by local cells & bots
+    const coreRespawn = this.room.id === 'snow-3' ? 14 : 26;
+    for (const core of this.goldenCores) {
+      if (!core.active) continue;
+      let eaten = false;
+
+      if (this.localAlive) {
+        for (const c of this.localCells) {
+          const dx = core.x - c.x;
+          const dy = core.y - c.y;
+          const eatR = c.radius + core.radius * 0.55;
+          if (dx * dx + dy * dy <= eatR * eatR) {
+            core.active = false;
+            core.respawnTimer = coreRespawn;
+            c.mass += core.mass;
+            c.radius = massToRadius(c.mass);
+            c.scaleX = 1.24;
+            c.scaleY = 0.78;
+            this.spawnBurst(core.x, core.y, '#facc15', 18, 250);
+            this.spawnShockRing(core.x, core.y, c.radius * 1.5, '#facc15');
+            this.addShake(0.16, 4.5);
+            this.addPopup(core.x, core.y - 16, `AURORA CORE +${core.mass}`, '#facc15', 1.18);
+            eaten = true;
+            break;
+          }
+        }
+      }
+      if (eaten) continue;
+
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        for (const c of bot.cells) {
+          const dx = core.x - c.x;
+          const dy = core.y - c.y;
+          const eatR = c.radius + core.radius * 0.5;
+          if (dx * dx + dy * dy <= eatR * eatR) {
+            core.active = false;
+            core.respawnTimer = coreRespawn;
+            c.mass += core.mass;
+            c.radius = massToRadius(c.mass);
+            this.spawnBurst(core.x, core.y, '#facc15', 12, 190);
+            eaten = true;
+            break;
+          }
+        }
+        if (eaten) break;
+      }
+    }
+
+    // 3. Ejected snowballs feeding Frost Spikes OR being eaten by cells
+    for (let i = this.ejected.length - 1; i >= 0; i--) {
+      const ej = this.ejected[i];
+      let removed = false;
+
+      // 3a. Feed Frost Spike
+      for (const spike of this.spikes) {
+        if (!spike.active) continue;
+        const dx = ej.x - spike.x;
+        const dy = ej.y - spike.y;
+        const hitR = spike.radius + ej.radius * 0.5;
+        if (dx * dx + dy * dy <= hitR * hitR) {
+          spike.feedCount += 1;
+          spike.pulse = 1;
+          const vLen = Math.hypot(ej.vx, ej.vy);
+          if (vLen > 12) {
+            spike.lastFeedDirX = ej.vx / vLen;
+            spike.lastFeedDirY = ej.vy / vLen;
+          }
+          spike.radius = massToRadius(SPIKE_BASE_MASS + spike.feedCount * 7);
+          this.spawnBurst(ej.x, ej.y, '#5ef2d6', 6, 140);
+
+          if (spike.feedCount >= SPIKE_FEED_THRESHOLD) {
+            spike.feedCount = 0;
+            spike.radius = massToRadius(SPIKE_BASE_MASS);
+            if (this.spikes.length < 30) {
+              const dirX = spike.lastFeedDirX;
+              const dirY = spike.lastFeedDirY;
+              this.spikes.push({
+                id: this.nextSpikeId++,
+                x: clamp(spike.x + dirX * (spike.radius * 1.1), 80, WORLD_SIZE - 80),
+                y: clamp(spike.y + dirY * (spike.radius * 1.1), 80, WORLD_SIZE - 80),
+                vx: dirX * 700,
+                vy: dirY * 700,
+                mass: SPIKE_BASE_MASS,
+                radius: massToRadius(SPIKE_BASE_MASS),
+                active: true,
+                respawnTimer: 0,
+                feedCount: 0,
+                lastFeedDirX: dirX,
+                lastFeedDirY: dirY,
+                rotAngle: 0,
+                pulse: 1,
+                isDynamic: true,
+              });
+              this.spawnShockRing(spike.x, spike.y, spike.radius * 1.9, '#5ef2d6');
+              this.addPopup(spike.x, spike.y - 22, 'SPIKE LAUNCHED!', '#5ef2d6', 1.05);
+            }
+          }
+
+          this.ejected.splice(i, 1);
+          removed = true;
           break;
         }
       }
-    }
-  }
+      if (removed) continue;
 
-  private updateFighter(f: Fighter, index: number, dt: number): void {
-    if (f.hitFlashTimer > 0) f.hitFlashTimer = Math.max(0, f.hitFlashTimer - dt);
-    if (f.fireCooldown > 0) f.fireCooldown = Math.max(0, f.fireCooldown - dt);
-    if (f.dashCooldown > 0) f.dashCooldown = Math.max(0, f.dashCooldown - dt);
-    if (f.spawnShieldTimer > 0) f.spawnShieldTimer = Math.max(0, f.spawnShieldTimer - dt);
-    if (f.tripleTimer > 0) f.tripleTimer = Math.max(0, f.tripleTimer - dt);
-
-    if (!f.alive) {
-      f.respawnTimer -= dt;
-      if (f.respawnTimer <= 0 && !this.matchOver) {
-        const teamSize = Math.max(3, Math.floor(this.room.maxPlayers / 2));
-        const teamIdx = f.team === 'blue' ? index : index - teamSize;
-        const sp = this.getSpawnPoint(f.team, Math.max(0, teamIdx), teamSize);
-        f.x = sp.x;
-        f.y = sp.y;
-        f.vx = 0;
-        f.vy = 0;
-        f.hp = f.maxHp;
-        f.alive = true;
-        f.charging = false;
-        f.chargeTime = 0;
-        f.spawnShieldTimer = 1.5;
-        f.outOfCombatTimer = 0;
-        this.spawnSnowBurst(f.x, f.y, 14, f.team === 'blue' ? '#58e2ff' : '#ff8a80', 130);
-      }
-      return;
-    }
-
-    // Passive regen when safely out of combat
-    f.outOfCombatTimer += dt;
-    if (f.outOfCombatTimer > 4.5 && f.hp < f.maxHp) {
-      f.hp = Math.min(f.maxHp, f.hp + 10 * dt);
-    }
-
-    let moveX = 0;
-    let moveY = 0;
-
-    if (this.matchOver) {
-      f.charging = false;
-      f.chargeTime = 0;
-    } else if (f.isPlayer) {
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveY -= 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveY += 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveX -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveX += 1;
-
-      if (Math.abs(this.touchMoveX) > 0.05 || Math.abs(this.touchMoveY) > 0.05) {
-        moveX = this.touchMoveX;
-        moveY = this.touchMoveY;
-      }
-
-      // Aim calculation
-      if (Math.abs(this.touchAimX) > 0.05 || Math.abs(this.touchAimY) > 0.05) {
-        f.aimAngle = Math.atan2(this.touchAimY, this.touchAimX);
-      } else if (this.hasMouseMoved) {
-        const worldMouse = this.canvasToWorld(this.mouseCanvasX, this.mouseCanvasY);
-        f.aimAngle = Math.atan2(worldMouse.y - f.y, worldMouse.x - f.x);
-      } else {
-        const nearest = this.findNearestEnemy(f);
-        if (nearest) {
-          f.aimAngle = Math.atan2(nearest.y - f.y, nearest.x - f.x);
-        } else if (Math.abs(moveX) > 0.05 || Math.abs(moveY) > 0.05) {
-          f.aimAngle = Math.atan2(moveY, moveX);
+      // 3b. Eaten by local cells (allow eating own ejected snow after 0.35s so feeding other split cells works!)
+      if (this.localAlive) {
+        for (const c of this.localCells) {
+          if (ej.ownerId === this.localId && ej.age < 0.35) continue;
+          const dx = ej.x - c.x;
+          const dy = ej.y - c.y;
+          const eatR = c.radius + ej.radius * 0.4;
+          if (dx * dx + dy * dy <= eatR * eatR) {
+            c.mass += ej.mass;
+            c.radius = massToRadius(c.mass);
+            c.scaleX = 1.1;
+            c.scaleY = 0.91;
+            this.ejected.splice(i, 1);
+            removed = true;
+            break;
+          }
         }
       }
+      if (removed) continue;
 
-      if (f.charging) {
-        f.chargeTime = Math.min(MAX_CHARGE_SEC, f.chargeTime + dt);
-      }
-    } else {
-      const aiMove = this.updateBotAI(f, dt);
-      moveX = aiMove.mx;
-      moveY = aiMove.my;
-    }
-
-    const mLen = hypot2(moveX, moveY);
-    if (mLen > 1) {
-      moveX /= mLen;
-      moveY /= mLen;
-    }
-
-    const isIceRink = this.room.id === 'snow-3';
-    const onVillagePond =
-      this.room.id === 'snow-1' &&
-      ((f.x - WORLD_W * 0.5) / 145) ** 2 + ((f.y - WORLD_H * 0.5) / 96) ** 2 < 1;
-
-    if (f.dashTimer > 0) {
-      f.dashTimer = Math.max(0, f.dashTimer - dt);
-      f.vx = f.dashDirX * DASH_SPEED;
-      f.vy = f.dashDirY * DASH_SPEED;
-      if (Math.random() < 0.75) {
-        this.particles.push({
-          x: f.x + (Math.random() - 0.5) * 10,
-          y: f.y + (Math.random() - 0.5) * 10,
-          z: 5,
-          vx: -f.dashDirX * (50 + Math.random() * 70),
-          vy: -f.dashDirY * (50 + Math.random() * 70),
-          vz: 20 + Math.random() * 40,
-          radius: 4 + Math.random() * 4,
-          color: '#e8fbff',
-          alpha: 0.85,
-          life: 0.28,
-          maxLife: 0.28,
-          gravity: 140,
-          kind: 'snow',
-        });
-      }
-    } else {
-      const baseSpeed = isIceRink ? 305 : 265;
-      const chargePenalty = f.charging ? 0.72 : 1;
-      const tripleBoost = f.tripleTimer > 0 ? 1.18 : 1;
-      const maxSpeed = baseSpeed * chargePenalty * tripleBoost;
-
-      const accel = isIceRink ? 4.4 : onVillagePond ? 6.2 : 12.5;
-      const targetVx = moveX * maxSpeed + (this.room.id === 'snow-2' ? this.blizzardWindX * 0.34 : 0);
-      const targetVy = moveY * maxSpeed + (this.room.id === 'snow-2' ? this.blizzardWindY * 0.25 : 0);
-
-      f.vx = lerp(f.vx, targetVx, clamp(accel * dt, 0, 1));
-      f.vy = lerp(f.vy, targetVy, clamp(accel * dt, 0, 1));
-
-      // Ice skate sparkle trail on sharp turns in Room 3
-      if (isIceRink && hypot2(f.vx, f.vy) > 155 && Math.random() < 0.28) {
-        this.particles.push({
-          x: f.x + (Math.random() - 0.5) * 8,
-          y: f.y + 8,
-          z: 1,
-          vx: -f.vx * 0.12,
-          vy: -f.vy * 0.12,
-          vz: 18,
-          radius: 2.2,
-          color: '#9cf6ff',
-          alpha: 0.65,
-          life: 0.24,
-          maxLife: 0.24,
-          gravity: 80,
-          kind: 'spark',
-        });
-      }
-    }
-
-    f.x += f.vx * dt;
-    f.y += f.vy * dt;
-
-    const speedNow = hypot2(f.vx, f.vy);
-    if (speedNow > 18) {
-      f.walkPhase += dt * (speedNow * 0.055);
-    }
-
-    this.resolveFighterCollisions(f);
-  }
-
-  private updateBotAI(f: Fighter, dt: number): { mx: number; my: number } {
-    f.aiStrafeTimer -= dt;
-    if (f.aiStrafeTimer <= 0) {
-      f.aiStrafeTimer = 0.9 + Math.random() * 1.4;
-      f.aiStrafeDir = Math.random() < 0.5 ? -1 : 1;
-    }
-
-    // Dodge incoming mega snowballs!
-    if (f.dashCooldown <= 0) {
-      for (const sb of this.snowballs) {
-        if (sb.team === f.team || !sb.mega) continue;
-        const dx = f.x - sb.x;
-        const dy = f.y - sb.y;
-        const dist = hypot2(dx, dy);
-        if (dist < 130) {
-          const dot = dx * sb.vx + dy * sb.vy;
-          if (dot > 0) {
-            const perpX = -sb.vy;
-            const perpY = sb.vx;
-            const plen = hypot2(perpX, perpY) || 1;
-            this.tryDash(f, (perpX / plen) * f.aiStrafeDir, (perpY / plen) * f.aiStrafeDir);
+      // 3c. Eaten by bots
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        for (const c of bot.cells) {
+          if (ej.ownerId === bot.id && ej.age < 0.35) continue;
+          const dx = ej.x - c.x;
+          const dy = ej.y - c.y;
+          const eatR = c.radius + ej.radius * 0.35;
+          if (dx * dx + dy * dy <= eatR * eatR) {
+            c.mass += ej.mass;
+            c.radius = massToRadius(c.mass);
+            this.ejected.splice(i, 1);
+            removed = true;
             break;
+          }
+        }
+        if (removed) break;
+      }
+    }
+
+    // 4. Frost Spikes shattering big snowballs
+    for (const spike of this.spikes) {
+      if (!spike.active) continue;
+      let popped = false;
+
+      if (this.localAlive) {
+        for (let ci = 0; ci < this.localCells.length; ci++) {
+          const c = this.localCells[ci];
+          if (c.mass < spike.mass * 1.12) continue;
+          const dx = spike.x - c.x;
+          const dy = spike.y - c.y;
+          const triggerDist = Math.max(24, c.radius - spike.radius * 0.25);
+          if (dx * dx + dy * dy <= triggerDist * triggerDist) {
+            spike.active = false;
+            spike.respawnTimer = SPIKE_RESPAWN_SEC;
+            this.shatterCellOnSpike(
+              this.localCells,
+              ci,
+              MAX_LOCAL_CELLS,
+              () => this.nextLocalCellId++,
+              this.localColor,
+              spike,
+              true,
+            );
+            this.publishLocalNetState();
+            popped = true;
+            break;
+          }
+        }
+      }
+      if (popped) continue;
+
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        for (let ci = 0; ci < bot.cells.length; ci++) {
+          const c = bot.cells[ci];
+          if (c.mass < spike.mass * 1.12) continue;
+          const dx = spike.x - c.x;
+          const dy = spike.y - c.y;
+          const triggerDist = Math.max(24, c.radius - spike.radius * 0.25);
+          if (dx * dx + dy * dy <= triggerDist * triggerDist) {
+            spike.active = false;
+            spike.respawnTimer = SPIKE_RESPAWN_SEC;
+            this.shatterCellOnSpike(
+              bot.cells,
+              ci,
+              MAX_BOT_CELLS,
+              () => bot.nextCellId++,
+              bot.color,
+              spike,
+              false,
+            );
+            popped = true;
+            break;
+          }
+        }
+        if (popped) break;
+      }
+    }
+
+    // 5. Local Player vs Remote Human Peers (MQTT Sync!)
+    if (this.localAlive) {
+      for (const peer of this.remotePeers.values()) {
+        if (!peer.alive) continue;
+        for (const rc of [...peer.cells.values()]) {
+          const eatenKey = `${peer.id}:${rc.id}`;
+          if (this.recentEatenRemote.has(eatenKey)) continue;
+
+          for (const lc of this.localCells) {
+            const dx = rc.x - lc.x;
+            const dy = rc.y - lc.y;
+            const distSq = dx * dx + dy * dy;
+            if (canCellEat(lc.mass, lc.radius, rc.mass, rc.radius, distSq)) {
+              const gained = rc.mass * 0.88;
+              lc.mass += gained;
+              lc.radius = massToRadius(lc.mass);
+              lc.scaleX = 1.24;
+              lc.scaleY = 0.78;
+
+              peer.cells.delete(rc.id);
+              this.recentEatenRemote.set(eatenKey, Date.now() + 1800);
+              this.spawnBurst(rc.x, rc.y, peer.color, 16, 250);
+              this.spawnShockRing(rc.x, rc.y, rc.radius * 1.5, this.localColor);
+              this.addShake(0.18, 5.5);
+
+              const fullElim = peer.cells.size === 0;
+              if (fullElim) {
+                this.localKills += 1;
+                this.localStreak += 1;
+                this.pushKillFeed(`${this.playerName} >> ${peer.name} [LIVE]`);
+                this.addPopup(rc.x, rc.y - 16, `DEVOURED ${peer.name} +${Math.round(gained)}`, '#35e07b', 1.2);
+              } else {
+                this.addPopup(rc.x, rc.y - 12, `+${Math.round(gained)}`, '#2ee6d6', 1.0);
+              }
+
+              if (this.net) {
+                this.net.publishEvent({
+                  t: 'snow_eat',
+                  roomId: this.room.id,
+                  from: this.localId,
+                  fromName: this.playerName,
+                  victimId: peer.id,
+                  victimName: peer.name,
+                  victimCellId: rc.id,
+                  gainedMass: Math.round(gained),
+                  ts: Date.now(),
+                });
+              }
+              this.publishLocalNetState();
+              this.emitHudSnapshot(true);
+              break;
+            }
           }
         }
       }
     }
 
-    const target = this.findNearestEnemy(f);
-    let mx = 0;
-    let my = 0;
+    // 6. Local Player vs Bots
+    if (this.localAlive) {
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        for (let bi = bot.cells.length - 1; bi >= 0; bi--) {
+          const bc = bot.cells[bi];
+          let botCellEaten = false;
 
-    // Room 3: bots compete for active golden powerups when nearby
-    let goalPowerup: Powerup | null = null;
-    if (this.room.id === 'snow-3' && f.tripleTimer <= 0) {
-      let bestP = 280;
-      for (const p of this.powerups) {
-        if (!p.active) continue;
-        const d = hypot2(p.x - f.x, p.y - f.y);
-        if (d < bestP) {
-          bestP = d;
-          goalPowerup = p;
+          for (let li = this.localCells.length - 1; li >= 0; li--) {
+            const lc = this.localCells[li];
+            const dx = bc.x - lc.x;
+            const dy = bc.y - lc.y;
+            const distSq = dx * dx + dy * dy;
+
+            if (canCellEat(lc.mass, lc.radius, bc.mass, bc.radius, distSq)) {
+              const gained = bc.mass * 0.88;
+              lc.mass += gained;
+              lc.radius = massToRadius(lc.mass);
+              lc.scaleX = 1.22;
+              lc.scaleY = 0.8;
+
+              bot.cells.splice(bi, 1);
+              botCellEaten = true;
+              this.spawnBurst(bc.x, bc.y, bot.color, 14, 230);
+              this.spawnShockRing(bc.x, bc.y, bc.radius * 1.4, this.localColor);
+              this.addShake(0.14, 4.2);
+
+              if (bot.cells.length === 0) {
+                bot.alive = false;
+                bot.respawnTimer = 3.0;
+                this.localKills += 1;
+                this.localStreak += 1;
+                this.pushKillFeed(`${this.playerName} >> ${bot.name} (+${Math.round(gained)})`);
+                const label = this.localStreak >= 3
+                  ? `${this.localStreak}x STREAK +${Math.round(gained)}`
+                  : `+${Math.round(gained)} ELIMINATED`;
+                this.addPopup(bc.x, bc.y - 16, label, '#2ee6d6', 1.15);
+              } else {
+                this.addPopup(bc.x, bc.y - 12, `+${Math.round(gained)}`, '#7ef7d4', 0.96);
+              }
+              break;
+            }
+
+            if (canCellEat(bc.mass, bc.radius, lc.mass, lc.radius, distSq)) {
+              const gained = lc.mass * 0.88;
+              bc.mass += gained;
+              bc.radius = massToRadius(bc.mass);
+              bc.scaleX = 1.2;
+              bc.scaleY = 0.82;
+
+              this.localCells.splice(li, 1);
+              this.spawnBurst(lc.x, lc.y, this.localColor, 15, 240);
+              this.spawnShockRing(lc.x, lc.y, lc.radius * 1.5, '#ff6b8b');
+              this.addShake(0.24, 7.5);
+              this.addPopup(lc.x, lc.y - 14, `EATEN BY ${bot.name}`, '#ff6b8b', 1.12);
+
+              if (this.localCells.length === 0) {
+                this.localAlive = false;
+                this.localRespawnTimer = RESPAWN_DELAY_SEC;
+                this.localDeaths += 1;
+                this.localStreak = 0;
+                bot.kills += 1;
+                this.pushKillFeed(`${bot.name} >> ${this.playerName}`);
+                this.publishLocalNetState();
+                this.emitHudSnapshot(true);
+              }
+            }
+          }
+
+          if (botCellEaten) continue;
         }
       }
     }
 
-    if (goalPowerup) {
-      const dx = goalPowerup.x - f.x;
-      const dy = goalPowerup.y - f.y;
-      const d = hypot2(dx, dy) || 1;
-      mx = dx / d;
-      my = dy / d;
-    } else if (target) {
-      const dx = target.x - f.x;
-      const dy = target.y - f.y;
-      const dist = hypot2(dx, dy) || 1;
+    // 7. Bot vs Bot combat
+    for (let i = 0; i < this.bots.length; i++) {
+      const botA = this.bots[i];
+      if (!botA.alive) continue;
+      for (let j = i + 1; j < this.bots.length; j++) {
+        const botB = this.bots[j];
+        if (!botB.alive) continue;
 
-      // Slight lead prediction
-      const leadT = clamp(dist / 640, 0.05, 0.42);
-      const aimX = target.x + target.vx * leadT;
-      const aimY = target.y + target.vy * leadT;
-      f.aimAngle = Math.atan2(aimY - f.y, aimX - f.x);
+        for (let ai = botA.cells.length - 1; ai >= 0; ai--) {
+          const ca = botA.cells[ai];
+          for (let bi = botB.cells.length - 1; bi >= 0; bi--) {
+            const cb = botB.cells[bi];
+            const dx = cb.x - ca.x;
+            const dy = cb.y - ca.y;
+            const distSq = dx * dx + dy * dy;
 
-      const nx = dx / dist;
-      const ny = dy / dist;
-      const strafeX = -ny * f.aiStrafeDir;
-      const strafeY = nx * f.aiStrafeDir;
-
-      const idealDist = f.hp < 35 ? 360 : 240;
-      if (dist > idealDist + 55) {
-        mx = nx * 0.78 + strafeX * 0.55;
-        my = ny * 0.78 + strafeY * 0.55;
-      } else if (dist < idealDist - 55) {
-        mx = -nx * 0.72 + strafeX * 0.65;
-        my = -ny * 0.72 + strafeY * 0.65;
-      } else {
-        mx = strafeX;
-        my = strafeY;
-      }
-
-      // Combat throwing
-      const canThrow = dist < 560 && this.hasRoughLineOfSight(f.x, f.y, target.x, target.y);
-      if (f.charging) {
-        f.chargeTime = Math.min(MAX_CHARGE_SEC, f.chargeTime + dt);
-        if (f.chargeTime >= f.aiDesiredCharge || !canThrow) {
-          this.releaseThrow(f);
-          f.aiDesiredCharge = Math.random() < 0.28 ? 0.82 : 0.14 + Math.random() * 0.35;
-        }
-      } else if (canThrow && f.fireCooldown <= 0) {
-        f.aiDecisionTimer -= dt;
-        if (f.aiDecisionTimer <= 0) {
-          this.beginCharge(f);
-          f.aiDecisionTimer = 0.25 + Math.random() * 0.45;
-        }
-      }
-    } else {
-      // Drift toward center
-      const dx = WORLD_W * 0.5 - f.x;
-      const dy = WORLD_H * 0.5 - f.y;
-      const d = hypot2(dx, dy) || 1;
-      mx = dx / d;
-      my = dy / d;
-    }
-
-    // Obstacle repulsion feeler so bots smoothly steer around cabins & walls
-    for (const obs of this.obstacles) {
-      if (obs.broken) continue;
-      const cx = obs.isCircle ? obs.x : obs.x + obs.w * 0.5;
-      const cy = obs.isCircle ? obs.y : obs.y + obs.h * 0.5;
-      const ox = f.x - cx;
-      const oy = f.y - cy;
-      const avoidDist = (obs.isCircle ? obs.radius : Math.max(obs.w, obs.h) * 0.58) + f.radius + 32;
-      const od = hypot2(ox, oy);
-      if (od > 0.01 && od < avoidDist) {
-        const push = (avoidDist - od) / avoidDist;
-        mx += (ox / od) * push * 1.65;
-        my += (oy / od) * push * 1.65;
-      }
-    }
-
-    // Soft border steer
-    if (f.x < 75) mx += 0.9;
-    if (f.x > WORLD_W - 75) mx -= 0.9;
-    if (f.y < 75) my += 0.9;
-    if (f.y > WORLD_H - 75) my -= 0.9;
-
-    return { mx, my };
-  }
-
-  private hasRoughLineOfSight(x1: number, y1: number, x2: number, y2: number): boolean {
-    const steps = 6;
-    for (let s = 1; s < steps; s++) {
-      const t = s / steps;
-      const px = x1 + (x2 - x1) * t;
-      const py = y1 + (y2 - y1) * t;
-      for (const obs of this.obstacles) {
-        if (obs.broken || obs.destructible) continue; // Bots intentionally shoot through/at destructible walls!
-        if (obs.isCircle) {
-          if (hypot2(px - obs.x, py - obs.y) < obs.radius - 2) return false;
-        } else {
-          if (px >= obs.x && px <= obs.x + obs.w && py >= obs.y && py <= obs.y + obs.h) return false;
+            if (canCellEat(ca.mass, ca.radius, cb.mass, cb.radius, distSq)) {
+              ca.mass += cb.mass * 0.85;
+              ca.radius = massToRadius(ca.mass);
+              botB.cells.splice(bi, 1);
+              this.spawnBurst(cb.x, cb.y, botB.color, 8, 160);
+              if (botB.cells.length === 0) {
+                botB.alive = false;
+                botB.respawnTimer = 3.2;
+                botA.kills += 1;
+              }
+            } else if (canCellEat(cb.mass, cb.radius, ca.mass, ca.radius, distSq)) {
+              cb.mass += ca.mass * 0.85;
+              cb.radius = massToRadius(cb.mass);
+              botA.cells.splice(ai, 1);
+              this.spawnBurst(ca.x, ca.y, botA.color, 8, 160);
+              if (botA.cells.length === 0) {
+                botA.alive = false;
+                botA.respawnTimer = 3.2;
+                botB.kills += 1;
+              }
+              break;
+            }
+          }
         }
       }
     }
-    return true;
   }
 
-  private findNearestEnemy(f: Fighter): Fighter | null {
-    let best: Fighter | null = null;
-    let bestD = Infinity;
-    for (const other of this.fighters) {
-      if (!other.alive || other.team === f.team) continue;
-      const d = hypot2(other.x - f.x, other.y - f.y);
-      if (d < bestD) {
-        bestD = d;
-        best = other;
-      }
-    }
-    return best;
+  // ============================================================================
+  // Leaderboard, Match End & Camera
+  // ============================================================================
+
+  private getBotTotalMass(bot: BotPlayer): number {
+    if (!bot.alive) return 0;
+    let m = 0;
+    for (const c of bot.cells) m += c.mass;
+    return m;
   }
 
-  private beginCharge(f: Fighter): void {
-    if (!f.alive || f.fireCooldown > 0 || f.charging) return;
-    f.charging = true;
-    f.chargeTime = 0;
+  private getPeerTotalMass(peer: RemotePeerVisual): number {
+    if (!peer.alive) return 0;
+    let m = 0;
+    for (const c of peer.cells.values()) m += c.mass;
+    return m > 0 ? m : peer.totalMass;
   }
 
-  private releaseThrow(f: Fighter): void {
-    if (!f.alive || !f.charging) return;
-    const ratio = clamp(f.chargeTime / MAX_CHARGE_SEC, 0, 1);
-    f.charging = false;
-    f.chargeTime = 0;
+  private updateLeaderboard(): void {
+    const entries: ArcadeLeaderboardEntry[] = [];
 
-    const isMega = ratio >= 0.8;
-    const isTriple = f.tripleTimer > 0;
-    const speed = isMega ? 610 : lerp(735, 635, ratio);
-    const radius = isMega ? 16 : lerp(7.2, 12.5, ratio);
-    const damage = isMega ? 68 : Math.round(lerp(24, 52, ratio));
-    const knockback = isMega ? 430 : lerp(135, 295, ratio);
+    entries.push({
+      id: this.localId,
+      name: this.playerName,
+      score: Math.round(this.getLocalTotalMass()),
+      isLocal: true,
+      isHuman: true,
+      color: this.localColor,
+    });
 
-    f.fireCooldown = isMega ? 0.42 : isTriple ? 0.28 : 0.23;
-
-    const angles = isTriple
-      ? [f.aimAngle - 0.16, f.aimAngle, f.aimAngle + 0.16]
-      : [f.aimAngle];
-
-    for (const ang of angles) {
-      const cos = Math.cos(ang);
-      const sin = Math.sin(ang);
-      const spawnDist = f.radius + radius + 3;
-      this.snowballs.push({
-        id: this.nextProjectileId++,
-        ownerId: f.id,
-        ownerName: f.name,
-        team: f.team,
-        x: f.x + cos * spawnDist,
-        y: f.y + sin * spawnDist,
-        vx: cos * speed,
-        vy: sin * speed,
-        z: 14,
-        vz: isMega ? 155 : 105,
-        radius,
-        damage: isTriple ? Math.round(damage * 0.72) : damage,
-        knockback,
-        mega: isMega,
-        golden: isTriple,
-        life: 0,
-        maxLife: isMega ? 1.15 : 0.92,
-        trail: [],
+    for (const peer of this.remotePeers.values()) {
+      entries.push({
+        id: peer.id,
+        name: peer.name,
+        score: Math.round(this.getPeerTotalMass(peer)),
+        isLocal: false,
+        isHuman: true,
+        color: peer.color,
       });
     }
 
-    // Small recoil puff
-    this.spawnSnowBurst(
-      f.x + Math.cos(f.aimAngle) * (f.radius + 6),
-      f.y + Math.sin(f.aimAngle) * (f.radius + 6),
-      isMega ? 10 : 4,
-      isTriple ? '#ffe680' : '#ffffff',
-      90,
-    );
-  }
-
-  private tryDash(f: Fighter, overrideDx?: number, overrideDy?: number): void {
-    if (!f.alive || f.dashCooldown > 0 || f.dashTimer > 0) return;
-
-    let dx = overrideDx ?? 0;
-    let dy = overrideDy ?? 0;
-
-    if (dx === 0 && dy === 0) {
-      if (f.isPlayer) {
-        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) dy -= 1;
-        if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) dy += 1;
-        if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) dx -= 1;
-        if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) dx += 1;
-        if (Math.abs(this.touchMoveX) > 0.1 || Math.abs(this.touchMoveY) > 0.1) {
-          dx = this.touchMoveX;
-          dy = this.touchMoveY;
-        }
-      }
-      if (dx === 0 && dy === 0) {
-        dx = Math.cos(f.aimAngle);
-        dy = Math.sin(f.aimAngle);
-      }
+    for (const bot of this.bots) {
+      entries.push({
+        id: bot.id,
+        name: bot.name,
+        score: Math.round(this.getBotTotalMass(bot)),
+        isLocal: false,
+        isHuman: false,
+        color: bot.color,
+      });
     }
 
-    const len = hypot2(dx, dy) || 1;
-    f.dashDirX = dx / len;
-    f.dashDirY = dy / len;
-    f.dashTimer = DASH_DURATION;
-    f.dashCooldown = DASH_COOLDOWN;
-    this.spawnSnowBurst(f.x, f.y, 12, '#dff8ff', 140);
+    entries.sort((a, b) => b.score - a.score || (a.isLocal ? -1 : 1));
+    this.cachedTotalCompetitors = entries.length;
+    this.leaderOwnerId = entries[0]?.score > 0 ? entries[0].id : '';
+
+    const localIdx = entries.findIndex((e) => e.isLocal);
+    this.cachedRank = localIdx >= 0 ? localIdx + 1 : entries.length;
+    this.cachedLeaderboard = entries.slice(0, 5);
   }
 
-  private resolveFighterCollisions(f: Fighter): void {
-    const pad = f.radius + 14;
-    f.x = clamp(f.x, pad, WORLD_W - pad);
-    f.y = clamp(f.y, pad, WORLD_H - pad);
-
-    for (const obs of this.obstacles) {
-      if (obs.broken) continue;
-      if (obs.isCircle) {
-        const dx = f.x - obs.x;
-        const dy = f.y - obs.y;
-        const dist = hypot2(dx, dy);
-        const minDist = f.radius + obs.radius;
-        if (dist > 0.0001 && dist < minDist) {
-          const push = minDist - dist;
-          f.x += (dx / dist) * push;
-          f.y += (dy / dist) * push;
-        }
-      } else {
-        const closestX = clamp(f.x, obs.x, obs.x + obs.w);
-        const closestY = clamp(f.y, obs.y, obs.y + obs.h);
-        const dx = f.x - closestX;
-        const dy = f.y - closestY;
-        const distSq = dx * dx + dy * dy;
-        if (distSq < f.radius * f.radius) {
-          const dist = Math.sqrt(distSq);
-          if (dist > 0.0001) {
-            const push = f.radius - dist;
-            f.x += (dx / dist) * push;
-            f.y += (dy / dist) * push;
-          } else {
-            // Inside rect fallback
-            const left = Math.abs(f.x - obs.x);
-            const right = Math.abs(obs.x + obs.w - f.x);
-            const top = Math.abs(f.y - obs.y);
-            const bottom = Math.abs(obs.y + obs.h - f.y);
-            const m = Math.min(left, right, top, bottom);
-            if (m === left) f.x = obs.x - f.radius;
-            else if (m === right) f.x = obs.x + obs.w + f.radius;
-            else if (m === top) f.y = obs.y - f.radius;
-            else f.y = obs.y + obs.h + f.radius;
-          }
-        }
-      }
+  private getTopRivalMass(): number {
+    for (const e of this.cachedLeaderboard) {
+      if (!e.isLocal) return e.score;
     }
+    return 0;
   }
 
-  private updateSnowballs(dt: number): void {
-    for (let i = this.snowballs.length - 1; i >= 0; i--) {
-      const sb = this.snowballs[i];
-      sb.life += dt;
-
-      // Room 2 Blizzard wind curves projectiles!
-      if (this.room.id === 'snow-2' && (Math.abs(this.blizzardWindX) > 2 || Math.abs(this.blizzardWindY) > 2)) {
-        sb.vx += this.blizzardWindX * dt * 1.45;
-        sb.vy += this.blizzardWindY * dt * 1.45;
-      }
-
-      sb.x += sb.vx * dt;
-      sb.y += sb.vy * dt;
-      sb.vz -= 295 * dt;
-      sb.z += sb.vz * dt;
-
-      sb.trail.push({ x: sb.x, y: sb.y, z: Math.max(0, sb.z) });
-      if (sb.trail.length > (sb.mega ? 12 : 7)) {
-        sb.trail.shift();
-      }
-
-      let hit = false;
-
-      // Ground drop / bounds
-      if (sb.z <= 0 || sb.life >= sb.maxLife || sb.x < 8 || sb.x > WORLD_W - 8 || sb.y < 8 || sb.y > WORLD_H - 8) {
-        hit = true;
-      }
-
-      // Obstacle hit
-      if (!hit) {
-        for (const obs of this.obstacles) {
-          if (obs.broken) continue;
-          let collided = false;
-          if (obs.isCircle) {
-            collided = hypot2(sb.x - obs.x, sb.y - obs.y) < obs.radius + sb.radius;
-          } else {
-            const cx = clamp(sb.x, obs.x, obs.x + obs.w);
-            const cy = clamp(sb.y, obs.y, obs.y + obs.h);
-            collided = hypot2(sb.x - cx, sb.y - cy) < sb.radius;
-          }
-          if (collided) {
-            hit = true;
-            if (obs.destructible) {
-              const wallDmg = sb.mega ? 55 : 22;
-              obs.hp -= wallDmg;
-              this.spawnSnowBurst(sb.x, sb.y, 10, '#eef9ff', 140);
-              if (obs.hp <= 0) {
-                obs.broken = true;
-                obs.rebuildTimer = 18;
-                this.triggerShake(0.22, 6);
-                this.spawnFortDebris(obs.x + obs.w * 0.5, obs.y + obs.h * 0.5);
-                this.addPopup(obs.x + obs.w * 0.5, obs.y, 'FORT BREACHED!', '#82e9ff', 1.1);
-              }
-            }
-            break;
-          }
-        }
-      }
-
-      // Fighter hit
-      if (!hit) {
-        for (const f of this.fighters) {
-          if (!f.alive || f.team === sb.team) continue;
-          if (f.dashTimer > 0) continue; // Brief snow-roll dash invulnerability!
-          if (hypot2(sb.x - f.x, sb.y - f.y) < f.radius + sb.radius + 2) {
-            hit = true;
-            this.applySnowballImpact(sb, f);
-            break;
-          }
-        }
-      }
-
-      if (hit) {
-        if (sb.mega) {
-          // Mega-snowball splash AoE
-          for (const f of this.fighters) {
-            if (!f.alive || f.team === sb.team || f.dashTimer > 0) continue;
-            const d = hypot2(sb.x - f.x, sb.y - f.y);
-            if (d < 62 && d > f.radius + sb.radius) {
-              this.damageFighter(f, Math.round(sb.damage * 0.45), sb.ownerId, sb.ownerName, sb.team, sb.vx, sb.vy, sb.knockback * 0.55, false);
-            }
-          }
-          this.spawnMegaImpact(sb.x, sb.y, sb.golden);
-          this.triggerShake(0.18, 5.5);
-        } else {
-          this.spawnSnowBurst(sb.x, sb.y, 8, sb.golden ? '#ffe680' : '#ffffff', 120);
-        }
-        this.addDecal(sb.x, sb.y, sb.mega ? 26 : 13, sb.golden ? 'rgba(255,230,128,0.45)' : 'rgba(255,255,255,0.68)');
-        this.snowballs.splice(i, 1);
-      }
-    }
-  }
-
-  private applySnowballImpact(sb: Snowball, victim: Fighter): void {
-    this.damageFighter(
-      victim,
-      sb.damage,
-      sb.ownerId,
-      sb.ownerName,
-      sb.team,
-      sb.vx,
-      sb.vy,
-      sb.knockback,
-      sb.mega,
-    );
-  }
-
-  private damageFighter(
-    victim: Fighter,
-    amount: number,
-    attackerId: string,
-    attackerName: string,
-    attackerTeam: Team,
-    dirX: number,
-    dirY: number,
-    knockback: number,
-    isMega: boolean,
-  ): void {
-    if (!victim.alive || this.matchOver) return;
-    if (victim.spawnShieldTimer > 0) {
-      this.addPopup(victim.x, victim.y - 24, 'SHIELD', '#9ceeff', 0.85);
-      return;
-    }
-
-    victim.hp -= amount;
-    victim.hitFlashTimer = 0.16;
-    victim.outOfCombatTimer = 0;
-
-    const len = hypot2(dirX, dirY) || 1;
-    victim.vx += (dirX / len) * knockback;
-    victim.vy += (dirY / len) * knockback;
-
-    this.addPopup(
-      victim.x + (Math.random() - 0.5) * 14,
-      victim.y - 24,
-      isMega ? `-${amount} MEGA!` : `-${amount}`,
-      isMega ? '#ffe066' : victim.isPlayer ? '#ff7676' : '#ffffff',
-      isMega ? 1.18 : 0.94,
-    );
-
-    if (victim.isPlayer) {
-      this.triggerShake(isMega ? 0.22 : 0.12, isMega ? 7 : 3.5);
-    }
-
-    if (victim.hp <= 0) {
-      victim.hp = 0;
-      victim.alive = false;
-      victim.charging = false;
-      victim.chargeTime = 0;
-      victim.respawnTimer = RESPAWN_SEC;
-      victim.deaths += 1;
-      victim.streak = 0;
-
-      const attacker = this.fighters.find((x) => x.id === attackerId);
-      if (attacker) {
-        attacker.kills += 1;
-        attacker.streak += 1;
-      }
-
-      if (attackerTeam === 'blue') {
-        this.blueScore += 1;
-      } else {
-        this.redScore += 1;
-      }
-
-      const koTag = isMega ? 'MEGA KO' : 'KO';
-      this.pushKillFeed(`${attackerName} ❄ ${victim.name}${isMega ? ' [MEGA]' : ''}`);
-      this.addPopup(victim.x, victim.y - 36, koTag, attackerTeam === 'blue' ? '#58ffe8' : '#ff7b7b', 1.3);
-      this.spawnSnowBurst(victim.x, victim.y, 24, victim.team === 'blue' ? '#70ecff' : '#ff8a80', 210);
-      this.addDecal(victim.x, victim.y, 28, 'rgba(235, 250, 255, 0.72)');
-
-      if (attacker?.isPlayer) {
-        this.triggerShake(0.2, 6);
-      }
-
-      if (this.blueScore >= TARGET_SCORE || this.redScore >= TARGET_SCORE) {
-        this.finishMatch();
-      } else {
-        this.emitHudSnapshot(true);
-      }
-    }
-  }
-
-  private finishMatch(): void {
+  private finishMatch(reachedTarget: boolean): void {
     if (this.matchOver) return;
     this.matchOver = true;
-    this.mouseDown = false;
-    this.touchFireHeld = false;
+    this.updateLeaderboard();
 
-    const won =
-      this.blueScore > this.redScore ||
-      (this.blueScore === this.redScore && this.player.kills >= this.player.deaths);
+    const finalMass = Math.round(this.getLocalTotalMass());
+    const topRival = this.getTopRivalMass();
+    const won = reachedTarget || this.cachedRank === 1;
 
-    const coinsEarned = won
-      ? this.room.rewardCoins + this.player.kills * 6
-      : Math.max(35, Math.round(this.room.rewardCoins * 0.42) + this.player.kills * 4);
+    const baseCoins = won
+      ? this.room.rewardCoins
+      : this.cachedRank <= 3
+        ? Math.round(this.room.rewardCoins * 0.65)
+        : Math.round(this.room.rewardCoins * 0.35);
+    const coinsEarned = Math.max(25, baseCoins + this.localKills * 14);
+
+    const summaryZh = won
+      ? `登顶第 #1 名！最终质量 ${finalMass}（峰值 ${Math.round(this.localPeakMass)}），吞噬淘汰 ${this.localKills} 名对手！`
+      : `最终排名 #${this.cachedRank}/${this.cachedTotalCompetitors}，质量 ${finalMass}（峰值 ${Math.round(this.localPeakMass)}），吞噬 ${this.localKills} 次。`;
+    const summaryEn = won
+      ? `Finished Rank #1! Final Mass ${finalMass} (Peak ${Math.round(this.localPeakMass)}) with ${this.localKills} eliminations!`
+      : `Finished Rank #${this.cachedRank}/${this.cachedTotalCompetitors} · Mass ${finalMass} (Peak ${Math.round(this.localPeakMass)}) · ${this.localKills} KOs.`;
 
     this.matchResult = {
-      gameId: this.gameId,
+      gameId: 'snowball',
       roomId: this.room.id,
       won,
-      playerScore: this.blueScore,
-      enemyScore: this.redScore,
-      kills: this.player.kills,
-      deaths: this.player.deaths,
+      playerScore: finalMass,
+      enemyScore: topRival,
+      kills: this.localKills,
+      deaths: this.localDeaths,
       coinsEarned,
-      summaryZh: won
-        ? `${this.room.nameZh} 获胜！比分 ${this.blueScore}:${this.redScore}，淘汰 ${this.player.kills} 人，赢得 ${coinsEarned} 金币！`
-        : `${this.room.nameZh} 结束！比分 ${this.blueScore}:${this.redScore}，淘汰 ${this.player.kills} 人，获得参与奖 ${coinsEarned} 金币。`,
-      summaryEn: won
-        ? `Victory in ${this.room.mapName}! ${this.blueScore}-${this.redScore} with ${this.player.kills} KOs (+${coinsEarned} coins)`
-        : `Match finished in ${this.room.mapName}: ${this.blueScore}-${this.redScore} (${this.player.kills} KOs, +${coinsEarned} coins)`,
+      summaryZh,
+      summaryEn,
     };
 
     this.emitHudSnapshot(true);
     this.callbacks.onMatchEnd?.(this.matchResult);
   }
 
-  private pushKillFeed(entry: string): void {
-    this.killFeed.unshift(entry);
-    if (this.killFeed.length > 5) {
-      this.killFeed.length = 5;
+  private updateCamera(dt: number): void {
+    const centroid = this.getLocalCentroid();
+    const follow = 1 - Math.exp(-7.5 * dt);
+    this.camX = lerp(this.camX, centroid.x, follow);
+    this.camY = lerp(this.camY, centroid.y, follow);
+
+    // Dynamic zoom out as mass grows or split cells spread out
+    const totalMass = Math.max(START_MASS, this.getLocalTotalMass());
+    let spread = 0;
+    for (const c of this.localCells) {
+      const d = Math.hypot(c.x - centroid.x, c.y - centroid.y) + c.radius;
+      if (d > spread) spread = d;
     }
+
+    const viewportRef = Math.min(this.viewW, this.viewH);
+    const baseFit = clamp(viewportRef / 660, 0.58, 1.15);
+    const massFactor = 1 / Math.pow(totalMass / START_MASS, 0.23);
+    const spreadFactor = spread > 120 ? clamp(240 / (spread + 120), 0.56, 1) : 1;
+    const targetZoom = clamp(baseFit * massFactor * spreadFactor * 1.08, 0.36, 1.18);
+
+    this.camZoom = lerp(this.camZoom, targetZoom, 1 - Math.exp(-3.8 * dt));
   }
 
-  private emitHudSnapshot(force: boolean): void {
-    if (!this.callbacks.onHudUpdate) return;
-    if (force || this.running) {
-      this.callbacks.onHudUpdate(this.getHudSnapshot());
-    }
-  }
+  // ============================================================================
+  // FX & Helpers
+  // ============================================================================
 
-  // ---- VFX & Camera ----
-
-  private spawnSnowBurst(x: number, y: number, count: number, color: string, speed: number): void {
-    for (let i = 0; i < count; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = speed * (0.3 + Math.random() * 0.75);
-      const life = 0.25 + Math.random() * 0.35;
-      this.particles.push({
-        x,
-        y,
-        z: 8 + Math.random() * 10,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        vz: 40 + Math.random() * 110,
-        radius: 2.5 + Math.random() * 4,
-        color,
-        alpha: 0.92,
-        life,
-        maxLife: life,
-        gravity: 260,
-        kind: 'snow',
-      });
-    }
-  }
-
-  private spawnMegaImpact(x: number, y: number, golden: boolean): void {
-    this.spawnSnowBurst(x, y, 22, golden ? '#ffe066' : '#e8fbff', 230);
-    this.particles.push({
-      x,
-      y,
-      z: 2,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      radius: 14,
-      color: golden ? '#ffd95e' : '#7ef7ff',
-      alpha: 0.9,
-      life: 0.32,
-      maxLife: 0.32,
-      gravity: 0,
-      kind: 'ring',
-    });
-  }
-
-  private spawnFortDebris(x: number, y: number): void {
-    for (let i = 0; i < 18; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 80 + Math.random() * 180;
-      const life = 0.45 + Math.random() * 0.35;
-      this.particles.push({
-        x,
-        y,
-        z: 14,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        vz: 90 + Math.random() * 130,
-        radius: 5 + Math.random() * 5,
-        color: i % 2 === 0 ? '#eef8ff' : '#a9cbe4',
-        alpha: 1,
-        life,
-        maxLife: life,
-        gravity: 340,
-        kind: 'chunk',
-      });
-    }
-  }
-
-  private addDecal(x: number, y: number, radius: number, color: string): void {
-    this.decals.push({
-      x,
-      y,
-      radius,
-      color,
-      alpha: 0.75,
-      life: 6.5,
-      maxLife: 6.5,
-    });
-    if (this.decals.length > 42) {
-      this.decals.shift();
-    }
-  }
-
-  private addPopup(x: number, y: number, text: string, color: string, scale = 1): void {
-    this.popups.push({
-      x,
-      y,
-      vy: -44,
-      text,
-      color,
-      scale,
-      life: 0.95,
-      maxLife: 0.95,
-    });
-  }
-
-  private triggerShake(duration: number, strength: number): void {
-    this.shakeTime = Math.max(this.shakeTime, duration);
-    this.shakeStrength = Math.max(this.shakeStrength, strength);
-  }
-
-  private updateSnowflakes(dt: number): void {
-    const windBoost = this.room.id === 'snow-2' ? this.blizzardWindX * 1.8 : 0;
-    for (const sf of this.snowflakes) {
-      sf.phase += dt * 2.1;
-      sf.x += (sf.driftX + Math.sin(sf.phase) * 16 + windBoost) * dt;
-      sf.y += (sf.speedY + Math.abs(windBoost) * 0.12) * dt;
-      if (sf.y > WORLD_H + 12) {
-        sf.y = -12;
-        sf.x = Math.random() * WORLD_W;
+  private updateAmbientFlakes(dt: number): void {
+    const windX = this.room.id === 'snow-2' ? this.blizzardWindX * 2.4 : 0;
+    const w = Math.max(this.viewW, 640);
+    const h = Math.max(this.viewH, 400);
+    for (const f of this.ambientFlakes) {
+      f.phase += dt * 1.6;
+      f.x += (f.driftX + Math.sin(f.phase) * 14 + windX) * dt;
+      f.y += f.speedY * dt;
+      if (f.y > h + 8) {
+        f.y = -8;
+        f.x = Math.random() * w;
       }
-      if (sf.x < -12) sf.x = WORLD_W + 12;
-      if (sf.x > WORLD_W + 12) sf.x = -12;
+      if (f.x < -12) f.x = w + 12;
+      if (f.x > w + 12) f.x = -12;
     }
   }
 
-  private updateParticles(dt: number): void {
+  private updateParticlesAndPopups(dt: number): void {
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -1786,86 +2885,121 @@ export class SnowballArenaGame implements ArcadeGameSession {
         continue;
       }
       if (p.kind === 'ring') {
-        p.radius += 175 * dt;
+        p.radius += p.vx * dt;
       } else {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.vz -= p.gravity * dt;
-        p.z = Math.max(0, p.z + p.vz * dt);
-        p.vx *= 0.96;
-        p.vy *= 0.96;
+        const drag = Math.exp(-4.2 * dt);
+        p.vx *= drag;
+        p.vy *= drag;
       }
     }
-  }
 
-  private updateDecals(dt: number): void {
-    for (let i = this.decals.length - 1; i >= 0; i--) {
-      const d = this.decals[i];
-      d.life -= dt;
-      if (d.life <= 0) {
-        this.decals.splice(i, 1);
-      }
-    }
-  }
-
-  private updatePopups(dt: number): void {
     for (let i = this.popups.length - 1; i >= 0; i--) {
-      const p = this.popups[i];
-      p.life -= dt;
-      p.y += p.vy * dt;
-      p.vy *= 0.94;
-      if (p.life <= 0) {
+      const pop = this.popups[i];
+      pop.life -= dt;
+      if (pop.life <= 0) {
         this.popups.splice(i, 1);
+        continue;
       }
+      pop.y += pop.vy * dt;
+      pop.vy *= Math.exp(-2.2 * dt);
     }
   }
 
-  private updateCamera(dt: number): void {
-    const halfViewW = (this.viewW / this.camZoom) * 0.5;
-    const halfViewH = (this.viewH / this.camZoom) * 0.5;
-
-    let targetX = this.player.x;
-    let targetY = this.player.y;
-
-    if (halfViewW * 2 >= WORLD_W) {
-      targetX = WORLD_W * 0.5;
-    } else {
-      targetX = clamp(targetX, halfViewW - 24, WORLD_W - halfViewW + 24);
+  private spawnBurst(x: number, y: number, color: string, count: number, speed: number): void {
+    for (let i = 0; i < count; i++) {
+      if (this.particles.length >= MAX_PARTICLES) {
+        this.particles.shift();
+      }
+      const angle = Math.random() * Math.PI * 2;
+      const spd = speed * (0.35 + Math.random() * 0.75);
+      const maxLife = 0.28 + Math.random() * 0.34;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd,
+        radius: 2.2 + Math.random() * 3.8,
+        color: i % 3 === 0 ? '#ffffff' : color,
+        alpha: 0.92,
+        life: maxLife,
+        maxLife,
+        kind: i % 2 === 0 ? 'shard' : 'spark',
+      });
     }
-
-    if (halfViewH * 2 >= WORLD_H) {
-      targetY = WORLD_H * 0.5;
-    } else {
-      targetY = clamp(targetY, halfViewH - 24, WORLD_H - halfViewH + 24);
-    }
-
-    this.camX = lerp(this.camX, targetX, clamp(dt * 7, 0, 1));
-    this.camY = lerp(this.camY, targetY, clamp(dt * 7, 0, 1));
   }
 
-  private canvasToWorld(cx: number, cy: number): { x: number; y: number } {
-    return {
-      x: (cx - this.viewW * 0.5) / this.camZoom + this.camX,
-      y: (cy - this.viewH * 0.5) / this.camZoom + this.camY,
-    };
+  private spawnShockRing(x: number, y: number, startRadius: number, color: string): void {
+    if (this.particles.length >= MAX_PARTICLES) {
+      this.particles.shift();
+    }
+    this.particles.push({
+      x,
+      y,
+      vx: 145, // expansion speed
+      vy: 0,
+      radius: Math.max(12, startRadius * 0.5),
+      color,
+      alpha: 0.85,
+      life: 0.36,
+      maxLife: 0.36,
+      kind: 'ring',
+    });
   }
 
-  // ---- Rendering ----
+  private addPopup(x: number, y: number, text: string, color: string, scale = 1): void {
+    if (this.popups.length > 14) {
+      this.popups.shift();
+    }
+    this.popups.push({
+      x,
+      y,
+      vy: -56,
+      text,
+      color,
+      scale,
+      life: 1.05,
+      maxLife: 1.05,
+    });
+  }
+
+  private addShake(duration: number, strength: number): void {
+    this.shakeTime = Math.max(this.shakeTime, duration);
+    this.shakeStrength = Math.max(this.shakeStrength, strength);
+  }
+
+  private pushKillFeed(line: string): void {
+    this.killFeed.unshift(line);
+    if (this.killFeed.length > 4) {
+      this.killFeed.length = 4;
+    }
+  }
+
+  private emitHudSnapshot(force: boolean): void {
+    if (!this.callbacks.onHudUpdate) return;
+    if (force || !this.destroyed) {
+      this.callbacks.onHudUpdate(this.getHudSnapshot());
+    }
+  }
+
+  // ============================================================================
+  // High-Craft 2D Canvas Rendering (Zero Emoji, Crisp Vector Art)
+  // ============================================================================
 
   private render(): void {
     const ctx = this.ctx;
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // Outer backdrop
-    ctx.fillStyle = this.room.id === 'snow-3' ? '#071525' : '#132436';
-    ctx.fillRect(0, 0, this.viewW, this.viewH);
+    // 1. Background fill per room theme
+    this.renderBackgroundBase(ctx);
 
-    // Camera transform + shake
+    // Camera transform with micro screen-shake
     let shakeX = 0;
     let shakeY = 0;
     if (this.shakeTime > 0) {
-      const mag = this.shakeStrength * (this.shakeTime / 0.22);
+      const mag = this.shakeStrength * (this.shakeTime / 0.32);
       shakeX = (Math.random() - 0.5) * mag * 2;
       shakeY = (Math.random() - 0.5) * mag * 2;
     }
@@ -1875,766 +3009,810 @@ export class SnowballArenaGame implements ArcadeGameSession {
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camX, -this.camY);
 
-    this.drawArenaGround(ctx);
-    this.drawDecals(ctx);
-    this.drawPowerups(ctx);
+    const halfViewW = (this.viewW * 0.5) / this.camZoom + 120;
+    const halfViewH = (this.viewH * 0.5) / this.camZoom + 120;
+    const minVisX = this.camX - halfViewW;
+    const maxVisX = this.camX + halfViewW;
+    const minVisY = this.camY - halfViewH;
+    const maxVisY = this.camY + halfViewH;
 
-    // Depth-sorted entities (obstacles + fighters) for crisp 2.5D overlap
-    type RenderItem = { sortY: number; draw: () => void };
-    const items: RenderItem[] = [];
+    // 2. Arena floor grid & boundary
+    this.renderArenaFloor(ctx, minVisX, maxVisX, minVisY, maxVisY);
 
-    for (const obs of this.obstacles) {
-      if (obs.broken) continue;
-      const sortY = obs.isCircle ? obs.y + obs.radius * 0.5 : obs.y + obs.h;
-      items.push({ sortY, draw: () => this.drawObstacle(ctx, obs) });
+    // 3. Pellets (culled)
+    this.renderPellets(ctx, minVisX, maxVisX, minVisY, maxVisY);
+
+    // 4. Golden Aurora Cores
+    this.renderGoldenCores(ctx, minVisX, maxVisX, minVisY, maxVisY);
+
+    // 5. Ejected Snowballs
+    this.renderEjected(ctx, minVisX, maxVisX, minVisY, maxVisY);
+
+    // 6. All Snowball Cells sorted small -> large so big predators visually loom over prey
+    this.renderAllCells(ctx, minVisX, maxVisX, minVisY, maxVisY);
+
+    // 7. Frost Spikes (drawn above small hiding cells, below huge cells or with crisp translucent ring)
+    this.renderFrostSpikes(ctx, minVisX, maxVisX, minVisY, maxVisY);
+
+    // 8. World Particles & Floating Popups
+    this.renderParticles(ctx, minVisX, maxVisX, minVisY, maxVisY);
+    this.renderPopups(ctx);
+
+    ctx.restore();
+
+    // 9. Screen-space Blizzard Streaks & Ambient Snowflakes
+    this.renderScreenWeather(ctx);
+
+    // 10. Crisp Tactical Minimap Radar (bottom-left)
+    this.renderMinimap(ctx);
+
+    // 11. Local Respawn Banner (only while respawning)
+    if (!this.localAlive && !this.matchOver) {
+      this.renderRespawnBanner(ctx);
     }
-    for (const f of this.fighters) {
-      if (!f.alive) continue;
-      items.push({ sortY: f.y + f.radius, draw: () => this.drawFighter(ctx, f) });
-    }
-
-    items.sort((a, b) => a.sortY - b.sortY);
-    for (const item of items) {
-      item.draw();
-    }
-
-    this.drawSnowballs(ctx);
-    this.drawParticles(ctx);
-    this.drawPopups(ctx);
-    this.drawSnowflakes(ctx);
-    this.drawBlizzardOverlayWorld(ctx);
-
-    ctx.restore(); // end camera world transform
-
-    this.drawCanvasHudOverlay(ctx);
-    this.drawCrosshair(ctx);
 
     ctx.restore();
   }
 
-  private drawArenaGround(ctx: CanvasRenderingContext2D): void {
-    // Ground base
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(0, 0, WORLD_W, WORLD_H, 18);
-    ctx.clip();
-
-    if (this.groundPatternCanvas) {
-      const pat = ctx.createPattern(this.groundPatternCanvas, 'repeat');
-      if (pat) {
-        ctx.fillStyle = pat;
-        ctx.fillRect(0, 0, WORLD_W, WORLD_H);
-      }
-    } else {
-      ctx.fillStyle = '#d7ebf7';
-      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
-    }
-
-    // Room-specific floor details
-    if (this.room.id === 'snow-1') {
-      // Trodden village snow paths + central frozen pond
-      ctx.fillStyle = 'rgba(182, 214, 236, 0.32)';
-      ctx.fillRect(0, WORLD_H * 0.5 - 38, WORLD_W, 76);
-      ctx.fillRect(WORLD_W * 0.5 - 38, 0, 76, WORLD_H);
-
-      const pondGrad = ctx.createRadialGradient(
-        WORLD_W * 0.5 - 24,
-        WORLD_H * 0.5 - 18,
-        15,
-        WORLD_W * 0.5,
-        WORLD_H * 0.5,
-        150,
-      );
-      pondGrad.addColorStop(0, '#a6ecff');
-      pondGrad.addColorStop(0.75, '#76cae8');
-      pondGrad.addColorStop(1, 'rgba(130, 200, 230, 0.25)');
-      ctx.fillStyle = pondGrad;
-      ctx.beginPath();
-      ctx.ellipse(WORLD_W * 0.5, WORLD_H * 0.5, 145, 96, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-      ctx.lineWidth = 3;
-      ctx.stroke();
+  private renderBackgroundBase(ctx: CanvasRenderingContext2D): void {
+    if (this.room.id === 'snow-3') {
+      ctx.fillStyle = '#081320';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+      // Sweeping translucent aurora ribbons
+      const t = this.elapsedSec * 0.35;
+      const grad = ctx.createLinearGradient(0, 0, this.viewW, this.viewH);
+      grad.addColorStop(0, 'rgba(46, 230, 214, 0.08)');
+      grad.addColorStop(0.45 + Math.sin(t) * 0.12, 'rgba(86, 194, 255, 0.07)');
+      grad.addColorStop(0.8, 'rgba(167, 139, 250, 0.09)');
+      grad.addColorStop(1, 'rgba(8, 19, 32, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
     } else if (this.room.id === 'snow-2') {
-      // Fortress courtyard markings
-      ctx.strokeStyle = 'rgba(84, 122, 160, 0.35)';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(180, 90, WORLD_W - 360, WORLD_H - 180);
-      ctx.setLineDash([14, 12]);
+      ctx.fillStyle = '#0a1822';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    } else {
+      ctx.fillStyle = '#0c1928';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+  }
+
+  private renderArenaFloor(
+    ctx: CanvasRenderingContext2D,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    // Subtle dark void outside arena bounds
+    ctx.fillStyle = this.room.id === 'snow-3' ? '#0b1b2e' : this.room.id === 'snow-2' ? '#0e202c' : '#102235';
+    ctx.fillRect(0, 0, WORLD_SIZE, WORLD_SIZE);
+
+    // Fine tactical frost grid
+    const gridSize = 100;
+    const startX = Math.max(0, Math.floor(minX / gridSize) * gridSize);
+    const endX = Math.min(WORLD_SIZE, Math.ceil(maxX / gridSize) * gridSize);
+    const startY = Math.max(0, Math.floor(minY / gridSize) * gridSize);
+    const endY = Math.min(WORLD_SIZE, Math.ceil(maxY / gridSize) * gridSize);
+
+    ctx.strokeStyle =
+      this.room.id === 'snow-3'
+        ? 'rgba(126, 247, 212, 0.075)'
+        : this.room.id === 'snow-2'
+          ? 'rgba(94, 242, 214, 0.065)'
+          : 'rgba(148, 210, 245, 0.075)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = startX; x <= endX; x += gridSize) {
+      ctx.moveTo(x, startY);
+      ctx.lineTo(x, endY);
+    }
+    for (let y = startY; y <= endY; y += gridSize) {
+      ctx.moveTo(startX, y);
+      ctx.lineTo(endX, y);
+    }
+    ctx.stroke();
+
+    // Subtle sector rings around center
+    ctx.strokeStyle = 'rgba(46, 230, 214, 0.1)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(WORLD_HALF, WORLD_HALF, 220, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(WORLD_HALF, WORLD_HALF, 620, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Arena crisp glowing boundary
+    ctx.strokeStyle = this.room.accentHex || '#2ee6d6';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(0, 0, WORLD_SIZE, WORLD_SIZE);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(8, 8, WORLD_SIZE - 16, WORLD_SIZE - 16);
+  }
+
+  private renderPellets(
+    ctx: CanvasRenderingContext2D,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    const t = this.elapsedSec;
+    for (const p of this.pellets) {
+      if (!p.active) continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+
+      const pulse = 1 + Math.sin(t * 3 + p.phase) * 0.09;
+      const r = p.radius * p.popScale * pulse;
+
+      ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.moveTo(WORLD_W * 0.5, 28);
-      ctx.lineTo(WORLD_W * 0.5, WORLD_H - 28);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    } else if (this.room.id === 'snow-3') {
-      // Shimmering Aurora ribbons reflected on the ice rink!
-      for (let r = 0; r < 3; r++) {
-        const yOff = 130 + r * 235 + Math.sin(this.elapsedSec * 0.9 + r * 2) * 32;
-        const grad = ctx.createLinearGradient(0, yOff - 70, WORLD_W, yOff + 70);
-        grad.addColorStop(0, 'rgba(56, 226, 212, 0.03)');
-        grad.addColorStop(0.32, r % 2 === 0 ? 'rgba(94, 245, 216, 0.16)' : 'rgba(132, 128, 255, 0.15)');
-        grad.addColorStop(0.68, 'rgba(86, 210, 255, 0.16)');
-        grad.addColorStop(1, 'rgba(56, 226, 212, 0.03)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.moveTo(0, yOff);
-        for (let x = 0; x <= WORLD_W; x += 120) {
-          const wave = Math.sin(x * 0.006 + this.elapsedSec * 1.4 + r) * 36;
-          ctx.lineTo(x, yOff + wave);
+      if (p.shape === 0) {
+        // Faceted ice diamond
+        ctx.moveTo(p.x, p.y - r * 1.15);
+        ctx.lineTo(p.x + r * 0.92, p.y);
+        ctx.lineTo(p.x, p.y + r * 1.15);
+        ctx.lineTo(p.x - r * 0.92, p.y);
+        ctx.closePath();
+      } else if (p.shape === 1) {
+        // Hex snow crystal
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI) / 3 + p.phase * 0.2;
+          const px = p.x + Math.cos(a) * r;
+          const py = p.y + Math.sin(a) * r;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
         }
-        ctx.lineTo(WORLD_W, yOff + 90);
-        ctx.lineTo(0, yOff + 90);
+        ctx.closePath();
+      } else {
+        // Round frost orb
+        ctx.arc(p.x, p.y, r * 0.9, 0, Math.PI * 2);
+      }
+      ctx.fill();
+
+      // Tiny crisp specular dot
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.beginPath();
+      ctx.arc(p.x - r * 0.24, p.y - r * 0.24, Math.max(1.2, r * 0.26), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private renderGoldenCores(
+    ctx: CanvasRenderingContext2D,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    for (const core of this.goldenCores) {
+      if (core.x < minX || core.x > maxX || core.y < minY || core.y > maxY) continue;
+
+      // Subtle shrine ring even while respawning
+      ctx.save();
+      ctx.strokeStyle = core.active ? 'rgba(250, 204, 21, 0.45)' : 'rgba(250, 204, 21, 0.14)';
+      ctx.lineWidth = 2;
+      const ringR = core.radius * (1.7 + Math.sin(core.phase) * 0.22);
+      ctx.beginPath();
+      ctx.arc(core.x, core.y, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (core.active) {
+        const g = ctx.createRadialGradient(core.x, core.y, 2, core.x, core.y, core.radius * 2.2);
+        g.addColorStop(0, 'rgba(254, 240, 138, 0.55)');
+        g.addColorStop(1, 'rgba(250, 204, 21, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(core.x, core.y, core.radius * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Rotating 8-point faceted golden core
+        ctx.translate(core.x, core.y);
+        ctx.rotate(core.phase * 0.55);
+        ctx.fillStyle = '#facc15';
+        ctx.strokeStyle = '#fef9c3';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const a = (k * Math.PI) / 4;
+          const rad = k % 2 === 0 ? core.radius * 1.18 : core.radius * 0.68;
+          const px = Math.cos(a) * rad;
+          const py = Math.sin(a) * rad;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
         ctx.closePath();
         ctx.fill();
+        ctx.stroke();
+
+        // Inner white crystal core
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, core.radius * 0.35, 0, Math.PI * 2);
+        ctx.fill();
       }
-      // Ice rink center circle
-      ctx.strokeStyle = 'rgba(126, 247, 212, 0.35)';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(WORLD_W * 0.5, WORLD_H * 0.5, 118, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.restore();
     }
-
-    // Team spawn zone subtle glow
-    const blueZone = ctx.createLinearGradient(0, 0, 170, 0);
-    blueZone.addColorStop(0, 'rgba(41, 182, 246, 0.22)');
-    blueZone.addColorStop(1, 'rgba(41, 182, 246, 0)');
-    ctx.fillStyle = blueZone;
-    ctx.fillRect(0, 0, 170, WORLD_H);
-
-    const redZone = ctx.createLinearGradient(WORLD_W - 170, 0, WORLD_W, 0);
-    redZone.addColorStop(0, 'rgba(255, 82, 82, 0)');
-    redZone.addColorStop(1, 'rgba(255, 82, 82, 0.22)');
-    ctx.fillStyle = redZone;
-    ctx.fillRect(WORLD_W - 170, 0, 170, WORLD_H);
-
-    ctx.restore();
-
-    // Arena snowbank border
-    ctx.strokeStyle = this.room.id === 'snow-3' ? '#4de5d8' : '#ffffff';
-    ctx.lineWidth = 8;
-    ctx.beginPath();
-    ctx.roundRect(4, 4, WORLD_W - 8, WORLD_H - 8, 16);
-    ctx.stroke();
   }
 
-  private drawDecals(ctx: CanvasRenderingContext2D): void {
-    for (const d of this.decals) {
-      const a = (d.life / d.maxLife) * d.alpha;
+  private renderEjected(
+    ctx: CanvasRenderingContext2D,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    for (const ej of this.ejected) {
+      if (ej.x < minX || ej.x > maxX || ej.y < minY || ej.y > maxY) continue;
       ctx.save();
-      ctx.globalAlpha = a;
-      ctx.fillStyle = d.color;
+      ctx.fillStyle = ej.color;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(d.x, d.y, d.radius, 0, Math.PI * 2);
+      ctx.arc(ej.x, ej.y, ej.radius, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
       ctx.beginPath();
-      ctx.arc(d.x + d.radius * 0.55, d.y - d.radius * 0.25, d.radius * 0.42, 0, Math.PI * 2);
+      ctx.arc(ej.x - ej.radius * 0.28, ej.y - ej.radius * 0.28, ej.radius * 0.32, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
   }
 
-  private drawPowerups(ctx: CanvasRenderingContext2D): void {
-    for (const p of this.powerups) {
-      if (!p.active) {
-        // Respawn ring preview
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255, 224, 102, 0.28)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+  private renderAllCells(
+    ctx: CanvasRenderingContext2D,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    const list = this.renderCellScratch;
+    list.length = 0;
+
+    // Identify leader's single biggest cell for the geometric crown
+    const pushGroup = (
+      ownerId: string,
+      ownerName: string,
+      color: string,
+      kind: 'local' | 'human' | 'bot',
+      cells: Array<{ x: number; y: number; radius: number; mass: number; scaleX: number; scaleY: number; rollPhase: number }>,
+    ) => {
+      let maxIdx = -1;
+      let maxM = -1;
+      if (ownerId === this.leaderOwnerId) {
+        for (let i = 0; i < cells.length; i++) {
+          if (cells[i].mass > maxM) {
+            maxM = cells[i].mass;
+            maxIdx = i;
+          }
+        }
+      }
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i];
+        if (c.x + c.radius < minX || c.x - c.radius > maxX || c.y + c.radius < minY || c.y - c.radius > maxY) {
+          continue;
+        }
+        list.push({
+          ownerId,
+          ownerName,
+          color,
+          kind,
+          x: c.x,
+          y: c.y,
+          radius: c.radius,
+          mass: c.mass,
+          scaleX: c.scaleX,
+          scaleY: c.scaleY,
+          rollPhase: c.rollPhase,
+          isLeaderBiggest: i === maxIdx,
+        });
+      }
+    };
+
+    if (this.localAlive) {
+      pushGroup(this.localId, this.playerName, this.localColor, 'local', this.localCells);
+    }
+
+    for (const bot of this.bots) {
+      if (!bot.alive) continue;
+      pushGroup(bot.id, bot.name, bot.color, 'bot', bot.cells);
+    }
+
+    for (const peer of this.remotePeers.values()) {
+      if (!peer.alive || peer.cells.size === 0) continue;
+      const peerCells: Array<{ x: number; y: number; radius: number; mass: number; scaleX: number; scaleY: number; rollPhase: number }> = [];
+      for (const rc of peer.cells.values()) {
+        peerCells.push({
+          x: rc.x,
+          y: rc.y,
+          radius: rc.radius,
+          mass: rc.mass,
+          scaleX: 1,
+          scaleY: 1,
+          rollPhase: rc.rollPhase,
+        });
+      }
+      pushGroup(peer.id, peer.name, peer.color, 'human', peerCells);
+    }
+
+    list.sort((a, b) => a.mass - b.mass);
+
+    for (const cell of list) {
+      this.drawSnowballCell(ctx, cell);
+    }
+  }
+
+  private drawSnowballCell(ctx: CanvasRenderingContext2D, cell: RenderableCell): void {
+    const r = cell.radius;
+
+    ctx.save();
+    ctx.translate(cell.x, cell.y);
+
+    // 1. Soft elliptical ground shadow
+    ctx.fillStyle = 'rgba(2, 8, 18, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(r * 0.08, r * 0.16, r * 0.96, r * 0.88, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Elastic squash & stretch body
+    ctx.save();
+    ctx.scale(cell.scaleX, cell.scaleY);
+
+    // 3D frosted radial gradient
+    const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.32, r * 0.08, 0, 0, r);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.28, mixWithWhite(cell.color, 0.58));
+    grad.addColorStop(0.75, cell.color);
+    grad.addColorStop(1, darkenHex(cell.color, 0.36));
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle rotating snow-grain swirl arcs
+    ctx.save();
+    ctx.rotate(cell.rollPhase * 0.45);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = Math.max(1.5, r * 0.045);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.62, 0.2, 1.35);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.42, 3.2, 4.4);
+    ctx.stroke();
+    ctx.restore();
+
+    // Outer perimeter ring (distinguishes Local, Online Human LIVE, and AI Bot)
+    if (cell.kind === 'local') {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(3, r * 0.075);
+      ctx.beginPath();
+      ctx.arc(0, 0, r - ctx.lineWidth * 0.4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Subtle directional aim chevron around local snowball
+      const aimAngle = Math.atan2(this.lastAimDirY, this.lastAimDirX);
+      ctx.save();
+      ctx.rotate(aimAngle);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      const tip = r + 10;
+      ctx.beginPath();
+      ctx.moveTo(tip, 0);
+      ctx.lineTo(tip - 7, -5);
+      ctx.lineTo(tip - 7, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (cell.kind === 'human') {
+      // High-visibility live player emerald/neon solid ring
+      ctx.strokeStyle = '#35e07b';
+      ctx.lineWidth = Math.max(3.5, r * 0.085);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = hexToRgba(darkenHex(cell.color, 0.45), 0.9);
+      ctx.lineWidth = Math.max(2, r * 0.055);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Crisp top-left ice highlight crescent
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.32, -r * 0.35, r * 0.28, r * 0.14, -0.65, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore(); // end squash-stretch
+
+    // 3. Geometric Crown for #1 Leader (pure Canvas polygon, zero emoji!)
+    if (cell.isLeaderBiggest) {
+      this.drawLeaderCrown(ctx, 0, -r - 12, clamp(r * 0.32, 12, 24));
+    }
+
+    // 4. [LIVE] pill tag for online human peers
+    if (cell.kind === 'human' && r >= 22) {
+      const badgeY = cell.isLeaderBiggest ? -r - 36 : -r - 16;
+      ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const label = 'LIVE';
+      const tw = ctx.measureText(label).width;
+      const pw = tw + 10;
+      const ph = 15;
+      ctx.fillStyle = 'rgba(11, 22, 18, 0.88)';
+      ctx.strokeStyle = '#35e07b';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(-pw * 0.5, badgeY - ph * 0.5, pw, ph);
+      ctx.strokeRect(-pw * 0.5, badgeY - ph * 0.5, pw, ph);
+      ctx.fillStyle = '#35e07b';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, badgeY + 0.5);
+    }
+
+    // 5. Crisp centered Name + Mass Typography
+    const massFontSize = clamp(Math.round(r * 0.42), 11, 30);
+    const nameFontSize = clamp(Math.round(r * 0.3), 10, 20);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+
+    if (r >= 24) {
+      ctx.font = `700 ${nameFontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.lineWidth = Math.max(2.5, nameFontSize * 0.22);
+      ctx.strokeStyle = 'rgba(7, 12, 22, 0.85)';
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeText(cell.ownerName, 0, -massFontSize * 0.46);
+      ctx.fillText(cell.ownerName, 0, -massFontSize * 0.46);
+
+      ctx.font = `800 ${massFontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.lineWidth = Math.max(2.5, massFontSize * 0.2);
+      ctx.strokeStyle = 'rgba(7, 12, 22, 0.85)';
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeText(String(Math.round(cell.mass)), 0, massFontSize * 0.42);
+      ctx.fillText(String(Math.round(cell.mass)), 0, massFontSize * 0.42);
+    } else {
+      ctx.font = `800 ${massFontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = 'rgba(7, 12, 22, 0.85)';
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeText(String(Math.round(cell.mass)), 0, 0);
+      ctx.fillText(String(Math.round(cell.mass)), 0, 0);
+    }
+
+    ctx.restore();
+  }
+
+  private drawLeaderCrown(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+    const hover = Math.sin(this.elapsedSec * 4) * 2.5;
+    ctx.save();
+    ctx.translate(x, y + hover);
+    const w = size * 1.45;
+    const h = size * 0.92;
+
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.5, h * 0.35);
+    ctx.lineTo(-w * 0.58, -h * 0.32);
+    ctx.lineTo(-w * 0.24, -h * 0.02);
+    ctx.lineTo(0, -h * 0.58);
+    ctx.lineTo(w * 0.24, -h * 0.02);
+    ctx.lineTo(w * 0.58, -h * 0.32);
+    ctx.lineTo(w * 0.5, h * 0.35);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Base band highlight
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(-w * 0.42, h * 0.12, w * 0.84, h * 0.14);
+
+    // Center ice-cyan gem
+    ctx.fillStyle = '#2ee6d6';
+    ctx.beginPath();
+    ctx.arc(0, -h * 0.14, Math.max(2, size * 0.12), 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private renderFrostSpikes(
+    ctx: CanvasRenderingContext2D,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    for (const s of this.spikes) {
+      if (!s.active) continue;
+      if (s.x + s.radius < minX || s.x - s.radius > maxX || s.y + s.radius < minY || s.y - s.radius > maxY) {
         continue;
       }
 
-      const bob = Math.sin(p.bobPhase) * 4;
+      const r = s.radius * (1 + s.pulse * 0.12);
       ctx.save();
-      // Ground shadow & aura
-      const aura = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, 30);
-      aura.addColorStop(0, 'rgba(255, 224, 102, 0.55)');
-      aura.addColorStop(1, 'rgba(255, 224, 102, 0)');
-      ctx.fillStyle = aura;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 30, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(s.rotAngle);
 
-      // Golden triple-snowball star badge
-      ctx.translate(p.x, p.y - 8 + bob);
-      ctx.rotate(this.elapsedSec * 1.4);
-      ctx.fillStyle = '#ffd95e';
-      ctx.strokeStyle = '#fff8d6';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      for (let s = 0; s < 10; s++) {
-        const r = s % 2 === 0 ? 15 : 7;
-        const a = (s * Math.PI) / 5;
-        if (s === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-      }
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
+      // Jagged 18-point frost spike star polygon
+      const teeth = 18;
+      const outerR = r * 1.07;
+      const innerR = r * 0.87;
 
-  private drawObstacle(ctx: CanvasRenderingContext2D, obs: Obstacle): void {
-    ctx.save();
-    if (obs.kind === 'cabin') {
-      // Cast shadow
-      ctx.fillStyle = 'rgba(15, 36, 58, 0.24)';
-      ctx.beginPath();
-      ctx.roundRect(obs.x + 10, obs.y + 12, obs.w, obs.h, 8);
-      ctx.fill();
+      const grad = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, outerR);
+      grad.addColorStop(0, 'rgba(94, 242, 214, 0.36)');
+      grad.addColorStop(0.75, 'rgba(34, 197, 175, 0.62)');
+      grad.addColorStop(1, 'rgba(13, 148, 136, 0.88)');
 
-      // 2.5D cabin wall base
-      ctx.fillStyle = obs.tint;
-      ctx.beginPath();
-      ctx.roundRect(obs.x, obs.y, obs.w, obs.h, 6);
-      ctx.fill();
+      ctx.fillStyle = grad;
+      ctx.strokeStyle = s.pulse > 0.1 ? '#ffffff' : '#6fffe9';
+      ctx.lineWidth = 2.4;
 
-      // Snow-covered pitched roof lifted slightly up
-      const roofY = obs.y - 14;
-      ctx.fillStyle = '#f2f9ff';
       ctx.beginPath();
-      ctx.roundRect(obs.x - 4, roofY, obs.w + 8, obs.h - 4, 8);
-      ctx.fill();
-      ctx.strokeStyle = '#b4d6ee';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Roof ridge line
-      ctx.strokeStyle = '#cde6f7';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(obs.x + 4, roofY + (obs.h - 4) * 0.5);
-      ctx.lineTo(obs.x + obs.w - 4, roofY + (obs.h - 4) * 0.5);
-      ctx.stroke();
-
-      // Warm glowing window on south wall
-      ctx.fillStyle = '#ffd166';
-      ctx.fillRect(obs.x + obs.w * 0.22, obs.y + obs.h - 11, 16, 7);
-      ctx.fillRect(obs.x + obs.w * 0.62, obs.y + obs.h - 11, 16, 7);
-    } else if (obs.kind === 'fortWall') {
-      const hpRatio = clamp(obs.hp / obs.maxHp, 0, 1);
-      // Shadow
-      ctx.fillStyle = 'rgba(18, 42, 68, 0.25)';
-      ctx.fillRect(obs.x + 6, obs.y + 8, obs.w, obs.h);
-
-      // Snow-brick block body
-      ctx.fillStyle = '#b9d6ee';
-      ctx.beginPath();
-      ctx.roundRect(obs.x, obs.y, obs.w, obs.h, 5);
-      ctx.fill();
-
-      // Top snow cap
-      ctx.fillStyle = hpRatio > 0.5 ? '#f4fbff' : '#d8ecf9';
-      ctx.beginPath();
-      ctx.roundRect(obs.x + 2, obs.y - 6, obs.w - 4, obs.h - 2, 4);
-      ctx.fill();
-      ctx.strokeStyle = '#7ea6c8';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-
-      // Damage cracks
-      if (hpRatio < 0.72) {
-        ctx.strokeStyle = '#476b8c';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(obs.x + obs.w * 0.25, obs.y + 4);
-        ctx.lineTo(obs.x + obs.w * 0.55, obs.y + obs.h * 0.45);
-        ctx.lineTo(obs.x + obs.w * 0.35, obs.y + obs.h * 0.8);
-        ctx.stroke();
-      }
-      if (hpRatio < 0.4) {
-        ctx.beginPath();
-        ctx.moveTo(obs.x + obs.w * 0.75, obs.y + 6);
-        ctx.lineTo(obs.x + obs.w * 0.5, obs.y + obs.h * 0.6);
-        ctx.stroke();
-      }
-    } else if (obs.kind === 'pine') {
-      // Shadow
-      ctx.fillStyle = 'rgba(14, 38, 56, 0.25)';
-      ctx.beginPath();
-      ctx.ellipse(obs.x + 8, obs.y + 10, obs.radius * 1.05, obs.radius * 0.72, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Layered snow-dusted pine tiers
-      const tiers = [
-        { dy: 0, r: obs.radius, c: '#1a5c4b' },
-        { dy: -10, r: obs.radius * 0.78, c: '#23755f' },
-        { dy: -19, r: obs.radius * 0.52, c: '#eef9ff' },
-      ];
-      for (const t of tiers) {
-        ctx.fillStyle = t.c;
-        ctx.beginPath();
-        ctx.arc(obs.x, obs.y + t.dy, t.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (obs.kind === 'snowman') {
-      ctx.fillStyle = 'rgba(18, 42, 68, 0.22)';
-      ctx.beginPath();
-      ctx.ellipse(obs.x + 6, obs.y + 8, obs.radius * 0.95, obs.radius * 0.65, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Lower body
-      ctx.fillStyle = '#e7f5ff';
-      ctx.beginPath();
-      ctx.arc(obs.x, obs.y, obs.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#b4d6ee';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-
-      // Red scarf
-      ctx.fillStyle = '#ef476f';
-      ctx.fillRect(obs.x - 11, obs.y - 13, 22, 5);
-
-      // Head
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(obs.x, obs.y - 16, obs.radius * 0.62, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Carrot nose + coal eyes
-      ctx.fillStyle = '#ff8c2b';
-      ctx.beginPath();
-      ctx.moveTo(obs.x, obs.y - 16);
-      ctx.lineTo(obs.x + 12, obs.y - 14);
-      ctx.lineTo(obs.x, obs.y - 12);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = '#1b2a3b';
-      ctx.beginPath();
-      ctx.arc(obs.x - 4, obs.y - 19, 1.8, 0, Math.PI * 2);
-      ctx.arc(obs.x + 4, obs.y - 19, 1.8, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (obs.kind === 'icePillar') {
-      // Aurora glowing ice crystal pillar
-      const glow = ctx.createRadialGradient(obs.x, obs.y, 4, obs.x, obs.y, obs.radius * 1.65);
-      glow.addColorStop(0, 'rgba(110, 245, 255, 0.32)');
-      glow.addColorStop(1, 'rgba(110, 245, 255, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(obs.x, obs.y, obs.radius * 1.65, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#256c8f';
-      ctx.beginPath();
-      ctx.arc(obs.x, obs.y, obs.radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Hex crystal top
-      ctx.fillStyle = '#8ef5ff';
-      ctx.strokeStyle = '#e8ffff';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      for (let k = 0; k < 6; k++) {
-        const a = (k * Math.PI) / 3 + 0.25;
-        const px = obs.x + Math.cos(a) * (obs.radius * 0.85);
-        const py = obs.y - 12 + Math.sin(a) * (obs.radius * 0.72);
-        if (k === 0) ctx.moveTo(px, py);
+      for (let i = 0; i < teeth * 2; i++) {
+        const a = (i * Math.PI) / teeth;
+        const rad = i % 2 === 0 ? outerR : innerR;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-    } else {
-      // Boulder
-      ctx.fillStyle = 'rgba(10, 24, 38, 0.3)';
-      ctx.beginPath();
-      ctx.ellipse(obs.x + 5, obs.y + 7, obs.radius, obs.radius * 0.7, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = obs.tint;
-      ctx.beginPath();
-      ctx.arc(obs.x, obs.y, obs.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#d5f2ff';
-      ctx.beginPath();
-      ctx.arc(obs.x - 4, obs.y - 6, obs.radius * 0.55, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
 
-  private drawFighter(ctx: CanvasRenderingContext2D, f: Fighter): void {
-    ctx.save();
-
-    const bob = Math.sin(f.walkPhase) * 2.2;
-    const isDashing = f.dashTimer > 0;
-
-    // Ground shadow
-    ctx.fillStyle = 'rgba(12, 32, 52, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(f.x, f.y + 11, f.radius * 0.95, f.radius * 0.52, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Player highlight ring & golden triple aura
-    if (f.isPlayer) {
-      ctx.strokeStyle = f.tripleTimer > 0 ? '#ffe066' : '#38e2d4';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.ellipse(f.x, f.y + 9, f.radius + 6, f.radius * 0.65 + 4, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (f.tripleTimer > 0) {
-      ctx.strokeStyle = '#ffe066';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(f.x, f.y + 9, f.radius + 5, f.radius * 0.6 + 3, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Spawn shield bubble
-    if (f.spawnShieldTimer > 0) {
-      ctx.strokeStyle = 'rgba(142, 240, 255, 0.78)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(f.x, f.y - 4, f.radius + 8, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    const coatColor = f.hitFlashTimer > 0
-      ? '#ffffff'
-      : f.team === 'blue'
-        ? f.isPlayer ? '#16a8e8' : '#2f82d8'
-        : '#e64848';
-
-    const hoodTrim = f.team === 'blue' ? '#b8f3ff' : '#ffd2c7';
-
-    // Parka body (tumbles slightly when snow-roll dashing)
-    ctx.save();
-    ctx.translate(f.x, f.y - 4 + bob);
-    if (isDashing) {
-      ctx.rotate(this.elapsedSec * 22);
-    }
-
-    // Coat torso
-    ctx.fillStyle = coatColor;
-    ctx.beginPath();
-    ctx.arc(0, 2, f.radius * 0.92, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#0f2234';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Winter beanie / hood
-    ctx.fillStyle = hoodTrim;
-    ctx.beginPath();
-    ctx.arc(0, -6, f.radius * 0.62, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = f.team === 'blue' ? '#0e6aa8' : '#b82828';
-    ctx.beginPath();
-    ctx.arc(0, -8, f.radius * 0.46, Math.PI, Math.PI * 2);
-    ctx.fill();
-    // Pom-pom
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(0, -16, 4.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Throwing hand + charged snowball
-    const handX = Math.cos(f.aimAngle) * (f.radius + 3);
-    const handY = Math.sin(f.aimAngle) * (f.radius + 3);
-    ctx.fillStyle = '#ffe5c8';
-    ctx.beginPath();
-    ctx.arc(handX, handY, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (f.charging) {
-      const cr = clamp(f.chargeTime / MAX_CHARGE_SEC, 0, 1);
-      const sbR = lerp(5.5, 14.5, cr);
-      ctx.fillStyle = f.tripleTimer > 0 ? '#ffe066' : cr >= 0.8 ? '#c7f8ff' : '#ffffff';
-      ctx.beginPath();
-      ctx.arc(handX + Math.cos(f.aimAngle) * (sbR * 0.55), handY + Math.sin(f.aimAngle) * (sbR * 0.55), sbR, 0, Math.PI * 2);
-      ctx.fill();
-      if (cr >= 0.8) {
-        ctx.strokeStyle = '#38e2d4';
-        ctx.lineWidth = 2;
+      // Inner geometric crystalline snowflake spokes (pure vector lines)
+      ctx.strokeStyle = 'rgba(224, 255, 250, 0.45)';
+      ctx.lineWidth = 1.6;
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * r * 0.62, Math.sin(a) * r * 0.62);
         ctx.stroke();
       }
-    }
 
-    ctx.restore();
-
-    // Nameplate & crisp HP bar
-    const labelY = f.y - 34;
-    const barW = 36;
-    const barH = 5;
-    const hpRatio = clamp(f.hp / f.maxHp, 0, 1);
-
-    ctx.fillStyle = 'rgba(8, 18, 30, 0.72)';
-    ctx.fillRect(f.x - barW * 0.5 - 1, labelY + 4, barW + 2, barH + 2);
-    ctx.fillStyle = f.team === 'blue' ? '#38e2d4' : '#ff5b5b';
-    ctx.fillRect(f.x - barW * 0.5, labelY + 5, barW * hpRatio, barH);
-
-    ctx.font = f.isPlayer ? '700 12px system-ui, -apple-system, sans-serif' : '600 11px system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(6, 15, 24, 0.82)';
-    ctx.fillText(f.name, f.x + 1, labelY + 1);
-    ctx.fillStyle = f.isPlayer ? '#ffe066' : f.team === 'blue' ? '#c8f8ff' : '#ffd2d2';
-    ctx.fillText(f.name, f.x, labelY);
-
-    // Player charge progress arc beneath feet
-    if (f.isPlayer && f.charging) {
-      const cr = clamp(f.chargeTime / MAX_CHARGE_SEC, 0, 1);
-      ctx.strokeStyle = cr >= 0.8 ? '#ffe066' : '#38e2d4';
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.arc(f.x, f.y - 4, f.radius + 11, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * cr);
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  }
-
-  private drawSnowballs(ctx: CanvasRenderingContext2D): void {
-    for (const sb of this.snowballs) {
-      // Soft ground shadow
-      ctx.save();
-      ctx.fillStyle = 'rgba(12, 32, 52, 0.24)';
-      ctx.beginPath();
-      ctx.ellipse(sb.x, sb.y + 4, sb.radius * 0.9, sb.radius * 0.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Motion trail
-      for (let t = 0; t < sb.trail.length; t++) {
-        const pt = sb.trail[t];
-        const frac = (t + 1) / (sb.trail.length + 1);
-        ctx.fillStyle = sb.golden
-          ? `rgba(255, 224, 102, ${frac * 0.45})`
-          : sb.mega
-            ? `rgba(126, 247, 255, ${frac * 0.5})`
-            : `rgba(255, 255, 255, ${frac * 0.4})`;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y - pt.z, sb.radius * frac * 0.82, 0, Math.PI * 2);
-        ctx.fill();
+      // Feed charge pips (0..5)
+      if (s.feedCount > 0) {
+        for (let f = 0; f < SPIKE_FEED_THRESHOLD; f++) {
+          const a = (f * Math.PI * 2) / SPIKE_FEED_THRESHOLD - Math.PI * 0.5;
+          const px = Math.cos(a) * (r * 0.44);
+          const py = Math.sin(a) * (r * 0.44);
+          ctx.fillStyle = f < s.feedCount ? '#ffffff' : 'rgba(255, 255, 255, 0.18)';
+          ctx.beginPath();
+          ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
-      const drawY = sb.y - Math.max(0, sb.z);
-      const grad = ctx.createRadialGradient(
-        sb.x - sb.radius * 0.3,
-        drawY - sb.radius * 0.3,
-        1,
-        sb.x,
-        drawY,
-        sb.radius,
-      );
-      if (sb.golden) {
-        grad.addColorStop(0, '#fffbe0');
-        grad.addColorStop(0.65, '#ffd95e');
-        grad.addColorStop(1, '#e09f1f');
-      } else if (sb.mega) {
-        grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.6, '#c8f7ff');
-        grad.addColorStop(1, '#58c7f3');
-      } else {
-        grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.75, '#e8f6ff');
-        grad.addColorStop(1, '#b6d8f0');
-      }
-
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(sb.x, drawY, sb.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = sb.team === 'blue' ? 'rgba(56, 226, 212, 0.7)' : 'rgba(255, 96, 96, 0.7)';
-      ctx.lineWidth = sb.mega ? 2.2 : 1.3;
-      ctx.stroke();
       ctx.restore();
     }
   }
 
-  private drawParticles(ctx: CanvasRenderingContext2D): void {
+  private renderParticles(
+    ctx: CanvasRenderingContext2D,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
     for (const p of this.particles) {
-      const a = clamp(p.life / p.maxLife, 0, 1) * p.alpha;
+      if (p.x < minX - 80 || p.x > maxX + 80 || p.y < minY - 80 || p.y > maxY + 80) continue;
+      const ratio = clamp(p.life / p.maxLife, 0, 1);
       ctx.save();
-      ctx.globalAlpha = a;
+      ctx.globalAlpha = p.alpha * ratio;
       if (p.kind === 'ring') {
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = 3.2;
+        ctx.lineWidth = 3 * ratio;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
         ctx.stroke();
-      } else if (p.kind === 'chunk') {
+      } else if (p.kind === 'shard') {
         ctx.fillStyle = p.color;
-        ctx.fillRect(p.x - p.radius * 0.5, p.y - p.z - p.radius * 0.5, p.radius, p.radius);
+        const r = p.radius * ratio;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - r * 1.2);
+        ctx.lineTo(p.x + r, p.y);
+        ctx.lineTo(p.x, p.y + r * 1.2);
+        ctx.lineTo(p.x - r, p.y);
+        ctx.closePath();
+        ctx.fill();
       } else {
         ctx.fillStyle = p.color;
         ctx.beginPath();
-        ctx.arc(p.x, p.y - p.z, p.radius, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, Math.max(1, p.radius * ratio), 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
     }
   }
 
-  private drawPopups(ctx: CanvasRenderingContext2D): void {
-    for (const p of this.popups) {
-      const a = clamp(p.life / p.maxLife, 0, 1);
-      ctx.save();
-      ctx.globalAlpha = a;
-      ctx.font = `800 ${Math.round(14 * p.scale)}px system-ui, -apple-system, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(7, 16, 26, 0.78)';
-      ctx.fillText(p.text, p.x + 1.5, p.y + 1.5);
-      ctx.fillStyle = p.color;
-      ctx.fillText(p.text, p.x, p.y);
-      ctx.restore();
-    }
-  }
-
-  private drawSnowflakes(ctx: CanvasRenderingContext2D): void {
+  private renderPopups(ctx: CanvasRenderingContext2D): void {
     ctx.save();
-    ctx.fillStyle = '#ffffff';
-    for (const sf of this.snowflakes) {
-      ctx.globalAlpha = sf.alpha;
-      ctx.beginPath();
-      ctx.arc(sf.x, sf.y, sf.r, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const pop of this.popups) {
+      const alpha = clamp(pop.life / (pop.maxLife * 0.45), 0, 1);
+      const size = Math.round(16 * pop.scale);
+      ctx.globalAlpha = alpha;
+      ctx.font = `800 ${size}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(6, 10, 18, 0.9)';
+      ctx.fillStyle = pop.color;
+      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.fillText(pop.text, pop.x, pop.y);
     }
     ctx.restore();
   }
 
-  private drawBlizzardOverlayWorld(ctx: CanvasRenderingContext2D): void {
-    if (this.room.id !== 'snow-2' || Math.abs(this.blizzardWindX) < 12) return;
-    const intensity = clamp(Math.abs(this.blizzardWindX) / 185, 0, 1);
+  private renderScreenWeather(ctx: CanvasRenderingContext2D): void {
+    // Subtle ambient snow motes
     ctx.save();
-    ctx.strokeStyle = `rgba(225, 248, 255, ${0.34 * intensity})`;
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 18; i++) {
-      const sx = ((i * 97 + this.elapsedSec * this.blizzardWindX * 3.4) % (WORLD_W + 160) + WORLD_W + 160) % (WORLD_W + 160) - 80;
-      const sy = (i * 53 + 28) % WORLD_H;
+    for (const f of this.ambientFlakes) {
+      ctx.fillStyle = `rgba(220, 245, 255, ${f.alpha})`;
       ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(sx + this.windDirSign * 78, sy + 12);
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Blizzard wind streaks in snow-2
+    if (this.room.id === 'snow-2' && this.blizzardActiveTimer > 0) {
+      const intensity = Math.min(1, this.blizzardActiveTimer / 1.0);
+      ctx.strokeStyle = `rgba(186, 240, 255, ${0.24 * intensity})`;
+      ctx.lineWidth = 1.6;
+      const dx = Math.cos(this.blizzardAngle) * 76;
+      const dy = Math.sin(this.blizzardAngle) * 76;
+      ctx.beginPath();
+      for (let i = 0; i < 24; i++) {
+        const sx = ((i * 197 + this.elapsedSec * 520) % (this.viewW + 120)) - 60;
+        const sy = ((i * 113 + this.elapsedSec * 240) % (this.viewH + 120)) - 60;
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + dx, sy + dy);
+      }
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  private drawCanvasHudOverlay(ctx: CanvasRenderingContext2D): void {
+  private renderMinimap(ctx: CanvasRenderingContext2D): void {
+    const compact = this.viewW < 640;
+    const size = compact ? 92 : 124;
+    const pad = compact ? 10 : 14;
+    const x0 = pad;
+    const y0 = this.viewH - size - pad;
+    const scale = size / WORLD_SIZE;
+
     ctx.save();
+    // Backdrop
+    ctx.fillStyle = 'rgba(9, 14, 22, 0.78)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.fillRect(x0, y0, size, size);
+    ctx.strokeRect(x0, y0, size, size);
 
-    // Compact top-center live scoreboard directly on canvas
-    const pillW = Math.min(264, this.viewW - 24);
-    const pillH = 34;
-    const px = (this.viewW - pillW) * 0.5;
-    const py = 10;
-
-    ctx.fillStyle = 'rgba(9, 20, 34, 0.78)';
+    // Crosshair lines
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
     ctx.beginPath();
-    ctx.roundRect(px, py, pillW, pillH, 17);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(56, 226, 212, 0.45)';
-    ctx.lineWidth = 1.4;
+    ctx.moveTo(x0 + size * 0.5, y0);
+    ctx.lineTo(x0 + size * 0.5, y0 + size);
+    ctx.moveTo(x0, y0 + size * 0.5);
+    ctx.lineTo(x0 + size, y0 + size * 0.5);
     ctx.stroke();
 
-    const mins = Math.floor(Math.max(0, this.timeRemainingSec) / 60);
-    const secs = Math.floor(Math.max(0, this.timeRemainingSec) % 60);
-    const timeStr = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+    // Frost spikes (subtle teal dots)
+    ctx.fillStyle = 'rgba(94, 242, 214, 0.35)';
+    for (const s of this.spikes) {
+      if (!s.active) continue;
+      ctx.fillRect(x0 + s.x * scale - 1, y0 + s.y * scale - 1, 2, 2);
+    }
 
-    ctx.font = '800 15px system-ui, -apple-system, sans-serif';
-    ctx.textBaseline = 'middle';
+    // Golden Aurora Cores
+    ctx.fillStyle = '#facc15';
+    for (const core of this.goldenCores) {
+      if (!core.active) continue;
+      const cx = x0 + core.x * scale;
+      const cy = y0 + core.y * scale;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 3.5);
+      ctx.lineTo(cx + 3.5, cy);
+      ctx.lineTo(cx, cy + 3.5);
+      ctx.lineTo(cx - 3.5, cy);
+      ctx.closePath();
+      ctx.fill();
+    }
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#4de8ff';
-    ctx.fillText(`BLUE ${this.blueScore}`, px + pillW * 0.37, py + pillH * 0.5 + 1);
+    // Bots (dim dots, gold ring for #1 leader)
+    for (const bot of this.bots) {
+      if (!bot.alive || bot.cells.length === 0) continue;
+      const main = bot.cells[0];
+      const bx = x0 + main.x * scale;
+      const by = y0 + main.y * scale;
+      const isLeader = bot.id === this.leaderOwnerId;
+      ctx.fillStyle = isLeader ? '#facc15' : 'rgba(148, 163, 184, 0.55)';
+      ctx.beginPath();
+      ctx.arc(bx, by, isLeader ? 3.2 : 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Remote online human peers (vivid emerald dots)
+    for (const peer of this.remotePeers.values()) {
+      if (!peer.alive) continue;
+      const isLeader = peer.id === this.leaderOwnerId;
+      for (const rc of peer.cells.values()) {
+        const px = x0 + rc.x * scale;
+        const py = y0 + rc.y * scale;
+        ctx.fillStyle = '#35e07b';
+        ctx.beginPath();
+        ctx.arc(px, py, isLeader ? 3.6 : 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        if (isLeader) {
+          ctx.strokeStyle = '#facc15';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Local player cells (bright cyan)
+    if (this.localAlive) {
+      ctx.fillStyle = '#2ee6d6';
+      for (const c of this.localCells) {
+        const lx = x0 + c.x * scale;
+        const ly = y0 + c.y * scale;
+        ctx.beginPath();
+        ctx.arc(lx, ly, clamp(c.radius * scale + 1.8, 2.5, 6), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Current viewport outline on minimap
+    const vw = (this.viewW / this.camZoom) * scale;
+    const vh = (this.viewH / this.camZoom) * scale;
+    const vx = clamp(x0 + this.camX * scale - vw * 0.5, x0, x0 + size - 4);
+    const vy = clamp(y0 + this.camY * scale - vh * 0.5, y0, y0 + size - 4);
+    ctx.strokeStyle = 'rgba(46, 230, 214, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(vx, vy, Math.min(vw, x0 + size - vx), Math.min(vh, y0 + size - vy));
+
+    // Tiny header label
+    ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('RADAR', x0 + 5, y0 + 4);
+
+    ctx.restore();
+  }
+
+  private renderRespawnBanner(ctx: CanvasRenderingContext2D): void {
+    const sec = Math.max(0.1, this.localRespawnTimer).toFixed(1);
+    const bw = 248;
+    const bh = 46;
+    const bx = (this.viewW - bw) * 0.5;
+    const by = this.viewH * 0.44 - bh * 0.5;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(11, 16, 24, 0.88)';
+    ctx.strokeStyle = 'rgba(46, 230, 214, 0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeRect(bx, by, bw, bh);
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '700 13px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillText(timeStr, px + pillW * 0.5, py + pillH * 0.5 + 1);
-
-    ctx.textAlign = 'left';
-    ctx.font = '800 15px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#ff6b6b';
-    ctx.fillText(`${this.redScore} RED`, px + pillW * 0.63, py + pillH * 0.5 + 1);
-
-    // Top-right mini kill feed (desktop/tablet)
-    if (this.viewW >= 460 && this.killFeed.length > 0) {
-      ctx.font = '600 11px system-ui, -apple-system, sans-serif';
-      ctx.textAlign = 'right';
-      const maxEntries = Math.min(3, this.killFeed.length);
-      for (let i = 0; i < maxEntries; i++) {
-        const line = this.killFeed[i];
-        const y = 18 + i * 20;
-        const w = ctx.measureText(line).width + 16;
-        ctx.fillStyle = 'rgba(8, 18, 30, 0.62)';
-        ctx.beginPath();
-        ctx.roundRect(this.viewW - w - 10, y - 9, w, 17, 6);
-        ctx.fill();
-        ctx.fillStyle = '#e7f8ff';
-        ctx.fillText(line, this.viewW - 18, y);
-      }
-    }
-
-    // Respawn banner when player is frozen
-    if (!this.player.alive && !this.matchOver) {
-      const msg = `FROZEN · RESPAWN IN ${Math.max(0.1, this.player.respawnTimer).toFixed(1)}s`;
-      ctx.fillStyle = 'rgba(7, 19, 34, 0.72)';
-      ctx.beginPath();
-      ctx.roundRect(this.viewW * 0.5 - 125, this.viewH * 0.5 - 22, 250, 44, 12);
-      ctx.fill();
-      ctx.strokeStyle = '#56c2ff';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = '#dff8ff';
-      ctx.font = '700 14px system-ui, -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(msg, this.viewW * 0.5, this.viewH * 0.5 + 1);
-    }
-
-    // Match over banner on canvas
-    if (this.matchOver && this.matchResult) {
-      ctx.fillStyle = 'rgba(6, 15, 28, 0.62)';
-      ctx.fillRect(0, 0, this.viewW, this.viewH);
-      ctx.textAlign = 'center';
-      ctx.font = '900 30px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = this.matchResult.won ? '#58ffe8' : '#ff7b7b';
-      ctx.fillText(
-        this.matchResult.won ? 'VICTORY!' : 'MATCH OVER',
-        this.viewW * 0.5,
-        this.viewH * 0.44,
-      );
-      ctx.font = '700 15px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#eef9ff';
-      ctx.fillText(
-        `${this.blueScore} : ${this.redScore}  ·  +${this.matchResult.coinsEarned} COINS`,
-        this.viewW * 0.5,
-        this.viewH * 0.53,
-      );
-    }
-
-    ctx.restore();
-  }
-
-  private drawCrosshair(ctx: CanvasRenderingContext2D): void {
-    if (!this.hasMouseMoved || this.matchOver) return;
-    const x = this.mouseCanvasX;
-    const y = this.mouseCanvasY;
-    const charge = this.player.charging ? clamp(this.player.chargeTime / MAX_CHARGE_SEC, 0, 1) : 0;
-
-    ctx.save();
-    ctx.strokeStyle = charge >= 0.8 ? '#ffe066' : '#38e2d4';
-    ctx.lineWidth = 2;
-    const r = 8 + charge * 6;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(x - r - 5, y);
-    ctx.lineTo(x - r + 2, y);
-    ctx.moveTo(x + r - 2, y);
-    ctx.lineTo(x + r + 5, y);
-    ctx.moveTo(x, y - r - 5);
-    ctx.lineTo(x, y - r + 2);
-    ctx.moveTo(x, y + r - 2);
-    ctx.lineTo(x, y + r + 5);
-    ctx.stroke();
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = '#e2f8ff';
+    ctx.fillText(`RESPAWNING IN ${sec}s`, this.viewW * 0.5, by + bh * 0.5);
     ctx.restore();
   }
 }

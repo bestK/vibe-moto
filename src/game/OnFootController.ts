@@ -40,6 +40,7 @@ export interface OnFootState {
   vy: number;
   vs: number;
   yaw: number;
+  facingYaw: number;
   pitch: number;
   grounded: boolean;
   supportY: number;
@@ -69,10 +70,19 @@ const PLAYER_HALF_W = 0.34;
 const PLAYER_HEIGHT = 1.72;
 const EYE_HEIGHT = 1.54;
 const BUILD_REACH = 10.5;
-const FOOTSTEP_STEP_RAD = Math.PI;
+const WALK_PHASE_RATE = 1.26; // ~8.06 rad/s (~2.57 steps/s) at 6.4 m/s brisk walk
+const SPRINT_PHASE_RATE = 1.14; // ~11.17 rad/s (~3.55 steps/s) at 9.8 m/s athletic sprint
+const WALK_PHASE_WRAP = Math.PI * 2048;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+function shortestAngleDelta(target: number, current: number): number {
+  let diff = (target - current) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  else if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
 }
 
 export class OnFootController {
@@ -85,6 +95,7 @@ export class OnFootController {
     vy: 0,
     vs: 0,
     yaw: 0,
+    facingYaw: 0,
     pitch: -0.1,
     grounded: true,
     supportY: 0,
@@ -103,7 +114,8 @@ export class OnFootController {
   private prevJump = false;
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
-  private stepAccum = 0;
+  private lastStepIndex = 0;
+  private footstepCooldown = 0;
   private knockbackTimer = 0;
   private peakFallSpeed = 0;
   private speedMultiplier = 1.0;
@@ -224,6 +236,7 @@ export class OnFootController {
     st.vy = 0;
     st.vs = 0;
     st.yaw = bikeYaw;
+    st.facingYaw = bikeYaw;
     st.pitch = -0.28;
     st.grounded = true;
     st.supportY = spawnWy;
@@ -234,7 +247,8 @@ export class OnFootController {
     this.prevJump = false;
     this.coyoteTimer = COYOTE_TIME;
     this.jumpBufferTimer = 0;
-    this.stepAccum = 0;
+    this.lastStepIndex = 0;
+    this.footstepCooldown = 0;
     this.knockbackTimer = 0;
     this.peakFallSpeed = 0;
   }
@@ -322,13 +336,15 @@ export class OnFootController {
     st.vs = 0;
     st.grounded = true;
     st.supportY = safeY;
+    st.facingYaw = st.yaw;
     st.moveSpeed = 0;
     st.swingTimer = 0;
     st.aimHit = null;
     this.prevJump = false;
     this.coyoteTimer = COYOTE_TIME;
     this.jumpBufferTimer = 0;
-    this.stepAccum = 0;
+    this.lastStepIndex = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
+    this.footstepCooldown = 0;
     this.knockbackTimer = 0;
     this.peakFallSpeed = 0;
 
@@ -635,6 +651,7 @@ export class OnFootController {
       this.peakFallSpeed = 0;
       cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
     }
+    const jumpedThisFrame = wasGrounded && !st.grounded && st.vy > 0;
 
     // 4. Gravity
     st.vy -= GRAVITY * step;
@@ -646,6 +663,8 @@ export class OnFootController {
     // 5. Axis-separated AABB collision resolution (X -> S -> Y) against voxels + static world obstacles
     collectNearbyStaticObstacles(st.wx, st.ws, 16, this._nearbyObs);
 
+    const prevWx = st.wx;
+    const prevWs = st.ws;
     const nextWx = st.wx + st.vx * step;
     if (
       !voxels.overlapsBox(nextWx, st.wy + 0.08, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT - 0.08, PLAYER_HALF_W) &&
@@ -674,6 +693,7 @@ export class OnFootController {
     const prevWy = st.wy;
     let nextWy = st.wy + st.vy * step;
     const groundY = openWorldGroundY(st.wx, st.ws);
+    const horizStep = Math.hypot(st.wx - prevWx, signedTrackDelta(st.ws, prevWs));
 
     let staticSupport = groundY;
     for (let i = 0; i < this._nearbyObs.length; i++) {
@@ -685,14 +705,14 @@ export class OnFootController {
         Math.abs(signedTrackDelta(st.ws, o.ws)) < effHalfZ + PLAYER_HALF_W - 0.02
       ) {
         const top = o.wy + o.height;
-        if (top > staticSupport && top <= prevWy + 0.22) {
+        if (top > staticSupport && top <= prevWy + 0.25) {
           staticSupport = top;
         }
       }
     }
     const supportY = Math.max(
       staticSupport,
-      voxels.getSupportHeight(st.wx, st.ws, PLAYER_HALF_W, PLAYER_HALF_W, prevWy + 0.22)
+      voxels.getSupportHeight(st.wx, st.ws, PLAYER_HALF_W, PLAYER_HALF_W, prevWy + 0.25)
     );
 
     if (st.vy > 0) {
@@ -704,7 +724,13 @@ export class OnFootController {
       }
       st.grounded = false;
     } else {
-      if (nextWy <= supportY + 0.002) {
+      // Downhill slope-gluing tolerance: keeps sprinting glued to rolling roads & hillsides at any FPS (60/120/240Hz)
+      // without flickering grounded true/false, while still dropping cleanly off 1m voxel ledges!
+      const slopeSnapTol =
+        wasGrounded && !jumpedThisFrame
+          ? Math.min(0.42, horizStep * 1.2 + 0.09)
+          : 0.004;
+      if (nextWy <= supportY + slopeSnapTol) {
         nextWy = supportY;
         st.vy = 0;
         st.grounded = true;
@@ -724,7 +750,7 @@ export class OnFootController {
 
     // 6. Landing detection, buffered touchdown jump & surface-aware walking / sprinting footsteps
     if (!wasGrounded && st.grounded) {
-      if (this.peakFallSpeed >= 1.8) {
+      if (this.peakFallSpeed >= 2.2) {
         cb.onLand?.(this.peakFallSpeed, this.detectFootSurface(voxels));
       }
       this.peakFallSpeed = 0;
@@ -742,18 +768,50 @@ export class OnFootController {
       this.coyoteTimer = COYOTE_TIME;
     }
 
+    if (this.footstepCooldown > 0) {
+      this.footstepCooldown = Math.max(0, this.footstepCooldown - step);
+    }
+
     st.moveSpeed = Math.hypot(st.vx, st.vs);
-    if (st.grounded && st.moveSpeed > 0.45) {
-      const isSprinting = input.sprint && st.moveSpeed > effWalkSpeed * 1.06;
-      const dPhase = st.moveSpeed * step * (isSprinting ? 1.52 : 1.65);
-      st.walkPhase += dPhase;
-      this.stepAccum += dPhase;
-      if (this.stepAccum >= FOOTSTEP_STEP_RAD) {
-        this.stepAccum -= FOOTSTEP_STEP_RAD;
-        cb.onFootstep?.(isSprinting, this.detectFootSurface(voxels));
+    if (st.grounded && st.moveSpeed > 0.35) {
+      const sprintT = clamp(
+        (st.moveSpeed - effWalkSpeed * 0.95) / Math.max(0.5, effSprintSpeed - effWalkSpeed * 0.95),
+        0,
+        1
+      );
+      const isSprinting = input.sprint && sprintT > 0.35;
+      const phaseRate = WALK_PHASE_RATE + (SPRINT_PHASE_RATE - WALK_PHASE_RATE) * sprintT;
+      st.walkPhase += st.moveSpeed * step * phaseRate;
+      if (st.walkPhase >= WALK_PHASE_WRAP) {
+        st.walkPhase -= WALK_PHASE_WRAP;
+        this.lastStepIndex = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
+      } else {
+        const stepIdx = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
+        if (stepIdx !== this.lastStepIndex) {
+          this.lastStepIndex = stepIdx;
+          if (this.footstepCooldown <= 0) {
+            this.footstepCooldown = isSprinting ? 0.14 : 0.19;
+            cb.onFootstep?.(isSprinting, this.detectFootSurface(voxels));
+          }
+        }
       }
     } else {
-      this.stepAccum = 0;
+      this.lastStepIndex = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
+    }
+
+    // 6b. Smooth 3rd-person character facing direction (aligns with travel vector while moving, snaps to aim on swing)
+    if (st.firstPerson) {
+      st.facingYaw = st.yaw;
+    } else if (st.swingTimer > 0) {
+      const dAim = shortestAngleDelta(st.yaw, st.facingYaw);
+      st.facingYaw += dAim * (1 - Math.exp(-24.0 * step));
+    } else if (st.moveSpeed > 0.35) {
+      const moveYaw = Math.atan2(-st.vx, st.vs);
+      const dMove = shortestAngleDelta(moveYaw, st.facingYaw);
+      st.facingYaw += dMove * (1 - Math.exp(-13.5 * step));
+    } else if (st.cameraMode === 2) {
+      const dSelfie = shortestAngleDelta(st.yaw, st.facingYaw);
+      st.facingYaw += dSelfie * (1 - Math.exp(-7.5 * step));
     }
 
     // 7. Distance to parked bike

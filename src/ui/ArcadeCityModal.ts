@@ -2,20 +2,25 @@ import './arcadeCity.css';
 import {
   CS16_ROOMS,
   SNOWBALL_ROOMS,
+  type ArcadeConnectionStatus,
   type ArcadeGameId,
   type ArcadeGameSession,
   type ArcadeHudSnapshot,
+  type ArcadeLeaderboardEntry,
   type ArcadeMatchResult,
+  type ArcadeRoomPresence,
   type ArcadeRoomSpec,
 } from '../gameplay/arcade/arcadeTypes';
 import { SnowballArenaGame } from '../gameplay/arcade/SnowballArenaGame';
 import { Cs16ArenaGame } from '../gameplay/arcade/Cs16ArenaGame';
-import { getLang, onLangChange, type Lang } from '../i18n';
+import { ArcadeMqttSync } from '../net/ArcadeMqttSync';
+import { getLang, onLangChange, t, type Lang } from '../i18n';
 
 export interface ArcadeCityModalCallbacks {
   onOpenChange?: (open: boolean) => void;
   onMatchReward?: (result: ArcadeMatchResult) => void;
   getPlayerName: () => string;
+  getPlayerId?: () => string;
 }
 
 export interface ArcadeCityDebugState {
@@ -25,6 +30,9 @@ export interface ArcadeCityDebugState {
   activeRoomId: string | null;
   activeRoomCode: string | null;
   roomCounts: { snowball: number; cs16: number };
+  mqttStatus: ArcadeConnectionStatus;
+  onlineHumans: number;
+  roomHumans: Record<string, number>;
   hud: ArcadeHudSnapshot | null;
 }
 
@@ -43,8 +51,6 @@ declare global {
   }
 }
 
-type WingFilter = 'all' | ArcadeGameId;
-
 interface TouchJoystickState {
   pointerId: number | null;
   centerX: number;
@@ -56,6 +62,147 @@ interface TouchAimState {
   pointerId: number | null;
   lastX: number;
   lastY: number;
+}
+
+// ============================================================================
+// Sharp Inline SVG Vector Icons (Zero Emoji)
+// ============================================================================
+
+const SVG_ATTR = 'aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter"';
+
+const ICONS = {
+  arcadeMark: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><polygon points="10,2 18,6.5 18,13.5 10,18 2,13.5 2,6.5"/><polyline points="6,10 10,7 14,10 10,13 6,10"/></svg>`,
+  signal: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><line x1="10" y1="16" x2="10" y2="9"/><circle cx="10" cy="7" r="1.5" fill="currentColor" stroke="none"/><path d="M6.2 10.8A5.4 5.4 0 0 1 6.2 3.2"/><path d="M13.8 3.2A5.4 5.4 0 0 1 13.8 10.8"/><path d="M3.5 13A9 9 0 0 1 3.5 1.2"/><path d="M16.5 1.2A9 9 0 0 1 16.5 13"/></svg>`,
+  snowball: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><circle cx="8.5" cy="10.5" r="5.5"/><circle cx="15.2" cy="6.2" r="2.4"/><circle cx="6.8" cy="8.8" r="1.2" fill="currentColor" stroke="none"/><line x1="12.6" y1="8.2" x2="13.7" y2="7.4"/></svg>`,
+  crosshair: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><circle cx="10" cy="10" r="6"/><line x1="10" y1="1.5" x2="10" y2="5.5"/><line x1="10" y1="14.5" x2="10" y2="18.5"/><line x1="1.5" y1="10" x2="5.5" y2="10"/><line x1="14.5" y1="10" x2="18.5" y2="10"/><circle cx="10" cy="10" r="1.1" fill="currentColor" stroke="none"/></svg>`,
+  split: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><circle cx="6" cy="10" r="3.4"/><circle cx="14.5" cy="10" r="3.4"/><polyline points="11.5,5 16.5,5 16.5,2.5"/><line x1="9.5" y1="10" x2="11" y2="10"/></svg>`,
+  eject: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><circle cx="6.2" cy="12.5" r="4.2"/><circle cx="15.5" cy="5.2" r="2.1" fill="currentColor" stroke="none"/><line x1="9.5" y1="9.8" x2="13.5" y2="6.8"/><polyline points="11,6.2 13.8,6.5 13.4,9.3"/></svg>`,
+  fire: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><circle cx="10" cy="10" r="4.8"/><line x1="10" y1="2" x2="10" y2="6"/><line x1="10" y1="14" x2="10" y2="18"/><line x1="2" y1="10" x2="6" y2="10"/><line x1="14" y1="10" x2="18" y2="10"/></svg>`,
+  scope: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><circle cx="10" cy="10" r="7.5"/><line x1="2.5" y1="10" x2="17.5" y2="10"/><line x1="10" y1="2.5" x2="10" y2="17.5"/><circle cx="10" cy="10" r="2"/></svg>`,
+  reload: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><path d="M16.2 10A6.2 6.2 0 1 1 14 5.2"/><polyline points="14.5,2 14.5,5.8 10.7,5.8"/></svg>`,
+  coin: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><polygon points="10,2 17,6 17,14 10,18 3,14 3,6"/><circle cx="10" cy="10" r="3"/></svg>`,
+  crown: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><polygon points="2.5,15.5 3.5,6.5 7.5,10 10,4.5 12.5,10 16.5,6.5 17.5,15.5"/></svg>`,
+  trophy: `<svg class="vm-ac-svg" viewBox="0 0 24 24" ${SVG_ATTR}><path d="M7 4h10v6a5 5 0 0 1-10 0V4z"/><path d="M7 6H4v2.5A3.5 3.5 0 0 0 7.5 12"/><path d="M17 6h3v2.5A3.5 3.5 0 0 1 16.5 12"/><line x1="12" y1="15" x2="12" y2="19"/><line x1="8" y1="19" x2="16" y2="19"/></svg>`,
+  shieldOff: `<svg class="vm-ac-svg" viewBox="0 0 24 24" ${SVG_ATTR}><polygon points="12,2.5 20,6 20,12.5 12,21.5 4,12.5 4,6"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>`,
+  users: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><circle cx="7.5" cy="6.8" r="2.6"/><path d="M2.8 16.2c.4-2.8 2.2-4.2 4.7-4.2s4.3 1.4 4.7 4.2"/><circle cx="14.2" cy="7.8" r="2"/><path d="M13.2 12.2c2 .2 3.5 1.4 3.9 4"/></svg>`,
+  bolt: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><polygon points="11.2,1.8 4,11 9.4,11 8.8,18.2 16,9 10.6,9" fill="currentColor" stroke="none"/></svg>`,
+  arrowRight: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><polyline points="7,4.5 13,10 7,15.5"/></svg>`,
+  arrowLeft: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><polyline points="13,4.5 7,10 13,15.5"/></svg>`,
+  close: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><line x1="4.5" y1="4.5" x2="15.5" y2="15.5"/><line x1="15.5" y1="4.5" x2="4.5" y2="15.5"/></svg>`,
+  refresh: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><polyline points="15.2,2.2 15.2,6.2 11.2,6.2"/></svg>`,
+  swapRoom: `<svg class="vm-ac-svg" viewBox="0 0 20 20" ${SVG_ATTR}><polyline points="13,3 17,6.5 13,10"/><line x1="3" y1="6.5" x2="17" y2="6.5"/><polyline points="7,10 3,13.5 7,17"/><line x1="17" y1="13.5" x2="3" y2="13.5"/></svg>`,
+} as const;
+
+function buildSnowballSchematicSvg(zh: boolean): string {
+  const splitLabel = zh ? '分裂冲刺' : 'SPLIT DASH';
+  const spikeLabel = zh ? '霜刺陷阱' : 'FROST SPIKE';
+  const liveLabel = zh ? '真人对手' : 'LIVE PEER';
+  return `
+    <svg class="vm-ac-schematic-svg" viewBox="0 0 420 176" aria-hidden="true">
+      <defs>
+        <pattern id="vm-ac-grid-snow" width="24" height="24" patternUnits="userSpaceOnUse">
+          <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(46,230,214,0.08)" stroke-width="1"/>
+        </pattern>
+        <radialGradient id="vm-ac-snow-core" cx="35%" cy="32%" r="65%">
+          <stop offset="0%" stop-color="#e8fffd"/>
+          <stop offset="55%" stop-color="#2ee6d6"/>
+          <stop offset="100%" stop-color="#0e5b66"/>
+        </radialGradient>
+        <radialGradient id="vm-ac-snow-peer" cx="35%" cy="32%" r="65%">
+          <stop offset="0%" stop-color="#e6ffef"/>
+          <stop offset="60%" stop-color="#35e07b"/>
+          <stop offset="100%" stop-color="#145a36"/>
+        </radialGradient>
+      </defs>
+      <rect width="420" height="176" fill="#090d13"/>
+      <rect width="420" height="176" fill="url(#vm-ac-grid-snow)"/>
+      <line x1="0" y1="88" x2="420" y2="88" stroke="rgba(46,230,214,0.12)" stroke-dasharray="4 4"/>
+      <line x1="210" y1="0" x2="210" y2="176" stroke="rgba(46,230,214,0.12)" stroke-dasharray="4 4"/>
+
+      <!-- Snow crystal pellets -->
+      <circle cx="48" cy="42" r="4" fill="#5ce8ff" opacity="0.85"/>
+      <circle cx="64" cy="132" r="3.5" fill="#f5c249" opacity="0.9"/>
+      <circle cx="152" cy="144" r="4" fill="#2ee6d6" opacity="0.85"/>
+      <circle cx="244" cy="36" r="4.5" fill="#f5c249"/>
+      <circle cx="294" cy="140" r="3.5" fill="#5ce8ff" opacity="0.85"/>
+      <circle cx="378" cy="118" r="4" fill="#9cf8ef" opacity="0.8"/>
+
+      <!-- Frost Spike Virus Polygon -->
+      <g transform="translate(324 54)">
+        <polygon points="0,-24 6,-16 15,-19 15,-10 24,-7 18,0 24,7 15,10 15,19 6,16 0,24 -6,16 -15,19 -15,10 -24,7 -18,0 -24,-7 -15,-10 -15,-19 -6,-16"
+          fill="rgba(46,230,214,0.14)" stroke="#2ee6d6" stroke-width="1.6"/>
+        <circle cx="0" cy="0" r="9" fill="rgba(46,230,214,0.22)" stroke="#7ef7ee" stroke-width="1"/>
+        <text x="0" y="38" text-anchor="middle" fill="#7fa2b8" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(spikeLabel)}</text>
+      </g>
+
+      <!-- Main Player Snowball + Split Trajectory -->
+      <line x1="126" y1="88" x2="206" y2="88" stroke="#2ee6d6" stroke-width="1.8" stroke-dasharray="5 3"/>
+      <polygon points="204,83 214,88 204,93" fill="#2ee6d6"/>
+      <circle cx="96" cy="88" r="34" fill="url(#vm-ac-snow-core)" stroke="#aefcf7" stroke-width="2"/>
+      <text x="96" y="92" text-anchor="middle" fill="#06141a" font-size="13" font-family="monospace" font-weight="800">186</text>
+
+      <!-- Split Dash Cell -->
+      <circle cx="228" cy="88" r="19" fill="url(#vm-ac-snow-core)" stroke="#aefcf7" stroke-width="1.6"/>
+      <text x="228" y="92" text-anchor="middle" fill="#06141a" font-size="10.5" font-family="monospace" font-weight="800">92</text>
+      <text x="170" y="75" text-anchor="middle" fill="#2ee6d6" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(splitLabel)}</text>
+
+      <!-- Live Remote Human Peer -->
+      <circle cx="332" cy="126" r="14" fill="url(#vm-ac-snow-peer)" stroke="#b6ffd2" stroke-width="1.6"/>
+      <rect x="303" y="144" width="58" height="15" rx="2" fill="rgba(53,224,123,0.16)" stroke="rgba(53,224,123,0.65)" stroke-width="1"/>
+      <text x="332" y="155" text-anchor="middle" fill="#63f59d" font-size="9" font-family="monospace" font-weight="700">${escapeHtml(liveLabel)}</text>
+
+      <!-- Corner technical telemetry marks -->
+      <text x="12" y="18" fill="rgba(46,230,214,0.65)" font-size="9.5" font-family="monospace" font-weight="700">ARENA 2600x2600 // MASS DEVOUR</text>
+      <text x="408" y="18" text-anchor="end" fill="rgba(162,184,210,0.6)" font-size="9.5" font-family="monospace">MQTT 18HZ</text>
+    </svg>
+  `;
+}
+
+function buildCs16SchematicSvg(zh: boolean): string {
+  const sightLabel = zh ? '中路狙击线' : 'MID SIGHTLINE';
+  const siteALabel = zh ? 'A 包点' : 'SITE A';
+  const siteBLabel = zh ? 'B 包点' : 'SITE B';
+  return `
+    <svg class="vm-ac-schematic-svg" viewBox="0 0 420 176" aria-hidden="true">
+      <defs>
+        <pattern id="vm-ac-grid-cs" width="24" height="24" patternUnits="userSpaceOnUse">
+          <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(255,148,41,0.08)" stroke-width="1"/>
+        </pattern>
+      </defs>
+      <rect width="420" height="176" fill="#0d0b09"/>
+      <rect width="420" height="176" fill="url(#vm-ac-grid-cs)"/>
+
+      <!-- Tactical map blocks -->
+      <rect x="44" y="34" width="66" height="44" fill="rgba(255,148,41,0.10)" stroke="rgba(255,148,41,0.45)" stroke-width="1.4"/>
+      <rect x="44" y="102" width="66" height="44" fill="rgba(255,148,41,0.08)" stroke="rgba(255,148,41,0.35)" stroke-width="1.4"/>
+      <rect x="168" y="28" width="84" height="34" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.18)" stroke-width="1.2"/>
+      <rect x="168" y="116" width="84" height="34" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.18)" stroke-width="1.2"/>
+      <rect x="308" y="34" width="68" height="44" fill="rgba(53,224,123,0.08)" stroke="rgba(53,224,123,0.4)" stroke-width="1.4"/>
+      <rect x="308" y="102" width="68" height="44" fill="rgba(255,148,41,0.08)" stroke="rgba(255,148,41,0.35)" stroke-width="1.4"/>
+
+      <text x="77" y="60" text-anchor="middle" fill="#ffb866" font-size="10" font-family="monospace" font-weight="700">${escapeHtml(siteALabel)}</text>
+      <text x="342" y="60" text-anchor="middle" fill="#63f59d" font-size="10" font-family="monospace" font-weight="700">${escapeHtml(siteBLabel)}</text>
+
+      <!-- Sightline & central optic reticle -->
+      <line x1="92" y1="88" x2="328" y2="88" stroke="#ff9429" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <circle cx="92" cy="88" r="6" fill="#46c8ff" stroke="#d8f5ff" stroke-width="1.5"/>
+      <circle cx="328" cy="88" r="6" fill="#ff5a67" stroke="#ffd4d8" stroke-width="1.5"/>
+
+      <g transform="translate(210 88)">
+        <circle cx="0" cy="0" r="24" fill="rgba(255,148,41,0.08)" stroke="#ff9429" stroke-width="1.5"/>
+        <circle cx="0" cy="0" r="9" fill="none" stroke="rgba(255,196,120,0.75)" stroke-width="1"/>
+        <line x1="-32" y1="0" x2="-13" y2="0" stroke="#ff9429" stroke-width="1.5"/>
+        <line x1="13" y1="0" x2="32" y2="0" stroke="#ff9429" stroke-width="1.5"/>
+        <line x1="0" y1="-32" x2="0" y2="-13" stroke="#ff9429" stroke-width="1.5"/>
+        <line x1="0" y1="13" x2="0" y2="32" stroke="#ff9429" stroke-width="1.5"/>
+        <circle cx="0" cy="0" r="2" fill="#ff9429"/>
+      </g>
+      <text x="210" y="139" text-anchor="middle" fill="#ffb866" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(sightLabel)}</text>
+
+      <text x="12" y="18" fill="rgba(255,148,41,0.78)" font-size="9.5" font-family="monospace" font-weight="700">FPS ARENA // AK47 · M4A1 · AWP · DEAGLE</text>
+      <text x="408" y="18" text-anchor="end" fill="rgba(182,170,152,0.7)" font-size="9.5" font-family="monospace">CT VS T</text>
+    </svg>
+  `;
 }
 
 function escapeHtml(raw: string): string {
@@ -82,72 +229,103 @@ export class ArcadeCityModal {
 
   // Lobby DOM refs
   private readonly lobbyEl: HTMLDivElement;
-  private readonly livePillTextEl: HTMLSpanElement;
-  private readonly titleEl: HTMLHeadingElement;
-  private readonly subtitleEl: HTMLParagraphElement;
-  private readonly tabAllBtn: HTMLButtonElement;
-  private readonly tabSnowBtn: HTMLButtonElement;
-  private readonly tabCsBtn: HTMLButtonElement;
+  private readonly brandTitleEl: HTMLSpanElement;
+  private readonly mqttChipEl: HTMLDivElement;
+  private readonly mqttStatusTextEl: HTMLSpanElement;
+  private readonly mqttHumansTextEl: HTMLSpanElement;
+  private readonly modeSnowBtn: HTMLButtonElement;
+  private readonly modeSnowLabelEl: HTMLSpanElement;
+  private readonly modeSnowCountEl: HTMLSpanElement;
+  private readonly modeCsBtn: HTMLButtonElement;
+  private readonly modeCsLabelEl: HTMLSpanElement;
+  private readonly modeCsCountEl: HTMLSpanElement;
   private readonly closeLobbyBtn: HTMLButtonElement;
-  private readonly wingsEl: HTMLDivElement;
-  private readonly snowWingEl: HTMLElement;
-  private readonly csWingEl: HTMLElement;
-  private readonly snowWingNameEl: HTMLHeadingElement;
-  private readonly snowWingSubEl: HTMLParagraphElement;
-  private readonly snowWingCountEl: HTMLSpanElement;
-  private readonly snowRoomListEl: HTMLDivElement;
-  private readonly csWingNameEl: HTMLHeadingElement;
-  private readonly csWingSubEl: HTMLParagraphElement;
-  private readonly csWingCountEl: HTMLSpanElement;
-  private readonly csRoomListEl: HTMLDivElement;
+
+  // Lobby Left Showcase DOM refs
+  private readonly showcaseEl: HTMLElement;
+  private readonly showcaseTagEl: HTMLSpanElement;
+  private readonly showcaseMetaEl: HTMLSpanElement;
+  private readonly showcaseTitleEl: HTMLHeadingElement;
+  private readonly showcaseDescEl: HTMLParagraphElement;
+  private readonly schematicEl: HTMLDivElement;
+  private readonly keyguideEl: HTMLDivElement;
+  private readonly quickMatchBtn: HTMLButtonElement;
+
+  // Lobby Right Room List DOM refs
+  private readonly roomsHeadingEl: HTMLSpanElement;
+  private readonly roomsSubEl: HTMLSpanElement;
+  private readonly roomListEl: HTMLDivElement;
 
   // Stage DOM refs
   private readonly stageEl: HTMLDivElement;
   private readonly stageBadgeEl: HTMLSpanElement;
   private readonly roomSwitchEl: HTMLDivElement;
+  private readonly snowHudGroupEl: HTMLDivElement;
+  private readonly snowMassValEl: HTMLSpanElement;
+  private readonly snowMassLabelEl: HTMLSpanElement;
+  private readonly snowCellsPillEl: HTMLSpanElement;
+  private readonly snowRankLabelEl: HTMLSpanElement;
+  private readonly snowRankValEl: HTMLSpanElement;
+  private readonly csHudGroupEl: HTMLDivElement;
   private readonly scoreBlueEl: HTMLSpanElement;
   private readonly scoreRedEl: HTMLSpanElement;
   private readonly scoreGoalEl: HTMLSpanElement;
-  private readonly timerEl: HTMLSpanElement;
-  private readonly miniStatEl: HTMLSpanElement;
+  private readonly csVitalEl: HTMLSpanElement;
+  private readonly csKdEl: HTMLSpanElement;
+  private readonly csWeaponEl: HTMLSpanElement;
+  private readonly stageTimerEl: HTMLSpanElement;
+  private readonly stageMqttEl: HTMLSpanElement;
   private readonly backLobbyBtn: HTMLButtonElement;
   private readonly exitArcadeBtn: HTMLButtonElement;
   private readonly viewportEl: HTMLDivElement;
   private readonly canvas: HTMLCanvasElement;
-  private readonly controlsKeysEl: HTMLSpanElement;
+  private readonly leaderboardEl: HTMLElement;
+  private readonly leaderboardHeadEl: HTMLDivElement;
+  private readonly leaderboardListEl: HTMLDivElement;
+  private readonly controlsKeysEl: HTMLDivElement;
   private readonly controlsStatusEl: HTMLSpanElement;
+  private snowSplitHintChip: HTMLSpanElement | null = null;
+  private snowEjectHintChip: HTMLSpanElement | null = null;
 
   // Touch overlay refs
   private readonly touchOverlayEl: HTMLDivElement;
   private readonly touchJoyEl: HTMLDivElement;
   private readonly touchKnobEl: HTMLDivElement;
+  // Snowball mobile touch refs
+  private readonly touchSnowActionsEl: HTMLDivElement;
+  private readonly touchSplitBtn: HTMLButtonElement;
+  private readonly touchEjectBtn: HTMLButtonElement;
+  // CS 1.6 mobile touch refs
+  private readonly touchCsRightEl: HTMLDivElement;
   private readonly touchAimPadEl: HTMLDivElement;
   private readonly touchFireBtn: HTMLButtonElement;
-  private readonly touchSpecialBtn: HTMLButtonElement;
+  private readonly touchScopeBtn: HTMLButtonElement;
+  private readonly touchReloadBtn: HTMLButtonElement;
   private readonly touchWeaponsEl: HTMLDivElement;
   private readonly weaponButtons: HTMLButtonElement[] = [];
 
   // Result overlay refs
   private readonly resultOverlayEl: HTMLDivElement;
   private readonly resultCardEl: HTMLDivElement;
+  private readonly resultIconEl: HTMLDivElement;
   private readonly resultBannerEl: HTMLHeadingElement;
   private readonly resultSummaryEl: HTMLParagraphElement;
-  private readonly resultScoreLabelEl: HTMLSpanElement;
-  private readonly resultScoreValEl: HTMLSpanElement;
-  private readonly resultKdLabelEl: HTMLSpanElement;
-  private readonly resultKdValEl: HTMLSpanElement;
-  private readonly resultModeLabelEl: HTMLSpanElement;
-  private readonly resultModeValEl: HTMLSpanElement;
+  private readonly resultStat1LabelEl: HTMLSpanElement;
+  private readonly resultStat1ValEl: HTMLSpanElement;
+  private readonly resultStat2LabelEl: HTMLSpanElement;
+  private readonly resultStat2ValEl: HTMLSpanElement;
+  private readonly resultStat3LabelEl: HTMLSpanElement;
+  private readonly resultStat3ValEl: HTMLSpanElement;
   private readonly resultCoinsEl: HTMLDivElement;
   private readonly playAgainBtn: HTMLButtonElement;
+  private readonly switchRoomBtn: HTMLButtonElement;
   private readonly resultLobbyBtn: HTMLButtonElement;
 
   // State
   private lang: Lang = getLang();
   private opened = false;
   private view: 'lobby' | 'playing' = 'lobby';
-  private wingFilter: WingFilter = 'all';
-  private highlightedWing: ArcadeGameId | null = null;
+  private selectedMode: ArcadeGameId = 'snowball';
   private activeGame: ArcadeGameId | null = null;
   private activeRoom: ArcadeRoomSpec | null = null;
   private activeWeaponSlot = 1;
@@ -158,6 +336,14 @@ export class ArcadeCityModal {
   private lastCanvasW = 0;
   private lastCanvasH = 0;
   private destroyed = false;
+
+  // MQTT Sync State
+  private readonly fallbackLocalId: string;
+  private arcadeMqtt: ArcadeMqttSync | null = null;
+  private mqttStatus: ArcadeConnectionStatus = 'offline';
+  private lobbyPresence: Record<string, ArcadeRoomPresence> = {};
+  private unsubMqttStatus: (() => void) | null = null;
+  private unsubMqttPresence: (() => void) | null = null;
 
   private readonly joyState: TouchJoystickState = {
     pointerId: null,
@@ -170,7 +356,7 @@ export class ArcadeCityModal {
     lastX: 0,
     lastY: 0,
   };
-  private firePointerId: number | null = null;
+  private primaryPointerId: number | null = null;
 
   private resizeObserver: ResizeObserver | null = null;
   private unsubLang: (() => void) | null = null;
@@ -181,6 +367,7 @@ export class ArcadeCityModal {
   constructor(parent: HTMLElement, callbacks: ArcadeCityModalCallbacks) {
     this.parent = parent;
     this.callbacks = callbacks;
+    this.fallbackLocalId = `ac_${Math.random().toString(36).slice(2, 10)}`;
 
     this.root = document.createElement('div');
     this.root.className = 'vm-arcade-modal is-hidden';
@@ -194,95 +381,155 @@ export class ArcadeCityModal {
     this.root.appendChild(this.shell);
 
     // =========================================================================
-    // 1. LOBBY VIEW
+    // 1. LOBBY VIEW (Street Arcade Hardware Console)
     // =========================================================================
     this.lobbyEl = document.createElement('div');
     this.lobbyEl.className = 'vm-ac-lobby';
+    this.lobbyEl.dataset.mode = this.selectedMode;
     this.shell.appendChild(this.lobbyEl);
 
     const headerEl = document.createElement('header');
     headerEl.className = 'vm-ac-header';
 
+    const brandClusterEl = document.createElement('div');
+    brandClusterEl.className = 'vm-ac-brand-cluster';
+
     const brandEl = document.createElement('div');
     brandEl.className = 'vm-ac-brand';
+    const brandIconEl = document.createElement('span');
+    brandIconEl.className = 'vm-ac-brand-icon';
+    brandIconEl.innerHTML = ICONS.arcadeMark;
+    this.brandTitleEl = document.createElement('span');
+    this.brandTitleEl.className = 'vm-ac-title';
+    brandEl.append(brandIconEl, this.brandTitleEl);
 
-    const brandTopEl = document.createElement('div');
-    brandTopEl.className = 'vm-ac-brand-top';
+    this.mqttChipEl = document.createElement('div');
+    this.mqttChipEl.className = 'vm-ac-mqtt-chip';
+    this.mqttChipEl.dataset.status = 'offline';
+    const mqttIconEl = document.createElement('span');
+    mqttIconEl.className = 'vm-ac-mqtt-icon';
+    mqttIconEl.innerHTML = ICONS.signal;
+    const mqttDotEl = document.createElement('span');
+    mqttDotEl.className = 'vm-ac-mqtt-dot';
+    this.mqttStatusTextEl = document.createElement('span');
+    this.mqttStatusTextEl.className = 'vm-ac-mqtt-status';
+    const mqttDivider = document.createElement('span');
+    mqttDivider.className = 'vm-ac-mqtt-sep';
+    this.mqttHumansTextEl = document.createElement('span');
+    this.mqttHumansTextEl.className = 'vm-ac-mqtt-humans';
+    this.mqttChipEl.append(
+      mqttIconEl,
+      mqttDotEl,
+      this.mqttStatusTextEl,
+      mqttDivider,
+      this.mqttHumansTextEl
+    );
 
-    const livePill = document.createElement('span');
-    livePill.className = 'vm-ac-live-pill';
-    const liveDot = document.createElement('span');
-    liveDot.className = 'vm-ac-live-dot';
-    this.livePillTextEl = document.createElement('span');
-    livePill.append(liveDot, this.livePillTextEl);
+    brandClusterEl.append(brandEl, this.mqttChipEl);
 
-    this.titleEl = document.createElement('h2');
-    this.titleEl.className = 'vm-ac-title';
-    this.titleEl.textContent = 'VIBE 娱乐城 // ARCADE CITY';
-    brandTopEl.append(livePill, this.titleEl);
+    const headerRightEl = document.createElement('div');
+    headerRightEl.className = 'vm-ac-header-right';
 
-    this.subtitleEl = document.createElement('p');
-    this.subtitleEl.className = 'vm-ac-subtitle';
-    brandEl.append(brandTopEl, this.subtitleEl);
+    const modeSwitchEl = document.createElement('div');
+    modeSwitchEl.className = 'vm-ac-mode-switch';
+    modeSwitchEl.setAttribute('role', 'tablist');
 
-    const headerActionsEl = document.createElement('div');
-    headerActionsEl.className = 'vm-ac-header-actions';
+    this.modeSnowBtn = document.createElement('button');
+    this.modeSnowBtn.type = 'button';
+    this.modeSnowBtn.className = 'vm-ac-mode-tab is-active';
+    this.modeSnowBtn.dataset.mode = 'snowball';
+    this.modeSnowBtn.setAttribute('role', 'tab');
+    const snowTabIcon = document.createElement('span');
+    snowTabIcon.className = 'vm-ac-tab-icon';
+    snowTabIcon.innerHTML = ICONS.snowball;
+    this.modeSnowLabelEl = document.createElement('span');
+    this.modeSnowCountEl = document.createElement('span');
+    this.modeSnowCountEl.className = 'vm-ac-tab-count';
+    this.modeSnowBtn.append(snowTabIcon, this.modeSnowLabelEl, this.modeSnowCountEl);
 
-    const tabsEl = document.createElement('div');
-    tabsEl.className = 'vm-ac-tabs';
-    tabsEl.setAttribute('role', 'tablist');
+    this.modeCsBtn = document.createElement('button');
+    this.modeCsBtn.type = 'button';
+    this.modeCsBtn.className = 'vm-ac-mode-tab';
+    this.modeCsBtn.dataset.mode = 'cs16';
+    this.modeCsBtn.setAttribute('role', 'tab');
+    const csTabIcon = document.createElement('span');
+    csTabIcon.className = 'vm-ac-tab-icon';
+    csTabIcon.innerHTML = ICONS.crosshair;
+    this.modeCsLabelEl = document.createElement('span');
+    this.modeCsCountEl = document.createElement('span');
+    this.modeCsCountEl.className = 'vm-ac-tab-count';
+    this.modeCsBtn.append(csTabIcon, this.modeCsLabelEl, this.modeCsCountEl);
 
-    this.tabAllBtn = document.createElement('button');
-    this.tabAllBtn.type = 'button';
-    this.tabAllBtn.className = 'vm-ac-tab is-active';
-    this.tabAllBtn.dataset.wing = 'all';
-
-    this.tabSnowBtn = document.createElement('button');
-    this.tabSnowBtn.type = 'button';
-    this.tabSnowBtn.className = 'vm-ac-tab';
-    this.tabSnowBtn.dataset.wing = 'snowball';
-
-    this.tabCsBtn = document.createElement('button');
-    this.tabCsBtn.type = 'button';
-    this.tabCsBtn.className = 'vm-ac-tab';
-    this.tabCsBtn.dataset.wing = 'cs16';
-
-    tabsEl.append(this.tabAllBtn, this.tabSnowBtn, this.tabCsBtn);
+    modeSwitchEl.append(this.modeSnowBtn, this.modeCsBtn);
 
     this.closeLobbyBtn = document.createElement('button');
     this.closeLobbyBtn.type = 'button';
     this.closeLobbyBtn.className = 'vm-ac-btn vm-ac-btn--close';
     this.closeLobbyBtn.dataset.arcadeAction = 'close';
 
-    headerActionsEl.append(tabsEl, this.closeLobbyBtn);
-    headerEl.append(brandEl, headerActionsEl);
+    headerRightEl.append(modeSwitchEl, this.closeLobbyBtn);
+    headerEl.append(brandClusterEl, headerRightEl);
     this.lobbyEl.appendChild(headerEl);
 
-    const lobbyBodyEl = document.createElement('div');
-    lobbyBodyEl.className = 'vm-ac-lobby-body';
+    // Main Split Deck
+    const deckEl = document.createElement('div');
+    deckEl.className = 'vm-ac-deck';
 
-    this.wingsEl = document.createElement('div');
-    this.wingsEl.className = 'vm-ac-wings';
-    lobbyBodyEl.appendChild(this.wingsEl);
-    this.lobbyEl.appendChild(lobbyBodyEl);
+    // Left Column: Active Mode Showcase & Quick Deploy
+    this.showcaseEl = document.createElement('section');
+    this.showcaseEl.className = 'vm-ac-showcase';
 
-    // Snowball Wing
-    const snowWing = this.createWingShell('snowball', '❄');
-    this.snowWingEl = snowWing.wingEl;
-    this.snowWingNameEl = snowWing.nameEl;
-    this.snowWingSubEl = snowWing.subEl;
-    this.snowWingCountEl = snowWing.countEl;
-    this.snowRoomListEl = snowWing.listEl;
+    const showcaseTopEl = document.createElement('div');
+    showcaseTopEl.className = 'vm-ac-showcase-top';
+    this.showcaseTagEl = document.createElement('span');
+    this.showcaseTagEl.className = 'vm-ac-showcase-tag';
+    this.showcaseMetaEl = document.createElement('span');
+    this.showcaseMetaEl.className = 'vm-ac-showcase-meta';
+    showcaseTopEl.append(this.showcaseTagEl, this.showcaseMetaEl);
 
-    // CS 1.6 Wing
-    const csWing = this.createWingShell('cs16', '🎯');
-    this.csWingEl = csWing.wingEl;
-    this.csWingNameEl = csWing.nameEl;
-    this.csWingSubEl = csWing.subEl;
-    this.csWingCountEl = csWing.countEl;
-    this.csRoomListEl = csWing.listEl;
+    this.showcaseTitleEl = document.createElement('h2');
+    this.showcaseTitleEl.className = 'vm-ac-showcase-title';
+    this.showcaseDescEl = document.createElement('p');
+    this.showcaseDescEl.className = 'vm-ac-showcase-desc';
 
-    this.wingsEl.append(this.snowWingEl, this.csWingEl);
+    this.schematicEl = document.createElement('div');
+    this.schematicEl.className = 'vm-ac-schematic';
+
+    this.keyguideEl = document.createElement('div');
+    this.keyguideEl.className = 'vm-ac-keyguide';
+
+    this.quickMatchBtn = document.createElement('button');
+    this.quickMatchBtn.type = 'button';
+    this.quickMatchBtn.className = 'vm-ac-quick-btn';
+    this.quickMatchBtn.dataset.arcadeAction = 'quick-match';
+
+    this.showcaseEl.append(
+      showcaseTopEl,
+      this.showcaseTitleEl,
+      this.showcaseDescEl,
+      this.schematicEl,
+      this.keyguideEl,
+      this.quickMatchBtn
+    );
+
+    // Right Column: 3-Room Server List
+    const roomsPanelEl = document.createElement('section');
+    roomsPanelEl.className = 'vm-ac-rooms-panel';
+
+    const roomsHeaderEl = document.createElement('div');
+    roomsHeaderEl.className = 'vm-ac-rooms-head';
+    this.roomsHeadingEl = document.createElement('span');
+    this.roomsHeadingEl.className = 'vm-ac-rooms-heading';
+    this.roomsSubEl = document.createElement('span');
+    this.roomsSubEl.className = 'vm-ac-rooms-sub';
+    roomsHeaderEl.append(this.roomsHeadingEl, this.roomsSubEl);
+
+    this.roomListEl = document.createElement('div');
+    this.roomListEl.className = 'vm-ac-room-list';
+
+    roomsPanelEl.append(roomsHeaderEl, this.roomListEl);
+    deckEl.append(this.showcaseEl, roomsPanelEl);
+    this.lobbyEl.appendChild(deckEl);
 
     // =========================================================================
     // 2. IN-GAME STAGE VIEW
@@ -307,8 +554,41 @@ export class ArcadeCityModal {
     const stageHudEl = document.createElement('div');
     stageHudEl.className = 'vm-ac-stage-hud';
 
-    const scorePillEl = document.createElement('span');
-    scorePillEl.className = 'vm-ac-score-pill';
+    // Snowball-specific top HUD cluster
+    this.snowHudGroupEl = document.createElement('div');
+    this.snowHudGroupEl.className = 'vm-ac-hud-group vm-ac-hud-snow';
+
+    const massChip = document.createElement('span');
+    massChip.className = 'vm-ac-hud-chip vm-ac-hud-chip--mass';
+    this.snowMassLabelEl = document.createElement('span');
+    this.snowMassLabelEl.className = 'vm-ac-hud-label';
+    this.snowMassValEl = document.createElement('span');
+    this.snowMassValEl.className = 'vm-ac-hud-val';
+    this.snowMassValEl.textContent = '0';
+    this.snowCellsPillEl = document.createElement('span');
+    this.snowCellsPillEl.className = 'vm-ac-cells-pill is-hidden';
+    massChip.append(this.snowMassLabelEl, this.snowMassValEl, this.snowCellsPillEl);
+
+    const rankChip = document.createElement('span');
+    rankChip.className = 'vm-ac-hud-chip vm-ac-hud-chip--rank';
+    this.snowRankLabelEl = document.createElement('span');
+    this.snowRankLabelEl.className = 'vm-ac-hud-label';
+    this.snowRankValEl = document.createElement('span');
+    this.snowRankValEl.className = 'vm-ac-hud-val';
+    this.snowRankValEl.textContent = '#1';
+    rankChip.append(this.snowRankLabelEl, this.snowRankValEl);
+
+    this.snowHudGroupEl.append(massChip, rankChip);
+
+    // CS 1.6-specific top HUD cluster
+    this.csHudGroupEl = document.createElement('div');
+    this.csHudGroupEl.className = 'vm-ac-hud-group vm-ac-hud-cs is-hidden';
+
+    const scoreChip = document.createElement('span');
+    scoreChip.className = 'vm-ac-hud-chip vm-ac-score-pill';
+    const ctTag = document.createElement('span');
+    ctTag.className = 'vm-ac-team-tag vm-ac-team-tag--ct';
+    ctTag.textContent = 'CT';
     this.scoreBlueEl = document.createElement('span');
     this.scoreBlueEl.className = 'vm-ac-score-blue';
     this.scoreBlueEl.textContent = '0';
@@ -318,20 +598,38 @@ export class ArcadeCityModal {
     this.scoreRedEl = document.createElement('span');
     this.scoreRedEl.className = 'vm-ac-score-red';
     this.scoreRedEl.textContent = '0';
+    const tTag = document.createElement('span');
+    tTag.className = 'vm-ac-team-tag vm-ac-team-tag--t';
+    tTag.textContent = 'T';
     this.scoreGoalEl = document.createElement('span');
     this.scoreGoalEl.className = 'vm-ac-score-goal';
     this.scoreGoalEl.textContent = '/15';
-    scorePillEl.append(this.scoreBlueEl, scoreSep, this.scoreRedEl, this.scoreGoalEl);
+    scoreChip.append(ctTag, this.scoreBlueEl, scoreSep, this.scoreRedEl, tTag, this.scoreGoalEl);
 
-    this.timerEl = document.createElement('span');
-    this.timerEl.className = 'vm-ac-timer-pill';
-    this.timerEl.textContent = '01:30';
+    this.csVitalEl = document.createElement('span');
+    this.csVitalEl.className = 'vm-ac-hud-chip vm-ac-cs-vital';
+    this.csVitalEl.textContent = 'HP 100';
 
-    this.miniStatEl = document.createElement('span');
-    this.miniStatEl.className = 'vm-ac-mini-stat';
-    this.miniStatEl.textContent = 'HP 100 · K/D 0/0';
+    this.csKdEl = document.createElement('span');
+    this.csKdEl.className = 'vm-ac-hud-chip vm-ac-cs-kd';
+    this.csKdEl.textContent = 'K/D 0/0';
 
-    stageHudEl.append(scorePillEl, this.timerEl, this.miniStatEl);
+    this.csWeaponEl = document.createElement('span');
+    this.csWeaponEl.className = 'vm-ac-hud-chip vm-ac-cs-weapon';
+    this.csWeaponEl.textContent = 'AK-47';
+
+    this.csHudGroupEl.append(scoreChip, this.csVitalEl, this.csKdEl, this.csWeaponEl);
+
+    // Shared Timer & Live MQTT human count badge
+    this.stageTimerEl = document.createElement('span');
+    this.stageTimerEl.className = 'vm-ac-timer-pill';
+    this.stageTimerEl.textContent = '02:00';
+
+    this.stageMqttEl = document.createElement('span');
+    this.stageMqttEl.className = 'vm-ac-stage-mqtt';
+    this.stageMqttEl.dataset.status = 'offline';
+
+    stageHudEl.append(this.snowHudGroupEl, this.csHudGroupEl, this.stageTimerEl, this.stageMqttEl);
 
     const stageRightEl = document.createElement('div');
     stageRightEl.className = 'vm-ac-stage-right';
@@ -349,6 +647,7 @@ export class ArcadeCityModal {
     stageRightEl.append(this.backLobbyBtn, this.exitArcadeBtn);
     stageBarEl.append(stageLeftEl, stageHudEl, stageRightEl);
 
+    // Viewport
     this.viewportEl = document.createElement('div');
     this.viewportEl.className = 'vm-ac-stage-viewport';
 
@@ -357,36 +656,46 @@ export class ArcadeCityModal {
     this.canvas.tabIndex = 0;
     this.viewportEl.appendChild(this.canvas);
 
-    // Touch Overlay
+    // Snowball Top-Right Floating Minimal Leaderboard
+    this.leaderboardEl = document.createElement('aside');
+    this.leaderboardEl.className = 'vm-ac-leaderboard is-hidden';
+    this.leaderboardHeadEl = document.createElement('div');
+    this.leaderboardHeadEl.className = 'vm-ac-lb-head';
+    this.leaderboardListEl = document.createElement('div');
+    this.leaderboardListEl.className = 'vm-ac-lb-list';
+    this.leaderboardEl.append(this.leaderboardHeadEl, this.leaderboardListEl);
+    this.viewportEl.appendChild(this.leaderboardEl);
+
+    // Mobile Touch Overlay (Game-Differentiated)
     this.touchOverlayEl = document.createElement('div');
     this.touchOverlayEl.className = 'vm-ac-touch-overlay';
 
+    // Shared left virtual joystick
     this.touchJoyEl = document.createElement('div');
     this.touchJoyEl.className = 'vm-ac-touch-joy';
+    const joyCrossH = document.createElement('span');
+    joyCrossH.className = 'vm-ac-joy-axis vm-ac-joy-axis--h';
+    const joyCrossV = document.createElement('span');
+    joyCrossV.className = 'vm-ac-joy-axis vm-ac-joy-axis--v';
     this.touchKnobEl = document.createElement('div');
     this.touchKnobEl.className = 'vm-ac-touch-knob';
-    this.touchJoyEl.appendChild(this.touchKnobEl);
+    this.touchJoyEl.append(joyCrossH, joyCrossV, this.touchKnobEl);
 
-    const touchRightEl = document.createElement('div');
-    touchRightEl.className = 'vm-ac-touch-right';
+    // Snowball dedicated mobile buttons (SPLIT + EJECT, no CS aim/weapons)
+    this.touchSnowActionsEl = document.createElement('div');
+    this.touchSnowActionsEl.className = 'vm-ac-touch-snow';
 
-    this.touchAimPadEl = document.createElement('div');
-    this.touchAimPadEl.className = 'vm-ac-touch-aim-pad';
+    this.touchEjectBtn = document.createElement('button');
+    this.touchEjectBtn.type = 'button';
+    this.touchEjectBtn.className = 'vm-ac-touch-btn vm-ac-touch-btn--eject';
 
-    const touchActionsEl = document.createElement('div');
-    touchActionsEl.className = 'vm-ac-touch-actions';
+    this.touchSplitBtn = document.createElement('button');
+    this.touchSplitBtn.type = 'button';
+    this.touchSplitBtn.className = 'vm-ac-touch-btn vm-ac-touch-btn--split';
 
-    this.touchSpecialBtn = document.createElement('button');
-    this.touchSpecialBtn.type = 'button';
-    this.touchSpecialBtn.className = 'vm-ac-touch-btn';
+    this.touchSnowActionsEl.append(this.touchEjectBtn, this.touchSplitBtn);
 
-    this.touchFireBtn = document.createElement('button');
-    this.touchFireBtn.type = 'button';
-    this.touchFireBtn.className = 'vm-ac-touch-btn vm-ac-touch-btn--fire';
-
-    touchActionsEl.append(this.touchSpecialBtn, this.touchFireBtn);
-    touchRightEl.append(this.touchAimPadEl, touchActionsEl);
-
+    // CS 1.6 dedicated mobile controls (top 1-4 weapons, right aim pad + fire/scope/reload)
     this.touchWeaponsEl = document.createElement('div');
     this.touchWeaponsEl.className = 'vm-ac-touch-weapons is-hidden';
     const weaponSpecs: ReadonlyArray<{ slot: number; label: string }> = [
@@ -411,19 +720,37 @@ export class ArcadeCityModal {
       this.weaponButtons.push(btn);
       this.touchWeaponsEl.appendChild(btn);
     }
-    const reloadTapBtn = document.createElement('button');
-    reloadTapBtn.type = 'button';
-    reloadTapBtn.className = 'vm-ac-weapon-tap';
-    reloadTapBtn.textContent = 'R';
-    reloadTapBtn.addEventListener('pointerdown', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true }));
-      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'r', code: 'KeyR', bubbles: true }));
-    });
-    this.touchWeaponsEl.appendChild(reloadTapBtn);
 
-    this.touchOverlayEl.append(this.touchJoyEl, this.touchWeaponsEl, touchRightEl);
+    this.touchCsRightEl = document.createElement('div');
+    this.touchCsRightEl.className = 'vm-ac-touch-cs-right is-hidden';
+
+    this.touchAimPadEl = document.createElement('div');
+    this.touchAimPadEl.className = 'vm-ac-touch-aim-pad';
+
+    const csBtnRow = document.createElement('div');
+    csBtnRow.className = 'vm-ac-touch-cs-actions';
+
+    this.touchReloadBtn = document.createElement('button');
+    this.touchReloadBtn.type = 'button';
+    this.touchReloadBtn.className = 'vm-ac-touch-btn vm-ac-touch-btn--reload';
+
+    this.touchScopeBtn = document.createElement('button');
+    this.touchScopeBtn.type = 'button';
+    this.touchScopeBtn.className = 'vm-ac-touch-btn vm-ac-touch-btn--scope';
+
+    this.touchFireBtn = document.createElement('button');
+    this.touchFireBtn.type = 'button';
+    this.touchFireBtn.className = 'vm-ac-touch-btn vm-ac-touch-btn--fire';
+
+    csBtnRow.append(this.touchReloadBtn, this.touchScopeBtn, this.touchFireBtn);
+    this.touchCsRightEl.append(this.touchAimPadEl, csBtnRow);
+
+    this.touchOverlayEl.append(
+      this.touchJoyEl,
+      this.touchSnowActionsEl,
+      this.touchWeaponsEl,
+      this.touchCsRightEl
+    );
     this.viewportEl.appendChild(this.touchOverlayEl);
 
     // Match Result Overlay
@@ -433,8 +760,13 @@ export class ArcadeCityModal {
     this.resultCardEl = document.createElement('div');
     this.resultCardEl.className = 'vm-ac-result-card';
 
+    const resultHeaderEl = document.createElement('div');
+    resultHeaderEl.className = 'vm-ac-result-head';
+    this.resultIconEl = document.createElement('div');
+    this.resultIconEl.className = 'vm-ac-result-icon';
     this.resultBannerEl = document.createElement('h3');
     this.resultBannerEl.className = 'vm-ac-result-banner';
+    resultHeaderEl.append(this.resultIconEl, this.resultBannerEl);
 
     this.resultSummaryEl = document.createElement('p');
     this.resultSummaryEl.className = 'vm-ac-result-summary';
@@ -442,19 +774,19 @@ export class ArcadeCityModal {
     const statsEl = document.createElement('div');
     statsEl.className = 'vm-ac-result-stats';
 
-    const scoreStat = this.createResultStatBox();
-    this.resultScoreLabelEl = scoreStat.labelEl;
-    this.resultScoreValEl = scoreStat.valEl;
+    const stat1 = this.createResultStatBox();
+    this.resultStat1LabelEl = stat1.labelEl;
+    this.resultStat1ValEl = stat1.valEl;
 
-    const kdStat = this.createResultStatBox();
-    this.resultKdLabelEl = kdStat.labelEl;
-    this.resultKdValEl = kdStat.valEl;
+    const stat2 = this.createResultStatBox();
+    this.resultStat2LabelEl = stat2.labelEl;
+    this.resultStat2ValEl = stat2.valEl;
 
-    const modeStat = this.createResultStatBox();
-    this.resultModeLabelEl = modeStat.labelEl;
-    this.resultModeValEl = modeStat.valEl;
+    const stat3 = this.createResultStatBox();
+    this.resultStat3LabelEl = stat3.labelEl;
+    this.resultStat3ValEl = stat3.valEl;
 
-    statsEl.append(scoreStat.boxEl, kdStat.boxEl, modeStat.boxEl);
+    statsEl.append(stat1.boxEl, stat2.boxEl, stat3.boxEl);
 
     this.resultCoinsEl = document.createElement('div');
     this.resultCoinsEl.className = 'vm-ac-result-coins';
@@ -467,14 +799,19 @@ export class ArcadeCityModal {
     this.playAgainBtn.className = 'vm-ac-btn vm-ac-btn--primary';
     this.playAgainBtn.dataset.arcadeAction = 'restart';
 
+    this.switchRoomBtn = document.createElement('button');
+    this.switchRoomBtn.type = 'button';
+    this.switchRoomBtn.className = 'vm-ac-btn';
+    this.switchRoomBtn.dataset.arcadeAction = 'switch-room';
+
     this.resultLobbyBtn = document.createElement('button');
     this.resultLobbyBtn.type = 'button';
     this.resultLobbyBtn.className = 'vm-ac-btn';
     this.resultLobbyBtn.dataset.arcadeAction = 'result-lobby';
 
-    resultActionsEl.append(this.playAgainBtn, this.resultLobbyBtn);
+    resultActionsEl.append(this.playAgainBtn, this.switchRoomBtn, this.resultLobbyBtn);
     this.resultCardEl.append(
-      this.resultBannerEl,
+      resultHeaderEl,
       this.resultSummaryEl,
       statsEl,
       this.resultCoinsEl,
@@ -483,10 +820,10 @@ export class ArcadeCityModal {
     this.resultOverlayEl.appendChild(this.resultCardEl);
     this.viewportEl.appendChild(this.resultOverlayEl);
 
-    // Bottom Controls Hint Bar
+    // Bottom Keycap Controls Hint Bar
     const controlsBarEl = document.createElement('div');
     controlsBarEl.className = 'vm-ac-controls-bar';
-    this.controlsKeysEl = document.createElement('span');
+    this.controlsKeysEl = document.createElement('div');
     this.controlsKeysEl.className = 'vm-ac-controls-keys';
     this.controlsStatusEl = document.createElement('span');
     this.controlsStatusEl.className = 'vm-ac-controls-status';
@@ -497,17 +834,18 @@ export class ArcadeCityModal {
     // Mount into parent
     this.parent.appendChild(this.root);
 
-    // Wire events
-    this.tabAllBtn.addEventListener('click', () => this.setWingFilter('all'));
-    this.tabSnowBtn.addEventListener('click', () => this.setWingFilter('snowball'));
-    this.tabCsBtn.addEventListener('click', () => this.setWingFilter('cs16'));
+    // Wire Lobby & Stage Events
+    this.modeSnowBtn.addEventListener('click', () => this.selectMode('snowball'));
+    this.modeCsBtn.addEventListener('click', () => this.selectMode('cs16'));
+    this.quickMatchBtn.addEventListener('click', () => this.quickJoinSelectedMode());
     this.closeLobbyBtn.addEventListener('click', () => this.close());
     this.backLobbyBtn.addEventListener('click', () => this.leaveToLobby());
     this.exitArcadeBtn.addEventListener('click', () => this.close());
     this.playAgainBtn.addEventListener('click', () => this.restartCurrentMatch());
+    this.switchRoomBtn.addEventListener('click', () => this.joinNextRoom());
     this.resultLobbyBtn.addEventListener('click', () => this.leaveToLobby());
 
-    // Clicking backdrop closes modal in lobby view only
+    // Backdrop click closes modal in lobby view only
     this.root.addEventListener('click', (ev) => {
       if (ev.target === this.root && this.view === 'lobby') {
         this.close();
@@ -519,7 +857,6 @@ export class ArcadeCityModal {
     this.handleWindowKeyDown = (ev: KeyboardEvent) => {
       if (!this.opened) return;
       if (ev.key === 'Escape') {
-        // If pointer lock is currently active (e.g. inside CS 1.6), let browser unlock pointer first.
         if (typeof document !== 'undefined' && document.pointerLockElement) {
           return;
         }
@@ -558,7 +895,7 @@ export class ArcadeCityModal {
     this.unsubLang = onLangChange((nextLang) => {
       this.lang = nextLang;
       this.renderLocalizedChrome();
-      this.renderRoomCards();
+      this.renderLobbyModeView();
       this.renderStageHeader();
       if (this.latestHud) {
         this.applyHudSnapshot(this.latestHud);
@@ -570,8 +907,7 @@ export class ArcadeCityModal {
 
     // Initial render
     this.renderLocalizedChrome();
-    this.renderRoomCards();
-    this.applyWingFilter();
+    this.renderLobbyModeView();
 
     // Register diagnostic global handle
     window.__VMOTO_ARCADE__ = {
@@ -591,20 +927,20 @@ export class ArcadeCityModal {
     this.root.classList.remove('is-hidden');
     this.root.setAttribute('aria-hidden', 'false');
 
+    const mqtt = this.ensureMqtt();
+    mqtt.setLocalName(this.resolvePlayerName());
+    mqtt.connect();
+    this.mqttStatus = mqtt.getStatus();
+    this.lobbyPresence = mqtt.getLobbyPresence();
+
     if (this.view === 'lobby') {
-      this.highlightedWing = initialGame ?? null;
-      // Keep both wings visible on desktop so all 6 rooms are immediately browsable,
-      // while highlighting the requested game wing (or filtering if user explicitly picks a tab).
-      this.wingFilter = 'all';
-      this.applyWingFilter();
-      this.renderRoomCards();
       if (initialGame) {
-        const targetWing = initialGame === 'snowball' ? this.snowWingEl : this.csWingEl;
-        requestAnimationFrame(() => {
-          targetWing.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        });
+        this.selectedMode = initialGame;
       }
+      this.renderMqttTelemetry();
+      this.renderLobbyModeView();
     } else {
+      this.renderStageMqttBadge();
       requestAnimationFrame(() => this.syncCanvasSize());
     }
 
@@ -619,6 +955,10 @@ export class ArcadeCityModal {
     this.exitPointerLockSafe();
     this.teardownSession();
 
+    this.arcadeMqtt?.leaveRoom();
+    this.arcadeMqtt?.disconnect();
+    this.mqttStatus = this.arcadeMqtt?.getStatus() ?? 'offline';
+
     this.opened = false;
     this.view = 'lobby';
     this.activeGame = null;
@@ -631,6 +971,7 @@ export class ArcadeCityModal {
     this.lobbyEl.classList.remove('is-hidden');
     this.stageEl.classList.add('is-hidden');
     this.resultOverlayEl.classList.add('is-hidden');
+    this.leaderboardEl.classList.add('is-hidden');
     this.root.classList.add('is-hidden');
     this.root.setAttribute('aria-hidden', 'true');
 
@@ -656,6 +997,15 @@ export class ArcadeCityModal {
     this.exitPointerLockSafe();
     this.teardownSession();
 
+    const playerName = this.resolvePlayerName();
+    const mqtt = this.ensureMqtt();
+    mqtt.setLocalName(playerName);
+    mqtt.connect();
+    const net = mqtt.joinRoom(room);
+    this.mqttStatus = mqtt.getStatus();
+    this.lobbyPresence = mqtt.getLobbyPresence();
+
+    this.selectedMode = gameId;
     this.view = 'playing';
     this.activeGame = gameId;
     this.activeRoom = room;
@@ -671,14 +1021,20 @@ export class ArcadeCityModal {
     this.stageEl.classList.remove('is-hidden');
     this.stageEl.dataset.game = gameId;
     this.resultOverlayEl.classList.add('is-hidden');
-    this.touchWeaponsEl.classList.toggle('is-hidden', gameId !== 'cs16');
+
+    // Toggle game-differentiated HUD & touch layers
+    const isSnow = gameId === 'snowball';
+    this.snowHudGroupEl.classList.toggle('is-hidden', !isSnow);
+    this.csHudGroupEl.classList.toggle('is-hidden', isSnow);
+    this.leaderboardEl.classList.toggle('is-hidden', !isSnow);
+    this.touchSnowActionsEl.classList.toggle('is-hidden', !isSnow);
+    this.touchWeaponsEl.classList.toggle('is-hidden', isSnow);
+    this.touchCsRightEl.classList.toggle('is-hidden', isSnow);
     this.syncWeaponButtons();
 
     this.renderStageHeader();
     this.renderTouchLabels();
-
-    const rawName = (this.callbacks.getPlayerName?.() || '').trim();
-    const playerName = rawName || (this.lang === 'zh' ? '飞车侠' : 'RIDER');
+    this.renderStageMqttBadge();
 
     const sessionCallbacks = {
       onHudUpdate: (snap: ArcadeHudSnapshot) => {
@@ -687,12 +1043,12 @@ export class ArcadeCityModal {
       onMatchEnd: (result: ArcadeMatchResult) => {
         this.handleMatchFinished(result);
       },
+      net,
     };
 
-    this.session =
-      gameId === 'snowball'
-        ? new SnowballArenaGame(this.canvas, room, playerName, sessionCallbacks)
-        : new Cs16ArenaGame(this.canvas, room, playerName, sessionCallbacks);
+    this.session = isSnow
+      ? new SnowballArenaGame(this.canvas, room, playerName, sessionCallbacks)
+      : new Cs16ArenaGame(this.canvas, room, playerName, sessionCallbacks);
 
     this.syncCanvasSize();
     this.session.start();
@@ -710,6 +1066,12 @@ export class ArcadeCityModal {
     this.exitPointerLockSafe();
     this.teardownSession();
 
+    this.arcadeMqtt?.leaveRoom();
+    if (this.arcadeMqtt) {
+      this.mqttStatus = this.arcadeMqtt.getStatus();
+      this.lobbyPresence = this.arcadeMqtt.getLobbyPresence();
+    }
+
     this.view = 'lobby';
     this.activeGame = null;
     this.activeRoom = null;
@@ -720,14 +1082,23 @@ export class ArcadeCityModal {
     this.shell.classList.remove('is-playing');
     this.stageEl.classList.add('is-hidden');
     this.resultOverlayEl.classList.add('is-hidden');
+    this.leaderboardEl.classList.add('is-hidden');
     this.lobbyEl.classList.remove('is-hidden');
-    this.renderRoomCards();
+    this.renderMqttTelemetry();
+    this.renderLobbyModeView();
   }
 
   public destroy(): void {
     if (this.destroyed) return;
     this.close();
     this.destroyed = true;
+
+    this.unsubMqttStatus?.();
+    this.unsubMqttStatus = null;
+    this.unsubMqttPresence?.();
+    this.unsubMqttPresence = null;
+    this.arcadeMqtt?.disconnect();
+    this.arcadeMqtt = null;
 
     window.removeEventListener('keydown', this.handleWindowKeyDown);
     window.removeEventListener('resize', this.handleWindowResize);
@@ -745,7 +1116,85 @@ export class ArcadeCityModal {
     this.root.remove();
   }
 
+  // ===========================================================================
+  // MQTT Sync Management
+  // ===========================================================================
+
+  private resolvePlayerName(): string {
+    const rawName = (this.callbacks.getPlayerName?.() || '').trim();
+    return rawName || (this.lang === 'zh' ? '飞车侠' : 'RIDER');
+  }
+
+  private resolvePlayerId(): string {
+    const rawId = (this.callbacks.getPlayerId?.() || '').trim();
+    return rawId || this.fallbackLocalId;
+  }
+
+  private ensureMqtt(): ArcadeMqttSync {
+    if (!this.arcadeMqtt) {
+      const localId = this.resolvePlayerId();
+      const localName = this.resolvePlayerName();
+      const sync = new ArcadeMqttSync(localId, localName);
+      this.arcadeMqtt = sync;
+      this.mqttStatus = sync.getStatus();
+      this.lobbyPresence = sync.getLobbyPresence();
+
+      this.unsubMqttStatus = sync.onStatusChange((status) => {
+        if (this.destroyed) return;
+        this.mqttStatus = status;
+        this.renderMqttTelemetry();
+        if (this.view === 'playing') {
+          this.renderStageMqttBadge();
+        }
+      });
+
+      this.unsubMqttPresence = sync.onPresenceChange((presence) => {
+        if (this.destroyed) return;
+        this.lobbyPresence = presence;
+        this.renderMqttTelemetry();
+        if (this.view === 'lobby') {
+          this.renderRoomRows();
+          this.renderQuickMatchButton();
+        } else if (this.view === 'playing') {
+          this.renderStageMqttBadge();
+          this.syncRoomSwitchPresenceDots();
+        }
+      });
+    }
+    return this.arcadeMqtt;
+  }
+
+  private getRoomHumanCount(roomId: string): number {
+    return this.lobbyPresence[roomId]?.humanCount ?? 0;
+  }
+
+  private getGameHumanCount(gameId: ArcadeGameId): number {
+    const rooms = gameId === 'snowball' ? SNOWBALL_ROOMS : CS16_ROOMS;
+    let total = 0;
+    for (const r of rooms) {
+      total += this.getRoomHumanCount(r.id);
+    }
+    return total;
+  }
+
+  private getTotalArcadeHumans(): number {
+    let total = 0;
+    for (const key of Object.keys(this.lobbyPresence)) {
+      total += this.lobbyPresence[key]?.humanCount ?? 0;
+    }
+    return total;
+  }
+
   private getDebugState(): ArcadeCityDebugState {
+    const roomHumans: Record<string, number> = {};
+    for (const r of [...SNOWBALL_ROOMS, ...CS16_ROOMS]) {
+      roomHumans[r.id] = this.getRoomHumanCount(r.id);
+    }
+    const activeHumans =
+      this.view === 'playing' && this.activeRoom
+        ? Math.max(this.latestHud?.onlineHumans ?? 0, this.getRoomHumanCount(this.activeRoom.id))
+        : this.getTotalArcadeHumans();
+
     return {
       open: this.opened,
       view: this.view,
@@ -756,49 +1205,47 @@ export class ArcadeCityModal {
         snowball: SNOWBALL_ROOMS.length,
         cs16: CS16_ROOMS.length,
       },
-      hud: this.latestHud ? { ...this.latestHud, killFeed: [...this.latestHud.killFeed] } : null,
+      mqttStatus: this.mqttStatus,
+      onlineHumans: activeHumans,
+      roomHumans,
+      hud: this.latestHud
+        ? {
+            ...this.latestHud,
+            killFeed: [...this.latestHud.killFeed],
+            leaderboard: this.latestHud.leaderboard ? [...this.latestHud.leaderboard] : undefined,
+          }
+        : null,
     };
   }
 
-  private createWingShell(gameId: ArcadeGameId, icon: string): {
-    wingEl: HTMLElement;
-    nameEl: HTMLHeadingElement;
-    subEl: HTMLParagraphElement;
-    countEl: HTMLSpanElement;
-    listEl: HTMLDivElement;
-  } {
-    const wingEl = document.createElement('section');
-    wingEl.className = `vm-ac-wing vm-ac-wing--${gameId}`;
-    wingEl.dataset.arcadeWing = gameId;
+  // ===========================================================================
+  // Lobby Rendering
+  // ===========================================================================
 
-    const headEl = document.createElement('div');
-    headEl.className = 'vm-ac-wing-head';
+  private selectMode(mode: ArcadeGameId): void {
+    if (this.selectedMode === mode) return;
+    this.selectedMode = mode;
+    this.renderLobbyModeView();
+  }
 
-    const titleWrapEl = document.createElement('div');
-    titleWrapEl.className = 'vm-ac-wing-title-wrap';
+  private pickBestRoomForMode(mode: ArcadeGameId): ArcadeRoomSpec {
+    const rooms = mode === 'snowball' ? SNOWBALL_ROOMS : CS16_ROOMS;
+    let best = rooms[0];
+    let bestHumans = this.getRoomHumanCount(best.id);
+    for (let i = 1; i < rooms.length; i++) {
+      const candidate = rooms[i];
+      const count = this.getRoomHumanCount(candidate.id);
+      if (count > bestHumans && count < candidate.maxPlayers) {
+        best = candidate;
+        bestHumans = count;
+      }
+    }
+    return best;
+  }
 
-    const iconEl = document.createElement('span');
-    iconEl.className = 'vm-ac-wing-icon';
-    iconEl.textContent = icon;
-
-    const textCol = document.createElement('div');
-    const nameEl = document.createElement('h3');
-    nameEl.className = 'vm-ac-wing-name';
-    const subEl = document.createElement('p');
-    subEl.className = 'vm-ac-wing-sub';
-    textCol.append(nameEl, subEl);
-    titleWrapEl.append(iconEl, textCol);
-
-    const countEl = document.createElement('span');
-    countEl.className = 'vm-ac-wing-count';
-
-    headEl.append(titleWrapEl, countEl);
-
-    const listEl = document.createElement('div');
-    listEl.className = 'vm-ac-room-list';
-
-    wingEl.append(headEl, listEl);
-    return { wingEl, nameEl, subEl, countEl, listEl };
+  private quickJoinSelectedMode(): void {
+    const target = this.pickBestRoomForMode(this.selectedMode);
+    this.joinRoom(target.gameId, target.roomNumber);
   }
 
   private createResultStatBox(): {
@@ -819,156 +1266,245 @@ export class ArcadeCityModal {
   private renderLocalizedChrome(): void {
     const zh = this.lang === 'zh';
 
-    this.livePillTextEl.textContent = zh ? '6大房间开放 · LIVE' : '6 ROOMS LIVE';
-    this.titleEl.textContent = 'VIBE 娱乐城 // ARCADE CITY';
-    this.subtitleEl.textContent = zh
-      ? '雪球大作战 × CS 1.6 · 自由选房即刻开打，赢取金币奖励！'
-      : 'Snowball Fight × CS 1.6 · Pick any room, play instantly & earn coins!';
+    this.brandTitleEl.textContent = zh ? 'VIBE 娱乐城 // ARCADE' : 'ARCADE CITY // CONSOLE';
+    this.modeSnowLabelEl.textContent = t('arcadeSnowballTitle');
+    this.modeCsLabelEl.textContent = t('arcadeCs16Title');
 
-    this.tabAllBtn.textContent = zh ? '全部 (6)' : 'ALL (6)';
-    this.tabSnowBtn.textContent = zh ? '❄ 雪球大作战 (3)' : '❄ SNOWBALL (3)';
-    this.tabCsBtn.textContent = zh ? '🎯 CS 1.6 (3)' : '🎯 CS 1.6 (3)';
+    this.closeLobbyBtn.innerHTML = `${ICONS.close}<span>${zh ? '关闭' : 'CLOSE'}</span><kbd class="vm-ac-kbd">ESC</kbd>`;
 
-    this.closeLobbyBtn.innerHTML = zh
-      ? `<span>✕ 关闭</span><span class="vm-ac-kbd">ESC</span>`
-      : `<span>✕ CLOSE</span><span class="vm-ac-kbd">ESC</span>`;
+    this.snowMassLabelEl.textContent = zh ? '质量' : 'MASS';
+    this.snowRankLabelEl.textContent = zh ? '排名' : 'RANK';
 
-    this.snowWingNameEl.textContent = zh ? '雪球大作战 · SNOWBALL FIGHT' : 'SNOWBALL FIGHT · 雪球大作战';
-    this.snowWingSubEl.textContent = zh
-      ? '蓄力巨型雪球 · 破墙据点 · 极光滑冰乱斗'
-      : 'Charged Mega-Snowballs · Destructible Forts · Ice Rink Brawl';
-    this.snowWingCountEl.textContent = zh ? `${SNOWBALL_ROOMS.length} 房间` : `${SNOWBALL_ROOMS.length} ROOMS`;
+    this.backLobbyBtn.innerHTML = `${ICONS.arrowLeft}<span>${zh ? '大厅' : 'LOBBY'}</span>`;
+    this.exitArcadeBtn.innerHTML = `${ICONS.close}<span>${zh ? '退出' : 'EXIT'}</span>`;
 
-    this.csWingNameEl.textContent = zh ? 'CS 1.6 · 反恐精英' : 'CS 1.6 · COUNTER-STRIKE';
-    this.csWingSubEl.textContent = zh
-      ? '经典第一人称射击 · AK47 / M4A1 / AWP / 沙鹰'
-      : 'Classic FPS Raycaster · AK-47 / M4A1 / AWP Scope / Deagle';
-    this.csWingCountEl.textContent = zh ? `${CS16_ROOMS.length} 房间` : `${CS16_ROOMS.length} ROOMS`;
+    this.leaderboardHeadEl.innerHTML = `${ICONS.crown}<span>${zh ? '实时排行 // TOP 5' : 'LEADERBOARD // TOP 5'}</span>`;
 
-    this.backLobbyBtn.textContent = zh ? '← 返回大厅' : '← LOBBY';
-    this.exitArcadeBtn.textContent = zh ? '✕ 退出娱乐城' : '✕ EXIT';
+    this.playAgainBtn.innerHTML = `${ICONS.refresh}<span>${zh ? '再来一局' : 'PLAY AGAIN'}</span>`;
+    this.switchRoomBtn.innerHTML = `${ICONS.swapRoom}<span>${zh ? '切换房间' : 'NEXT ROOM'}</span>`;
+    this.resultLobbyBtn.innerHTML = `${ICONS.arrowLeft}<span>${zh ? '返回大厅' : 'LOBBY'}</span>`;
 
-    this.playAgainBtn.textContent = zh ? '再来一局' : 'PLAY AGAIN';
-    this.resultLobbyBtn.textContent = zh ? '返回大厅' : 'BACK TO LOBBY';
-
-    this.resultScoreLabelEl.textContent = zh ? '最终比分' : 'SCORE';
-    this.resultKdLabelEl.textContent = 'K / D';
-    this.resultModeLabelEl.textContent = zh ? '房间号' : 'ROOM';
-
+    this.renderMqttTelemetry();
     this.renderTouchLabels();
   }
 
-  private renderTouchLabels(): void {
+  private renderMqttTelemetry(): void {
+    const status = this.mqttStatus;
+    this.mqttChipEl.dataset.status = status;
+
+    const statusLabel =
+      status === 'online'
+        ? t('arcadeMqttOnline')
+        : status === 'connecting'
+          ? t('arcadeMqttConnecting')
+          : t('arcadeMqttOffline');
+    this.mqttStatusTextEl.textContent = statusLabel;
+
+    const totalHumans = this.getTotalArcadeHumans();
+    this.mqttHumansTextEl.textContent = t('arcadeHumansOnline', { count: totalHumans });
+    this.mqttHumansTextEl.classList.toggle('has-humans', totalHumans > 0);
+
+    const snowHumans = this.getGameHumanCount('snowball');
+    const csHumans = this.getGameHumanCount('cs16');
+
+    this.modeSnowCountEl.textContent = String(snowHumans);
+    this.modeSnowCountEl.classList.toggle('has-humans', snowHumans > 0);
+    this.modeCsCountEl.textContent = String(csHumans);
+    this.modeCsCountEl.classList.toggle('has-humans', csHumans > 0);
+  }
+
+  private renderLobbyModeView(): void {
     const zh = this.lang === 'zh';
-    this.touchAimPadEl.textContent = zh ? '滑动瞄准' : 'DRAG AIM';
-    if (this.activeGame === 'cs16') {
-      this.touchFireBtn.textContent = zh ? '开火' : 'FIRE';
-      this.touchSpecialBtn.textContent = zh ? '开镜' : 'SCOPE';
+    const isSnow = this.selectedMode === 'snowball';
+
+    this.lobbyEl.dataset.mode = this.selectedMode;
+    this.modeSnowBtn.classList.toggle('is-active', isSnow);
+    this.modeSnowBtn.setAttribute('aria-selected', String(isSnow));
+    this.modeCsBtn.classList.toggle('is-active', !isSnow);
+    this.modeCsBtn.setAttribute('aria-selected', String(!isSnow));
+
+    if (isSnow) {
+      this.showcaseTagEl.textContent = 'MODE 01 // AGAR SNOWBALL';
+      this.showcaseMetaEl.textContent = zh ? '吞噬成长 · 分裂博弈' : 'MASS DEVOUR · SPLIT';
+      this.showcaseTitleEl.textContent = zh ? '雪球吞噬大作战' : 'SNOWBALL DEVOUR ARENA';
+      this.showcaseDescEl.textContent = zh
+        ? '吞噬雪晶与较小雪球持续膨胀，利用分裂冲刺突袭、喷雪喂刺反杀巨球。支持 MQTT 真人实时同房竞技。'
+        : 'Devour snow crystals and smaller rivals to grow. Chain split dashes and spike-feeds in live MQTT multiplayer rooms.';
+      this.schematicEl.innerHTML = buildSnowballSchematicSvg(zh);
+      this.keyguideEl.innerHTML = zh
+        ? `
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">鼠标 / WASD</kbd><span>控制滚动方向</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">SPACE</kbd><span>分裂冲刺突袭</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">W / E</kbd><span>吐雪加速 / 喂刺</span></div>
+        `
+        : `
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">MOUSE / WASD</kbd><span>Steer Roll</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">SPACE</kbd><span>Split Dash</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">W / E</kbd><span>Eject Mass</span></div>
+        `;
+      this.roomsHeadingEl.textContent = zh ? '雪球大作战房间 // 03' : 'SNOWBALL ROOMS // 03';
     } else {
-      this.touchFireBtn.textContent = zh ? '蓄力掷球' : 'THROW';
-      this.touchSpecialBtn.textContent = zh ? '翻滚' : 'DASH';
+      this.showcaseTagEl.textContent = 'MODE 02 // CLASSIC FPS';
+      this.showcaseMetaEl.textContent = zh ? '第一人称射击 · CT vs T' : 'FIRST-PERSON · CT VS T';
+      this.showcaseTitleEl.textContent = zh ? 'CS 1.6 竞技场' : 'CS 1.6 TACTICAL ARENA';
+      this.showcaseDescEl.textContent = zh
+        ? '复刻经典沙漠二、意大利巷战与雪地四方阵，AK47 / M4A1 / AWP / 沙鹰全解锁，MQTT 真人实弹刚枪。'
+        : 'Classic de_dust2, cs_italy & fy_iceworld with AK-47, M4A1, AWP scope & Deagle in live MQTT tactical firefights.';
+      this.schematicEl.innerHTML = buildCs16SchematicSvg(zh);
+      this.keyguideEl.innerHTML = zh
+        ? `
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">WASD</kbd><span>战术移动</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">LMB</kbd><span>瞄准射击</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">R</kbd><span>快速换弹</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">1-4</kbd><span>切换武器</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">RMB</kbd><span>狙击开镜</span></div>
+        `
+        : `
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">WASD</kbd><span>Move</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">LMB</kbd><span>Fire</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">R</kbd><span>Reload</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">1-4</kbd><span>Weapons</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">RMB</kbd><span>Scope</span></div>
+        `;
+      this.roomsHeadingEl.textContent = zh ? 'CS 1.6 竞技场房间 // 03' : 'CS 1.6 ROOMS // 03';
     }
+
+    this.roomsSubEl.textContent = zh
+      ? '点击整行即刻进房 · 真人实时同步 + BOT 自动补位'
+      : 'Click any row to deploy · Live MQTT + Bot auto-fill';
+
+    this.renderQuickMatchButton();
+    this.renderRoomRows();
   }
 
-  private renderRoomCards(): void {
-    this.populateWingRooms(this.snowRoomListEl, SNOWBALL_ROOMS);
-    this.populateWingRooms(this.csRoomListEl, CS16_ROOMS);
-  }
-
-  private populateWingRooms(container: HTMLElement, rooms: readonly ArcadeRoomSpec[]): void {
+  private renderQuickMatchButton(): void {
     const zh = this.lang === 'zh';
-    container.innerHTML = '';
+    const target = this.pickBestRoomForMode(this.selectedMode);
+    const humans = this.getRoomHumanCount(target.id);
+    const ctaText =
+      humans > 0
+        ? zh
+          ? '快速进入有真人的房间'
+          : 'JOIN ACTIVE HUMAN ROOM'
+        : t('arcadeQuickMatch');
+    const targetBadge =
+      humans > 0
+        ? `${target.code} · ${t('arcadeHumansOnline', { count: humans })}`
+        : `${target.code} · ${t('arcadeBotFill')}`;
+
+    this.quickMatchBtn.innerHTML = `
+      <span class="vm-ac-quick-left">${ICONS.bolt}<span>${escapeHtml(ctaText)}</span></span>
+      <span class="vm-ac-quick-target">${escapeHtml(targetBadge)}</span>
+    `;
+  }
+
+  private renderRoomRows(): void {
+    const zh = this.lang === 'zh';
+    const rooms = this.selectedMode === 'snowball' ? SNOWBALL_ROOMS : CS16_ROOMS;
+    this.roomListEl.innerHTML = '';
 
     for (const room of rooms) {
-      const card = document.createElement('article');
-      card.className = 'vm-ac-room-card';
-      card.style.setProperty('--room-accent', room.accentHex);
-      card.dataset.arcadeCard = room.id;
+      const presence = this.lobbyPresence[room.id];
+      const humans = presence?.humanCount ?? 0;
+      const humanNames = presence?.humanNames ?? [];
+      const row = document.createElement('article');
+      row.className = 'vm-ac-room-row';
+      if (humans > 0) {
+        row.classList.add('has-humans');
+      }
+      row.style.setProperty('--room-accent', room.accentHex);
+      row.dataset.arcadeCard = room.id;
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
 
-      const roomNumBadge = zh ? `${room.roomNumber}号房` : `ROOM ${room.roomNumber}`;
+      const roomNum = String(room.roomNumber).padStart(2, '0');
       const roomName = zh ? room.nameZh : room.nameEn;
       const roomMode = zh ? room.modeZh : room.modeEn;
       const roomDesc = zh ? room.descZh : room.descEn;
-      const occupancyText = zh
-        ? `${room.baseOccupancy}/${room.maxPlayers} 在线`
-        : `${room.baseOccupancy}/${room.maxPlayers} ONLINE`;
-      const joinLabel = zh ? '进入房间 ▶' : 'JOIN ▶';
+      const humanText =
+        humans > 0
+          ? zh
+            ? `${humans} 真人在线`
+            : `${humans} LIVE`
+          : zh
+            ? '0 真人'
+            : '0 LIVE';
+      const botText = zh ? `BOT 补位 (${room.maxPlayers}人房)` : `BOT FILL (${room.maxPlayers}P)`;
+      const namesLine =
+        humanNames.length > 0
+          ? `<div class="vm-ac-room-peers">${zh ? '房内真人' : 'LIVE'}: ${escapeHtml(
+              humanNames.slice(0, 4).join(', ')
+            )}${humanNames.length > 4 ? ` +${humanNames.length - 4}` : ''}</div>`
+          : '';
 
-      card.innerHTML = `
-        <div class="vm-ac-room-top">
-          <div class="vm-ac-room-badges">
-            <span class="vm-ac-room-num">${escapeHtml(roomNumBadge)}</span>
-            <span class="vm-ac-room-code">${escapeHtml(room.code)}</span>
-            <span class="vm-ac-room-mode">${escapeHtml(roomMode)}</span>
-          </div>
-          <span class="vm-ac-room-occ">
-            <span class="vm-ac-room-occ-dot"></span>
-            <span>${escapeHtml(occupancyText)}</span>
-          </span>
+      row.innerHTML = `
+        <div class="vm-ac-room-idx">
+          <span class="vm-ac-room-idx-label">RM</span>
+          <span class="vm-ac-room-idx-num">${roomNum}</span>
         </div>
-        <div class="vm-ac-room-mid">
-          <div class="vm-ac-room-title-row">
+        <div class="vm-ac-room-main">
+          <div class="vm-ac-room-head">
+            <span class="vm-ac-room-code">${escapeHtml(room.code)}</span>
             <span class="vm-ac-room-name">${escapeHtml(roomName)}</span>
             <span class="vm-ac-room-map">${escapeHtml(room.mapName)}</span>
+            <span class="vm-ac-room-rule">${escapeHtml(roomMode)}</span>
           </div>
           <p class="vm-ac-room-desc">${escapeHtml(roomDesc)}</p>
+          ${namesLine}
         </div>
-        <div class="vm-ac-room-foot">
-          <span class="vm-ac-reward-pill">+${room.rewardCoins} 🪙</span>
-          <button type="button" class="vm-ac-join-btn" data-arcade-room="${escapeHtml(room.id)}">${escapeHtml(joinLabel)}</button>
+        <div class="vm-ac-room-right">
+          <div class="vm-ac-room-telemetry">
+            <span class="vm-ac-human-pill ${humans > 0 ? 'is-live' : ''}">
+              <span class="vm-ac-human-dot"></span>
+              ${ICONS.users}
+              <span>${escapeHtml(humanText)}</span>
+            </span>
+            <span class="vm-ac-bot-tag">${escapeHtml(botText)}</span>
+          </div>
+          <div class="vm-ac-room-cta">
+            <span class="vm-ac-reward-pill">${ICONS.coin}<span>+${room.rewardCoins}</span></span>
+            <button type="button" class="vm-ac-join-btn" data-arcade-room="${escapeHtml(room.id)}">
+              <span>${zh ? '进入' : 'JOIN'}</span>${ICONS.arrowRight}
+            </button>
+          </div>
         </div>
       `;
 
-      const joinBtn = card.querySelector<HTMLButtonElement>('[data-arcade-room]');
       const triggerJoin = (ev: Event) => {
         ev.stopPropagation();
         this.joinRoom(room.gameId, room.roomNumber);
       };
+      const joinBtn = row.querySelector<HTMLButtonElement>('[data-arcade-room]');
       joinBtn?.addEventListener('click', triggerJoin);
-      card.addEventListener('click', triggerJoin);
+      row.addEventListener('click', triggerJoin);
+      row.addEventListener('keydown', (ev: KeyboardEvent) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          this.joinRoom(room.gameId, room.roomNumber);
+        }
+      });
 
-      container.appendChild(card);
+      this.roomListEl.appendChild(row);
     }
   }
 
-  private setWingFilter(filter: WingFilter): void {
-    this.wingFilter = filter;
-    this.highlightedWing = filter === 'all' ? null : filter;
-    this.applyWingFilter();
-  }
-
-  private applyWingFilter(): void {
-    this.tabAllBtn.classList.toggle('is-active', this.wingFilter === 'all');
-    this.tabSnowBtn.classList.toggle('is-active', this.wingFilter === 'snowball');
-    this.tabCsBtn.classList.toggle('is-active', this.wingFilter === 'cs16');
-
-    const showSnow = this.wingFilter === 'all' || this.wingFilter === 'snowball';
-    const showCs = this.wingFilter === 'all' || this.wingFilter === 'cs16';
-
-    this.snowWingEl.classList.toggle('is-hidden', !showSnow);
-    this.csWingEl.classList.toggle('is-hidden', !showCs);
-    this.wingsEl.classList.toggle('is-single', this.wingFilter !== 'all');
-
-    this.snowWingEl.classList.toggle('is-highlighted', this.highlightedWing === 'snowball');
-    this.csWingEl.classList.toggle('is-highlighted', this.highlightedWing === 'cs16');
-  }
+  // ===========================================================================
+  // In-Game Stage Rendering & HUD Updates
+  // ===========================================================================
 
   private renderStageHeader(): void {
     if (!this.activeGame || !this.activeRoom) return;
     const zh = this.lang === 'zh';
-    const icon = this.activeGame === 'snowball' ? '❄' : '🎯';
-    const gameLabel =
-      this.activeGame === 'snowball'
-        ? zh
-          ? '雪球大作战'
-          : 'SNOWBALL'
-        : 'CS 1.6';
+    const isSnow = this.activeGame === 'snowball';
+    const iconSvg = isSnow ? ICONS.snowball : ICONS.crosshair;
 
     this.stageBadgeEl.dataset.game = this.activeGame;
-    this.stageBadgeEl.textContent = `${icon} ${gameLabel} · ${this.activeRoom.code} ${this.activeRoom.mapName}`;
+    this.stageBadgeEl.innerHTML = `${iconSvg}<span class="vm-ac-stage-code">${escapeHtml(
+      this.activeRoom.code
+    )}</span><span class="vm-ac-stage-map">${escapeHtml(this.activeRoom.mapName)}</span>`;
 
-    // Quick Room Switch pills (1号房 / 2号房 / 3号房)
-    const rooms = this.activeGame === 'snowball' ? SNOWBALL_ROOMS : CS16_ROOMS;
+    // Hot-switch room pills (1 / 2 / 3)
+    const rooms = isSnow ? SNOWBALL_ROOMS : CS16_ROOMS;
     this.roomSwitchEl.innerHTML = '';
     for (const r of rooms) {
       const btn = document.createElement('button');
@@ -978,7 +1514,13 @@ export class ArcadeCityModal {
         btn.classList.add('is-active');
       }
       btn.dataset.arcadeSwitch = r.id;
-      btn.textContent = zh ? `${r.roomNumber}号房` : `RM ${r.roomNumber}`;
+      const humans = this.getRoomHumanCount(r.id);
+      if (humans > 0) {
+        btn.classList.add('has-humans');
+      }
+      btn.innerHTML = `<span class="vm-ac-switch-dot"></span><span>${
+        zh ? `${r.roomNumber}房` : `R${r.roomNumber}`
+      }</span>`;
       btn.title = zh ? `${r.nameZh} (${r.mapName})` : `${r.nameEn} (${r.mapName})`;
       btn.addEventListener('click', () => {
         if (this.activeRoom?.id !== r.id) {
@@ -988,39 +1530,143 @@ export class ArcadeCityModal {
       this.roomSwitchEl.appendChild(btn);
     }
 
-    // Bottom controls hint
-    if (this.activeGame === 'snowball') {
-      this.controlsKeysEl.textContent = zh
-        ? 'WASD 移动 · 鼠标瞄准 · 按住左键蓄力发射雪球 · 右键/Space 雪地翻滚冲刺'
-        : 'WASD Move · Mouse Aim · Hold LMB Charge Snowball · RMB/Space Snow Dash';
+    // Bottom tactile keycap bar tailored to game
+    this.snowSplitHintChip = null;
+    this.snowEjectHintChip = null;
+    if (isSnow) {
+      this.controlsKeysEl.innerHTML = zh
+        ? `
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">鼠标 / WASD</kbd><span>移动</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE</kbd><span>分裂冲刺</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">W / E</kbd><span>吐雪加速</span></span>
+        `
+        : `
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">MOUSE / WASD</kbd><span>Move</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE</kbd><span>Split Dash</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">W / E</kbd><span>Eject</span></span>
+        `;
+      this.snowSplitHintChip = this.controlsKeysEl.querySelector<HTMLSpanElement>('[data-hint="split"]');
+      this.snowEjectHintChip = this.controlsKeysEl.querySelector<HTMLSpanElement>('[data-hint="eject"]');
     } else {
-      this.controlsKeysEl.textContent = zh
-        ? 'WASD 移动 · 点击画布锁视角(ESC解锁) / Q·E转向 · 左键开火 · 右键AWP开镜 · 1-4 切枪 · R 换弹'
-        : 'WASD Move · Click Lock Mouse (ESC unlock) / Q·E Turn · LMB Fire · RMB AWP Scope · 1-4 Weapons · R Reload';
+      this.controlsKeysEl.innerHTML = zh
+        ? `
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">WASD</kbd><span>移动</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">鼠标</kbd><span>瞄准射击</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">R</kbd><span>换弹</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">1-4</kbd><span>切枪</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">右键</kbd><span>开镜</span></span>
+        `
+        : `
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">WASD</kbd><span>Move</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">MOUSE</kbd><span>Aim & Fire</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">R</kbd><span>Reload</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">1-4</kbd><span>Weapons</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">RMB</kbd><span>Scope</span></span>
+        `;
     }
 
-    this.playAgainBtn.className =
-      this.activeGame === 'cs16' ? 'vm-ac-btn vm-ac-btn--amber' : 'vm-ac-btn vm-ac-btn--primary';
+    this.playAgainBtn.className = isSnow
+      ? 'vm-ac-btn vm-ac-btn--primary'
+      : 'vm-ac-btn vm-ac-btn--amber';
+  }
+
+  private syncRoomSwitchPresenceDots(): void {
+    const buttons = this.roomSwitchEl.querySelectorAll<HTMLButtonElement>('[data-arcade-switch]');
+    for (const btn of buttons) {
+      const roomId = btn.dataset.arcadeSwitch || '';
+      btn.classList.toggle('has-humans', this.getRoomHumanCount(roomId) > 0);
+    }
+  }
+
+  private renderStageMqttBadge(snap?: ArcadeHudSnapshot): void {
+    const zh = this.lang === 'zh';
+    const status = snap?.connectionStatus ?? this.mqttStatus;
+    const roomHumansFromPresence = this.activeRoom ? this.getRoomHumanCount(this.activeRoom.id) : 0;
+    const humans = Math.max(snap?.onlineHumans ?? 0, roomHumansFromPresence, status === 'online' ? 1 : 0);
+
+    this.stageMqttEl.dataset.status = status;
+    const text =
+      status === 'online'
+        ? zh
+          ? `${humans} 真人`
+          : `${humans} LIVE`
+        : status === 'connecting'
+          ? zh
+            ? '联机中'
+            : 'SYNC'
+          : zh
+            ? '离线'
+            : 'OFFLINE';
+
+    this.stageMqttEl.innerHTML = `<span class="vm-ac-mqtt-dot"></span><span>${escapeHtml(text)}</span>`;
+  }
+
+  private renderTouchLabels(): void {
+    const zh = this.lang === 'zh';
+    this.touchSplitBtn.innerHTML = `${ICONS.split}<span class="vm-ac-touch-lbl">${zh ? '分裂' : 'SPLIT'}</span>`;
+    this.touchEjectBtn.innerHTML = `${ICONS.eject}<span class="vm-ac-touch-lbl">${zh ? '吐球' : 'EJECT'}</span>`;
+    this.touchAimPadEl.textContent = zh ? '划屏瞄准' : 'DRAG AIM';
+    this.touchFireBtn.innerHTML = `${ICONS.fire}<span class="vm-ac-touch-lbl">${zh ? '开火' : 'FIRE'}</span>`;
+    this.touchScopeBtn.innerHTML = `${ICONS.scope}<span class="vm-ac-touch-lbl">${zh ? '开镜' : 'SCOPE'}</span>`;
+    this.touchReloadBtn.innerHTML = `${ICONS.reload}<span class="vm-ac-touch-lbl">${zh ? '换弹' : 'R'}</span>`;
   }
 
   private applyHudSnapshot(snap: ArcadeHudSnapshot): void {
     this.latestHud = snap;
     const zh = this.lang === 'zh';
 
-    this.scoreBlueEl.textContent = String(snap.playerScore);
-    this.scoreRedEl.textContent = String(snap.enemyScore);
-    this.scoreGoalEl.textContent = `/${snap.targetScore}`;
+    this.stageTimerEl.textContent = formatTimer(snap.timeRemainingSec);
+    this.stageTimerEl.classList.toggle('is-urgent', snap.timeRemainingSec <= 15 && !snap.matchOver);
 
-    this.timerEl.textContent = formatTimer(snap.timeRemainingSec);
-    this.timerEl.classList.toggle('is-urgent', snap.timeRemainingSec <= 15 && !snap.matchOver);
+    this.renderStageMqttBadge(snap);
 
-    const parts: string[] = [
-      `HP ${Math.max(0, Math.round(snap.hp))}`,
-      `K/D ${snap.kills}/${snap.deaths}`,
-    ];
-    if (snap.weaponLabel) {
-      parts.push(snap.ammoLabel ? `${snap.weaponLabel} ${snap.ammoLabel}` : snap.weaponLabel);
-      if (this.activeGame === 'cs16') {
+    if (this.activeGame === 'snowball') {
+      const mass = Math.max(0, Math.round(snap.mass ?? snap.playerScore));
+      this.snowMassValEl.textContent = String(mass);
+
+      const cells = snap.cellCount ?? 1;
+      if (cells > 1) {
+        this.snowCellsPillEl.textContent = `x${cells}`;
+        this.snowCellsPillEl.classList.remove('is-hidden');
+      } else {
+        this.snowCellsPillEl.classList.add('is-hidden');
+      }
+
+      const rank = snap.rank ?? 1;
+      const total = snap.totalCompetitors ?? 12;
+      this.snowRankValEl.textContent = `#${rank}/${total}`;
+      this.snowRankValEl.classList.toggle('is-leader', rank === 1);
+
+      const splitReady = Boolean(snap.splitReady);
+      const ejectReady = Boolean(snap.ejectReady);
+      if (this.snowSplitHintChip) {
+        this.snowSplitHintChip.dataset.ready = String(splitReady);
+      }
+      if (this.snowEjectHintChip) {
+        this.snowEjectHintChip.dataset.ready = String(ejectReady);
+      }
+      this.touchSplitBtn.classList.toggle('is-ready', splitReady);
+      this.touchSplitBtn.classList.toggle('is-dim', !splitReady);
+      this.touchEjectBtn.classList.toggle('is-ready', ejectReady);
+      this.touchEjectBtn.classList.toggle('is-dim', !ejectReady);
+
+      this.renderLeaderboard(snap.leaderboard);
+    } else if (this.activeGame === 'cs16') {
+      this.scoreBlueEl.textContent = String(snap.playerScore);
+      this.scoreRedEl.textContent = String(snap.enemyScore);
+      this.scoreGoalEl.textContent = `/${snap.targetScore}`;
+
+      const hpVal = Math.max(0, Math.round(snap.hp));
+      const armorVal = typeof snap.armor === 'number' ? Math.max(0, Math.round(snap.armor)) : null;
+      this.csVitalEl.textContent = armorVal !== null ? `HP ${hpVal} · AP ${armorVal}` : `HP ${hpVal}`;
+      this.csVitalEl.classList.toggle('is-low', hpVal <= 30);
+
+      this.csKdEl.textContent = `K/D ${snap.kills}/${snap.deaths}`;
+
+      if (snap.weaponLabel) {
+        this.csWeaponEl.textContent = snap.ammoLabel
+          ? `${snap.weaponLabel} ${snap.ammoLabel}`
+          : snap.weaponLabel;
         const upper = snap.weaponLabel.toUpperCase();
         const inferredSlot = upper.includes('AK')
           ? 1
@@ -1036,10 +1682,7 @@ export class ArcadeCityModal {
           this.syncWeaponButtons();
         }
       }
-    } else if (typeof snap.chargeRatio === 'number' && snap.chargeRatio > 0.04) {
-      parts.push(`${zh ? '蓄力' : 'CHG'} ${Math.round(snap.chargeRatio * 100)}%`);
     }
-    this.miniStatEl.textContent = parts.join(' · ');
 
     const statusHint = zh ? snap.statusHintZh : snap.statusHintEn;
     this.controlsStatusEl.textContent = statusHint || '';
@@ -1048,6 +1691,48 @@ export class ArcadeCityModal {
       this.handleMatchFinished(snap.result);
     }
   }
+
+  private renderLeaderboard(entries?: ArcadeLeaderboardEntry[]): void {
+    if (!entries || entries.length === 0 || this.activeGame !== 'snowball') {
+      this.leaderboardEl.classList.add('is-hidden');
+      return;
+    }
+
+    this.leaderboardEl.classList.remove('is-hidden');
+    const top = entries.slice(0, 5);
+    let html = '';
+    for (let i = 0; i < top.length; i++) {
+      const e = top[i];
+      const rankNum = i + 1;
+      const swatch = e.color ? escapeHtml(e.color) : e.isLocal ? '#2ee6d6' : '#7b8fa8';
+      const rowCls = [
+        'vm-ac-lb-row',
+        e.isLocal ? 'is-local' : '',
+        e.isHuman && !e.isLocal ? 'is-human' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const tagHtml = e.isLocal
+        ? '<span class="vm-ac-lb-tag vm-ac-lb-tag--you">YOU</span>'
+        : e.isHuman
+          ? '<span class="vm-ac-lb-tag vm-ac-lb-tag--live">LIVE</span>'
+          : '';
+      html += `
+        <div class="${rowCls}">
+          <span class="vm-ac-lb-rank">${rankNum}</span>
+          <span class="vm-ac-lb-swatch" style="background:${swatch}"></span>
+          <span class="vm-ac-lb-name">${escapeHtml(e.name)}</span>
+          ${tagHtml}
+          <span class="vm-ac-lb-score">${Math.round(e.score)}</span>
+        </div>
+      `;
+    }
+    this.leaderboardListEl.innerHTML = html;
+  }
+
+  // ===========================================================================
+  // Match Result Handling
+  // ===========================================================================
 
   private handleMatchFinished(result: ArcadeMatchResult): void {
     this.lastMatchResult = result;
@@ -1062,21 +1747,43 @@ export class ArcadeCityModal {
 
   private showMatchResult(result: ArcadeMatchResult): void {
     const zh = this.lang === 'zh';
+    const isSnow = result.gameId === 'snowball';
     this.resultCardEl.classList.toggle('is-defeat', !result.won);
+    this.resultCardEl.dataset.game = result.gameId;
+
+    this.resultIconEl.innerHTML = result.won ? ICONS.trophy : ICONS.shieldOff;
     this.resultBannerEl.textContent = result.won
       ? zh
-        ? '🏆 胜利 // VICTORY!'
-        : '🏆 VICTORY!'
+        ? 'VICTORY // 胜利'
+        : 'VICTORY'
       : zh
-        ? '💥 惜败 // DEFEAT'
-        : '💥 DEFEAT';
+        ? 'DEFEAT // 战败'
+        : 'DEFEAT';
     this.resultSummaryEl.textContent = zh ? result.summaryZh : result.summaryEn;
-    this.resultScoreValEl.textContent = `${result.playerScore} - ${result.enemyScore}`;
-    this.resultKdValEl.textContent = `${result.kills} / ${result.deaths}`;
-    this.resultModeValEl.textContent = this.activeRoom?.code ?? result.roomId.toUpperCase();
-    this.resultCoinsEl.textContent = zh
-      ? `🪙 +${result.coinsEarned} 金币奖励`
-      : `🪙 +${result.coinsEarned} COINS EARNED`;
+
+    if (isSnow) {
+      this.resultStat1LabelEl.textContent = zh ? '最终质量' : 'FINAL MASS';
+      this.resultStat1ValEl.textContent = String(Math.round(result.playerScore));
+      this.resultStat2LabelEl.textContent = zh ? '吞噬 / 阵亡' : 'DEVOUR / KO';
+      this.resultStat2ValEl.textContent = `${result.kills} / ${result.deaths}`;
+      const rank = this.latestHud?.rank;
+      const total = this.latestHud?.totalCompetitors;
+      this.resultStat3LabelEl.textContent = rank ? (zh ? '最终排名' : 'RANK') : zh ? '房间' : 'ROOM';
+      this.resultStat3ValEl.textContent = rank
+        ? `#${rank}${total ? `/${total}` : ''}`
+        : this.activeRoom?.code ?? result.roomId.toUpperCase();
+    } else {
+      this.resultStat1LabelEl.textContent = zh ? '最终比分' : 'SCORE';
+      this.resultStat1ValEl.textContent = `${result.playerScore} - ${result.enemyScore}`;
+      this.resultStat2LabelEl.textContent = 'K / D';
+      this.resultStat2ValEl.textContent = `${result.kills} / ${result.deaths}`;
+      this.resultStat3LabelEl.textContent = zh ? '房间号' : 'ROOM';
+      this.resultStat3ValEl.textContent = this.activeRoom?.code ?? result.roomId.toUpperCase();
+    }
+
+    this.resultCoinsEl.innerHTML = `${ICONS.coin}<span>${
+      zh ? `+${result.coinsEarned} 金币奖励` : `+${result.coinsEarned} COINS EARNED`
+    }</span>`;
 
     this.resultOverlayEl.classList.remove('is-hidden');
   }
@@ -1089,6 +1796,16 @@ export class ArcadeCityModal {
     this.session.restart();
     this.applyHudSnapshot(this.session.getHudSnapshot());
   }
+
+  private joinNextRoom(): void {
+    if (!this.activeGame || !this.activeRoom) return;
+    const nextNum = ((this.activeRoom.roomNumber % 3) + 1) as 1 | 2 | 3;
+    this.joinRoom(this.activeGame, nextNum);
+  }
+
+  // ===========================================================================
+  // Canvas Sizing & Touch Controls
+  // ===========================================================================
 
   private syncCanvasSize(): void {
     if (!this.session) return;
@@ -1109,7 +1826,7 @@ export class ArcadeCityModal {
   }
 
   private bindTouchControls(): void {
-    // Left virtual joystick -> setTouchMove
+    // Shared left virtual joystick -> setTouchMove
     this.touchJoyEl.addEventListener('pointerdown', (ev) => {
       if (this.joyState.pointerId !== null) return;
       ev.preventDefault();
@@ -1142,7 +1859,42 @@ export class ArcadeCityModal {
     this.touchJoyEl.addEventListener('pointerup', releaseJoy);
     this.touchJoyEl.addEventListener('pointercancel', releaseJoy);
 
-    // Right aim drag pad -> setTouchAim (normalized [-1, 1] vector from touch anchor)
+    // Snowball SPLIT button -> triggerPrimaryAction(true / false)
+    this.touchSplitBtn.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.primaryPointerId = ev.pointerId;
+      this.touchSplitBtn.classList.add('is-pressed');
+      try {
+        this.touchSplitBtn.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore capture failures
+      }
+      this.session?.triggerPrimaryAction?.(true);
+    });
+    const releaseSplit = (ev: PointerEvent) => {
+      if (this.primaryPointerId !== null && ev.pointerId !== this.primaryPointerId) return;
+      this.primaryPointerId = null;
+      this.touchSplitBtn.classList.remove('is-pressed');
+      this.session?.triggerPrimaryAction?.(false);
+    };
+    this.touchSplitBtn.addEventListener('pointerup', releaseSplit);
+    this.touchSplitBtn.addEventListener('pointercancel', releaseSplit);
+
+    // Snowball EJECT button -> triggerSecondaryAction()
+    this.touchEjectBtn.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.touchEjectBtn.classList.add('is-pressed');
+      this.session?.triggerSecondaryAction?.();
+    });
+    const releaseEject = () => {
+      this.touchEjectBtn.classList.remove('is-pressed');
+    };
+    this.touchEjectBtn.addEventListener('pointerup', releaseEject);
+    this.touchEjectBtn.addEventListener('pointercancel', releaseEject);
+
+    // CS 1.6 Right aim drag pad -> setTouchAim
     this.touchAimPadEl.addEventListener('pointerdown', (ev) => {
       if (this.aimState.pointerId !== null) return;
       ev.preventDefault();
@@ -1173,11 +1925,11 @@ export class ArcadeCityModal {
     this.touchAimPadEl.addEventListener('pointerup', releaseAim);
     this.touchAimPadEl.addEventListener('pointercancel', releaseAim);
 
-    // Primary Fire / Charge Throw button
+    // CS 1.6 Fire button -> triggerPrimaryAction(true / false)
     this.touchFireBtn.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      this.firePointerId = ev.pointerId;
+      this.primaryPointerId = ev.pointerId;
       this.touchFireBtn.classList.add('is-pressed');
       try {
         this.touchFireBtn.setPointerCapture(ev.pointerId);
@@ -1186,28 +1938,41 @@ export class ArcadeCityModal {
       }
       this.session?.triggerPrimaryAction?.(true);
     });
-
     const releaseFire = (ev: PointerEvent) => {
-      if (this.firePointerId !== null && ev.pointerId !== this.firePointerId) return;
-      this.firePointerId = null;
+      if (this.primaryPointerId !== null && ev.pointerId !== this.primaryPointerId) return;
+      this.primaryPointerId = null;
       this.touchFireBtn.classList.remove('is-pressed');
       this.session?.triggerPrimaryAction?.(false);
     };
     this.touchFireBtn.addEventListener('pointerup', releaseFire);
     this.touchFireBtn.addEventListener('pointercancel', releaseFire);
 
-    // Secondary Dash / Scope button
-    this.touchSpecialBtn.addEventListener('pointerdown', (ev) => {
+    // CS 1.6 Scope button -> triggerSecondaryAction()
+    this.touchScopeBtn.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      this.touchSpecialBtn.classList.add('is-pressed');
+      this.touchScopeBtn.classList.add('is-pressed');
       this.session?.triggerSecondaryAction?.();
     });
-    const releaseSpecial = () => {
-      this.touchSpecialBtn.classList.remove('is-pressed');
+    const releaseScope = () => {
+      this.touchScopeBtn.classList.remove('is-pressed');
     };
-    this.touchSpecialBtn.addEventListener('pointerup', releaseSpecial);
-    this.touchSpecialBtn.addEventListener('pointercancel', releaseSpecial);
+    this.touchScopeBtn.addEventListener('pointerup', releaseScope);
+    this.touchScopeBtn.addEventListener('pointercancel', releaseScope);
+
+    // CS 1.6 Reload button -> dispatch KeyR
+    this.touchReloadBtn.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.touchReloadBtn.classList.add('is-pressed');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'r', code: 'KeyR', bubbles: true }));
+    });
+    const releaseReload = () => {
+      this.touchReloadBtn.classList.remove('is-pressed');
+    };
+    this.touchReloadBtn.addEventListener('pointerup', releaseReload);
+    this.touchReloadBtn.addEventListener('pointercancel', releaseReload);
   }
 
   private updateTouchJoystick(clientX: number, clientY: number): void {
@@ -1226,10 +1991,13 @@ export class ArcadeCityModal {
   private teardownSession(): void {
     this.joyState.pointerId = null;
     this.aimState.pointerId = null;
-    this.firePointerId = null;
+    this.primaryPointerId = null;
     this.touchKnobEl.style.transform = 'translate3d(0, 0, 0)';
+    this.touchSplitBtn.classList.remove('is-pressed');
+    this.touchEjectBtn.classList.remove('is-pressed');
     this.touchFireBtn.classList.remove('is-pressed');
-    this.touchSpecialBtn.classList.remove('is-pressed');
+    this.touchScopeBtn.classList.remove('is-pressed');
+    this.touchReloadBtn.classList.remove('is-pressed');
 
     if (this.session) {
       try {
