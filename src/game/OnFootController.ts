@@ -799,7 +799,8 @@ export class OnFootController {
       this.lastStepIndex = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
     }
 
-    // 6b. Smooth 3rd-person character facing direction (aligns with travel vector while moving, snaps to aim on swing)
+    // 6b. Smooth 3rd-person character facing direction (aligns with travel vector while moving,
+    // snaps to aim on swing, and smoothly faces crosshair/camera aim when standing idle in 3P!)
     if (st.firstPerson) {
       st.facingYaw = st.yaw;
     } else if (st.swingTimer > 0) {
@@ -809,6 +810,13 @@ export class OnFootController {
       const moveYaw = Math.atan2(-st.vx, st.vs);
       const dMove = shortestAngleDelta(moveYaw, st.facingYaw);
       st.facingYaw += dMove * (1 - Math.exp(-13.5 * step));
+    } else if (st.cameraMode === 1) {
+      const dIdle = shortestAngleDelta(st.yaw, st.facingYaw);
+      if (Math.abs(dIdle) < 0.002) {
+        st.facingYaw = st.yaw;
+      } else {
+        st.facingYaw += dIdle * (1 - Math.exp(-11.5 * step));
+      }
     } else if (st.cameraMode === 2) {
       const dSelfie = shortestAngleDelta(st.yaw, st.facingYaw);
       st.facingYaw += dSelfie * (1 - Math.exp(-7.5 * step));
