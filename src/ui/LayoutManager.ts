@@ -21,7 +21,8 @@ export type HudModalId =
   | 'ai'
   | 'ssh'
   | 'upgrade'
-  | 'gameover';
+  | 'gameover'
+  | 'arcade';
 
 export interface LayoutState {
   tier: LayoutTier;

@@ -1,5 +1,6 @@
 import './style.css';
 import './ui/vfxCombatStyles.css';
+import './ui/onboardingGuide.css';
 import * as THREE from 'three';
 import { RetroAudio } from './audio/RetroAudio';
 import { AiRivals } from './game/AiRivals';
@@ -46,6 +47,7 @@ import {
   wrapTrackS,
 } from './game/RoadMath';
 import { StaticObstacle, collectNearbyStaticObstacles } from './game/WorldObstacles';
+import { getArcadeCityLocation } from './game/ArcadeCityLandmark';
 import { CarItemEffectKind, TrafficSystem } from './game/TrafficSystem';
 import {
   BLOCK_SPEC_BY_ID,
@@ -70,7 +72,7 @@ import {
 } from './game/types';
 import { CameraMode, WorldRenderer } from './game/WorldRenderer';
 import { WeatherCallbacks, WeatherId, WeatherSystem } from './game/WeatherSystem';
-import { getLang, itemName, t, weaponName, weatherName } from './i18n';
+import { deliveryName, getLang, itemName, t, weaponName, weatherName } from './i18n';
 import {
   ConnectionStatus,
   LobbyRoomSummary,
@@ -93,6 +95,7 @@ import {
   getShieldRemainingSeconds,
 } from './net/ServerClient';
 import { AiBuildBlock, AiBuilderModal } from './ui/AiBuilderModal';
+import { ArcadeCityModal } from './ui/ArcadeCityModal';
 import { AvatarStudioModal } from './ui/AvatarStudioModal';
 import { BlueprintSelectionInfo, EconomyModal, EconomyTab } from './ui/EconomyModal';
 import { Hud, TouchInputPatch } from './ui/Hud';
@@ -116,6 +119,7 @@ import {
   WorldMapSnapshot,
 } from './ui/WorldMapModal';
 import { DamageNumbers } from './ui/DamageNumbers';
+import { OnboardingGuide, type OnboardingTelemetry } from './ui/OnboardingGuide';
 import { VfxCombatHud } from './ui/VfxCombatHud';
 import { AbilitySystem } from './vfx/abilities/AbilitySystem';
 import { ABILITY_BY_ID, ABILITY_SPECS } from './vfx/abilities/AbilitySpecs';
@@ -136,7 +140,8 @@ const STORAGE_NAME_KEY = 'vibemoto_name';
 const STORAGE_COLOR_KEY = 'vibemoto_color';
 const STORAGE_AVATAR_KEY = 'vibemoto_avatar';
 const STORAGE_CUSTOM_AVATAR_KEY = 'vibemoto_custom_avatar';
-const STORAGE_ONBOARDING_KEY = 'vibemoto_onboarding_v1';
+const STORAGE_ONBOARDING_REWARD_KEY = 'vibemoto_onboarding_reward_v2';
+const ONBOARDING_REWARD_COINS = 150;
 const HIGHWAY_SKILL_NITRO_COST = 28;
 const HITSTOP_DURATION = 0.042;
 const NEARBY_REAL_RANGE_M = 180;
@@ -254,7 +259,7 @@ let shieldHudTickAccum = 0;
 let buildingIncomeTickAccum = 0;
 let buildingIncomeClaiming = false;
 let lastBlockSlowToastMs = 0;
-let lastInteractKind: 'none' | 'computer' | 'resource' | 'blueprint' = 'none';
+let lastInteractKind: 'none' | 'computer' | 'resource' | 'blueprint' | 'arcade' = 'none';
 let lastInteractNodeId: string | null = null;
 const pendingBuildQueue: { gx: number; gy: number; gz: number; b: BlockType }[] = [];
 let buildQueueSfxCounter = 0;
@@ -345,6 +350,54 @@ let webSshModal!: WebSshModal;
 let aiBuilderModal!: AiBuilderModal;
 let economyModal!: EconomyModal;
 let worldMapModal!: WorldMapModal;
+let arcadeCityModal!: ArcadeCityModal;
+let onboardingGuide!: OnboardingGuide;
+const ARCADE_CITY_LOC = getArcadeCityLocation();
+
+function isNearArcadeCity(wx: number, ws: number): boolean {
+  const dx = wx - ARCADE_CITY_LOC.entranceX;
+  const ds = signedTrackDelta(ws, ARCADE_CITY_LOC.entranceS);
+  return dx * dx + ds * ds <= ARCADE_CITY_LOC.interactRadius * ARCADE_CITY_LOC.interactRadius;
+}
+
+function clearArcadeCityVoxels(): void {
+  const toRemove: Array<{ gx: number; gy: number; gz: number }> = [];
+  for (const entry of voxels.values()) {
+    const bx = entry.gx + 0.5;
+    const bs = entry.gz + 0.5;
+    const dCenter = Math.hypot(
+      bx - ARCADE_CITY_LOC.worldX,
+      signedTrackDelta(bs, ARCADE_CITY_LOC.worldS)
+    );
+    const dEntrance = Math.hypot(
+      bx - ARCADE_CITY_LOC.entranceX,
+      signedTrackDelta(bs, ARCADE_CITY_LOC.entranceS)
+    );
+    if (dCenter <= 19 || dEntrance <= 16) {
+      toRemove.push({ gx: entry.gx, gy: entry.gy, gz: entry.gz });
+    }
+  }
+  for (let i = 0; i < toRemove.length; i++) {
+    const b = toRemove[i];
+    voxels.removeBlock(b.gx, b.gy, b.gz, false);
+  }
+}
+
+clearArcadeCityVoxels();
+let onboardingAutoStarted = false;
+let onboardingBootDoneAtMs: number | null = null;
+let guideMeleeCount = 0;
+let guideJumpWheelieCount = 0;
+let guideSkillCastCount = 0;
+let guideNitroOrItemCount = 0;
+let guideBlockPlacedCount = 0;
+let guideWorldMapOpenCount = 0;
+let guideShopOpenCount = 0;
+let prevGuideAttackActive = false;
+let prevGuideJumpWheelieActive = false;
+let prevGuideNitroActive = false;
+let prevGuideWorldMapOpen = false;
+let prevGuideShopOpen = false;
 let avatarStudioModal!: AvatarStudioModal;
 let minimapHud!: MinimapHud;
 let damageNumbers!: DamageNumbers;
@@ -549,6 +602,8 @@ function computeHudState(): {
     modal = 'ai';
   } else if (webSshModal?.isOpen()) {
     modal = 'ssh';
+  } else if (arcadeCityModal?.isOpen()) {
+    modal = 'arcade';
   }
 
   return { mode, combat, drawer, skillTray, modal };
@@ -583,6 +638,7 @@ function isUiBlockingGameplay(): boolean {
     Boolean(economyModal?.isOpen()) ||
     Boolean(worldMapModal?.isOpen()) ||
     Boolean(avatarStudioModal?.isOpen()) ||
+    Boolean(arcadeCityModal?.isOpen()) ||
     Boolean(vfxHud?.isModalOpen())
   );
 }
@@ -1042,14 +1098,33 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
   for (let i = 0; i < remoteRiders.length; i++) {
     const r = remoteRiders[i];
     if (r.isBot || r.isLocal) continue;
-    const rWs = r.freeRoam && r.worldS !== undefined ? r.worldS : r.s;
-    const rWx = r.freeRoam && r.worldX !== undefined ? r.worldX : roadX(rWs) + r.x;
+    const isFoot = Boolean(r.onFoot);
+    const rWs =
+      isFoot && r.footWs !== undefined
+        ? r.footWs
+        : r.freeRoam && r.worldS !== undefined
+          ? r.worldS
+          : r.s;
+    const rWx =
+      isFoot && r.footWx !== undefined
+        ? r.footWx
+        : r.freeRoam && r.worldX !== undefined
+          ? r.worldX
+          : roadX(rWs) + r.x;
+    const rWy = isFoot && r.footWy !== undefined ? r.footWy : (r.worldY ?? r.y);
+    const distM = Math.round(Math.hypot(rWx - pose.wx, signedTrackDelta(rWs, pose.ws)));
     playerMap.set(r.id, {
       id: r.id,
       name: r.name,
       wx: rWx,
-      wy: r.worldY ?? r.y,
+      wy: rWy,
       ws: rWs,
+      onFoot: isFoot,
+      avatarIdx: r.avatarIdx,
+      speedKmh: Math.round(Math.abs(r.speed) * 3.6),
+      kos: r.kos,
+      distM,
+      isBot: false,
       color: BIKE_PALETTES[Math.abs(r.colorIdx) % BIKE_PALETTES.length]?.primary,
     });
   }
@@ -1057,6 +1132,7 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
     const p = mapOnlinePlayers[i];
     if (p.id === mqtt.clientId) continue;
     if (!playerMap.has(p.id)) {
+      const distM = Math.round(Math.hypot(p.wx - pose.wx, signedTrackDelta(p.ws, pose.ws)));
       playerMap.set(p.id, {
         id: p.id,
         accountId: p.accountId,
@@ -1065,9 +1141,41 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
         wy: p.wy,
         ws: p.ws,
         onFoot: p.onFoot,
+        distM,
+        isBot: false,
       });
     }
   }
+
+  const trackBots: WorldMapRemotePlayer[] = [];
+  for (let i = 0; i < currentBots.length; i++) {
+    const b = currentBots[i];
+    const bWs = wrapTrackS(b.s);
+    const bWx = roadX(bWs) + b.x;
+    const distM = Math.round(Math.hypot(bWx - pose.wx, signedTrackDelta(bWs, pose.ws)));
+    const label = b.deliveryRole ? deliveryName(b.deliveryRole) : b.name;
+    const color =
+      b.deliveryRole === 'meituan'
+        ? '#ffc300'
+        : b.deliveryRole === 'eleme'
+          ? '#00a8ff'
+          : '#97a6bd';
+    trackBots.push({
+      id: b.id,
+      name: label,
+      wx: bWx,
+      wy: b.y,
+      ws: bWs,
+      avatarIdx: b.avatarIdx,
+      speedKmh: Math.round(Math.abs(b.speed) * 3.6),
+      kos: b.kos,
+      distM,
+      isBot: true,
+      deliveryRole: b.deliveryRole ?? null,
+      color,
+    });
+  }
+  trackBots.sort((a, b) => (a.distM ?? 0) - (b.distM ?? 0));
 
   let activeRelic: WorldMapSnapshot['activeRelic'] = null;
   if (relicManager && relicManager.isActive()) {
@@ -1098,12 +1206,23 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
     };
   }
 
+  const localSpeedMps = onFoot.state.active ? onFoot.state.moveSpeed : Math.abs(player.state.speed);
+
   return {
     playerWx: pose.wx,
     playerWy: pose.wy,
     playerWs: pose.ws,
     playerYaw: pose.yaw,
+    localId: mqtt.clientId,
+    localName: player.state.name,
+    localAvatarIdx: player.state.avatarIdx,
+    localSpeedKmh: Math.round(localSpeedMps * 3.6),
+    localOnFoot: onFoot.state.active,
+    roomCode: mqtt.displayRoom,
+    roomTitle: mqtt.roomTitle,
+    connStatus: mqtt.getStatus(),
     remotePlayers: Array.from(playerMap.values()),
+    trackBots,
     markers: mapMarkers,
     intruders: intruderRecords,
     resourceNodes: resourceNodes.getActiveNodes().map((n) => ({
@@ -1120,6 +1239,14 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
     navTarget,
     teleportCards: economyState.teleportCards ?? 0,
     activeRelic,
+    arcadeCity: {
+      wx: ARCADE_CITY_LOC.worldX,
+      ws: ARCADE_CITY_LOC.worldS,
+      entranceWx: ARCADE_CITY_LOC.entranceX,
+      entranceWs: ARCADE_CITY_LOC.entranceS,
+      labelZh: 'VIBE 娱乐城',
+      labelEn: 'VIBE ARCADE CITY',
+    },
   };
 }
 
@@ -1145,7 +1272,8 @@ async function teleportPlayerTo(
   wx: number,
   ws: number,
   label: string,
-  useCard: boolean
+  useCard: boolean,
+  headingRad?: number
 ): Promise<void> {
   if (useCard) {
     const res = await serverClient.useTeleportCard();
@@ -1159,15 +1287,29 @@ async function teleportPlayerTo(
   }
   if (onFoot.state.active) {
     onFoot.teleportTo(wx, ws, voxels);
+    if (typeof headingRad === 'number' && Number.isFinite(headingRad)) {
+      onFoot.state.yaw = headingRad;
+    }
   } else {
-    player.teleportToWorld(wx, ws, voxels);
+    player.teleportToWorld(wx, ws, voxels, headingRad);
   }
   worldMapModal.close();
   audio.playTeleport();
   const s = player.state.s;
   const lat = wx - roadX(s);
   world.spawnParticles(s, lat, 1.0, 22, 0x38e2d4, 7.5, 0.18, 0.5, 6, 0);
-  hud.showToast(t('teleportSuccess', { label }), 'cyan', 'teleport');
+  hud.showToast(t('teleportSuccess', { name: label }), 'cyan', 'teleport');
+}
+
+function teleportToArcadeEntrance(): Promise<void> {
+  // Arrive slightly back from the red-carpet plaza facing directly at the glowing 3D façade & marquee
+  const arrWx = ARCADE_CITY_LOC.entranceX - 5.5;
+  const arrWs = ARCADE_CITY_LOC.entranceS - 1.3;
+  const faceYaw = Math.atan2(
+    -(ARCADE_CITY_LOC.worldX - arrWx),
+    signedTrackDelta(ARCADE_CITY_LOC.worldS, arrWs)
+  );
+  return teleportPlayerTo(arrWx, arrWs, t('arcadeLandmarkLabel'), false, faceYaw);
 }
 
 async function refreshEconomyAndBlueprints(): Promise<void> {
@@ -1370,6 +1512,7 @@ function fireBagItem(bagIndex: number): void {
       player.state.heldItem = res.item;
     }
     items.useHeldItem(shooter, combatTargets, itemCallbacks, 0);
+    guideNitroOrItemCount++;
   });
 }
 
@@ -1378,6 +1521,9 @@ function useLocalHeldItem(slotIndex = 0): boolean {
     syncLocalOnFootToPlayerState();
   }
   const used = items.useHeldItem(player.state, combatTargets, itemCallbacks, slotIndex);
+  if (used) {
+    guideNitroOrItemCount++;
+  }
   if (used && onFoot.state.active && items.isSniperSelecting()) {
     exitPointerLockSafe();
   }
@@ -1401,10 +1547,17 @@ function handleContextInteract(): boolean {
     return true;
   }
 
-  // 3. Harvest nearby natural Resource Node
+  // 2b. Enter 3D VIBE 娱乐城 (Arcade City) when near the entrance plaza
   const pose = onFoot.state.active
     ? { wx: onFoot.state.wx, ws: onFoot.state.ws }
     : player.getWorldPose();
+  if (isNearArcadeCity(pose.wx, pose.ws)) {
+    audio.playUiClick();
+    arcadeCityModal.open();
+    return true;
+  }
+
+  // 3. Harvest nearby natural Resource Node
   const node = resourceNodes.getNearbyNode(pose.wx, pose.ws, 5.2);
   if (node && node.cooldown <= 0) {
     const res = resourceNodes.harvestNode(node.id);
@@ -1491,6 +1644,7 @@ function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
 
   onFootMeleeCooldown = spec.cooldown;
   onFoot.triggerSwing();
+  guideMeleeCount++;
   audio.playSwing();
   audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
 
@@ -1563,6 +1717,7 @@ function placeAimedBlock(): boolean {
   const ownerName = acc?.displayName || player.state.name;
   const ok = voxels.setBlock(hit.placeX, hit.placeY, hit.placeZ, blockType, true, ownerId, ownerName);
   if (!ok) return false;
+  guideBlockPlacedCount++;
   onFoot.tryLiftOntoPlacedBlock(hit.placeX, hit.placeY, hit.placeZ, voxels);
   onFoot.refreshAim(voxels);
 
@@ -1815,7 +1970,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     void serverClient?.syncProfile({ avatarIdx: safeIdx });
     hud.refreshLocalAvatar();
     audio.unlock();
-    audio.playAttackVoice(false, safeIdx);
+    audio.playSelectVoice(safeIdx);
     const meta = PIXEL_AVATARS[safeIdx];
     if (meta) {
       hud.showToast(getLang() === 'zh' ? meta.zhName : meta.name, 'gold');
@@ -2085,10 +2240,22 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
     void refreshMapAndIntruders();
   },
+  onOpenPlayers() {
+    audio.unlock();
+    audio.playUiClick();
+    worldMapModal.open('players');
+    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+    void refreshMapAndIntruders();
+  },
   onOpenAvatarStudio() {
     audio.unlock();
     audio.playUiClick();
     avatarStudioModal.open(savedCustomAvatars, activeCustomAvatarId, player.state.avatarIdx);
+  },
+  onOpenArcadeCity() {
+    audio.unlock();
+    audio.playUiClick();
+    arcadeCityModal.open();
   },
   onCancelNavigation() {
     cancelNavigation(false);
@@ -2115,9 +2282,37 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     );
     syncHudState();
   },
+  onReplayTutorial() {
+    audio.unlock();
+    audio.playUiClick();
+    onboardingAutoStarted = true;
+    onboardingGuide?.start(true);
+  },
 });
 
 layoutManager.attachHudRoot(hud.getRootEl());
+
+onboardingGuide = new OnboardingGuide(hudContainer, {
+  onStepComplete() {
+    audio.playPickup();
+  },
+  onComplete() {
+    const alreadyRewarded = readStorage(STORAGE_ONBOARDING_REWARD_KEY) === '1';
+    if (!alreadyRewarded) {
+      writeStorage(STORAGE_ONBOARDING_REWARD_KEY, '1');
+      awardRaceCoins('race', ONBOARDING_REWARD_COINS);
+      audio.playLapComplete();
+      hud.showToast(
+        t('onboardingCompleteToast', { coins: ONBOARDING_REWARD_COINS }),
+        'gold',
+        'flag'
+      );
+    } else {
+      audio.playPickup();
+      hud.showToast(t('onboardingCompleteReplayToast'), 'cyan', 'flag');
+    }
+  },
+});
 syncHudState();
 
 minimapHud = new MinimapHud(hudContainer, {
@@ -2149,6 +2344,7 @@ function applyLoggedInAccount(acc: GameAccount): void {
 const initialRoomInfo = mqtt.getRoomInfo();
 syncDeterministicRoomSystems(initialRoomInfo.room);
 voxels.loadRoom(initialRoomInfo.room);
+clearArcadeCityVoxels();
 
 serverClient = new ServerClient(mqtt.clientId, initialName, {
   onStatusChange(status, url) {
@@ -2159,6 +2355,7 @@ serverClient = new ServerClient(mqtt.clientId, initialName, {
   },
   onWorldSnapshot(_room, blocks) {
     voxels.replaceFromServer(blocks);
+    clearArcadeCityVoxels();
   },
   onVoxelUpdate(ev) {
     if (ev.op === 'set' && ev.b && ev.b >= 1 && ev.b <= 10) {
@@ -2213,6 +2410,10 @@ worldMapModal = new WorldMapModal(hudContainer, {
     hud.showToast(msg, accent ?? 'cyan', 'map');
   },
   async onTeleportTo(wx, ws, label, useCard) {
+    if (!useCard && isNearArcadeCity(wx, ws)) {
+      await teleportToArcadeEntrance();
+      return;
+    }
     await teleportPlayerTo(wx, ws, label, useCard);
   },
   onNavigateTo(wx, ws, label) {
@@ -2280,6 +2481,51 @@ worldMapModal = new WorldMapModal(hudContainer, {
     worldMapModal.close();
     economyModal.open('shop');
   },
+  onOpenArcadeCity() {
+    audio.unlock();
+    audio.playUiClick();
+    worldMapModal.close();
+    arcadeCityModal.open();
+  },
+  onCopyRoomLink() {
+    const roomSlug = mqtt.displayRoom;
+    const baseUrl = `${window.location.origin}${window.location.pathname}`;
+    let shareUrl = baseUrl;
+    if (roomSlug !== 'global') {
+      const params = new URLSearchParams();
+      params.set('room', roomSlug);
+      if (mqtt.isRoomLocked && mqtt.roomPassword) {
+        params.set('pwd', mqtt.roomPassword);
+      }
+      shareUrl = `${baseUrl}?${params.toString()}`;
+    }
+    copyTextToClipboard(shareUrl);
+    hud.showToast(t('linkCopied'), 'gold', 'copy');
+  },
+  onOpenRoomLobby() {
+    audio.unlock();
+    audio.playUiClick();
+    hud.openHomeModal();
+  },
+});
+
+arcadeCityModal = new ArcadeCityModal(hudContainer, {
+  onOpenChange(open) {
+    if (open) {
+      hud.closeDrawer();
+      exitPointerLockSafe();
+      clearHeldInputs();
+    }
+    syncHudState();
+  },
+  onMatchReward(result) {
+    if (result.coinsEarned > 0) {
+      awardRaceCoins('race', result.coinsEarned);
+      audio.playLapComplete();
+      hud.showToast(t('arcadeRewardToast', { coins: result.coinsEarned }), 'gold', 'coin');
+    }
+  },
+  getPlayerName: () => player.state.name,
 });
 
 avatarStudioModal = new AvatarStudioModal(hudContainer, {
@@ -2335,7 +2581,7 @@ avatarStudioModal = new AvatarStudioModal(hudContainer, {
     hud.refreshLocalAvatar();
     avatarStudioModal.refreshSaved(savedCustomAvatars, activeCustomAvatarId, safeIdx);
     audio.unlock();
-    audio.playAttackVoice(false, safeIdx);
+    audio.playSelectVoice(safeIdx);
     const meta = PIXEL_AVATARS[safeIdx];
     if (meta) {
       hud.showToast(getLang() === 'zh' ? meta.zhName : meta.name, 'gold', 'avatarStudio');
@@ -3289,6 +3535,7 @@ function castLocalAbility(
     player.state.name
   );
   if (!castParams) return false;
+  guideSkillCastCount++;
 
   if (needsHighwayNitro) {
     player.state.nitro = Math.max(0, player.state.nitro - HIGHWAY_SKILL_NITRO_COST);
@@ -4482,6 +4729,9 @@ const perfSnapshot: PerfSnapshot = {
       openSsh: () => void;
       openMap: (tab?: 'markers' | 'buildings' | 'intruders' | 'players') => void;
       openAvatarStudio: () => void;
+      openArcadeCity: () => void;
+      teleportToArcade: () => Promise<void>;
+      getArcadeLocation: () => typeof ARCADE_CITY_LOC;
       cycleOnFootCam: () => number;
       setOffTrackQuiet: (hidden: boolean) => void;
       navigateTo: (wx: number, ws: number, label: string) => void;
@@ -4533,6 +4783,9 @@ const perfSnapshot: PerfSnapshot = {
     void refreshMapAndIntruders();
   },
   openAvatarStudio: () => avatarStudioModal.open(savedCustomAvatars, activeCustomAvatarId, player.state.avatarIdx),
+  openArcadeCity: () => arcadeCityModal.open(),
+  teleportToArcade: () => teleportToArcadeEntrance(),
+  getArcadeLocation: () => ({ ...ARCADE_CITY_LOC }),
   cycleOnFootCam: () => cycleCamera(),
   setOffTrackQuiet: (hidden: boolean) => {
     trackInfoHidden = hidden;
@@ -4946,62 +5199,123 @@ syncPerfViewportMetrics();
 let prevPerfMs = performance.now();
 let perfWindowStartMs = prevPerfMs;
 let perfFrameCount = 0;
-let onboardingMask = (() => {
-  const raw = readStorage(STORAGE_ONBOARDING_KEY);
-  const parsed = raw ? Number.parseInt(raw, 10) : 0;
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-})();
-let lastOnboardingToastMs = 0;
 const INITIAL_SPAWN_S = player.state.s;
 
-function stepOnboardingMicroGuides(nowMs: number): void {
-  if ((onboardingMask & 7) === 7) return;
-  if (isUiBlockingGameplay() || player.state.crashed || relicManager.isActive()) return;
-  if (nowMs - lastOnboardingToastMs < 4000) return;
+const onboardingTelemetryBuf: OnboardingTelemetry = {
+  speed: 0,
+  traveledM: 0,
+  steeringOrThrottle: false,
+  meleeAttackCount: 0,
+  jumpOrWheelieCount: 0,
+  skillCastCount: 0,
+  nitroOrItemCount: 0,
+  onFoot: false,
+  blockPlacedCount: 0,
+  worldMapOpen: false,
+  worldMapOpenCount: 0,
+  shopOpen: false,
+  shopOpenCount: 0,
+  uiModalOpen: false,
+  relicActive: false,
+  crashed: false,
+};
 
-  const traveledM = Math.max(0, player.state.s - INITIAL_SPAWN_S);
-  const isZh = getLang() === 'zh';
+function stepOnboardingGuide(nowMs: number): void {
+  if (!onboardingGuide) return;
 
-  if (!(onboardingMask & 1) && traveledM >= 40) {
-    onboardingMask |= 1;
-    lastOnboardingToastMs = nowMs;
-    writeStorage(STORAGE_ONBOARDING_KEY, String(onboardingMask));
-    hud.showToast(
-      isZh
-        ? '左/右键左右挥击 · Space 短按跳跃 / 长按翘头猛压'
-        : 'L/R-Click Melee · Space Tap Hop / Hold Wheelie Slam',
-      'cyan',
-      WEAPON_ICON_MAP[0]
-    );
-    return;
+  // Auto-start once for first-time players right after #vm-boot-loader is fully dismissed
+  if (!onboardingAutoStarted) {
+    const bootEl = document.getElementById('vm-boot-loader');
+    const bootDone =
+      bootEl === null &&
+      (window.__VMOTO_BOOT__ === undefined || window.__VMOTO_BOOT__.done === true);
+    if (bootDone) {
+      if (onboardingBootDoneAtMs === null) {
+        onboardingBootDoneAtMs = nowMs;
+      }
+      if (nowMs - onboardingBootDoneAtMs >= 220) {
+        onboardingAutoStarted = true;
+        if (!onboardingGuide.isActive()) {
+          onboardingGuide.start(false);
+        }
+      }
+    }
   }
 
-  if (!(onboardingMask & 2) && traveledM >= 160) {
-    onboardingMask |= 2;
-    lastOnboardingToastMs = nowMs;
-    writeStorage(STORAGE_ONBOARDING_KEY, String(onboardingMask));
-    hud.showToast(
-      isZh
-        ? '撞 ? 道具箱按 R 释放 · 近战/擦车攒氮气按 F 放技能'
-        : 'Hit ? Crates & Press R · Build Nitro & Press F for Skills',
-      'gold',
-      'bolt'
-    );
-    return;
+  // Rising-edge detection across keyboard, mouse, and touch inputs
+  const attackActive = player.state.attackSide !== 0;
+  if (attackActive && !prevGuideAttackActive) {
+    guideMeleeCount++;
   }
+  prevGuideAttackActive = attackActive;
 
-  if (!(onboardingMask & 4) && traveledM >= 450) {
-    onboardingMask |= 4;
-    lastOnboardingToastMs = nowMs;
-    writeStorage(STORAGE_ONBOARDING_KEY, String(onboardingMask));
-    hud.showToast(
-      isZh
-        ? '按 G 下车自由建造 · 按 L 在路外草地开启遗迹守卫'
-        : 'Press G to Dismount & Build · Press L for Relic Last Stand',
-      'cyan',
-      'cube'
-    );
+  const jumpWheelieActive =
+    inputState.wheelie ||
+    player.state.wheelie > 0.08 ||
+    player.state.y > 0.18 ||
+    (onFoot.state.active && (footInputBuf.jump || !onFoot.state.grounded));
+  if (jumpWheelieActive && !prevGuideJumpWheelieActive) {
+    guideJumpWheelieCount++;
   }
+  prevGuideJumpWheelieActive = jumpWheelieActive;
+
+  const nitroActive = Boolean(player.state.nitroActive || inputState.nitro);
+  if (nitroActive && !prevGuideNitroActive) {
+    guideNitroOrItemCount++;
+  }
+  prevGuideNitroActive = nitroActive;
+
+  const mapOpen = Boolean(worldMapModal?.isOpen());
+  if (mapOpen && !prevGuideWorldMapOpen) {
+    guideWorldMapOpenCount++;
+  }
+  prevGuideWorldMapOpen = mapOpen;
+
+  const shopOpen = Boolean(economyModal?.isOpen());
+  if (shopOpen && !prevGuideShopOpen) {
+    guideShopOpenCount++;
+  }
+  prevGuideShopOpen = shopOpen;
+
+  if (!onboardingGuide.isActive()) return;
+
+  const uiModalOpen = isUiBlockingGameplay();
+  // Exclude touch auto-throttle (`inputState.throttle`) so Step 1 requires explicit player input on mobile
+  const steeringOrThrottle =
+    !uiModalOpen &&
+    (inputState.left ||
+      inputState.right ||
+      Math.abs(inputState.analogSteer ?? 0) > 0.08 ||
+      touchState.left ||
+      touchState.right ||
+      (touchState.analogSteer !== null && Math.abs(touchState.analogSteer) > 0.08) ||
+      pressedKeys.has('KeyW') ||
+      pressedKeys.has('ArrowUp') ||
+      pressedKeys.has('KeyA') ||
+      pressedKeys.has('ArrowLeft') ||
+      pressedKeys.has('KeyD') ||
+      pressedKeys.has('ArrowRight'));
+
+  onboardingTelemetryBuf.speed = onFoot.state.active
+    ? onFoot.state.moveSpeed
+    : Math.abs(player.state.speed);
+  onboardingTelemetryBuf.traveledM = Math.max(0, player.state.s - INITIAL_SPAWN_S);
+  onboardingTelemetryBuf.steeringOrThrottle = steeringOrThrottle;
+  onboardingTelemetryBuf.meleeAttackCount = guideMeleeCount;
+  onboardingTelemetryBuf.jumpOrWheelieCount = guideJumpWheelieCount;
+  onboardingTelemetryBuf.skillCastCount = guideSkillCastCount;
+  onboardingTelemetryBuf.nitroOrItemCount = guideNitroOrItemCount;
+  onboardingTelemetryBuf.onFoot = onFoot.state.active;
+  onboardingTelemetryBuf.blockPlacedCount = guideBlockPlacedCount;
+  onboardingTelemetryBuf.worldMapOpen = mapOpen;
+  onboardingTelemetryBuf.worldMapOpenCount = guideWorldMapOpenCount;
+  onboardingTelemetryBuf.shopOpen = shopOpen;
+  onboardingTelemetryBuf.shopOpenCount = guideShopOpenCount;
+  onboardingTelemetryBuf.uiModalOpen = uiModalOpen;
+  onboardingTelemetryBuf.relicActive = relicManager.isActive();
+  onboardingTelemetryBuf.crashed = player.state.crashed;
+
+  onboardingGuide.update(onboardingTelemetryBuf, nowMs);
 }
 let currentTraffic = traffic.update(player.state.s, Date.now() / 1000, 0);
 let currentBots: RiderRenderState[] = [];
@@ -5218,8 +5532,8 @@ function frame(nowPerfMs: number): void {
       awardRaceCoins('lap', 200);
     }
 
-    // Lightweight non-blocking first-play milestone micro-guides (40m / 160m / 450m)
-    stepOnboardingMicroGuides(nowPerfMs);
+    // Interactive New Player Onboarding Guide (auto-starts after boot loader dismissal)
+    stepOnboardingGuide(nowPerfMs);
 
     // Step queued AI / blueprint block placement & natural resource nodes
     stepPendingBuildQueue();
@@ -5354,6 +5668,12 @@ function frame(nowPerfMs: number): void {
         lastInteractKind = 'computer';
         lastInteractNodeId = null;
         hud.setInteractPrompt(t('computerPrompt'), 'terminal');
+      }
+    } else if (isNearArcadeCity(curPose.wx, curPose.ws)) {
+      if (lastInteractKind !== 'arcade') {
+        lastInteractKind = 'arcade';
+        lastInteractNodeId = null;
+        hud.setInteractPrompt(t('arcadePrompt'), 'bolt');
       }
     } else {
       const nearNode = resourceNodes.getNearbyNode(curPose.wx, curPose.ws, 5.2);

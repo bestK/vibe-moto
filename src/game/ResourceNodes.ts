@@ -244,11 +244,11 @@ export class ResourceNodeManager {
       const ds = signedTrackDelta(ws, wrappedOriginS);
       if (Math.abs(ds) > ACTIVE_RANGE) continue;
 
-      // Avoid landmarks: gas stations (~420, 1620 right), diners (~900, 2100 left), craft outpost (~44 right)
+      // Avoid landmarks: gas stations (~420, 1620 right), diners (~900, 2100 left), craft outpost (~44 right), arcade city (~135 right)
       const hSide = hash1(wSlot * 419 + 7);
       let side = hSide < 0.5 ? -1 : 1;
       if (wSlot === 0) side = -1; // welcoming starter clearing opposite the craft outpost
-      if ((Math.abs(ws - 420) < 35 || Math.abs(ws - 1620) < 35) && side > 0) side = -1;
+      if ((Math.abs(ws - 135) < 38 || Math.abs(ws - 420) < 35 || Math.abs(ws - 1620) < 35) && side > 0) side = -1;
       if ((Math.abs(ws - 900) < 35 || Math.abs(ws - 2100) < 35) && side < 0) side = 1;
 
       const latOffset = 16.5 + hash1(wSlot * 911 + 13) * 16.0;

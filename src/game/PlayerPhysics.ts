@@ -473,7 +473,7 @@ export class PlayerPhysics {
     this.spawnAt(targetS, 1.9, 18);
   }
 
-  teleportToWorld(wx: number, ws: number, voxels?: VoxelWorld): void {
+  teleportToWorld(wx: number, ws: number, voxels?: VoxelWorld, headingRad?: number): void {
     if (!Number.isFinite(wx) || !Number.isFinite(ws)) return;
     const st = this.state;
     const targetWs = ws < 0 ? wrapTrackS(ws) : ws;
@@ -494,8 +494,13 @@ export class PlayerPhysics {
     const lat = wx - roadX(targetWs);
     const roadBase = roadY(targetWs);
     const onRoad =
-      Math.abs(lat) <= ROAD_HALF_WIDTH - 0.5 && Math.abs(safeY - roadBase) < 1.5;
-    const yaw = roadForwardYaw(targetWs);
+      headingRad === undefined &&
+      Math.abs(lat) <= ROAD_HALF_WIDTH - 0.5 &&
+      Math.abs(safeY - roadBase) < 1.5;
+    const yaw =
+      typeof headingRad === 'number' && Number.isFinite(headingRad)
+        ? headingRad
+        : roadForwardYaw(targetWs);
 
     // Clear crash, combat, wheelie, spin-out & transient input state cleanly
     st.crashed = false;

@@ -681,14 +681,29 @@ html[data-drawer='open'] .vm-top-left-col,
   color: var(--vm-gold);
 }
 
-/* Live connection & count badge */
+/* Live connection & count badge (clickable to open Players & Room Roster) */
 .vm-net-badge {
+  appearance: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 32px;
   padding: 0 9px;
-  pointer-events: none;
+  color: var(--vm-text);
+  font-family: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  outline: none;
+}
+
+.vm-net-badge:hover,
+.vm-net-badge:focus-visible {
+  border-color: var(--vm-cyan);
+  background: rgba(16, 30, 46, 0.96);
+}
+
+.vm-net-badge:active {
+  transform: translate(1px, 1px);
 }
 
 .vm-net-dot {
@@ -2176,6 +2191,13 @@ html[data-combat='relic'] .vm-toast {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.vm-standings:hover {
+  border-color: var(--vm-cyan);
 }
 
 /* Contextual visibility: Standings shown ONLY while on-track riding & NOT in Relic */

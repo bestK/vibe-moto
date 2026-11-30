@@ -684,6 +684,17 @@ async function main() {
         { timeoutMs: 8000, label: 'boot loading overlay dismissed' }
       );
 
+      // Record whether fresh-profile OnboardingGuide auto-shows cleanly after boot loader dismisses
+      let bootGuideAutoShown = false;
+      try {
+        await cdp.waitFor(`window.__VMOTO_GUIDE__?.getState()?.active === true`, {
+          timeoutMs: 2000,
+          label: 'onboarding guide auto-show after boot',
+        });
+        bootGuideAutoShown = true;
+      } catch {}
+      globalThis.__E2E_BOOT_GUIDE_AUTO_SHOWN__ = bootGuideAutoShown;
+
       const missingGlbs = REQUIRED_GLBS.filter((f) => !glbResponses.has(f));
       const non200Glbs = [...glbResponses.entries()]
         .filter(([, v]) => v.status !== 200)
@@ -2367,6 +2378,375 @@ async function main() {
       );
     } catch (err) {
       recordFail('VOXEL_VEHICLE_COLLISION_AND_DESTRUCTION', err.message);
+    }
+
+    // ------------------------------------------------------------------
+    // TEST 19: ONBOARDING_GUIDE — Auto-Show, Live 5-Step Flow, Persistence & HUD Replay
+    // ------------------------------------------------------------------
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(
+        globalThis.__E2E_BOOT_GUIDE_AUTO_SHOWN__ === true,
+        'OnboardingGuide did not auto-show after #vm-boot-loader dismissed on fresh profile'
+      );
+
+      // Ensure desktop riding state on track
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      const wasOnFoot = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().onFoot`);
+      if (wasOnFoot) {
+        await cdp.pressKey('g', 'KeyG', 71);
+        await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
+          timeoutMs: 4000,
+          label: 'remount bike for ONBOARDING_GUIDE',
+        });
+      }
+      await cdp.eval(`window.__VMOTO_OPENWORLD__.returnToTrack()`);
+      await cdp.waitFrames(6);
+
+      // Start fresh guided walkthrough & verify zero overlap with HUD regions
+      await cdp.eval(`window.__VMOTO_GUIDE__.reset(); window.__VMOTO_GUIDE__.start(true);`);
+      await cdp.waitFor(`window.__VMOTO_GUIDE__.getState().active === true && window.__VMOTO_GUIDE__.getState().stepIndex === 0`, {
+        timeoutMs: 3000,
+        label: 'guide started at step 0',
+      });
+      await cdp.waitFrames(4);
+
+      const guideOverlap = await cdp.eval(`(() => {
+        const card = document.querySelector('.vm-guide-card');
+        if (!card) return ['missing .vm-guide-card'];
+        const gr = card.getBoundingClientRect();
+        if (gr.width < 100 || gr.height < 60) return ['card too small'];
+        const hits = [];
+        for (const sel of ['.vm-top-left', '.vm-standings', '.vm-minimap', '.vfx-skill-dock', '.vm-telemetry-cluster']) {
+          const el = document.querySelector(sel);
+          if (!el) continue;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const r = el.getBoundingClientRect();
+          const ox = Math.min(gr.right, r.right) - Math.max(gr.left, r.left);
+          const oy = Math.min(gr.bottom, r.bottom) - Math.max(gr.top, r.top);
+          if (ox > 4 && oy > 4) hits.push(sel + ':' + Math.round(ox) + 'x' + Math.round(oy));
+        }
+        return hits;
+      })()`);
+      assert(guideOverlap.length === 0, `Onboarding guide overlapped HUD: ${guideOverlap.join(', ')}`);
+
+      // Step 1 (ride): hold W + steer D -> A
+      await cdp.keyDown('w', 'KeyW', 87);
+      await cdp.keyDown('d', 'KeyD', 68);
+      try {
+        await cdp.waitFor(`window.__VMOTO_GUIDE__.getState().stepIndex === 1`, {
+          timeoutMs: 7000,
+          label: 'guide step 1 (ride) -> step 2 (combat)',
+        });
+      } finally {
+        await cdp.keyUp('d', 'KeyD', 68).catch(() => {});
+        await cdp.keyUp('w', 'KeyW', 87).catch(() => {});
+      }
+
+      // Step 2 (combat): Space hop/wheelie
+      await cdp.waitFrames(4);
+      await cdp.pressKey(' ', 'Space', 32);
+      await cdp.waitFor(`window.__VMOTO_GUIDE__.getState().stepIndex === 2`, {
+        timeoutMs: 4000,
+        label: 'guide step 2 (combat) -> step 3 (skill)',
+      });
+
+      // Step 3 (skill): Shift nitro / KeyF skill
+      await cdp.waitFrames(4);
+      await cdp.pressKey('f', 'KeyF', 70);
+      const stepAfterF = await cdp.eval(`window.__VMOTO_GUIDE__.getState().stepIndex`);
+      if (stepAfterF === 2) {
+        await cdp.keyDown('Shift', 'ShiftLeft', 16);
+        await sleep(160);
+        await cdp.keyUp('Shift', 'ShiftLeft', 16);
+      }
+      await cdp.waitFor(`window.__VMOTO_GUIDE__.getState().stepIndex === 3`, {
+        timeoutMs: 4000,
+        label: 'guide step 3 (skill) -> step 4 (explore)',
+      });
+
+      // Step 4 (explore): KeyG dismount
+      await cdp.waitFrames(4);
+      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.waitFor(`window.__VMOTO_GUIDE__.getState().stepIndex === 4`, {
+        timeoutMs: 4000,
+        label: 'guide step 4 (explore) -> step 5 (world)',
+      });
+
+      // Step 5 (world): click Finish button -> completes, hides root, persists to localStorage
+      await cdp.waitFrames(4);
+      await cdp.clickSelector('[data-guide-action="next"]');
+      await cdp.waitFor(
+        `window.__VMOTO_GUIDE__.getState().completed === true && window.__VMOTO_GUIDE__.getState().active === false`,
+        { timeoutMs: 3000, label: 'guide completed cleanly' }
+      );
+      const completedCheck = await cdp.eval(`(() => {
+        const root = document.querySelector('.vm-guide-root');
+        const st = root ? getComputedStyle(root) : null;
+        const persisted = JSON.parse(localStorage.getItem('vibemoto_onboarding_v2') || 'null');
+        return {
+          display: st?.display,
+          pointerEvents: st?.pointerEvents,
+          persistedCompleted: Boolean(persisted?.completed),
+        };
+      })()`);
+      assert(
+        completedCheck.display === 'none' && completedCheck.pointerEvents === 'none',
+        `Expected hidden guide root after completion, got ${JSON.stringify(completedCheck)}`
+      );
+      assert(completedCheck.persistedCompleted, 'Expected vibemoto_onboarding_v2 completed=true in localStorage');
+
+      // Reload & verify persistence (does NOT auto-pop again)
+      await cdp.send('Page.reload');
+      await cdp.waitFor(
+        `document.getElementById('vm-boot-loader') === null && window.__VMOTO_BOOT__?.done === true && Boolean(window.__VMOTO_GUIDE__)`,
+        { timeoutMs: 20000, label: 'boot dismiss after reload for onboarding persistence' }
+      );
+      await sleep(550);
+      const reloadState = await cdp.eval(`window.__VMOTO_GUIDE__.getState()`);
+      assert(
+        reloadState.active === false && reloadState.completed === true,
+        `Guide unexpectedly auto-popped after reload: ${JSON.stringify(reloadState)}`
+      );
+
+      // Replay via HUD menu drawer button & verify Skip persistence
+      await cdp.waitFrames(6);
+      await cdp.clickSelector('[data-hud-action="drawer-toggle"]');
+      await cdp.waitFrames(4);
+      const drawerOpenedFirst = await cdp.eval(`document.querySelector('.vm-utility-drawer.is-open') !== null`);
+      if (!drawerOpenedFirst) {
+        await cdp.clickSelector('[data-hud-action="drawer-toggle"]');
+      }
+      await cdp.waitFor(`document.querySelector('.vm-utility-drawer.is-open') !== null`, {
+        timeoutMs: 3000,
+        label: 'HUD utility drawer open',
+      });
+      await cdp.waitFrames(4);
+      await cdp.clickSelector('[data-hud-action="replay-tutorial"]');
+      await cdp.waitFor(
+        `window.__VMOTO_GUIDE__.getState().active === true && window.__VMOTO_GUIDE__.getState().stepIndex === 0 && document.querySelector('.vm-utility-drawer.is-open') === null`,
+        { timeoutMs: 3000, label: 'HUD Replay reopened guide & closed drawer' }
+      );
+
+      await cdp.waitFrames(4);
+      await cdp.clickSelector('[data-guide-action="skip"]');
+      await cdp.waitFor(
+        `window.__VMOTO_GUIDE__.getState().active === false && window.__VMOTO_GUIDE__.getState().skipped === true`,
+        { timeoutMs: 3000, label: 'guide skipped cleanly' }
+      );
+      const skipCheck = await cdp.eval(`(() => {
+        window.__VMOTO_GUIDE__.start(false);
+        const st = window.__VMOTO_GUIDE__.getState();
+        const persisted = JSON.parse(localStorage.getItem('vibemoto_onboarding_v2') || 'null');
+        return { active: st.active, skipped: st.skipped, persistedSkipped: Boolean(persisted?.skipped) };
+      })()`);
+      assert(
+        !skipCheck.active && skipCheck.skipped && skipCheck.persistedSkipped,
+        `Expected skip state persisted & non-auto-starting, got ${JSON.stringify(skipCheck)}`
+      );
+
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, 'Errors occurred during ONBOARDING_GUIDE flow');
+
+      recordPass(
+        'ONBOARDING_GUIDE',
+        'Auto-shown post-boot (0 HUD overlap), live 5-step progression (ride->combat->skill->explore->world), reload persistence, HUD drawer Replay & Skip verified'
+      );
+    } catch (err) {
+      recordFail('ONBOARDING_GUIDE', err.message);
+    }
+
+    // ------------------------------------------------------------------
+    // TEST 20: ARCADE_CITY — 3D Exterior, 6-Room Lobby, Snowball Fight & CS 1.6 Live Gameplay
+    // ------------------------------------------------------------------
+    try {
+      const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+
+      const sampleArcadeCanvas = () =>
+        cdp.eval(`(() => {
+          const c = document.querySelector('canvas.vm-arcade-canvas');
+          if (!c || c.width < 10 || c.height < 10) return { ok: false };
+          const ctx = c.getContext('2d');
+          if (!ctx) return { ok: false };
+          const d = ctx.getImageData(0, 0, c.width, c.height).data;
+          const colors = new Set();
+          let nonZero = 0, samples = 0, hash = 0;
+          const step = Math.max(4, Math.floor(d.length / 4 / 2000)) * 4;
+          for (let i = 0; i < d.length; i += step) {
+            const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+            samples++;
+            if (a > 10 && (r > 5 || g > 5 || b > 5)) nonZero++;
+            colors.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+            hash = ((hash * 31) + r + g * 3 + b * 7) | 0;
+          }
+          return { ok: true, w: c.width, h: c.height, nonZeroRatio: nonZero / Math.max(1, samples), uniqueColors: colors.size, hash };
+        })()`);
+
+      // 1. Teleport to 3D 娱乐城 entrance & verify proximity interact pill
+      await cdp.eval(`window.__VMOTO_OPENWORLD__.teleportToArcade()`, true);
+      await cdp.waitFrames(10);
+      const entrance = await cdp.eval(`(() => {
+        const pill = document.querySelector('.vm-interact-pill');
+        const st = pill ? getComputedStyle(pill) : null;
+        const vis = Boolean(pill && !pill.classList.contains('is-hidden') && st && st.display !== 'none' && parseFloat(st.opacity) > 0.1);
+        const toast = document.querySelector('.vm-toast')?.textContent?.trim() || '';
+        return { vis, text: pill?.textContent?.trim() || '', toast };
+      })()`);
+      assert(entrance.vis, `Expected proximity .vm-interact-pill at Arcade entrance, got ${JSON.stringify(entrance)}`);
+      assert(!entrance.toast.includes('{name}'), `Teleport toast interpolated literally: "${entrance.toast}"`);
+
+      // 2. Press E to open 娱乐城 Lobby, verify 6 rooms & zero overflow on desktop + mobile
+      await cdp.pressKey('e', 'KeyE', 69);
+      await cdp.waitFor(`window.__VMOTO_ARCADE__?.isOpen() === true`, {
+        timeoutMs: 4000,
+        label: 'ArcadeCityModal opened via E',
+      });
+      await cdp.waitFrames(8);
+
+      const lobbyDesk = await cdp.eval(`(() => {
+        const rooms = Array.from(document.querySelectorAll('[data-arcade-room]')).map((el) => el.getAttribute('data-arcade-room'));
+        const overflow = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth;
+        return {
+          htmlModal: document.documentElement.dataset.modal,
+          rooms,
+          overflow,
+        };
+      })()`);
+      assert(lobbyDesk.htmlModal === 'arcade', `Expected data-modal="arcade", got "${lobbyDesk.htmlModal}"`);
+      assert(lobbyDesk.overflow <= 0, `Desktop arcade lobby overflow: +${lobbyDesk.overflow}px`);
+      for (const rid of ['snow-1', 'snow-2', 'snow-3', 'cs-1', 'cs-2', 'cs-3']) {
+        assert(lobbyDesk.rooms.includes(rid), `Missing arcade room button: ${rid}`);
+      }
+
+      // Verify mobile 390x844 zero overflow in lobby
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      await cdp.eval(`window.dispatchEvent(new Event('resize'))`);
+      await cdp.waitFrames(6);
+      const mobileOverflow = await cdp.eval(
+        `Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth`
+      );
+      assert(mobileOverflow <= 0, `Mobile arcade lobby overflow: +${mobileOverflow}px`);
+
+      // Restore desktop 1280x800
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.eval(`window.dispatchEvent(new Event('resize'))`);
+      await cdp.waitFrames(6);
+
+      // 3. Real pointer click into Snowball snow-1, exercise live input & switch snow-2/snow-3
+      await cdp.clickSelector('[data-arcade-room="snow-1"]');
+      await cdp.waitFor(
+        `window.__VMOTO_ARCADE__.getState().view === 'playing' && window.__VMOTO_ARCADE__.getState().activeRoomId === 'snow-1'`,
+        { timeoutMs: 4000, label: 'Snowball snow-1 entered via click' }
+      );
+      await cdp.waitFrames(10);
+      const snow1A = await sampleArcadeCanvas();
+      const stagePt = await cdp.eval(`(() => {
+        const r = document.querySelector('canvas.vm-arcade-canvas').getBoundingClientRect();
+        return { x: r.left + r.width * 0.62, y: r.top + r.height * 0.48, cx: r.left + r.width * 0.5, cy: r.top + r.height * 0.5 };
+      })()`);
+      await cdp.keyDown('w', 'KeyW', 87);
+      await cdp.mouseClick(stagePt.x, stagePt.y, 'left');
+      await sleep(220);
+      await cdp.pressKey(' ', 'Space', 32);
+      await cdp.keyUp('w', 'KeyW', 87);
+      await cdp.waitFrames(6);
+      const snow1B = await sampleArcadeCanvas();
+      assert(
+        snow1A.ok && snow1B.ok && snow1B.nonZeroRatio > 0.5 && snow1B.uniqueColors > 12 && snow1A.hash !== snow1B.hash,
+        `Snowball canvas not animating cleanly: ${JSON.stringify({ snow1A, snow1B })}`
+      );
+      await cdp.eval(`window.__VMOTO_ARCADE__.joinRoom('snowball', 2)`);
+      await cdp.waitFrames(6);
+      assert((await cdp.eval(`window.__VMOTO_ARCADE__.getState().activeRoomId`)) === 'snow-2', 'Failed switching to snow-2');
+      await cdp.eval(`window.__VMOTO_ARCADE__.joinRoom('snowball', 3)`);
+      await cdp.waitFrames(6);
+      assert((await cdp.eval(`window.__VMOTO_ARCADE__.getState().activeRoomId`)) === 'snow-3', 'Failed switching to snow-3');
+
+      // 4. CS 1.6 cs-1 (de_dust2) live movement, shooting, weapons 1-4 + AWP scope & switch cs-2/cs-3
+      await cdp.eval(`window.__VMOTO_ARCADE__.joinRoom('cs16', 1)`);
+      await cdp.waitFor(`window.__VMOTO_ARCADE__.getState().activeRoomId === 'cs-1'`, {
+        timeoutMs: 4000,
+        label: 'CS 1.6 cs-1 entered',
+      });
+      await cdp.waitFrames(10);
+      const cs1A = await sampleArcadeCanvas();
+      await cdp.keyDown('w', 'KeyW', 87);
+      await sleep(240);
+      await cdp.keyUp('w', 'KeyW', 87);
+      await cdp.mouseClick(stagePt.cx, stagePt.cy, 'left');
+      const csWeapons = new Set();
+      for (const [k, code, kc] of [['2', 'Digit2', 50], ['3', 'Digit3', 51], ['4', 'Digit4', 52], ['1', 'Digit1', 49]]) {
+        await cdp.pressKey(k, code, kc);
+        await cdp.waitFrames(3);
+        const w = await cdp.eval(`window.__VMOTO_ARCADE__.getState().hud?.weaponLabel || ''`);
+        if (w) csWeapons.add(w);
+        if (k === '3') {
+          await cdp.mouseClick(stagePt.cx, stagePt.cy, 'right');
+          await cdp.waitFrames(3);
+          await cdp.mouseClick(stagePt.cx, stagePt.cy, 'right');
+        }
+      }
+      const cs1B = await sampleArcadeCanvas();
+      assert(
+        cs1A.ok && cs1B.ok && cs1B.nonZeroRatio > 0.5 && cs1B.uniqueColors > 12 && cs1A.hash !== cs1B.hash,
+        `CS 1.6 canvas not animating cleanly: ${JSON.stringify({ cs1A, cs1B })}`
+      );
+      assert(csWeapons.size >= 4, `Expected 4 distinct CS 1.6 weapons (1-4), got [${[...csWeapons].join(', ')}]`);
+      await cdp.eval(`window.__VMOTO_ARCADE__.joinRoom('cs16', 2)`);
+      await cdp.waitFrames(6);
+      assert((await cdp.eval(`window.__VMOTO_ARCADE__.getState().activeRoomId`)) === 'cs-2', 'Failed switching to cs-2');
+      await cdp.eval(`window.__VMOTO_ARCADE__.joinRoom('cs16', 3)`);
+      await cdp.waitFrames(6);
+      assert((await cdp.eval(`window.__VMOTO_ARCADE__.getState().activeRoomId`)) === 'cs-3', 'Failed switching to cs-3');
+
+      // 5. Clean exit to open world + verify HUD drawer & World Map landmark entry
+      await cdp.eval(`window.__VMOTO_ARCADE__.close()`);
+      await cdp.waitFor(`window.__VMOTO_ARCADE__.isOpen() === false`, { timeoutMs: 3000, label: 'Arcade closed' });
+      await cdp.waitFrames(6);
+      const closedState = await cdp.eval(`(() => {
+        const m = document.querySelector('.vm-arcade-modal');
+        const st = m ? getComputedStyle(m) : null;
+        return { htmlModal: document.documentElement.dataset.modal, display: st?.display, pe: st?.pointerEvents };
+      })()`);
+      assert(
+        closedState.htmlModal === 'none' && closedState.display === 'none' && closedState.pe === 'none',
+        `Arcade modal did not close cleanly: ${JSON.stringify(closedState)}`
+      );
+
+      const errAfter = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
+      assert(errAfter === errBefore, 'Errors occurred during ARCADE_CITY flow');
+
+      recordPass(
+        'ARCADE_CITY',
+        `3D entrance proximity+E OK, 6-room lobby (0 desktop/mobile overflow), Snowball (snow-1/2/3) & CS 1.6 (cs-1/2/3, 4 weapons+AWP scope) live animated, clean exit OK`
+      );
+    } catch (err) {
+      try {
+        await cdp.eval(`window.__VMOTO_ARCADE__?.close?.()`);
+      } catch {}
+      recordFail('ARCADE_CITY', err.message);
     }
 
     // Final error sweep across entire session

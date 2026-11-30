@@ -242,6 +242,17 @@ const ZH_DICT = {
   navArrivedToast: '已抵达目的地：{label}',
   navCancelledToast: '已取消导航',
   navLabel: '导航',
+  tutorialBtn: '新手指引',
+  tutorialBtnTitle: '重温交互式新手指引教学',
+  onboardingCompleteToast: '新手指引完成！奖励 +{coins} 金币',
+  onboardingCompleteReplayToast: '新手指引完成！祝你飙车愉快',
+  arcadeBtn: '娱乐城',
+  arcadeBtnTitle: '进入 3D 娱乐城大厅（雪球大作战 · CS 1.6）',
+  arcadePrompt: '进入 3D 娱乐城（雪球 / CS 1.6）',
+  arcadeRewardToast: '🏆 娱乐城结算奖励 +{coins} 金币！',
+  arcadeLandmarkLabel: 'VIBE 娱乐城',
+  onlinePlayersTitle: '在线玩家 ({count}) · 点击查看玩家列表与位置',
+  standingsClickTitle: '点击查看在线玩家与赛道车手列表',
 } as const;
 
 export type I18nKey = keyof typeof ZH_DICT;
@@ -483,6 +494,17 @@ const EN_DICT: Record<I18nKey, string> = {
   navArrivedToast: 'Arrived at {label}',
   navCancelledToast: 'Navigation cancelled',
   navLabel: 'NAV',
+  tutorialBtn: 'TUTORIAL',
+  tutorialBtnTitle: 'Replay Interactive Onboarding Guide',
+  onboardingCompleteToast: 'TUTORIAL COMPLETE! +{coins} COINS',
+  onboardingCompleteReplayToast: 'TUTORIAL COMPLETE! ENJOY THE RIDE',
+  arcadeBtn: 'ARCADE',
+  arcadeBtnTitle: 'Enter 3D Arcade City Lobby (Snowball · CS 1.6)',
+  arcadePrompt: 'ENTER ARCADE CITY (SNOWBALL / CS 1.6)',
+  arcadeRewardToast: '🏆 ARCADE REWARD +{coins} COINS!',
+  arcadeLandmarkLabel: 'ARCADE CITY',
+  onlinePlayersTitle: 'Online Players ({count}) · Click for Player Roster',
+  standingsClickTitle: 'Click to view Online Players & Track Riders',
 };
 
 const ITEM_NAMES: Readonly<Record<Lang, Readonly<Record<ItemType, string>>>> = {

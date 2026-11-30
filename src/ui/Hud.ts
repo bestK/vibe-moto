@@ -121,13 +121,16 @@ export interface HudCallbacks {
   onOpenEconomy?(tab?: 'shop' | 'market' | 'bag' | 'blueprints'): void;
   onOpenAiBuilder?(): void;
   onOpenWorldMap?(): void;
+  onOpenPlayers?(): void;
   onOpenAvatarStudio?(): void;
+  onOpenArcadeCity?(): void;
   onInteract?(): void;
   onStashItem?(): void;
   onCancelNavigation?(): void;
   onDrawerToggle?(open: boolean): void;
   onTogglePerf?(): boolean;
   onToggleSkillMode?(): void;
+  onReplayTutorial?(): void;
 }
 
 const STANDINGS_SLOTS = 5;
@@ -288,7 +291,7 @@ export class Hud {
   private readonly nameplateEl: HTMLDivElement;
   private readonly nameTextEl: HTMLSpanElement;
   private readonly nameInputEl: HTMLInputElement;
-  private readonly netBadgeEl: HTMLDivElement;
+  private readonly netBadgeEl: HTMLButtonElement;
   private readonly netCountEl: HTMLSpanElement;
   private readonly muteBtnEl: HTMLButtonElement;
   private readonly pxBtnEl: HTMLButtonElement;
@@ -326,6 +329,8 @@ export class Hud {
   private readonly shopBagBadgeEl: HTMLSpanElement;
   private readonly aiBuildBtnEl: HTMLButtonElement;
   private readonly aiBuildLabelEl: HTMLSpanElement;
+  private readonly arcadeBtnEl: HTMLButtonElement;
+  private readonly arcadeLabelEl: HTMLSpanElement;
   // Collapsible Utility Drawer & Quick Controls
   private readonly drawerToggleBtnEl: HTMLButtonElement;
   private readonly drawerBadgeEl: HTMLSpanElement;
@@ -334,6 +339,8 @@ export class Hud {
   private readonly drawerSettingsTitleEl: HTMLDivElement;
   private readonly keycapsToggleBtnEl: HTMLButtonElement;
   private readonly perfToggleBtnEl: HTMLButtonElement;
+  private readonly tutorialBtnEl: HTMLButtonElement;
+  private readonly tutorialLabelEl: HTMLSpanElement;
   private readonly drawerCamBtnEl: HTMLButtonElement;
   private readonly drawerCamLabelEl: HTMLSpanElement;
   private readonly drawerPxBtnEl: HTMLButtonElement;
@@ -829,10 +836,14 @@ export class Hud {
 
     this.riderPillEl.append(this.avatarBtnEl, this.nameplateEl, this.avatarPopoverEl);
 
-    // Connection & count badge
-    this.netBadgeEl = document.createElement('div');
+    // Connection & count badge (clickable to open live Players & Room Roster)
+    this.netBadgeEl = document.createElement('button');
+    this.netBadgeEl.type = 'button';
     this.netBadgeEl.className = 'vm-slab vm-net-badge';
     this.netBadgeEl.dataset.status = 'connecting';
+    this.netBadgeEl.dataset.hudAction = 'open-players';
+    this.netBadgeEl.setAttribute('aria-label', 'Online players and room roster');
+    this.netBadgeEl.title = t('onlinePlayersTitle', { count: 1 });
 
     const netDot = document.createElement('span');
     netDot.className = 'vm-net-dot';
@@ -842,6 +853,18 @@ export class Hud {
     this.netCountEl.textContent = '1';
 
     this.netBadgeEl.append(netDot, this.netCountEl);
+    this.netBadgeEl.addEventListener('click', (e: MouseEvent) => {
+      e.stopPropagation();
+      if (this.editingName) {
+        this.finishEditingName(true);
+      }
+      if (this.avatarPopoverOpen) {
+        this.setAvatarPopoverOpen(false);
+      }
+      this.setDrawerOpen(false);
+      this.callbacks.onOpenPlayers?.();
+      this.netBadgeEl.blur();
+    });
 
     // Compact action buttons
     const actions = document.createElement('div');
@@ -1169,6 +1192,33 @@ export class Hud {
       this.aiBuildBtnEl.blur();
     });
 
+    // 3D Arcade City (娱乐城: Snowball Fight + CS 1.6) quick-entry button
+    this.arcadeBtnEl = document.createElement('button');
+    this.arcadeBtnEl.type = 'button';
+    this.arcadeBtnEl.className = 'vm-btn vm-btn-arcade vm-drawer-item';
+    this.arcadeBtnEl.dataset.hudAction = 'open-arcade';
+    this.arcadeBtnEl.title = t('arcadeBtnTitle');
+    this.arcadeBtnEl.setAttribute('aria-label', 'Arcade City');
+    this.arcadeBtnEl.style.gridColumn = '1 / -1';
+    this.arcadeBtnEl.style.borderColor = '#38e2d4';
+    this.arcadeBtnEl.style.background =
+      'linear-gradient(90deg, rgba(14, 38, 52, 0.96), rgba(44, 24, 14, 0.94))';
+    const arcadeIcon = document.createElement('span');
+    arcadeIcon.className = 'vm-btn-icon';
+    arcadeIcon.innerHTML = getPixelIconSvg('bolt', 'vm-icon-sm');
+    this.arcadeLabelEl = document.createElement('span');
+    this.arcadeLabelEl.className = 'vm-drawer-label';
+    this.arcadeLabelEl.textContent = t('arcadeBtn');
+    const arcadeSub = document.createElement('span');
+    arcadeSub.className = 'vm-btn-key-tag';
+    arcadeSub.textContent = '雪球·CS1.6';
+    this.arcadeBtnEl.append(arcadeIcon, this.arcadeLabelEl, arcadeSub);
+    this.arcadeBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
+      this.callbacks.onOpenArcadeCity?.();
+      this.arcadeBtnEl.blur();
+    });
+
     // Utility Drawer Toggle Button [☰] (always visible in 1-row top bar)
     this.drawerToggleBtnEl = document.createElement('button');
     this.drawerToggleBtnEl.type = 'button';
@@ -1242,6 +1292,25 @@ export class Hud {
       this.perfToggleBtnEl.blur();
     });
 
+    this.tutorialBtnEl = document.createElement('button');
+    this.tutorialBtnEl.type = 'button';
+    this.tutorialBtnEl.className = 'vm-btn vm-btn-tutorial';
+    this.tutorialBtnEl.dataset.hudAction = 'replay-tutorial';
+    this.tutorialBtnEl.setAttribute('aria-label', 'Replay Onboarding Tutorial');
+    this.tutorialBtnEl.title = t('tutorialBtnTitle');
+    const tutorialIcon = document.createElement('span');
+    tutorialIcon.className = 'vm-btn-icon';
+    tutorialIcon.innerHTML = getPixelIconSvg('flag', 'vm-icon-sm');
+    this.tutorialLabelEl = document.createElement('span');
+    this.tutorialLabelEl.className = 'vm-tutorial-label';
+    this.tutorialLabelEl.textContent = t('tutorialBtn');
+    this.tutorialBtnEl.append(tutorialIcon, this.tutorialLabelEl);
+    this.tutorialBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
+      this.callbacks.onReplayTutorial?.();
+      this.tutorialBtnEl.blur();
+    });
+
     this.drawerPxBtnEl = document.createElement('button');
     this.drawerPxBtnEl.type = 'button';
     this.drawerPxBtnEl.className = 'vm-btn vm-drawer-display-btn';
@@ -1290,6 +1359,7 @@ export class Hud {
     const launchGrid = document.createElement('div');
     launchGrid.className = 'vm-drawer-grid';
     launchGrid.append(
+      this.arcadeBtnEl,
       this.homeBtnEl,
       this.mapBtnEl,
       this.shopBtnEl,
@@ -1314,6 +1384,7 @@ export class Hud {
       this.regroupBtnEl,
       this.keycapsToggleBtnEl,
       this.perfToggleBtnEl,
+      this.tutorialBtnEl,
       this.drawerPxBtnEl,
       this.drawerCamBtnEl
     );
@@ -1546,6 +1617,14 @@ export class Hud {
     const standingsEl = document.createElement('div');
     standingsEl.className = 'vm-slab vm-standings';
     standingsEl.dataset.hudPanel = 'standings';
+    standingsEl.dataset.hudAction = 'open-players';
+    standingsEl.title = t('standingsClickTitle');
+    standingsEl.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
+    standingsEl.addEventListener('click', (e: MouseEvent) => {
+      e.stopPropagation();
+      this.setDrawerOpen(false);
+      this.callbacks.onOpenPlayers?.();
+    });
 
     this.standingsMiniEl = document.createElement('div');
     this.standingsMiniEl.className = 'vm-standings-mini';
@@ -2857,6 +2936,7 @@ export class Hud {
     if (this.onlineCount !== safeCount) {
       this.onlineCount = safeCount;
       this.netCountEl.textContent = String(safeCount);
+      this.netBadgeEl.title = t('onlinePlayersTitle', { count: safeCount });
     }
     this.syncRegroupState(status === 'online' && safeCount > 1);
   }
@@ -3739,6 +3819,8 @@ export class Hud {
     this.keycapsToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏键位提示' : 'Toggle Keycaps';
     this.perfToggleBtnEl.textContent = getLang() === 'zh' ? '性能' : 'PERF';
     this.perfToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏性能监控' : 'Toggle Perf Overlay';
+    this.tutorialLabelEl.textContent = t('tutorialBtn');
+    this.tutorialBtnEl.title = t('tutorialBtnTitle');
     this.buildSwitchBtnEl.textContent = getLang() === 'zh' ? '[Z] 切建造' : '[Z] Build';
     this.buildSwitchBtnEl.title = getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';
     this.homeHostBadgeEl.textContent = t('hostBadge');
@@ -3840,6 +3922,9 @@ export class Hud {
     this.avatarStudioLabelEl.textContent = t('avatarStudioBtn');
     this.aiBuildBtnEl.title = t('aiBuildBtnTitle');
     this.aiBuildLabelEl.textContent = t('aiBuildBtn');
+    this.arcadeBtnEl.title = t('arcadeBtnTitle');
+    this.arcadeLabelEl.textContent = t('arcadeBtn');
+    this.netBadgeEl.title = t('onlinePlayersTitle', { count: this.onlineCount });
     this.bagStashBtnEl.title = t('stashItemTitle');
     this.bagStashLabelEl.textContent = t('stashItemBtn');
     this.buildHintEl.textContent = t('buildHint');

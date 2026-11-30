@@ -507,6 +507,28 @@ export class MinimapHud {
       }
     }
 
+    // 9c. Permanent 3D Arcade City Landmark marker
+    const arcade = snapshot.arcadeCity;
+    if (arcade) {
+      const ap = toScreen(arcade.wx, arcade.ws);
+      const margin = 6;
+      if (ap.sx >= margin && ap.sx <= w - margin && ap.sy >= margin && ap.sy <= h - margin) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 190, 59, ${0.45 + pulse * 0.45})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(ap.sx, ap.sy, 4.5 + pulse * 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ff9f1c';
+        ctx.strokeStyle = '#38e2d4';
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(ap.sx - 3.2, ap.sy - 3.2, 6.4, 6.4);
+        ctx.strokeRect(ap.sx - 3.2, ap.sy - 3.2, 6.4, 6.4);
+        ctx.restore();
+      }
+    }
+
     // 10. Local Player Heading Arrow (always crisp center)
     ctx.save();
     ctx.translate(cx, cy);

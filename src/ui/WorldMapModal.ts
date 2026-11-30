@@ -1,4 +1,5 @@
 import { TRACK_LENGTH, roadX, wrapTrackS } from '../game/RoadMath';
+import { getAvatarDataUrl, getRiderAvatarDataUrl } from '../game/PixelAvatars';
 import { getLang } from '../i18n';
 import {
   getBlockCatalogEntry,
@@ -19,6 +20,12 @@ export interface WorldMapRemotePlayer {
   ws: number;
   onFoot?: boolean;
   color?: string;
+  avatarIdx?: number;
+  speedKmh?: number;
+  kos?: number;
+  distM?: number;
+  isBot?: boolean;
+  deliveryRole?: 'meituan' | 'eleme' | null;
 }
 
 export interface WorldMapResourceNode {
@@ -56,12 +63,30 @@ export interface WorldMapActiveRelic {
   isLocalJoined: boolean;
 }
 
+export interface WorldMapArcadeCity {
+  wx: number;
+  ws: number;
+  entranceWx: number;
+  entranceWs: number;
+  labelZh: string;
+  labelEn: string;
+}
+
 export interface WorldMapSnapshot {
   playerWx: number;
   playerWy?: number;
   playerWs: number;
   playerYaw: number;
+  localId?: string;
+  localName?: string;
+  localAvatarIdx?: number;
+  localSpeedKmh?: number;
+  localOnFoot?: boolean;
+  roomCode?: string;
+  roomTitle?: string;
+  connStatus?: 'connecting' | 'online' | 'offline';
   remotePlayers: readonly WorldMapRemotePlayer[];
+  trackBots?: readonly WorldMapRemotePlayer[];
   markers: readonly MapMarker[];
   intruders: readonly IntruderRecord[];
   resourceNodes: readonly WorldMapResourceNode[];
@@ -70,6 +95,7 @@ export interface WorldMapSnapshot {
   teleportCards: number;
   navTarget?: WorldMapNavTarget | null;
   activeRelic?: WorldMapActiveRelic | null;
+  arcadeCity?: WorldMapArcadeCity | null;
 }
 
 export interface WorldMapModalCallbacks {
@@ -85,6 +111,9 @@ export interface WorldMapModalCallbacks {
   onNavigateTo?(wx: number, ws: number, label: string): void;
   onCancelNavigation?(): void;
   onJoinCoopRelic?(): void;
+  onOpenArcadeCity?(): void;
+  onCopyRoomLink?(): void;
+  onOpenRoomLobby?(): void;
   onAddMarker(
     name: string,
     wx: number,
@@ -1365,6 +1394,47 @@ export class WorldMapModal {
       });
     }
 
+    // 10c. Permanent 3D Arcade City (娱乐城) Landmark Beacon
+    const arcade = this.snapshot.arcadeCity;
+    if (arcade) {
+      const ap = this.worldToScreen(arcade.wx, arcade.ws);
+      if (ap.sx > -40 && ap.sx < w + 40 && ap.sy > -40 && ap.sy < h + 40) {
+        const arcPulse = (nowMs * 0.0014) % 1;
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 190, 59, ${(1 - arcPulse) * 0.65})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(ap.sx, ap.sy, 8 + arcPulse * 18, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(56, 226, 212, 0.22)';
+        ctx.beginPath();
+        ctx.arc(ap.sx, ap.sy, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Neon Arcade Star/House emblem
+        ctx.fillStyle = '#ff9f1c';
+        ctx.strokeStyle = '#38e2d4';
+        ctx.lineWidth = 2;
+        ctx.fillRect(ap.sx - 6, ap.sy - 6, 12, 12);
+        ctx.strokeRect(ap.sx - 6, ap.sy - 6, 12, 12);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ap.sx - 2, ap.sy - 2, 4, 4);
+        ctx.restore();
+
+        const isZh = getLang() === 'zh';
+        pendingLabels.push({
+          text: isZh ? `🎮 ${arcade.labelZh}` : `🎮 ${arcade.labelEn}`,
+          x: ap.sx + 12,
+          y: ap.sy,
+          textColor: '#fde68a',
+          borderColor: '#38e2d4',
+          priority: 98,
+          force: true,
+        });
+      }
+    }
+
     // 11. Selected Target Crosshair
     if (this.selectedWx !== null && this.selectedWs !== null) {
       const sel = this.worldToScreen(this.selectedWx, this.selectedWs);
@@ -1424,9 +1494,11 @@ export class WorldMapModal {
     const relicSig = r
       ? `${r.runId}:${r.wave}:${Math.round(r.relicHp / 10)}:${r.coopCount}:${r.isLocalJoined ? 1 : 0}`
       : 'none';
+    const arc = this.snapshot.arcadeCity;
+    const arcSig = arc ? `${Math.round(arc.wx)},${Math.round(arc.ws)}:${getLang()}` : 'none';
     if (this.activeTab === 'markers') {
       return (
-        `m|${relicSig}|` +
+        `m|${relicSig}|${arcSig}|` +
         this.snapshot.markers.map((m) => `${m.id}:${m.name}:${Math.round(m.wx)},${Math.round(m.ws)}`).join(';')
       );
     }
@@ -1450,10 +1522,19 @@ export class WorldMapModal {
           .join(';')
       );
     }
+    const bots = this.snapshot.trackBots ?? [];
     return (
-      'p|' +
+      `p|${getLang()}|${this.snapshot.roomCode ?? 'global'}|${this.snapshot.connStatus ?? ''}|` +
+      `${this.snapshot.localName ?? ''}:${Math.round((this.snapshot.localSpeedKmh ?? 0) / 5)}:${this.snapshot.localOnFoot ? 1 : 0}|` +
       this.snapshot.remotePlayers
-        .map((p) => `${p.id}:${p.name}:${Math.round(p.wx)},${Math.round(p.ws)}:${p.onFoot ? 1 : 0}`)
+        .map(
+          (p) =>
+            `${p.id}:${p.name}:${Math.round(p.wx / 4)},${Math.round(p.ws / 4)}:${p.onFoot ? 1 : 0}:${Math.round((p.speedKmh ?? 0) / 8)}`
+        )
+        .join(';') +
+      '|b|' +
+      bots
+        .map((b) => `${b.id}:${b.name}:${Math.round((b.distM ?? 0) / 10)}`)
         .join(';')
     );
   }
@@ -1738,6 +1819,92 @@ export class WorldMapModal {
           this.cb.onJoinCoopRelic?.();
         });
         actions.appendChild(joinBtn);
+      }
+
+      card.append(title, meta, actions);
+      this.panelBodyEl.appendChild(card);
+    }
+
+    // Permanent 3D Arcade City (娱乐城) Landmark Card with Free Teleport & Direct Entry
+    const arcade = this.snapshot.arcadeCity;
+    if (arcade) {
+      const isZh = getLang() === 'zh';
+      const card = document.createElement('div');
+      card.dataset.mapLandmark = 'arcade-city';
+      card.style.cssText =
+        'padding:8px 9px;border-radius:8px;border:1px solid rgba(56,226,212,0.68);background:linear-gradient(135deg,rgba(12,26,44,0.94),rgba(42,20,16,0.9));margin-bottom:8px;display:flex;flex-direction:column;gap:5px;';
+
+      const title = document.createElement('div');
+      title.style.cssText =
+        'font-size:11px;font-weight:800;color:#fde68a;display:flex;justify-content:space-between;align-items:center;';
+      title.textContent = isZh ? `🎮 ${arcade.labelZh}` : `🎮 ${arcade.labelEn}`;
+      const badge = document.createElement('span');
+      badge.style.cssText =
+        'font-size:9px;padding:1px 6px;border-radius:999px;background:rgba(56,226,212,0.2);color:#7ef2e2;border:1px solid rgba(56,226,212,0.55);';
+      badge.textContent = isZh ? '6大房间' : '6 ROOMS';
+      title.appendChild(badge);
+
+      const meta = document.createElement('div');
+      meta.style.cssText = 'font-size:10px;color:#cbd5e1;';
+      meta.textContent = isZh
+        ? `❄ 雪球大作战(3房) · 🎯 CS 1.6(3房) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`
+        : `❄ Snowball(3) · 🎯 CS 1.6(3) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`;
+
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
+
+      const locBtn = document.createElement('button');
+      locBtn.type = 'button';
+      locBtn.className = 'vm-home-btn vm-home-btn-public';
+      locBtn.style.cssText = 'height:24px;padding:0 7px;font-size:10px;flex:0.8;';
+      locBtn.textContent = isZh ? '定位' : 'LOCATE';
+      locBtn.addEventListener('click', () => {
+        this.focusPoint(arcade.wx, arcade.ws, true);
+      });
+
+      const navBtn = document.createElement('button');
+      navBtn.type = 'button';
+      navBtn.className = 'vm-home-btn vm-home-btn-public';
+      navBtn.style.cssText = 'height:24px;padding:0 7px;font-size:10px;flex:1;';
+      navBtn.textContent = isZh ? '🧭 导航' : '🧭 NAV';
+      navBtn.addEventListener('click', () => {
+        this.cb.onNavigateTo?.(
+          arcade.entranceWx,
+          arcade.entranceWs,
+          isZh ? arcade.labelZh : arcade.labelEn
+        );
+      });
+
+      const tpBtn = document.createElement('button');
+      tpBtn.type = 'button';
+      tpBtn.className = 'vm-home-btn vm-home-btn-primary';
+      tpBtn.dataset.mapAction = 'teleport-arcade';
+      tpBtn.style.cssText = 'height:24px;padding:0 8px;font-size:10px;flex:1.25;';
+      tpBtn.textContent = isZh ? '⚡ 免费传送门口' : '⚡ FREE TELEPORT';
+      tpBtn.addEventListener('click', () => {
+        void this.cb.onTeleportTo(
+          arcade.entranceWx,
+          arcade.entranceWs,
+          isZh ? arcade.labelZh : arcade.labelEn,
+          false
+        );
+      });
+
+      actions.append(locBtn, navBtn, tpBtn);
+
+      if (this.cb.onOpenArcadeCity) {
+        const enterBtn = document.createElement('button');
+        enterBtn.type = 'button';
+        enterBtn.className = 'vm-home-btn vm-home-btn-public';
+        enterBtn.dataset.mapAction = 'enter-arcade';
+        enterBtn.style.cssText =
+          'height:24px;padding:0 8px;font-size:10px;flex:1 1 100%;border-color:#ff9f1c;color:#fde68a;';
+        enterBtn.textContent = isZh ? '🎮 直接进入娱乐城大厅' : '🎮 ENTER ARCADE LOBBY';
+        enterBtn.addEventListener('click', () => {
+          this.close();
+          this.cb.onOpenArcadeCity?.();
+        });
+        actions.appendChild(enterBtn);
       }
 
       card.append(title, meta, actions);
@@ -2097,93 +2264,341 @@ export class WorldMapModal {
   }
 
   private renderPlayersTab(): void {
-    // Local player row
+    const isZh = getLang() === 'zh';
+    const roomLabel = this.snapshot.roomTitle || this.snapshot.roomCode || 'global';
+    const conn = this.snapshot.connStatus ?? 'connecting';
+    const onlineHumans = this.snapshot.remotePlayers.length + 1;
+    const bots = this.snapshot.trackBots ?? [];
+
+    // 1. Room & Live Multiplayer Status Header
+    const roomBar = document.createElement('div');
+    roomBar.className = 'vm-home-lobby';
+    roomBar.dataset.mapSection = 'players-room-header';
+    roomBar.style.gap = '6px';
+    roomBar.style.borderColor = conn === 'online' ? 'rgba(70, 217, 124, 0.55)' : 'rgba(255, 190, 59, 0.5)';
+
+    const roomTop = document.createElement('div');
+    roomTop.style.display = 'flex';
+    roomTop.style.alignItems = 'center';
+    roomTop.style.justifyContent = 'space-between';
+    roomTop.style.gap = '6px';
+
+    const roomTitleEl = document.createElement('div');
+    roomTitleEl.style.fontSize = '11px';
+    roomTitleEl.style.fontWeight = '700';
+    roomTitleEl.style.color = '#f4f7fc';
+    roomTitleEl.textContent = isZh ? `🌐 房间: ${roomLabel}` : `🌐 ROOM: ${roomLabel}`;
+
+    const connBadge = document.createElement('span');
+    connBadge.style.fontSize = '9px';
+    connBadge.style.fontWeight = '700';
+    connBadge.style.padding = '2px 6px';
+    connBadge.style.border = `1px solid ${conn === 'online' ? '#46d97c' : conn === 'offline' ? '#ff3b5c' : '#ffbe3b'}`;
+    connBadge.style.color = conn === 'online' ? '#86efac' : conn === 'offline' ? '#ff9bb0' : '#fde68a';
+    connBadge.style.background =
+      conn === 'online'
+        ? 'rgba(70, 217, 124, 0.16)'
+        : conn === 'offline'
+          ? 'rgba(255, 59, 92, 0.16)'
+          : 'rgba(255, 190, 59, 0.14)';
+    connBadge.textContent =
+      conn === 'online'
+        ? isZh
+          ? `● 在线 ${onlineHumans}人`
+          : `● ONLINE ${onlineHumans}`
+        : conn === 'offline'
+          ? isZh
+            ? '● 离线'
+            : '● OFFLINE'
+          : isZh
+            ? '● 连接中...'
+            : '● CONNECTING...';
+
+    roomTop.append(roomTitleEl, connBadge);
+
+    const roomActions = document.createElement('div');
+    roomActions.style.display = 'flex';
+    roomActions.style.gap = '5px';
+
+    if (this.cb.onCopyRoomLink) {
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'vm-home-btn vm-home-btn-public';
+      copyBtn.dataset.mapAction = 'copy-room-link';
+      copyBtn.style.height = '24px';
+      copyBtn.style.fontSize = '10px';
+      copyBtn.style.flex = '1';
+      copyBtn.textContent = isZh ? '📋 复制邀请链接' : '📋 INVITE LINK';
+      copyBtn.addEventListener('click', () => {
+        this.cb.onCopyRoomLink?.();
+      });
+      roomActions.appendChild(copyBtn);
+    }
+
+    if (this.cb.onOpenRoomLobby) {
+      const lobbyBtn = document.createElement('button');
+      lobbyBtn.type = 'button';
+      lobbyBtn.className = 'vm-home-recent-chip';
+      lobbyBtn.dataset.mapAction = 'open-room-lobby';
+      lobbyBtn.style.height = '24px';
+      lobbyBtn.style.fontSize = '10px';
+      lobbyBtn.style.padding = '0 9px';
+      lobbyBtn.textContent = isZh ? '🏠 切换房间' : '🏠 ROOMS';
+      lobbyBtn.addEventListener('click', () => {
+        this.close();
+        this.cb.onOpenRoomLobby?.();
+      });
+      roomActions.appendChild(lobbyBtn);
+    }
+
+    roomBar.append(roomTop);
+    if (roomActions.childElementCount > 0) {
+      roomBar.append(roomActions);
+    }
+    this.panelBodyEl.appendChild(roomBar);
+
+    const makeAvatarImg = (id: string | undefined, avatarIdx: number | undefined, borderColor: string): HTMLImageElement => {
+      const img = document.createElement('img');
+      img.width = 26;
+      img.height = 26;
+      img.alt = '';
+      img.draggable = false;
+      img.style.width = '26px';
+      img.style.height = '26px';
+      img.style.flexShrink = '0';
+      img.style.border = `2px solid ${borderColor}`;
+      img.style.background = '#090c14';
+      img.style.imageRendering = 'pixelated';
+      const safeIdx = typeof avatarIdx === 'number' && Number.isFinite(avatarIdx) ? avatarIdx : 0;
+      img.src = id ? getRiderAvatarDataUrl(id, safeIdx, 1) : getAvatarDataUrl(safeIdx, 1);
+      return img;
+    };
+
+    // 2. Local player card
     const meCard = document.createElement('div');
     meCard.className = 'vm-eco-card vm-home-lobby';
+    meCard.dataset.playerCard = 'local';
     meCard.style.borderColor = 'var(--vm-gold)';
     meCard.style.flexDirection = 'row';
     meCard.style.alignItems = 'center';
     meCard.style.justifyContent = 'space-between';
+    meCard.style.gap = '7px';
 
+    const meLeft = document.createElement('div');
+    meLeft.style.display = 'flex';
+    meLeft.style.alignItems = 'center';
+    meLeft.style.gap = '7px';
+    meLeft.style.minWidth = '0';
+
+    const meAvatar = makeAvatarImg(this.snapshot.localId, this.snapshot.localAvatarIdx, '#ffbe3b');
     const meInfo = document.createElement('div');
+    meInfo.style.minWidth = '0';
     const meTitle = document.createElement('div');
     meTitle.style.fontSize = '11px';
     meTitle.style.fontWeight = '700';
     meTitle.style.color = 'var(--vm-gold)';
-    meTitle.textContent = '★ 我 (当前位置)';
+    meTitle.style.overflow = 'hidden';
+    meTitle.style.textOverflow = 'ellipsis';
+    meTitle.style.whiteSpace = 'nowrap';
+    const myName = this.snapshot.localName || (isZh ? '我' : 'ME');
+    const myMode = this.snapshot.localOnFoot
+      ? isZh
+        ? '步行'
+        : 'ON FOOT'
+      : isZh
+        ? '骑行'
+        : 'RIDING';
+    meTitle.textContent = `★ ${myName} (${isZh ? '我' : 'YOU'} · ${myMode})`;
     const meCoord = document.createElement('div');
     meCoord.style.fontSize = '10px';
     meCoord.style.color = 'var(--vm-dim)';
-    meCoord.textContent = `X: ${Math.round(this.snapshot.playerWx)}  Z: ${Math.round(wrapTrackS(this.snapshot.playerWs))}`;
+    const mySpd = Math.max(0, Math.round(this.snapshot.localSpeedKmh ?? 0));
+    meCoord.textContent = `${mySpd} km/h · X:${Math.round(this.snapshot.playerWx)} Z:${Math.round(wrapTrackS(this.snapshot.playerWs))}`;
     meInfo.append(meTitle, meCoord);
+    meLeft.append(meAvatar, meInfo);
 
     const meBtn = document.createElement('button');
     meBtn.type = 'button';
     meBtn.className = 'vm-home-recent-chip';
-    meBtn.textContent = '居中';
+    meBtn.style.flexShrink = '0';
+    meBtn.textContent = isZh ? '居中' : 'CENTER';
     meBtn.addEventListener('click', () => this.centerOnPlayer());
 
-    meCard.append(meInfo, meBtn);
+    meCard.append(meLeft, meBtn);
     this.panelBodyEl.appendChild(meCard);
+
+    // 3. Live Online Real Players Section (MQTT + Server merged)
+    const humanHeading = document.createElement('div');
+    humanHeading.style.cssText =
+      'font-size:10px;font-weight:700;color:#7ef2e2;letter-spacing:0.04em;margin-top:4px;padding-bottom:2px;border-bottom:1px solid rgba(56,226,212,0.3);display:flex;justify-content:space-between;';
+    humanHeading.textContent = isZh
+      ? `👥 在线真人玩家 (${this.snapshot.remotePlayers.length})`
+      : `👥 LIVE ONLINE PLAYERS (${this.snapshot.remotePlayers.length})`;
+    this.panelBodyEl.appendChild(humanHeading);
 
     if (this.snapshot.remotePlayers.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'vm-home-lobby-empty';
-      empty.textContent = '当前房间暂无其他在线玩家';
+      empty.style.fontSize = '10px';
+      empty.style.padding = '8px';
+      empty.textContent = isZh
+        ? '当前房间暂无其他真人玩家，复制上方邀请链接发给好友即可实时联机汇合！'
+        : 'No other live players in this room yet — share the invite link above to ride together!';
       this.panelBodyEl.appendChild(empty);
-      return;
+    } else {
+      for (const p of this.snapshot.remotePlayers) {
+        this.panelBodyEl.appendChild(this.buildPlayerRosterCard(p, makeAvatarImg, isZh, false));
+      }
     }
 
-    for (const p of this.snapshot.remotePlayers) {
-      const card = document.createElement('div');
-      card.className = 'vm-eco-card vm-home-lobby';
-      card.style.flexDirection = 'row';
-      card.style.alignItems = 'center';
-      card.style.justifyContent = 'space-between';
-      card.style.gap = '6px';
+    // 4. Live Track AI Riders Section (clearly separated from human players)
+    if (bots.length > 0) {
+      const botHeading = document.createElement('div');
+      botHeading.style.cssText =
+        'font-size:10px;font-weight:700;color:#93a3c4;letter-spacing:0.04em;margin-top:6px;padding-bottom:2px;border-bottom:1px solid rgba(95,116,158,0.3);display:flex;justify-content:space-between;';
+      botHeading.textContent = isZh
+        ? `🤖 当前赛道 AI 车手 (${bots.length})`
+        : `🤖 TRACK AI RIDERS (${bots.length})`;
+      this.panelBodyEl.appendChild(botHeading);
 
-      const info = document.createElement('div');
-      info.style.minWidth = '0';
-
-      const nameEl = document.createElement('div');
-      nameEl.style.fontSize = '11px';
-      nameEl.style.fontWeight = '700';
-      nameEl.style.color = 'var(--vm-cyan)';
-      nameEl.textContent = `${p.name}${p.onFoot ? ' [步行]' : ' [骑行]'}`;
-
-      const coord = document.createElement('div');
-      coord.style.fontSize = '10px';
-      coord.style.color = 'var(--vm-dim)';
-      coord.textContent = `X: ${Math.round(p.wx)}  Z: ${Math.round(wrapTrackS(p.ws))}`;
-
-      info.append(nameEl, coord);
-
-      const btns = document.createElement('div');
-      btns.style.display = 'flex';
-      btns.style.gap = '4px';
-      btns.style.flexShrink = '0';
-
-      const locBtn = document.createElement('button');
-      locBtn.type = 'button';
-      locBtn.className = 'vm-home-recent-chip';
-      locBtn.textContent = '定位';
-      locBtn.addEventListener('click', () => this.focusPoint(p.wx, p.ws, true));
-
-      const navBtn = document.createElement('button');
-      navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public';
-      navBtn.style.height = '24px';
-      navBtn.style.fontSize = '10px';
-      navBtn.style.padding = '0 8px';
-      navBtn.textContent = '导航';
-      navBtn.addEventListener('click', () => {
-        this.cb.onNavigateTo?.(p.wx, wrapTrackS(p.ws), p.name);
-        this.close();
-      });
-
-      btns.append(locBtn, navBtn);
-      card.append(info, btns);
-      this.panelBodyEl.appendChild(card);
+      for (const b of bots) {
+        this.panelBodyEl.appendChild(this.buildPlayerRosterCard(b, makeAvatarImg, isZh, true));
+      }
     }
+  }
+
+  private buildPlayerRosterCard(
+    p: WorldMapRemotePlayer,
+    makeAvatarImg: (id: string | undefined, avatarIdx: number | undefined, borderColor: string) => HTMLImageElement,
+    isZh: boolean,
+    isBot: boolean
+  ): HTMLDivElement {
+    const card = document.createElement('div');
+    card.className = 'vm-eco-card vm-home-lobby';
+    card.dataset.playerCard = isBot ? 'bot' : 'live';
+    card.style.gap = '5px';
+    if (!isBot) {
+      card.style.borderColor = 'rgba(56, 226, 212, 0.55)';
+    }
+
+    const top = document.createElement('div');
+    top.style.display = 'flex';
+    top.style.alignItems = 'center';
+    top.style.justifyContent = 'space-between';
+    top.style.gap = '7px';
+
+    const left = document.createElement('div');
+    left.style.display = 'flex';
+    left.style.alignItems = 'center';
+    left.style.gap = '7px';
+    left.style.minWidth = '0';
+
+    const borderCol = p.color || (isBot ? '#97a6bd' : '#38e2d4');
+    const avatar = makeAvatarImg(isBot ? undefined : p.id, p.avatarIdx, borderCol);
+
+    const info = document.createElement('div');
+    info.style.minWidth = '0';
+
+    const nameRow = document.createElement('div');
+    nameRow.style.display = 'flex';
+    nameRow.style.alignItems = 'center';
+    nameRow.style.gap = '5px';
+
+    const nameEl = document.createElement('span');
+    nameEl.style.fontSize = '11px';
+    nameEl.style.fontWeight = '700';
+    nameEl.style.color = isBot ? '#cbd5e1' : 'var(--vm-cyan)';
+    nameEl.style.overflow = 'hidden';
+    nameEl.style.textOverflow = 'ellipsis';
+    nameEl.style.whiteSpace = 'nowrap';
+    nameEl.textContent = p.name;
+
+    const tag = document.createElement('span');
+    tag.style.fontSize = '9px';
+    tag.style.fontWeight = '700';
+    tag.style.padding = '1px 4px';
+    tag.style.flexShrink = '0';
+    if (isBot) {
+      tag.style.background =
+        p.deliveryRole === 'meituan'
+          ? 'rgba(255, 195, 0, 0.18)'
+          : p.deliveryRole === 'eleme'
+            ? 'rgba(0, 168, 255, 0.18)'
+            : 'rgba(148, 163, 184, 0.16)';
+      tag.style.color =
+        p.deliveryRole === 'meituan'
+          ? '#ffd43b'
+          : p.deliveryRole === 'eleme'
+            ? '#60b4ff'
+            : '#94a3b8';
+      tag.textContent =
+        p.deliveryRole === 'meituan'
+          ? isZh
+            ? '美团AI'
+            : 'MT AI'
+          : p.deliveryRole === 'eleme'
+            ? isZh
+              ? '饿了么AI'
+              : 'ELM AI'
+            : 'AI';
+    } else {
+      tag.style.background = 'rgba(56, 226, 212, 0.18)';
+      tag.style.color = '#7ef2e2';
+      tag.textContent = p.onFoot ? (isZh ? '真人·步行' : 'LIVE·FOOT') : isZh ? '真人·在线' : 'LIVE';
+    }
+
+    nameRow.append(nameEl, tag);
+
+    const meta = document.createElement('div');
+    meta.style.fontSize = '10px';
+    meta.style.color = 'var(--vm-dim)';
+    const spdPart = typeof p.speedKmh === 'number' ? `${Math.max(0, Math.round(p.speedKmh))} km/h · ` : '';
+    const distPart = typeof p.distM === 'number' ? `${Math.round(p.distM)}m · ` : '';
+    meta.textContent = `${spdPart}${distPart}(${Math.round(p.wx)}, ${Math.round(wrapTrackS(p.ws))})`;
+
+    info.append(nameRow, meta);
+    left.append(avatar, info);
+    top.append(left);
+
+    const btns = document.createElement('div');
+    btns.style.display = 'flex';
+    btns.style.gap = '4px';
+
+    const locBtn = document.createElement('button');
+    locBtn.type = 'button';
+    locBtn.className = 'vm-home-recent-chip';
+    locBtn.style.height = '24px';
+    locBtn.style.fontSize = '10px';
+    locBtn.textContent = isZh ? '定位' : 'LOCATE';
+    locBtn.addEventListener('click', () => this.focusPoint(p.wx, p.ws, true));
+
+    const navBtn = document.createElement('button');
+    navBtn.type = 'button';
+    navBtn.className = 'vm-home-btn vm-home-btn-public';
+    navBtn.style.height = '24px';
+    navBtn.style.fontSize = '10px';
+    navBtn.style.padding = '0 7px';
+    navBtn.textContent = isZh ? '导航' : 'NAV';
+    navBtn.addEventListener('click', () => {
+      this.cb.onNavigateTo?.(p.wx, wrapTrackS(p.ws), p.name);
+      this.close();
+    });
+
+    const tpBtn = document.createElement('button');
+    tpBtn.type = 'button';
+    tpBtn.className = isBot ? 'vm-home-recent-chip' : 'vm-home-btn vm-home-btn-primary';
+    tpBtn.dataset.mapAction = isBot ? 'teleport-bot' : 'teleport-player';
+    tpBtn.style.height = '24px';
+    tpBtn.style.fontSize = '10px';
+    tpBtn.style.flex = '1';
+    tpBtn.textContent = isBot ? (isZh ? '⚡ 传送' : '⚡ TP') : isZh ? '⚡ 传送汇合' : '⚡ TELEPORT';
+    tpBtn.addEventListener('click', () => {
+      void this.cb.onTeleportTo(p.wx, wrapTrackS(p.ws), p.name, false);
+      this.close();
+    });
+
+    btns.append(locBtn, navBtn, tpBtn);
+    card.append(top, btns);
+    return card;
   }
 }

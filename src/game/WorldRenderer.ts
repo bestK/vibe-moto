@@ -25,6 +25,7 @@ import { getChinaAtlas } from './ChinaTextures';
 import { getHqAssetBankSync, loadHqAssetBank, type HqAssetBank } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
 import { getRealPbrBank, loadRealHdriEnvironment } from './PbrAssets';
+import { ARCADE_CITY_CONFIG, createArcadeCityLandmark, type ArcadeCityRig } from './ArcadeCityLandmark';
 import { getBootLoader } from '../ui/BootLoader';
 import {
   createOutdoorPbrEnvironment,
@@ -597,6 +598,7 @@ export class WorldRenderer {
   private readonly pixelDinerBody: THREE.Group;
   private readonly dinerSignMat: THREE.MeshBasicMaterial;
   private hqDinerModel: THREE.Group | null = null;
+  private readonly arcadeCityRig: ArcadeCityRig;
 
   // Particle pool
   private readonly particles: Particle[] = [];
@@ -1456,6 +1458,10 @@ export class WorldRenderer {
     this.dinerSignMat = dinerBuilt.signMat;
     this.dinerGroup.visible = false;
     this.scene.add(this.dinerGroup);
+
+    // 3D VIBE 娱乐城 (Arcade City) open-world landmark beside the highway near spawn
+    this.arcadeCityRig = createArcadeCityLandmark(pbrBank);
+    this.scene.add(this.arcadeCityRig.group);
 
     // Instanced traffic meshes (all cars rendered in 4-5 draw calls total)
     const carBodyGeo = new THREE.BoxGeometry(2.15, 0.85, 4.5);
@@ -3508,7 +3514,7 @@ export class WorldRenderer {
     // 2. Update deterministic instanced roadside props + infinite wilderness props + landmarks
     this.updateProps(originS, originX, originY, timeSec);
     this.updateWildernessProps(originS, originX, originY);
-    this.updateRoadsideLandmarks(originS, originX, originY);
+    this.updateRoadsideLandmarks(originS, originX, originY, timeSec);
 
     // 2b. Update Minecraft-style voxel world blocks & aim highlight
     if (voxels) {
@@ -4108,7 +4114,10 @@ export class WorldRenderer {
         // Open roadside shoulder posts (wider gaps so players can ride off-road anywhere!)
         for (let side = -1; side <= 1; side += 2) {
           const isCraftOutpostZone = side > 0 && wSlot >= 2 && wSlot <= 6;
-          if (!isCraftOutpostZone && postC < MAX_PROPS_PER_POOL * 2 && wSlot % 4 === 0) {
+          const isArcadeCityZone =
+            side > 0 && Math.abs(signedTrackDelta(s, ARCADE_CITY_CONFIG.roadS)) < 32;
+          const isReservedZone = isCraftOutpostZone || isArcadeCityZone;
+          if (!isReservedZone && postC < MAX_PROPS_PER_POOL * 2 && wSlot % 4 === 0) {
             roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH - 0.4), 0, originS, originX, originY, pos);
             d.position.copy(pos);
             d.rotation.set(0, yaw, 0);
@@ -4139,7 +4148,7 @@ export class WorldRenderer {
           }
 
           // Biome-specific trees & canyon mesas anchored cleanly on exact openWorldGroundY
-          if (!isCraftOutpostZone && h < 0.62) {
+          if (!isReservedZone && h < 0.62) {
             const sc = 0.85 + h2 * 0.65;
             const wx = f.x + side * dist;
             const wy = openWorldGroundY(wx, s) - 0.15;
@@ -4160,7 +4169,7 @@ export class WorldRenderer {
               this.trunkInst.setMatrixAt(trunkC++, d.matrix);
               this.pineInst.setMatrixAt(pineC++, d.matrix);
             }
-          } else if (!isCraftOutpostZone && h > 0.84 && rockC < MAX_PROPS_PER_POOL) {
+          } else if (!isReservedZone && h > 0.84 && rockC < MAX_PROPS_PER_POOL) {
             const wx = f.x + side * (dist + 18);
             const wy = openWorldGroundY(wx, s) - 0.25;
             worldAbsToLocal(wx, wy, s, originS, originX, originY, pos);
@@ -4175,19 +4184,23 @@ export class WorldRenderer {
         // Retro arcade billboards every 9 slots (boards pooled + poles instanced in 1 draw call!)
         if (wSlot > 2 && wSlot % 9 === 3 && bbIdx < this.billboardBoards.length) {
           const side = wSlot % 18 === 3 ? -1 : 1;
-          roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH + 3.6), 0, originS, originX, originY, pos);
-          const bbRotY = yaw - side * 0.22;
-          const bb = this.billboardBoards[bbIdx];
-          bb.visible = true;
-          bb.position.copy(pos);
-          bb.rotation.set(0, bbRotY, 0);
+          const blocksArcadeCity =
+            side > 0 && Math.abs(signedTrackDelta(s, ARCADE_CITY_CONFIG.roadS)) < 32;
+          if (!blocksArcadeCity) {
+            roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH + 3.6), 0, originS, originX, originY, pos);
+            const bbRotY = yaw - side * 0.22;
+            const bb = this.billboardBoards[bbIdx];
+            bb.visible = true;
+            bb.position.copy(pos);
+            bb.rotation.set(0, bbRotY, 0);
 
-          d.position.copy(pos);
-          d.rotation.set(0, bbRotY, 0);
-          d.scale.set(1, 1, 1);
-          d.updateMatrix();
-          this.billboardPolesInst.setMatrixAt(bbIdx, d.matrix);
-          bbIdx++;
+            d.position.copy(pos);
+            d.rotation.set(0, bbRotY, 0);
+            d.scale.set(1, 1, 1);
+            d.updateMatrix();
+            this.billboardPolesInst.setMatrixAt(bbIdx, d.matrix);
+            bbIdx++;
+          }
         }
       }
 
@@ -4912,7 +4925,12 @@ export class WorldRenderer {
     }
   }
 
-  private updateRoadsideLandmarks(originS: number, originX: number, originY: number): void {
+  private updateRoadsideLandmarks(
+    originS: number,
+    originX: number,
+    originY: number,
+    timeSec: number
+  ): void {
     const f = this._f;
     const pos = this._v1;
 
@@ -4947,6 +4965,11 @@ export class WorldRenderer {
       }
     }
     this.dinerGroup.visible = dinerVisible;
+
+    // 3D VIBE 娱乐城 (Arcade City) open-world landmark & animated entrance beacon
+    if (this.arcadeCityRig.syncWorldPosition(originS, originX, originY)) {
+      this.arcadeCityRig.update(timeSec);
+    }
   }
 
   private updateFallenCargoVisuals(

@@ -10,6 +10,7 @@ import {
   sampleRoadFrame,
   signedTrackDelta,
 } from './RoadMath';
+import { ARCADE_CITY_CONFIG } from './ArcadeCityLandmark';
 
 export interface StaticObstacle {
   wx: number;
@@ -149,9 +150,12 @@ export function collectNearbyStaticObstacles(
 
     for (let side = -1; side <= 1; side += 2) {
       const isCraftOutpostZone = side > 0 && wSlot >= 2 && wSlot <= 6;
+      const isArcadeCityZone =
+        side > 0 && Math.abs(signedTrackDelta(s, ARCADE_CITY_CONFIG.roadS)) < 32;
+      const isReservedZone = isCraftOutpostZone || isArcadeCityZone;
 
       // 5. Roadside shoulder posts (every 4th slot = 48m spacing, wide open gaps)
-      if (!isCraftOutpostZone && wSlot % 4 === 0) {
+      if (!isReservedZone && wSlot % 4 === 0) {
         const lat = side * (SHOULDER_HALF_WIDTH - 0.4);
         const px = _frame.x + _frame.rx * lat;
         const py = _frame.y + _frame.ry * lat;
@@ -165,7 +169,7 @@ export function collectNearbyStaticObstacles(
       const h2 = hash1(wSlot * 71 + (side > 0 ? 19 : 83));
       const dist = SHOULDER_HALF_WIDTH + 6.5 + h2 * 44.0;
 
-      if (!isCraftOutpostZone && h < 0.62) {
+      if (!isReservedZone && h < 0.62) {
         const sc = 0.85 + h2 * 0.65;
         const ox = _frame.x + side * dist;
         if (Math.abs(ox - wx) <= radiusM + 6.5 && Math.abs(s - ws) <= radiusM + 6.5) {
@@ -182,7 +186,7 @@ export function collectNearbyStaticObstacles(
             count = emitObstacle(out, count, ox, s, oy, tHalf, tHalf, tHeight, 'tree');
           }
         }
-      } else if (!isCraftOutpostZone && h > 0.84) {
+      } else if (!isReservedZone && h > 0.84) {
         const ox = _frame.x + side * (dist + 18);
         if (Math.abs(ox - wx) <= radiusM + 6.5 && Math.abs(s - ws) <= radiusM + 6.5) {
           const oy = openWorldGroundY(ox, s) - 0.25;
@@ -295,6 +299,27 @@ export function collectNearbyStaticObstacles(
     // 2 outdoor dining tables + stools at (3.4, 0.42, ±3.2)
     count = emitLandmarkLocalBox(out, count, _frame, baseWx, baseWy, baseWs, 3.4, 0, -3.2, 1.0, 0.72, 0.85, 'building', wx, ws, radiusM);
     count = emitLandmarkLocalBox(out, count, _frame, baseWx, baseWy, baseWs, 3.4, 0, 3.2, 1.0, 0.72, 0.85, 'building', wx, ws, radiusM);
+  }
+
+  // 5. 3D VIBE 娱乐城 (Arcade City) main building structure (excludes rideable front entrance plaza)
+  {
+    const dsArcade = signedTrackDelta(ARCADE_CITY_CONFIG.worldS, ws);
+    if (
+      Math.abs(dsArcade) <= radiusM + ARCADE_CITY_CONFIG.colliderHalfD + 2.0 &&
+      Math.abs(ARCADE_CITY_CONFIG.worldX - wx) <= radiusM + ARCADE_CITY_CONFIG.colliderHalfW + 2.0
+    ) {
+      count = emitObstacle(
+        out,
+        count,
+        ARCADE_CITY_CONFIG.worldX,
+        ws + dsArcade,
+        ARCADE_CITY_CONFIG.worldY,
+        ARCADE_CITY_CONFIG.colliderHalfW,
+        ARCADE_CITY_CONFIG.colliderHalfD,
+        14.0,
+        'building'
+      );
+    }
   }
 
   out.length = count;
