@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "server": "cd server && go run ./cmd/server",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test:e2e": "node scripts/e2e_verify.mjs",
