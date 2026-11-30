@@ -528,10 +528,26 @@ export class WorldRenderer {
 
   // Open-World Voxel Building + On-Foot 3D Character + Parked Bike Beacon
   private readonly voxelVisual: VoxelWorldVisual;
+  private voxelAnchorX = Number.NaN;
+  private voxelAnchorY = 0;
+  private voxelAnchorS = Number.NaN;
   private readonly charVisual: PlayerCharacterVisual;
   private readonly bikeBeaconMesh: THREE.Mesh;
   private freeCamYaw = 0;
   private freeCamYawInit = false;
+
+  // Coarse floating-origin anchors for zero-thrash grass & roadside prop translation while sprinting
+  private readonly propsGroup = new THREE.Group();
+  private propsAnchorX = Number.NaN;
+  private propsAnchorS = Number.NaN;
+  private grassAnchorX = Number.NaN;
+  private grassAnchorS = Number.NaN;
+  private grassBaseSnapX = 0;
+  private grassBaseSnapS = 0;
+  private grassLastBiome = -1;
+  private grassLastTier = -1;
+  private grassLastUpdateSec = -10;
+  private lastShadowOnFoot = false;
 
   // Natural World Resource Nodes (rotating crystal/crate clusters + pedestals + vertical light pillars)
   private readonly resCrystalInst: THREE.InstancedMesh;
@@ -1439,7 +1455,18 @@ export class WorldRenderer {
     archBanner.position.set(0, 6.25, 0);
     this.lapArchGroup.add(archBanner);
     this.lapArchGroup.visible = false;
-    this.scene.add(this.lapArchGroup);
+    this.propsGroup.add(
+      this.trunkInst,
+      this.pineInst,
+      this.palmInst,
+      this.rockInst,
+      this.postInst,
+      this.lampInst,
+      this.billboardPolesInst,
+      ...this.billboardBoards,
+      this.lapArchGroup
+    );
+    this.scene.add(this.propsGroup);
 
     const china = getChinaAtlas();
 
@@ -3516,17 +3543,33 @@ export class WorldRenderer {
     this.updateWildernessProps(originS, originX, originY);
     this.updateRoadsideLandmarks(originS, originX, originY, timeSec);
 
-    // 2b. Update Minecraft-style voxel world blocks & aim highlight
+    // 2b. Update Minecraft-style voxel world blocks & aim highlight (coarse 12m floating anchor avoids per-frame rebuilds!)
     if (voxels) {
+      if (
+        !Number.isFinite(this.voxelAnchorX) ||
+        !Number.isFinite(this.voxelAnchorS) ||
+        Math.abs(originX - this.voxelAnchorX) > 12 ||
+        Math.abs(originY - this.voxelAnchorY) > 12 ||
+        Math.abs(signedTrackDelta(originS, this.voxelAnchorS)) > 12
+      ) {
+        this.voxelAnchorX = Math.round(originX);
+        this.voxelAnchorY = Math.round(originY);
+        this.voxelAnchorS = wrapTrackS(Math.round(originS));
+      }
       this.voxelVisual.update(
         voxels,
-        originS,
-        originX,
-        originY,
+        this.voxelAnchorS,
+        this.voxelAnchorX,
+        this.voxelAnchorY,
         onFoot?.aimHit ?? null,
         onFoot?.selectedBlock ?? 3,
         Boolean(onFoot?.active),
         onFoot?.canPlaceAim ?? true
+      );
+      this.voxelVisual.group.position.set(
+        this.voxelAnchorX - originX,
+        this.voxelAnchorY - originY,
+        -signedTrackDelta(this.voxelAnchorS, originS)
       );
     }
 
@@ -3578,7 +3621,7 @@ export class WorldRenderer {
         this.charVisual.root.visible = true;
         worldAbsToLocal(onFoot.wx, onFoot.wy, onFoot.ws, originS, originX, originY, this._v1);
         this.charVisual.root.position.copy(this._v1);
-        this.charVisual.root.rotation.set(0, onFoot.yaw, 0);
+        this.charVisual.root.rotation.set(0, onFoot.facingYaw ?? onFoot.yaw, 0);
       }
 
       if (onFoot.distToBike > 5.0) {
@@ -3637,6 +3680,18 @@ export class WorldRenderer {
       if (biome === 3) {
         cloudShadowStrength *= 0.42;
       }
+      const isFootMode = Boolean(onFoot?.active);
+      if (isFootMode !== this.lastShadowOnFoot) {
+        this.lastShadowOnFoot = isFootMode;
+        const halfExtent = isFootMode ? 26 : 34;
+        this.sunLight.shadow.camera.left = -halfExtent;
+        this.sunLight.shadow.camera.right = halfExtent;
+        this.sunLight.shadow.camera.top = halfExtent;
+        this.sunLight.shadow.camera.bottom = -halfExtent;
+        this.sunLight.shadow.camera.updateProjectionMatrix();
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+
       const windX = weather?.windX ?? 0;
       updateZeldaWorldUniforms(
         originX,
@@ -3647,20 +3702,45 @@ export class WorldRenderer {
         4.2 + windX * 0.45,
         2.6
       );
-      this.zeldaGrass.update(
-        originS,
-        originX,
-        originY,
-        this.camera,
-        this.qualityTier,
-        biome,
-        this.smoothTerrainTint,
-        this.fog,
-        this.sunLight,
-        this.hemiLight,
-        daylight,
-        windX
-      );
+      const grassDistMoved =
+        Number.isFinite(this.grassAnchorX) && Number.isFinite(this.grassAnchorS)
+          ? Math.hypot(originX - this.grassAnchorX, signedTrackDelta(originS, this.grassAnchorS))
+          : Infinity;
+      const needGrassRebuild =
+        grassDistMoved >= 5.25 ||
+        biome !== this.grassLastBiome ||
+        this.qualityTier !== this.grassLastTier ||
+        timeSec - this.grassLastUpdateSec >= 0.45;
+      if (needGrassRebuild) {
+        this.zeldaGrass.update(
+          originS,
+          originX,
+          originY,
+          this.camera,
+          this.qualityTier,
+          biome,
+          this.smoothTerrainTint,
+          this.fog,
+          this.sunLight,
+          this.hemiLight,
+          daylight,
+          windX
+        );
+        this.grassAnchorX = originX;
+        this.grassAnchorS = originS;
+        this.grassBaseSnapX = this.zeldaGrass.group.position.x + originX;
+        this.grassBaseSnapS = wrapTrackS(originS - this.zeldaGrass.group.position.z);
+        this.grassLastBiome = biome;
+        this.grassLastTier = this.qualityTier;
+        this.grassLastUpdateSec = timeSec;
+      } else {
+        // Pure O(1) world-locked floating-origin translation between coarse 5.25m rebuilds (eliminates 6-8Hz sprint spikes!)
+        this.zeldaGrass.group.position.set(
+          this.grassBaseSnapX - originX,
+          -originY,
+          -signedTrackDelta(this.grassBaseSnapS, originS)
+        );
+      }
       this.zeldaSky.update(
         this.camera.position,
         originX,
@@ -3698,9 +3778,13 @@ export class WorldRenderer {
     this.groundDecals.update(dt, timeSec);
     this.perfQuality.update(dt, true);
 
-    // Refresh shadow map every 2nd frame (~30 Hz at 60 FPS) to halve shadow-pass GPU cost in both riding & on-foot VFX bursts
+    // Update shadow map every frame on foot (tier >= 1) to eliminate 30 Hz shadow strobe judder under the sprinting character;
+    // keep 2-frame cadence on low tier or high-speed motorcycle riding to halve shadow-pass GPU cost.
     this.shadowFrameCounter++;
-    if (this.renderer.shadowMap.enabled && (this.shadowFrameCounter & 1) === 0) {
+    if (
+      this.renderer.shadowMap.enabled &&
+      ((onFoot?.active && this.qualityTier >= 1) || (this.shadowFrameCounter & 1) === 0)
+    ) {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
@@ -4078,23 +4162,27 @@ export class WorldRenderer {
     const pos = this._v1;
     const f = this._f;
 
+    const slotStep = 12.0;
+    const snapS = Math.floor(originS / slotStep) * slotStep;
+    const snapX = Math.floor(originX / slotStep) * slotStep;
+
     const propsDirty =
-      Math.abs(originS - this.lastPropsBuiltS) >= 0.04 ||
-      Math.abs(originX - this.lastPropsBuiltX) >= 0.04 ||
-      Math.abs(originY - this.lastPropsBuiltY) >= 0.04 ||
+      snapS !== this.propsAnchorS ||
+      snapX !== this.propsAnchorX ||
       this.lastPropsLampBoost !== this.lastWeatherLampBoost ||
       this.lastPropsRange !== propRange;
 
     if (propsDirty) {
-      this.lastPropsBuiltS = originS;
-      this.lastPropsBuiltX = originX;
-      this.lastPropsBuiltY = originY;
+      this.propsAnchorS = snapS;
+      this.propsAnchorX = snapX;
+      this.lastPropsBuiltS = snapS;
+      this.lastPropsBuiltX = snapX;
+      this.lastPropsBuiltY = 0;
       this.lastPropsLampBoost = this.lastWeatherLampBoost;
       this.lastPropsRange = propRange;
 
-      const slotStep = 12.0;
-      const minSlot = Math.floor((originS - 96) / slotStep);
-      const maxSlot = Math.floor((originS + propRange) / slotStep);
+      const minSlot = Math.floor((snapS - 96) / slotStep);
+      const maxSlot = Math.floor((snapS + propRange + slotStep) / slotStep);
 
       let trunkC = 0;
       let pineC = 0;
@@ -4118,7 +4206,7 @@ export class WorldRenderer {
             side > 0 && Math.abs(signedTrackDelta(s, ARCADE_CITY_CONFIG.roadS)) < 32;
           const isReservedZone = isCraftOutpostZone || isArcadeCityZone;
           if (!isReservedZone && postC < MAX_PROPS_PER_POOL * 2 && wSlot % 4 === 0) {
-            roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH - 0.4), 0, originS, originX, originY, pos);
+            roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH - 0.4), 0, snapS, snapX, 0, pos);
             d.position.copy(pos);
             d.rotation.set(0, yaw, 0);
             d.scale.set(1, 1, 1);
@@ -4138,7 +4226,7 @@ export class WorldRenderer {
               wSlot % 6 === 0)
           ) {
             if ((wSlot + (side > 0 ? 1 : 0)) % 2 === 0) {
-              roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH + 0.8), 0, originS, originX, originY, pos);
+              roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH + 0.8), 0, snapS, snapX, 0, pos);
               d.position.copy(pos);
               d.rotation.set(0, yaw, 0);
               d.scale.set(1, 1, 1);
@@ -4152,7 +4240,7 @@ export class WorldRenderer {
             const sc = 0.85 + h2 * 0.65;
             const wx = f.x + side * dist;
             const wy = openWorldGroundY(wx, s) - 0.15;
-            worldAbsToLocal(wx, wy, s, originS, originX, originY, pos);
+            worldAbsToLocal(wx, wy, s, snapS, snapX, 0, pos);
             d.position.copy(pos);
             d.rotation.set(0, h * 6.28, 0);
             d.scale.set(sc, sc, sc);
@@ -4172,7 +4260,7 @@ export class WorldRenderer {
           } else if (!isReservedZone && h > 0.84 && rockC < MAX_PROPS_PER_POOL) {
             const wx = f.x + side * (dist + 18);
             const wy = openWorldGroundY(wx, s) - 0.25;
-            worldAbsToLocal(wx, wy, s, originS, originX, originY, pos);
+            worldAbsToLocal(wx, wy, s, snapS, snapX, 0, pos);
             d.position.copy(pos);
             d.rotation.set(0, h2 * 6.28, 0);
             d.scale.set(0.8 + h2, 0.7 + h2 * 1.3, 0.8 + h2);
@@ -4187,7 +4275,7 @@ export class WorldRenderer {
           const blocksArcadeCity =
             side > 0 && Math.abs(signedTrackDelta(s, ARCADE_CITY_CONFIG.roadS)) < 32;
           if (!blocksArcadeCity) {
-            roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH + 3.6), 0, originS, originX, originY, pos);
+            roadFrameToLocalWorld(f, s, side * (SHOULDER_HALF_WIDTH + 3.6), 0, snapS, snapX, 0, pos);
             const bbRotY = yaw - side * 0.22;
             const bb = this.billboardBoards[bbIdx];
             bb.visible = true;
@@ -4205,10 +4293,10 @@ export class WorldRenderer {
       }
 
       // Checkered Start/Finish Overhead Lap Arch at cyclic s = 0
-      const archDs = signedTrackDelta(0, originS);
-      if (archDs >= -32 && archDs <= propRange + 24) {
+      const archDs = signedTrackDelta(0, snapS);
+      if (archDs >= -44 && archDs <= propRange + 36) {
         sampleRoadFrame(0, f);
-        roadFrameToLocalWorld(f, 0, 0, 0, originS, originX, originY, pos);
+        roadFrameToLocalWorld(f, 0, 0, 0, snapS, snapX, 0, pos);
         this.lapArchGroup.visible = true;
         this.lapArchGroup.position.copy(pos);
         this.setRoadBasisQuaternion(f, this.lapArchGroup.quaternion);
@@ -4235,6 +4323,13 @@ export class WorldRenderer {
       this.postInst.instanceMatrix.needsUpdate = true;
       this.lampInst.instanceMatrix.needsUpdate = true;
     }
+
+    // Pure O(1) floating-origin translation between 12m slot crossings (zero per-frame matrix rebuilds/uploads!)
+    this.propsGroup.position.set(
+      this.propsAnchorX - originX,
+      -originY,
+      -signedTrackDelta(this.propsAnchorS, originS)
+    );
 
     // Boost pads along the road
     let boostC = 0;
@@ -5896,45 +5991,45 @@ export class WorldRenderer {
     if (onFoot?.active) {
       this.freeCamYawInit = false;
       const footCamMode = onFoot.cameraMode ?? (onFoot.firstPerson ? 0 : 1);
-      const sprintBoost = onFoot.grounded && onFoot.moveSpeed > 7.4 ? 2.0 : 0;
+      // Continuous speed-ramped sprint FOV (never snaps abruptly on speed threshold or hops!)
+      const sprintBoost = THREE.MathUtils.smoothstep(onFoot.moveSpeed, 6.6, 9.6) * 2.4;
       const baseFootFov = footCamMode === 2 ? 65 : 70;
       const targetFov = baseFootFov + sprintBoost + portraitBoost;
-      this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-9.0 * safeDt));
+      this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-7.5 * safeDt));
       if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
         this.camera.fov = this.currentFov;
         this.camera.updateProjectionMatrix();
       }
       this.currentCamRoll += (0 - this.currentCamRoll) * (1 - Math.exp(-12.0 * safeDt));
 
-      // Subtle vertical walk/sprint bob + critically-damped landing dip spring (motion-sickness-safe)
+      // Subtle vertical walk bob in 1st-person only + damped landing dip spring (rock-steady in 3rd-person!)
       if (onFoot.grounded && !this.footWasGrounded) {
         const impact = Math.max(0, -this.footLastVy);
-        if (impact > 2.2) {
-          this.footLandDipVel -= Math.min(1.3, (impact - 2.2) * 0.13);
+        if (impact > 2.8) {
+          this.footLandDipVel -= Math.min(1.15, (impact - 2.6) * 0.12);
         }
       }
       this.footWasGrounded = onFoot.grounded;
       this.footLastVy = onFoot.vy;
 
-      this.footLandDipVel += (-145.0 * this.footLandDip - 22.0 * this.footLandDipVel) * safeDt;
-      this.footLandDip = THREE.MathUtils.clamp(this.footLandDip + this.footLandDipVel * safeDt, -0.13, 0.04);
+      this.footLandDipVel += (-145.0 * this.footLandDip - 23.0 * this.footLandDipVel) * safeDt;
+      this.footLandDip = THREE.MathUtils.clamp(this.footLandDip + this.footLandDipVel * safeDt, -0.12, 0.03);
 
-      if (onFoot.grounded && onFoot.moveSpeed > 0.45) {
+      if (footCamMode === 0 && onFoot.grounded && onFoot.moveSpeed > 0.45) {
         const moveRatio = Math.min(1.0, onFoot.moveSpeed / 9.8);
-        const bobAmp = footCamMode === 0 ? 0.03 : 0.02;
-        const targetBob = Math.sin(onFoot.walkPhase * 2.0) * bobAmp * moveRatio;
+        const targetBob = Math.sin(onFoot.walkPhase * 2.0) * 0.024 * moveRatio;
         this.footWalkBob += (targetBob - this.footWalkBob) * (1 - Math.exp(-14.0 * safeDt));
       } else {
-        this.footWalkBob += (0 - this.footWalkBob) * (1 - Math.exp(-10.0 * safeDt));
+        this.footWalkBob += (0 - this.footWalkBob) * (1 - Math.exp(-12.0 * safeDt));
       }
 
-      const footSpringY = this.footWalkBob + this.footLandDip;
+      const footSpringY = (footCamMode === 0 ? this.footWalkBob : 0) + this.footLandDip * (footCamMode === 0 ? 1.0 : 0.55);
 
       const cp = Math.cos(onFoot.pitch);
       const lookX = -Math.sin(onFoot.yaw) * cp;
       const lookY = Math.sin(onFoot.pitch);
       const lookS = Math.cos(onFoot.yaw) * cp;
-      const eyeWy = onFoot.wy + 1.54 + footSpringY * (footCamMode === 0 ? 1.0 : 0.65);
+      const eyeWy = onFoot.wy + 1.54 + footSpringY;
 
       if (footCamMode === 0) {
         // First-Person camera

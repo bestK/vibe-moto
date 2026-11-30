@@ -1830,13 +1830,13 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
 
 /**
  * Poses & animates the sculpted rigged character standing / walking / sprinting / jumping / landing on foot.
- * Features distinct biomechanics for:
- *  - Idle: soft relaxed elbows & knees, gentle organic breathing & subtle weight shift (never frozen chopsticks!)
- *  - Walk: breezy upright stride with double-peak knee flexion (stance cushion + swing tuck), ankle push-off/heel-strike,
- *          pelvic roll/twist counter-rotation, and fluid curved arm swing
- *  - Sprint: bold 30° forward torso lean, deep 90°+ pumping runner elbows, high-knee stride + heel-kick recovery,
- *            forceful ankle push-off, lowered athletic hips & energetic flight-phase spring
- *  - Jump & Land: full 5-phase takeoff / apex / fall / cushion-squat / rebound arc
+ * Calibrated directly against the verified GLB armature local axes (model.rotation.y = Math.PI -> faces -Z):
+ *  - Idle: relaxed upright poise, soft elbows & knees, gentle breathing (never frozen T-pose)
+ *  - Walk: crisp upright stride with pelvis/torso counter-rotation (steady forward gaze), grounded foot contact,
+ *          clean parallel leg tracking (zero bow-legged splay) and natural opposite arm swing
+ *  - Sprint: heroic ~18° forward torso lean, crisp bent-arm runner pump clear of torso/chin, grounded foot plant
+ *            with brief athletic flight phase and knee recovery (zero rubber-balloon scale distortion!)
+ *  - Jump & Land: smooth 5-phase takeoff / apex / fall / cushion-squat / rebound arc
  */
 export function poseHqHumanWalking(
   rig: HqHumanRig,
@@ -1850,54 +1850,55 @@ export function poseHqHumanWalking(
   const groundedWeight = 1 - air;
   const vy = jump ? jump.vy : 0;
   const takeoff = jump ? clamp01(jump.takeoffBurst) : 0;
-  const land = jump ? Math.max(0, Math.min(1.2, jump.landCompress)) : 0;
+  const land = jump ? Math.max(0, Math.min(1.15, jump.landCompress)) : 0;
   const airTime = jump ? Math.max(0, jump.airTime) : 0;
   const lead: 1 | -1 = jump ? jump.leadSide : 1;
   const timeSec = jump ? jump.timeSec : 0;
 
-  // Separate walk cadence blend (0 -> 6.4 m/s) from athletic sprint posture blend (6.8 -> 9.2 m/s)!
-  const moveBlend = smoothstep01(0.18, 4.8, moveSpeed);
+  // Separate walk cadence blend (0 -> 4.6 m/s) from athletic sprint posture blend (6.6 -> 9.2 m/s)
+  const moveBlend = smoothstep01(0.18, 4.6, moveSpeed);
   const sprint =
     jump?.sprintBlend !== undefined
       ? clamp01(jump.sprintBlend)
-      : smoothstep01(6.75, 9.15, moveSpeed);
+      : smoothstep01(6.6, 9.2, moveSpeed);
   const gMove = moveBlend * groundedWeight;
   const gSprint = sprint * gMove;
-  const runFactor = Math.min(1.25, moveSpeed / 7.2);
+  const runFactor = Math.min(1.2, moveSpeed / 7.5);
   const punch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
 
-  // Gait phase per leg: sin(p) = +1 at forward reach/heel-strike, cos(p) = +1 at mid-swing,
+  // Gait phase per leg: sin(p) = +1 at forward heel-strike, cos(p) = +1 at mid-swing,
   // sin(p) = -1 at rear toe-off, cos(p) = -1 at mid-stance.
-  // Keeping pL = walkPhase + PI preserves exact polarity with jump leadSide!
+  // Keeping pL = walkPhase + PI preserves exact polarity with jump leadSide.
   const pL = walkPhase + Math.PI;
   const pR = walkPhase;
   const sL = Math.sin(pL);
   const cL = Math.cos(pL);
   const sR = Math.sin(pR);
   const cR = Math.cos(pR);
-  const strideBase = Math.sin(walkPhase) * gMove; // -sL: +1 when R is forward & L arm swings forward
+  const strideBase = Math.sin(walkPhase) * gMove; // +1 when R leg forward & L arm swings forward
 
   // Continuous 5-phase jump envelopes driven by vertical velocity & hang time
   const rise = clamp01(vy / 9.0);
   const apex = Math.exp(-((vy / 3.4) * (vy / 3.4)));
-  const fall = Math.max(0, Math.min(1.35, -vy / 10.5));
+  const fall = Math.max(0, Math.min(1.25, -vy / 10.5));
   const longFall = clamp01((airTime - 0.38) / 0.55) * clamp01(fall);
-  const flutterA = Math.sin(airTime * 11.2);
-  const flutterB = Math.cos(airTime * 8.4);
+  const flutterA = Math.sin(airTime * 10.0);
+  const flutterB = Math.cos(airTime * 7.6);
 
   // Subtle living breath & idle weight shift so character never looks frozen
   const idleFactor = (1 - moveBlend) * groundedWeight * (1 - clamp01(land * 1.6));
-  const breath = Math.sin(timeSec * 2.4) * 0.028 * idleFactor;
-  const idleShift = Math.sin(timeSec * 1.2) * 0.022 * idleFactor;
+  const breath = Math.sin(timeSec * 2.3) * 0.02 * idleFactor;
+  const idleShift = Math.sin(timeSec * 1.15) * 0.014 * idleFactor;
 
-  // --- 1. HIPS / PELVIS (natural pelvic counter-twist & stance weight-shift roll!) ---
-  const hipsPitchGround = 0.02 * gMove + 0.10 * gSprint + land * 0.18;
-  const hipsYawGround = -strideBase * lerpNum(0.14, 0.22, sprint);
-  const hipsRollGround = Math.cos(walkPhase) * lerpNum(0.065, 0.095, sprint) * gMove + idleShift;
+  // --- 1. HIPS / PELVIS ---
+  // Local Y is world +Y: +ry twists pelvis LEFT (advancing Right hip forward when Right leg leads, strideBase > 0).
+  const hipsPitchGround = 0.01 * gMove + 0.03 * gSprint + land * 0.14;
+  const hipsYawGround = strideBase * lerpNum(0.08, 0.13, sprint);
+  const hipsRollGround = Math.cos(walkPhase) * lerpNum(0.03, 0.042, sprint) * gMove + idleShift;
   const hipsPitchAir =
-    0.06 * runFactor + 0.05 * apex - 0.10 * takeoff * (1 - runFactor * 0.4) - 0.12 * fall;
-  const hipsYawAir = lead * (0.16 * (0.35 + 0.65 * runFactor) * (rise * 0.9 + apex * 0.7) - 0.06 * fall);
-  const hipsRollAir = lead * (0.11 * rise + 0.08 * apex) + flutterB * 0.045 * (apex + fall);
+    0.04 * runFactor + 0.04 * apex - 0.08 * takeoff * (1 - runFactor * 0.4) - 0.09 * fall;
+  const hipsYawAir = lead * (0.12 * (0.35 + 0.65 * runFactor) * (rise * 0.85 + apex * 0.65) - 0.05 * fall);
+  const hipsRollAir = lead * (0.07 * rise + 0.05 * apex) + flutterB * 0.03 * (apex + fall);
   applyBoneEulerDelta(
     rig,
     'Hips',
@@ -1907,138 +1908,138 @@ export function poseHqHumanWalking(
   );
 
   // --- 2. SPINE CHAIN (Abdomen -> Torso -> Chest -> Neck -> Head) ---
-  // Distributing forward lean & counter-twist across Abdomen + Torso + Chest creates a fluid, organic curve
-  // and gives Sprint a bold athletic ~24° forward lean without pinching thick-bodied avatars' collars!
-  const sway = Math.cos(walkPhase) * lerpNum(0.048, 0.07, sprint) * gMove;
-  const spineTwist = strideBase * lerpNum(0.22, 0.34, sprint);
+  // Spine COUNTER-rotates (-ry) against pelvis (+ry) so net chest yaw stays a crisp ±6°..±9° (never corkscrewing!).
+  // Forward lean distributes smoothly (~6° upright walk -> ~18° athletic sprint) while head counters to stay level.
+  const counterTwist = strideBase * lerpNum(0.18, 0.28, sprint);
+  const netChestYawGround = hipsYawGround - counterTwist;
+  const sway = Math.cos(walkPhase) * lerpNum(0.024, 0.034, sprint) * gMove;
 
-  const abdRxGround = 0.015 + gMove * 0.03 + gSprint * 0.08 + breath * 0.35 + land * 0.16;
-  const abdRxAir = 0.02 + runFactor * 0.06 - takeoff * 0.06 + apex * 0.04 - fall * 0.06;
+  const abdRxGround = 0.01 + gMove * 0.015 + gSprint * 0.045 + breath * 0.35 + land * 0.12;
+  const abdRxAir = 0.02 + runFactor * 0.04 - takeoff * 0.05 + apex * 0.03 - fall * 0.05;
   applyBoneEulerDelta(
     rig,
     'Abdomen',
     lerpNum(abdRxGround, abdRxAir, air),
-    lerpNum(-spineTwist * 0.35 + punch * 0.08, -lead * 0.08 * rise + punch * 0.08, air),
-    lerpNum(-sway * 0.45 - idleShift * 0.5, -lead * 0.03 * rise, air)
+    lerpNum(-counterTwist * 0.30 + punch * 0.08, -lead * 0.06 * rise + punch * 0.08, air),
+    lerpNum(-sway * 0.45 - idleShift * 0.45, -lead * 0.025 * rise, air)
   );
 
-  const torsoRxWalk = 0.025 + gMove * 0.05 + gSprint * 0.13 + breath * 0.55 + land * 0.24;
-  const torsoRxAir = 0.04 + runFactor * 0.14 - takeoff * 0.14 + apex * 0.08 - fall * 0.14;
-  const torsoRyWalk = -spineTwist * 0.65 + punch * 0.16;
-  const torsoRyAir = -lead * (0.20 * rise + 0.14 * apex) + punch * 0.16;
-  const torsoRzAir = -lead * 0.08 * (rise + apex * 0.6) - flutterB * 0.05 * fall;
+  const torsoRxWalk = 0.015 + gMove * 0.025 + gSprint * 0.075 + breath * 0.5 + land * 0.18;
+  const torsoRxAir = 0.03 + runFactor * 0.10 - takeoff * 0.10 + apex * 0.06 - fall * 0.10;
+  const torsoRyWalk = -counterTwist * 0.42 + punch * 0.15;
+  const torsoRyAir = -lead * (0.14 * rise + 0.10 * apex) + punch * 0.15;
+  const torsoRzAir = -lead * 0.05 * (rise + apex * 0.5) - flutterB * 0.035 * fall;
   applyBoneEulerDelta(
     rig,
     'Torso',
     lerpNum(torsoRxWalk, torsoRxAir, air),
     lerpNum(torsoRyWalk, torsoRyAir, air),
-    lerpNum(-sway * 0.4, torsoRzAir, air)
+    lerpNum(-sway * 0.40, torsoRzAir, air)
   );
 
-  const chestRxWalk = 0.02 + gMove * 0.035 + gSprint * 0.09 + breath + land * 0.16;
-  const chestRxAir = -0.16 * rise + 0.04 * apex - 0.12 * fall;
+  const chestRxWalk = 0.01 + gMove * 0.015 + gSprint * 0.055 + breath * 0.8 + land * 0.12;
+  const chestRxAir = -0.10 * rise + 0.03 * apex - 0.08 * fall;
   applyBoneEulerDelta(
     rig,
     'Chest',
     lerpNum(chestRxWalk, chestRxAir, air),
-    lerpNum(-spineTwist * 0.5 + punch * 0.14, -lead * 0.12 * rise + punch * 0.12, air),
-    lerpNum(sway * 0.35, -torsoRzAir * 0.5, air)
+    lerpNum(-counterTwist * 0.28 + punch * 0.12, -lead * 0.09 * rise + punch * 0.12, air),
+    lerpNum(-sway * 0.15, -torsoRzAir * 0.45, air)
   );
 
-  // Neck + Head counter-pitch upward during forward sprint lean & landing squat so eyes stay locked on the horizon!
-  const neckRxGround = -0.02 - gMove * 0.025 - gSprint * 0.11 - land * 0.16;
-  const neckRxAir = -0.08 * rise - 0.06 * apex + 0.06 * fall;
+  // Neck + Head cancel spine forward pitch and net chest yaw so gaze stays rock-steady on the horizon
+  const neckRxGround = -0.01 - gMove * 0.018 - gSprint * 0.07 - land * 0.12;
+  const neckRxAir = -0.06 * rise - 0.04 * apex + 0.05 * fall;
   applyBoneEulerDelta(
     rig,
     'Neck',
     lerpNum(neckRxGround, neckRxAir, air),
-    lerpNum(spineTwist * 0.35, lead * 0.05 * rise, air),
+    lerpNum(-netChestYawGround * 0.42, lead * 0.04 * rise, air),
     0
   );
 
-  const headRxWalk = -0.03 - gMove * 0.045 - gSprint * 0.18 - breath * 0.8 - land * 0.32;
-  const headRxAir = -0.22 * rise - 0.14 * apex + 0.16 * fall;
+  const headRxWalk = -0.015 - gMove * 0.03 - gSprint * 0.125 - breath * 0.7 - land * 0.24;
+  const headRxAir = -0.15 * rise - 0.10 * apex + 0.12 * fall;
   applyBoneEulerDelta(
     rig,
     'Head',
     lerpNum(headRxWalk, headRxAir, air),
-    lerpNum(spineTwist * 0.55 - punch * 0.12, lead * 0.14 * rise - punch * 0.12, air),
-    lerpNum(-sway * 0.35, -lead * 0.06 * apex, air)
+    lerpNum(-netChestYawGround * 0.58 - punch * 0.1, lead * 0.10 * rise - punch * 0.1, air),
+    lerpNum(sway * 0.45, -lead * 0.04 * apex, air)
   );
 
-  // --- 3. LEGS, KNEES & ANKLES (double-peak knee flexion + foot roll kills "chopstick legs"!) ---
+  // --- 3. LEGS, KNEES & ANKLES ---
   // Verified armature signs:
   //   UpperLeg.L: +rz swings FORWARD, -rz swings BACKWARD; rx < 0 splays outward
   //   UpperLeg.R: -rz swings FORWARD, +rz swings BACKWARD; rx < 0 splays outward
   //   LowerLeg.L/R: +rx bends knee ANATOMICALLY BACKWARD
   //   Foot.L/R: +rx plantarflexes (toes down / toe-off), -rx dorsiflexes (toes up / heel-strike)
-  const strideAmp = lerpNum(0.56, 0.96, sprint);
-  const strideBias = lerpNum(0.08, 0.17, sprint);
-  const harmonicAmp = lerpNum(0.05, 0.11, sprint);
+  const strideAmp = lerpNum(0.45, 0.68, sprint);
+  const strideBias = lerpNum(0.03, 0.06, sprint);
+  const harmonicAmp = lerpNum(0.025, 0.04, sprint);
 
-  // Asymmetric hip swing with crisp 2nd-harmonic knee drive
   const thighWalkL = (sL * strideAmp + strideBias + Math.sin(2 * pL) * harmonicAmp) * gMove;
   const thighWalkR = (sR * strideAmp + strideBias + Math.sin(2 * pR) * harmonicAmp) * gMove;
 
-  // Double-peak knee flexion:
-  //  1) Swing recovery tuck (peaks shortly after toe-off -> high heel-kick when sprinting!)
-  //  2) Stance weight-acceptance cushion (softly flexes after heel-strike so leg NEVER locks straight!)
-  //  3) Soft minimum bend even at idle so legs have natural relaxed curvature
-  const swingKneeAmp = lerpNum(0.96, 1.76, sprint);
-  const stanceKneeAmp = lerpNum(0.28, 0.48, sprint);
-  const baseKnee = lerpNum(0.09, lerpNum(0.14, 0.22, sprint), gMove);
+  // Natural double-peak knee flexion:
+  //  1) Swing recovery tuck (peaks after toe-off; clear of ground without kicking above hips)
+  //  2) Stance weight-acceptance cushion (soft bend after heel-strike, straightens cleanly at mid-stance)
+  const swingKneeAmp = lerpNum(0.56, 1.02, sprint);
+  const stanceKneeAmp = lerpNum(0.14, 0.22, sprint);
+  const baseKnee = lerpNum(0.05, lerpNum(0.07, 0.11, sprint), gMove);
 
-  const swingKneeL = Math.pow(Math.max(0, Math.cos(pL + 0.38)), 1.35) * swingKneeAmp * gMove;
-  const stanceKneeL = Math.pow(Math.max(0, Math.sin(pL - 0.35)), 1.55) * stanceKneeAmp * gMove;
-  const kneeGroundL = baseKnee + swingKneeL + stanceKneeL + land * 1.32;
+  const swingKneeL = Math.pow(Math.max(0, Math.cos(pL + 0.30)), 1.45) * swingKneeAmp * gMove;
+  const stanceKneeL = Math.pow(Math.max(0, Math.sin(pL - 0.55)), 1.6) * stanceKneeAmp * gMove;
+  const kneeGroundL = baseKnee + swingKneeL + stanceKneeL + land * 1.05;
 
-  const swingKneeR = Math.pow(Math.max(0, Math.cos(pR + 0.38)), 1.35) * swingKneeAmp * gMove;
-  const stanceKneeR = Math.pow(Math.max(0, Math.sin(pR - 0.35)), 1.55) * stanceKneeAmp * gMove;
-  const kneeGroundR = baseKnee + swingKneeR + stanceKneeR + land * 1.32;
+  const swingKneeR = Math.pow(Math.max(0, Math.cos(pR + 0.30)), 1.45) * swingKneeAmp * gMove;
+  const stanceKneeR = Math.pow(Math.max(0, Math.sin(pR - 0.55)), 1.6) * stanceKneeAmp * gMove;
+  const kneeGroundR = baseKnee + swingKneeR + stanceKneeR + land * 1.05;
 
-  // Ankle articulation: dorsiflex toes up on heel-strike/swing, push toes down forcefully on toe-off!
-  const toeOffAmp = lerpNum(0.38, 0.66, sprint);
-  const heelStrikeAmp = lerpNum(0.26, 0.36, sprint);
+  // Ankle articulation: crisp toe-off push & subtle heel-strike dorsiflexion
+  const toeOffAmp = lerpNum(0.26, 0.46, sprint);
+  const heelStrikeAmp = lerpNum(0.18, 0.24, sprint);
   const footGroundL =
-    (Math.pow(Math.max(0, -sL - 0.08), 1.2) * toeOffAmp -
+    (Math.pow(Math.max(0, -sL - 0.12), 1.25) * toeOffAmp -
       Math.max(0, sL) * heelStrikeAmp -
-      Math.max(0, cL) * 0.14) *
+      Math.max(0, cL) * 0.08) *
       gMove -
-    land * 0.34;
+    land * 0.26;
   const footGroundR =
-    (Math.pow(Math.max(0, -sR - 0.08), 1.2) * toeOffAmp -
+    (Math.pow(Math.max(0, -sR - 0.12), 1.25) * toeOffAmp -
       Math.max(0, sR) * heelStrikeAmp -
-      Math.max(0, cR) * 0.14) *
+      Math.max(0, cR) * 0.08) *
       gMove -
-    land * 0.34;
+    land * 0.26;
 
   const leadThighFwdAir =
-    rise * (0.98 + 0.26 * runFactor) +
-    apex * 1.04 +
-    fall * (0.34 + 0.10 * flutterA);
+    rise * (0.78 + 0.22 * runFactor) +
+    apex * 0.84 +
+    fall * (0.28 + 0.08 * flutterA);
   const trailThighFwdAir =
-    rise * (-0.54 - 0.24 * runFactor) +
-    apex * (0.64 - 0.14 * runFactor) +
-    fall * (0.14 - 0.10 * flutterA);
+    rise * (-0.42 - 0.18 * runFactor) +
+    apex * (0.46 - 0.12 * runFactor) +
+    fall * (0.10 - 0.08 * flutterA);
   const leadKneeAir =
-    rise * (1.28 + 0.18 * takeoff) +
-    apex * 1.46 +
-    fall * (0.48 + 0.18 * longFall + 0.14 * flutterA);
+    rise * (1.05 + 0.16 * takeoff) +
+    apex * 1.22 +
+    fall * (0.42 + 0.14 * longFall + 0.10 * flutterA);
   const trailKneeAir =
-    rise * (0.36 + 0.26 * (1 - takeoff)) +
-    apex * 1.24 +
-    fall * (0.38 + 0.18 * longFall - 0.14 * flutterA);
+    rise * (0.30 + 0.20 * (1 - takeoff)) +
+    apex * 0.96 +
+    fall * (0.32 + 0.14 * longFall - 0.10 * flutterA);
 
   const thighFwdAirL = lead > 0 ? leadThighFwdAir : trailThighFwdAir;
   const thighFwdAirR = lead > 0 ? trailThighFwdAir : leadThighFwdAir;
   const kneeAirL = lead > 0 ? leadKneeAir : trailKneeAir;
   const kneeAirR = lead > 0 ? trailKneeAir : leadKneeAir;
-  const footAirL = lead > 0 ? 0.22 * rise + 0.35 * apex : 0.48 * rise + 0.25 * apex;
-  const footAirR = lead > 0 ? 0.48 * rise + 0.25 * apex : 0.22 * rise + 0.35 * apex;
+  const footAirL = lead > 0 ? 0.18 * rise + 0.26 * apex : 0.36 * rise + 0.20 * apex;
+  const footAirR = lead > 0 ? 0.36 * rise + 0.20 * apex : 0.18 * rise + 0.26 * apex;
 
-  const thighFwdGroundL = thighWalkL + 0.045 + land * 0.78;
-  const thighFwdGroundR = thighWalkR + 0.045 + land * 0.78;
-  const splayLeg = -(0.045 + gMove * 0.025 + gSprint * 0.045 + land * 0.24 + air * (0.18 + 0.10 * apex + 0.06 * fall));
+  const thighFwdGroundL = thighWalkL + 0.02 + land * 0.62;
+  const thighFwdGroundR = thighWalkR + 0.02 + land * 0.62;
+  // Keep legs tracking straight & parallel during walk/sprint (kills bow-legged duck gait!)
+  const splayLeg = -(0.012 + gMove * 0.008 + gSprint * 0.012 + land * 0.16 + air * (0.11 + 0.06 * apex));
 
   applyBoneEulerDelta(rig, 'UpperLeg.L', splayLeg, 0, lerpNum(thighFwdGroundL, thighFwdAirL, air));
   applyBoneEulerDelta(rig, 'LowerLeg.L', Math.max(0, lerpNum(kneeGroundL, kneeAirL, air)), 0, 0);
@@ -2048,53 +2049,53 @@ export function poseHqHumanWalking(
   applyBoneEulerDelta(rig, 'LowerLeg.R', Math.max(0, lerpNum(kneeGroundR, kneeAirR, air)), 0, 0);
   applyBoneEulerDelta(rig, 'Foot.R', lerpNum(footGroundR, footAirR, air), 0, 0);
 
-  // --- 4. ARMS, ELBOWS & WRISTS (fluid curved walk swing -> deep 90°+ athletic sprint pump!) ---
+  // --- 4. ARMS, ELBOWS & WRISTS ---
   // Verified armature signs:
   //   UpperArm.L/R: rx = -1.28 hangs down; rx = 0 is horizontal T; rx > 0 lifts ABOVE shoulders
   //   UpperArm.L: rz < 0 swings FORWARD, rz > 0 swings BACKWARD; LowerArm.L rz < 0 bends elbow forward
   //   UpperArm.R: rz > 0 swings FORWARD, rz < 0 swings BACKWARD; LowerArm.R rz > 0 bends elbow forward
   const armLiftBase =
-    rise * (1.38 + 0.42 * takeoff) +
-    apex * 1.48 +
-    fall * (1.68 + 0.36 * longFall);
-  const armLiftAirL = Math.min(2.12, armLiftBase + (lead < 0 ? 0.28 * rise : -0.14 * rise) + flutterA * (0.14 + 0.18 * fall));
-  const armLiftAirR = Math.min(2.12, armLiftBase + (lead > 0 ? 0.28 * rise : -0.14 * rise) - flutterA * (0.14 + 0.18 * fall));
+    rise * (1.12 + 0.32 * takeoff) +
+    apex * 1.18 +
+    fall * (1.38 + 0.28 * longFall);
+  const armLiftAirL = Math.min(1.85, armLiftBase + (lead < 0 ? 0.22 * rise : -0.10 * rise) + flutterA * (0.10 + 0.12 * fall));
+  const armLiftAirR = Math.min(1.85, armLiftBase + (lead > 0 ? 0.22 * rise : -0.10 * rise) - flutterA * (0.10 + 0.12 * fall));
 
   const armFwdAirL =
-    rise * (lead < 0 ? 0.56 + 0.28 * runFactor : -0.44 - 0.18 * runFactor) +
-    apex * (lead < 0 ? 0.22 : -0.18) +
-    fall * (0.12 + 0.16 * flutterB);
+    rise * (lead < 0 ? 0.46 + 0.20 * runFactor : -0.36 - 0.14 * runFactor) +
+    apex * (lead < 0 ? 0.18 : -0.14) +
+    fall * (0.10 + 0.12 * flutterB);
   const armFwdAirR =
-    rise * (lead > 0 ? 0.56 + 0.28 * runFactor : -0.44 - 0.18 * runFactor) +
-    apex * (lead > 0 ? 0.22 : -0.18) +
-    fall * (0.12 - 0.16 * flutterB);
+    rise * (lead > 0 ? 0.46 + 0.20 * runFactor : -0.36 - 0.14 * runFactor) +
+    apex * (lead > 0 ? 0.18 : -0.14) +
+    fall * (0.10 - 0.12 * flutterB);
 
-  const elbowAirL = 0.72 * rise + 0.78 * apex + (0.52 + 0.16 * flutterB) * fall;
-  const elbowAirR = 0.72 * rise + 0.78 * apex + (0.52 - 0.16 * flutterB) * fall;
+  const elbowAirL = 0.62 * rise + 0.68 * apex + (0.46 + 0.12 * flutterB) * fall;
+  const elbowAirR = 0.62 * rise + 0.68 * apex + (0.46 - 0.12 * flutterB) * fall;
 
-  // Grounded arms: distinct relaxed walk curve vs athletic 90°+ sprinting arm pump!
-  const armSwingAmp = lerpNum(0.62, 1.08, sprint);
+  // Grounded arms: relaxed natural walk pendulum -> athletic bent-arm runner pump (hands stay strictly on own side!)
+  const armSwingAmp = lerpNum(0.46, 0.78, sprint);
   const armLiftGroundL =
-    0.07 + gMove * 0.06 + gSprint * 0.20 + Math.abs(strideBase) * lerpNum(0.06, 0.14, sprint) + land * 0.52 + breath * 1.4;
+    0.04 + gMove * 0.03 + gSprint * 0.08 + Math.abs(strideBase) * lerpNum(0.02, 0.05, sprint) + land * 0.38 + breath * 1.1;
   const armLiftGroundR =
-    0.07 + gMove * 0.06 + gSprint * 0.20 + Math.abs(strideBase) * lerpNum(0.06, 0.14, sprint) + land * 0.52 + breath * 1.4;
+    0.04 + gMove * 0.03 + gSprint * 0.08 + Math.abs(strideBase) * lerpNum(0.02, 0.05, sprint) + land * 0.38 + breath * 1.1;
 
-  const armFwdGroundL = strideBase * armSwingAmp + gSprint * 0.14 - land * 0.54 - punch * 0.16;
-  const armFwdGroundR = -strideBase * armSwingAmp + 0.08 + gSprint * 0.14 - land * 0.54;
+  const armFwdGroundL = strideBase * armSwingAmp + gSprint * 0.07 - land * 0.42 - punch * 0.14;
+  const armFwdGroundR = -strideBase * armSwingAmp + 0.03 + gSprint * 0.07 - land * 0.42;
 
-  // Subtle inward cross-chest arm angle (real runners drive forearms across the torso rather than rigid parallel lines!)
-  const armCrossL = (Math.max(0, strideBase) * lerpNum(0.12, 0.28, sprint) + gSprint * 0.08) * groundedWeight;
-  const armCrossR = (Math.max(0, -strideBase) * lerpNum(0.12, 0.28, sprint) + gSprint * 0.08) * groundedWeight;
+  // Restrained inward swing so forearms never cross centerline or clip chest/face
+  const armCrossL = (Math.max(0, strideBase) * lerpNum(0.04, 0.10, sprint) + gSprint * 0.025) * groundedWeight;
+  const armCrossR = (Math.max(0, -strideBase) * lerpNum(0.04, 0.10, sprint) + gSprint * 0.025) * groundedWeight;
 
-  // Elbow flexion: soft 22° idle -> fluid 28°..60° walk curve -> crisp 65°..90° sprinter pump (clear of chin)!
-  const elbowIdle = 0.38;
-  const elbowWalkL = 0.46 + Math.max(0, strideBase) * 0.56 + Math.max(0, -strideBase) * 0.14;
-  const elbowSprintL = 1.06 + Math.max(0, strideBase) * 0.42 + Math.max(0, -strideBase) * 0.18;
-  const elbowGroundL = lerpNum(elbowIdle, lerpNum(elbowWalkL, elbowSprintL, sprint), moveBlend) + land * 0.54;
+  // Elbow flexion: soft 10° idle -> natural 14°..33° walk -> crisp 54°..74° sprinter drive
+  const elbowIdle = 0.18;
+  const elbowWalkL = 0.24 + Math.max(0, strideBase) * 0.34 + Math.max(0, -strideBase) * 0.08;
+  const elbowSprintL = 0.94 + Math.max(0, strideBase) * 0.34 + Math.max(0, -strideBase) * 0.12;
+  const elbowGroundL = lerpNum(elbowIdle, lerpNum(elbowWalkL, elbowSprintL, sprint), moveBlend) + land * 0.42;
 
-  const elbowWalkR = 0.46 + Math.max(0, -strideBase) * 0.56 + Math.max(0, strideBase) * 0.14;
-  const elbowSprintR = 1.06 + Math.max(0, -strideBase) * 0.42 + Math.max(0, strideBase) * 0.18;
-  const elbowGroundR = lerpNum(elbowIdle, lerpNum(elbowWalkR, elbowSprintR, sprint), moveBlend) + land * 0.54;
+  const elbowWalkR = 0.24 + Math.max(0, -strideBase) * 0.34 + Math.max(0, strideBase) * 0.08;
+  const elbowSprintR = 0.94 + Math.max(0, -strideBase) * 0.34 + Math.max(0, strideBase) * 0.12;
+  const elbowGroundR = lerpNum(elbowIdle, lerpNum(elbowWalkR, elbowSprintR, sprint), moveBlend) + land * 0.42;
 
   const finalArmLiftL = lerpNum(armLiftGroundL, armLiftAirL, air);
   const finalArmLiftR = lerpNum(armLiftGroundR, armLiftAirR, air);
@@ -2103,77 +2104,74 @@ export function poseHqHumanWalking(
   const finalElbowL = lerpNum(elbowGroundL, elbowAirL, air);
   const finalElbowR = lerpNum(elbowGroundR, elbowAirR, air);
 
-  // Subtle inward elbow tuck on LowerArm.rx during sprint pump
-  const forearmTuckL = -(0.08 * gMove + 0.16 * gSprint);
+  const forearmTuckL = -(0.02 * gMove + 0.05 * gSprint);
   applyBoneEulerDelta(rig, 'UpperArm.L', -1.28 + finalArmLiftL, -armCrossL, -finalArmFwdL);
   applyBoneEulerDelta(rig, 'LowerArm.L', forearmTuckL, 0, -finalElbowL);
-  applyBoneEulerDelta(rig, 'Hand.L', 0, 0, strideBase * lerpNum(0.10, 0.18, sprint) * groundedWeight);
+  applyBoneEulerDelta(rig, 'Hand.L', 0, 0, strideBase * lerpNum(0.06, 0.12, sprint) * groundedWeight);
 
   const hasMeleeWeapon = weapon >= 1;
-  const readyLift = hasMeleeWeapon ? 0.22 + gSprint * 0.08 : 0;
-  const readyFwd = hasMeleeWeapon ? 0.24 - gSprint * 0.12 : 0;
-  const swingBoost = hasMeleeWeapon ? 1.28 : 1.0;
+  const readyLift = hasMeleeWeapon ? 0.18 + gSprint * 0.06 : 0;
+  const readyFwd = hasMeleeWeapon ? 0.22 - gSprint * 0.10 : 0;
+  const swingBoost = hasMeleeWeapon ? 1.25 : 1.0;
 
   const weaponArmFwdR = hasMeleeWeapon
-    ? finalArmFwdR * lerpNum(0.55, 0.36, sprint) * (1 - punch * 0.65) + readyFwd + punch * 1.15 * swingBoost
-    : finalArmFwdR * (1 - punch * 0.65) + punch * 1.15;
+    ? finalArmFwdR * lerpNum(0.55, 0.38, sprint) * (1 - punch * 0.65) + readyFwd + punch * 1.12 * swingBoost
+    : finalArmFwdR * (1 - punch * 0.65) + punch * 1.12;
   const weaponElbowR = hasMeleeWeapon
-    ? lerpNum(finalElbowR * 0.55 + 0.42, 0.92 + Math.max(0, -strideBase) * 0.24, gSprint) + punch * 0.42
-    : finalElbowR + punch * 0.42;
+    ? lerpNum(finalElbowR * 0.55 + 0.38, 0.88 + Math.max(0, -strideBase) * 0.22, gSprint) + punch * 0.38
+    : finalElbowR + punch * 0.38;
 
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -1.28 + finalArmLiftR * (1 - punch * 0.45) + readyLift + punch * 0.34 * swingBoost,
-    (hasMeleeWeapon ? 0.04 * gSprint : armCrossR) + punch * (hasMeleeWeapon ? 0.32 : 0.14),
+    -1.28 + finalArmLiftR * (1 - punch * 0.45) + readyLift + punch * 0.32 * swingBoost,
+    (hasMeleeWeapon ? 0.03 * gSprint : armCrossR) + punch * (hasMeleeWeapon ? 0.28 : 0.12),
     weaponArmFwdR
   );
-  // Natural forearm supination & wrist angle so the clenched fist points the weapon shaft
-  // cleanly forward, upward, and slightly outward (never clipping torso or piercing back-of-hand)!
   applyBoneEulerDelta(
     rig,
     'LowerArm.R',
-    hasMeleeWeapon ? 0 : -(0.08 * gMove + 0.16 * gSprint),
-    hasMeleeWeapon ? (0.54 + gSprint * 0.22) * (1 - punch * 0.35) : 0,
+    hasMeleeWeapon ? 0 : -(0.02 * gMove + 0.05 * gSprint),
+    hasMeleeWeapon ? (0.52 + gSprint * 0.18) * (1 - punch * 0.35) : 0,
     weaponElbowR
   );
   applyBoneEulerDelta(
     rig,
     'Hand.R',
     0,
-    hasMeleeWeapon ? (0.32 + gSprint * 0.12) * (1 - punch * 0.4) : 0,
+    hasMeleeWeapon ? (0.30 + gSprint * 0.10) * (1 - punch * 0.4) : 0,
     hasMeleeWeapon
-      ? -0.22 - gSprint * 0.10 + punch * 0.48
-      : -strideBase * lerpNum(0.10, 0.18, sprint) * groundedWeight
+      ? -0.20 - gSprint * 0.08 + punch * 0.45
+      : -strideBase * lerpNum(0.06, 0.12, sprint) * groundedWeight
   );
 
-  // Expressive finger grip: relaxed open hands walking -> athletic clenched runner fists sprinting -> 100% locked around weapon!
-  const sprintFistL = lerpNum(0.18, 0.78, gSprint);
+  // Expressive finger grip: relaxed hands walking -> athletic runner fists sprinting -> 100% locked on weapon
+  const sprintFistL = lerpNum(0.16, 0.72, gSprint);
   setHqHumanGrip(
     rig,
     weapon === 0
-      ? Math.max(sprintFistL, 0.55 + punch * 0.35 + takeoff * 0.25)
-      : Math.min(1, sprintFistL + takeoff * 0.38 + land * 0.32),
-    hasMeleeWeapon ? 1.0 : Math.max(sprintFistL, 0.55 + punch * 0.35 + takeoff * 0.15)
+      ? Math.max(sprintFistL, 0.50 + punch * 0.35 + takeoff * 0.22)
+      : Math.min(1, sprintFistL + takeoff * 0.32 + land * 0.28),
+    hasMeleeWeapon ? 1.0 : Math.max(sprintFistL, 0.50 + punch * 0.35 + takeoff * 0.15)
   );
 
-  // --- 5. VERTICAL BOUNCE & VOLUME-PRESERVING SQUASH-AND-STRETCH (anchored cleanly at feet y = 0!) ---
+  // --- 5. GROUNDED PELVIS VERTICAL ARC & SUBTLE JUMP/LAND ELASTICITY ---
   const hips = rig.bones['hips'];
   if (hips) {
     hips.position.y = rig.restHipsY;
   }
-  // Walk: gentle grounded inverted-pendulum rise on mid-stance;
-  // Sprint: lower athletic center-of-gravity + energetic flight-phase spring on each push-off!
-  const doubleWave = -Math.cos(walkPhase * 2); // +1 at contact/push-off transition, -1 at mid-stance
-  const walkBob = -Math.abs(Math.sin(walkPhase)) * 0.048 * gMove * (1 - sprint);
-  const sprintBounce = (-0.072 + (0.5 - 0.5 * doubleWave) * 0.088) * gSprint;
-  const landDip = -land * 0.175;
-  const apexFloat = apex * 0.09 * air;
+  // Inverted-pendulum vertical drop matched to leg-angle shortening so stance foot contacts y ≈ 0.01..0.03m
+  const strideDip = Math.abs(Math.sin(walkPhase));
+  const walkBob = (-0.010 - strideDip * 0.050) * gMove * (1 - sprint);
+  const sprintBounce = (-0.026 - strideDip * 0.086) * gSprint;
+  const landDip = -land * 0.145;
+  const apexFloat = apex * 0.06 * air;
   rig.model.position.y = walkBob + sprintBounce + landDip + apexFloat;
 
-  const sprintSquash = doubleWave * 0.032 * gSprint;
-  const stretchY = 1 + takeoff * 0.095 * air - land * 0.12 - sprintSquash;
-  const clampedSY = Math.max(0.84, Math.min(1.11, stretchY));
+  // Keep grounded walk/sprint strictly rigid (no rubber-balloon squash/stretch on every step!)
+  // Reserve subtle volume-preserving stretch solely for jump takeoff & landing cushion.
+  const stretchY = 1 + takeoff * 0.055 * air - land * 0.075;
+  const clampedSY = Math.max(0.90, Math.min(1.06, stretchY));
   const scaleXZ = 1 / Math.sqrt(clampedSY);
   rig.model.scale.set(scaleXZ, clampedSY, scaleXZ);
 }

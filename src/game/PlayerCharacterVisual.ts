@@ -724,14 +724,14 @@ export class PlayerCharacterVisual {
     this.animInit = true;
     this.lastAnimTime = timeSec;
 
-    // Detect takeoff & touchdown transitions for crisp elastic launch and velocity-scaled landing cushion
+    // Detect takeoff & touchdown transitions with anti-jitter thresholds (ignores tiny micro-bumps!)
     if (this.wasGrounded && !grounded) {
       if (moveSpeed > 0.8) {
         this.leadSide = Math.sin(walkPhase) >= 0 ? -1 : 1;
       } else {
         this.leadSide = this.leadSide === 1 ? -1 : 1;
       }
-      this.takeoffBurst = vy > 2.2 ? 1.0 : 0.35;
+      this.takeoffBurst = vy > 2.2 ? 1.0 : 0.0;
       this.airTime = 0;
       this.peakFallSpeed = 0;
       this.smoothVy = vy;
@@ -740,11 +740,10 @@ export class PlayerCharacterVisual {
       this.landSpringVel = Math.min(0, this.landSpringVel);
     } else if (!this.wasGrounded && grounded) {
       const impactSpeed = Math.max(this.peakFallSpeed, -this.smoothVy, -vy);
-      if (impactSpeed > 1.0 || this.airTime > 0.1) {
-        const impact = Math.max(0.45, Math.min(1.18, (impactSpeed - 1.0) / 9.8 + 0.25));
-        // Instant initial knee-yield + juicy spring velocity so peak compression hits ~0.88..1.15 cleanly!
-        this.landCompress = Math.max(this.landCompress, impact * 0.24);
-        this.landSpringVel = Math.max(this.landSpringVel, impact * 21.5);
+      if (impactSpeed > 2.4 && this.airTime > 0.08) {
+        const impact = Math.max(0.35, Math.min(1.1, (impactSpeed - 2.2) / 10.0 + 0.2));
+        this.landCompress = Math.max(this.landCompress, impact * 0.22);
+        this.landSpringVel = Math.max(this.landSpringVel, impact * 18.0);
       }
       this.airTime = 0;
       this.peakFallSpeed = 0;
@@ -757,19 +756,19 @@ export class PlayerCharacterVisual {
       if (vy < 0) {
         this.peakFallSpeed = Math.max(this.peakFallSpeed, -vy);
       }
-      const airRate = vy > 1.5 ? 24.0 : 14.0;
+      const airRate = vy > 1.5 ? 22.0 : 14.0;
       this.airBlend += (1 - this.airBlend) * (1 - Math.exp(-airRate * dt));
       this.smoothVy += (vy - this.smoothVy) * (1 - Math.exp(-20.0 * dt));
-      this.takeoffBurst *= Math.exp(-7.2 * dt);
+      this.takeoffBurst *= Math.exp(-7.5 * dt);
     } else {
-      this.airBlend += (0 - this.airBlend) * (1 - Math.exp(-18.0 * dt));
-      this.smoothVy += (0 - this.smoothVy) * (1 - Math.exp(-20.0 * dt));
-      this.takeoffBurst *= Math.exp(-16.0 * dt);
+      this.airBlend += (0 - this.airBlend) * (1 - Math.exp(-20.0 * dt));
+      this.smoothVy += (0 - this.smoothVy) * (1 - Math.exp(-22.0 * dt));
+      this.takeoffBurst *= Math.exp(-18.0 * dt);
     }
 
-    // Weighty elastic landing cushion spring (deep visible squat over ~0.30s + smooth rebound)
-    this.landSpringVel += (-86.0 * this.landCompress - 15.2 * this.landSpringVel) * dt;
-    this.landCompress = Math.max(0, Math.min(1.2, this.landCompress + this.landSpringVel * dt));
+    // Weighty elastic landing cushion spring (smooth squat & rebound without ringing)
+    this.landSpringVel += (-92.0 * this.landCompress - 17.5 * this.landSpringVel) * dt;
+    this.landCompress = Math.max(0, Math.min(1.15, this.landCompress + this.landSpringVel * dt));
     if (this.landCompress < 0.002 && Math.abs(this.landSpringVel) < 0.01) {
       this.landCompress = 0;
       this.landSpringVel = 0;
@@ -780,18 +779,19 @@ export class PlayerCharacterVisual {
     const land = this.landCompress;
     const rise = Math.max(0, Math.min(1, this.smoothVy / 9.0));
     const apex = Math.exp(-((this.smoothVy / 3.4) * (this.smoothVy / 3.4)));
-    const fall = Math.max(0, Math.min(1.3, -this.smoothVy / 10.5));
-    const flutter = Math.sin(this.airTime * 11.2);
+    const fall = Math.max(0, Math.min(1.25, -this.smoothVy / 10.5));
+    const flutter = Math.sin(this.airTime * 10.0);
 
-    const moveBlend = Math.min(1, moveSpeed / 4.5);
-    const targetSprint = Math.max(0, Math.min(1, (moveSpeed - 6.75) / 2.35));
+    const moveBlend = Math.min(1, moveSpeed / 4.6);
+    const targetSprint = Math.max(0, Math.min(1, (moveSpeed - 6.6) / 2.6));
     const sprintSmooth = targetSprint * targetSprint * (3 - 2 * targetSprint);
-    this.smoothSprint += (sprintSmooth - this.smoothSprint) * (1 - Math.exp(-11.0 * dt));
+    this.smoothSprint += (sprintSmooth - this.smoothSprint) * (1 - Math.exp(-10.5 * dt));
     const sprint = this.smoothSprint;
     const gMove = moveBlend * gWeight;
-    const swingAmp = 0.65 + sprint * 0.42;
+    const swingAmp = 0.46 + sprint * 0.26;
     const swing = Math.sin(walkPhase) * swingAmp * gMove;
-    const bob = Math.abs(Math.cos(walkPhase)) * (0.055 + sprint * 0.055) * gMove;
+    const strideDip = Math.abs(Math.sin(walkPhase));
+    const bob = -strideDip * (0.045 + sprint * 0.045) * gMove;
     const actionPunch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
 
     // Keep contact shadow anchored on the ground/voxel surface beneath the jumping character!
@@ -801,41 +801,41 @@ export class PlayerCharacterVisual {
     this.shadowMesh.position.y = 0.04 - clearance;
     this.shadowMesh.scale.setScalar(baseShadowScale / (1 + clearance * 0.34));
 
-    // Classic voxel character 5-phase jump pose & distinct walk vs sprint lean/bounce
+    // Classic voxel character: -rx leans torso FORWARD (-Z), +rx swings downward limbs FORWARD (-Z)!
     const vLead = this.leadSide;
-    const leadLegAir = -(rise * 0.75 + apex * 0.62 + fall * 0.22);
-    const trailLegAir = rise * 0.48 - apex * 0.32 - fall * 0.08;
+    const leadLegAir = rise * 0.58 + apex * 0.52 + fall * 0.16;
+    const trailLegAir = -(rise * 0.44 + apex * 0.24 - fall * 0.08);
     const legAirL = vLead > 0 ? leadLegAir : trailLegAir;
     const legAirR = vLead > 0 ? trailLegAir : leadLegAir;
-    const legGroundL = swing - land * 0.42;
-    const legGroundR = -swing - land * 0.42;
+    const legGroundL = -swing + land * 0.26;
+    const legGroundR = swing + land * 0.26;
 
-    this.bodyPivot.position.y = bob - sprint * 0.045 * gMove - land * 0.15 + apex * 0.05 * air;
+    this.bodyPivot.position.y = bob - sprint * 0.025 * gMove - land * 0.13 + apex * 0.04 * air;
     this.bodyPivot.rotation.x =
-      (0.05 + sprint * 0.24) * gMove +
-      land * 0.24 +
-      air * (0.14 * apex + 0.08 * moveBlend - 0.10 * fall);
-    const vStretchY = Math.max(0.87, Math.min(1.09, 1 + this.takeoffBurst * 0.08 * air - land * 0.1));
+      -(0.04 + sprint * 0.16) * gMove -
+      land * 0.16 -
+      air * (0.08 * apex + 0.06 * moveBlend - 0.08 * fall);
+    const vStretchY = Math.max(0.91, Math.min(1.06, 1 + this.takeoffBurst * 0.055 * air - land * 0.065));
     const vScaleXZ = 1 / Math.sqrt(vStretchY);
     this.bodyPivot.scale.set(vScaleXZ, vStretchY, vScaleXZ);
 
     this.leftLegPivot.rotation.x = legGroundL * gWeight + legAirL * air;
     this.rightLegPivot.rotation.x = legGroundR * gWeight + legAirR * air;
 
-    const armRaiseAir = rise * 0.95 + apex * 0.85 + fall * 1.35;
+    const armRaiseAir = rise * 0.72 + apex * 0.65 + fall * 1.05;
     this.leftArmPivot.rotation.x =
-      (-swing * (0.85 + sprint * 0.28) + land * 0.38) * gWeight +
-      (-armRaiseAir * 0.55 + flutter * 0.14 * fall) * air;
-    this.leftArmPivot.rotation.z = -(0.06 * gMove + sprint * 0.12 * gMove + air * (0.48 + 0.38 * fall) + land * 0.22);
+      (swing * (0.82 + sprint * 0.26) - land * 0.26) * gWeight +
+      (armRaiseAir * 0.55 + flutter * 0.12 * fall) * air;
+    this.leftArmPivot.rotation.z = -(0.04 * gMove + sprint * 0.08 * gMove + air * (0.36 + 0.28 * fall) + land * 0.16);
 
     const rightArmBaseX =
-      (swing * (0.65 + sprint * 0.25) + 0.45 + land * 0.32) * gWeight +
-      (-armRaiseAir * 0.48 - flutter * 0.14 * fall) * air;
-    this.rightArmPivot.rotation.x = rightArmBaseX + actionPunch * 1.15;
+      (-swing * (0.68 + sprint * 0.22) + 0.34 - land * 0.24) * gWeight +
+      (armRaiseAir * 0.48 - flutter * 0.12 * fall) * air;
+    this.rightArmPivot.rotation.x = rightArmBaseX + actionPunch * 1.1;
     this.rightArmPivot.rotation.z =
-      (0.06 * gMove + sprint * 0.12 * gMove + air * (0.42 + 0.34 * fall)) * (1 - actionPunch * 0.7) +
-      land * 0.18 -
-      actionPunch * 0.22;
+      (0.04 * gMove + sprint * 0.08 * gMove + air * (0.32 + 0.24 * fall)) * (1 - actionPunch * 0.7) +
+      land * 0.14 -
+      actionPunch * 0.2;
 
     if (this.hasFloatingMarks && this.floatMesh.visible) {
       this.floatMesh.position.y = 1.46 + Math.sin(timeSec * 5.2) * 0.055;
