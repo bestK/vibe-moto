@@ -506,7 +506,7 @@ function createMainMarqueeTexture(): THREE.CanvasTexture {
   ctx.shadowColor = '#22f3e6';
   ctx.shadowBlur = 10;
   ctx.fillStyle = '#7bf7ee';
-  ctx.fillText('❄ 雪球大作战  ·  🎯 CS 1.6  ·  6大房间', W * 0.5, 186);
+  ctx.fillText('雪球吞噬大作战  //  CS 1.6 竞技场  //  6大联机房', W * 0.5, 186);
   ctx.restore();
 
   return finalizeCanvasTexture(canvas);
@@ -579,14 +579,14 @@ function createWingSignTexture(kind: 'snowball' | 'cs16'): THREE.CanvasTexture {
   ctx.shadowBlur = 18;
   ctx.fillStyle = '#ffffff';
   const title = isSnow
-    ? '❄ 雪球大作战 · SNOWBALL (3 ROOMS)'
-    : '🎯 CS 1.6 · COUNTER-STRIKE (3 ROOMS)';
+    ? '雪球吞噬大作战 · SNOWBALL (3 ROOMS)'
+    : 'CS 1.6 · COUNTER-STRIKE (3 ROOMS)';
   ctx.fillText(title, W * 0.5, 96);
   ctx.restore();
 
   // 3 room badges along lower row
   const rooms = isSnow
-    ? ['01 冰湖雪镇', '02 暴风雪堡', '03 极光雪巅']
+    ? ['01 冰原初雪', '02 霜刺裂谷', '03 极光冰核']
     : ['01 de_dust2', '02 cs_italy', '03 fy_iceworld'];
   const pillW = 248;
   const pillH = 52;
@@ -646,7 +646,7 @@ function createEntryBannerTexture(): THREE.CanvasTexture {
   ctx.shadowColor = '#ffd166';
   ctx.shadowBlur = 16;
   ctx.fillStyle = '#fff5d6';
-  ctx.fillText('★ GRAND ENTRANCE · 按 [E] 进入娱乐城 ★', W * 0.5, H * 0.5 + 2);
+  ctx.fillText('GRAND ENTRANCE  //  按 [E] 进入娱乐城', W * 0.5, H * 0.5 + 2);
   ctx.restore();
 
   return finalizeCanvasTexture(canvas);
@@ -662,7 +662,7 @@ function createRoomPortalsAtlas(kind: 'snowball' | 'cs16'): THREE.CanvasTexture 
   const accent = isSnow ? '#38f2e8' : '#ff9f1c';
   const accentDeep = isSnow ? '#0d4f73' : '#63350c';
   const panelBg = isSnow ? '#071a2b' : '#1a140e';
-  const subLabels = isSnow ? ['冰湖雪镇', '暴风雪堡', '极光雪巅'] : ['de_dust2', 'cs_italy', 'fy_iceworld'];
+  const subLabels = isSnow ? ['冰原初雪', '霜刺裂谷', '极光冰核'] : ['de_dust2', 'cs_italy', 'fy_iceworld'];
   const statusText = isSnow ? 'OPEN' : 'LIVE';
 
   ctx.fillStyle = panelBg;
@@ -869,7 +869,7 @@ function createHoloGateSignTexture(): THREE.CanvasTexture {
   ctx.shadowColor = '#38f2e8';
   ctx.shadowBlur = 14;
   ctx.fillStyle = '#ffffff';
-  ctx.fillText('▼ VIBE 娱乐城入口 ▼', W * 0.5, 58);
+  ctx.fillText('VIBE 娱乐城入口', W * 0.5, 58);
 
   ctx.font = '800 24px "Segoe UI", system-ui, monospace';
   ctx.shadowColor = '#ffd166';
