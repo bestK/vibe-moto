@@ -1765,18 +1765,29 @@
 
 @media (max-width: 960px) {
   .vm-ac-deck {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
   }
 
   .vm-ac-showcase {
+    flex: 0 0 auto;
+    min-height: auto;
     border-right: none;
     border-bottom: 1px solid var(--ac-border);
-    overflow-y: visible;
+    overflow: visible;
+  }
+
+  .vm-ac-quick-btn {
+    margin-top: 0;
   }
 
   .vm-ac-rooms-panel {
-    overflow-y: visible;
+    flex: 0 0 auto;
+    min-height: auto;
+    overflow: visible;
   }
 }
 
