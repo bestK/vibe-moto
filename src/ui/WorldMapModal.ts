@@ -1394,7 +1394,7 @@ export class WorldMapModal {
       });
     }
 
-    // 10c. Permanent 3D Arcade City (娱乐城) Landmark Beacon
+    // 10c. Permanent 3D Victoria Arcade (维多利亚娱乐城) Landmark Beacon
     const arcade = this.snapshot.arcadeCity;
     if (arcade) {
       const ap = this.worldToScreen(arcade.wx, arcade.ws);
@@ -1424,7 +1424,7 @@ export class WorldMapModal {
 
         const isZh = getLang() === 'zh';
         pendingLabels.push({
-          text: isZh ? `🎮 ${arcade.labelZh}` : `🎮 ${arcade.labelEn}`,
+          text: isZh ? arcade.labelZh || '维多利亚娱乐城' : arcade.labelEn || 'Victoria Arcade',
           x: ap.sx + 12,
           y: ap.sy,
           textColor: '#fde68a',
@@ -1825,10 +1825,13 @@ export class WorldMapModal {
       this.panelBodyEl.appendChild(card);
     }
 
-    // Permanent 3D Arcade City (娱乐城) Landmark Card with Free Teleport & Direct Entry
+    // Permanent 3D Victoria Arcade (维多利亚娱乐城) Landmark Card with Free Teleport & Direct Entry
     const arcade = this.snapshot.arcadeCity;
     if (arcade) {
       const isZh = getLang() === 'zh';
+      const arcadeLabel = isZh
+        ? arcade.labelZh || '维多利亚娱乐城'
+        : arcade.labelEn || 'Victoria Arcade';
       const card = document.createElement('div');
       card.dataset.mapLandmark = 'arcade-city';
       card.style.cssText =
@@ -1837,7 +1840,7 @@ export class WorldMapModal {
       const title = document.createElement('div');
       title.style.cssText =
         'font-size:11px;font-weight:800;color:#fde68a;display:flex;justify-content:space-between;align-items:center;';
-      title.textContent = isZh ? `🎮 ${arcade.labelZh}` : `🎮 ${arcade.labelEn}`;
+      title.textContent = arcadeLabel;
       const badge = document.createElement('span');
       badge.style.cssText =
         'font-size:9px;padding:1px 6px;border-radius:999px;background:rgba(56,226,212,0.2);color:#7ef2e2;border:1px solid rgba(56,226,212,0.55);';
@@ -1847,8 +1850,8 @@ export class WorldMapModal {
       const meta = document.createElement('div');
       meta.style.cssText = 'font-size:10px;color:#cbd5e1;';
       meta.textContent = isZh
-        ? `❄ 雪球大作战(3房) · 🎯 CS 1.6(3房) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`
-        : `❄ Snowball(3) · 🎯 CS 1.6(3) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`;
+        ? `雪球吞噬大作战(3房) · CS 1.6(3房) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`
+        : `Snowball Arena(3) · CS 1.6(3) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`;
 
       const actions = document.createElement('div');
       actions.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
@@ -1866,12 +1869,12 @@ export class WorldMapModal {
       navBtn.type = 'button';
       navBtn.className = 'vm-home-btn vm-home-btn-public';
       navBtn.style.cssText = 'height:24px;padding:0 7px;font-size:10px;flex:1;';
-      navBtn.textContent = isZh ? '🧭 导航' : '🧭 NAV';
+      navBtn.textContent = isZh ? '导航' : 'NAV';
       navBtn.addEventListener('click', () => {
         this.cb.onNavigateTo?.(
           arcade.entranceWx,
           arcade.entranceWs,
-          isZh ? arcade.labelZh : arcade.labelEn
+          arcadeLabel
         );
       });
 
@@ -1880,12 +1883,12 @@ export class WorldMapModal {
       tpBtn.className = 'vm-home-btn vm-home-btn-primary';
       tpBtn.dataset.mapAction = 'teleport-arcade';
       tpBtn.style.cssText = 'height:24px;padding:0 8px;font-size:10px;flex:1.25;';
-      tpBtn.textContent = isZh ? '⚡ 免费传送门口' : '⚡ FREE TELEPORT';
+      tpBtn.textContent = isZh ? '免费传送门口' : 'FREE TELEPORT';
       tpBtn.addEventListener('click', () => {
         void this.cb.onTeleportTo(
           arcade.entranceWx,
           arcade.entranceWs,
-          isZh ? arcade.labelZh : arcade.labelEn,
+          arcadeLabel,
           false
         );
       });
@@ -1899,7 +1902,7 @@ export class WorldMapModal {
         enterBtn.dataset.mapAction = 'enter-arcade';
         enterBtn.style.cssText =
           'height:24px;padding:0 8px;font-size:10px;flex:1 1 100%;border-color:#ff9f1c;color:#fde68a;';
-        enterBtn.textContent = isZh ? '🎮 直接进入娱乐城大厅' : '🎮 ENTER ARCADE LOBBY';
+        enterBtn.textContent = isZh ? '直接进入维多利亚娱乐城大厅' : 'ENTER VICTORIA ARCADE LOBBY';
         enterBtn.addEventListener('click', () => {
           this.close();
           this.cb.onOpenArcadeCity?.();

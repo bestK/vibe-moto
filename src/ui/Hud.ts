@@ -331,6 +331,7 @@ export class Hud {
   private readonly aiBuildLabelEl: HTMLSpanElement;
   private readonly arcadeBtnEl: HTMLButtonElement;
   private readonly arcadeLabelEl: HTMLSpanElement;
+  private readonly arcadeSubEl: HTMLSpanElement;
   // Collapsible Utility Drawer & Quick Controls
   private readonly drawerToggleBtnEl: HTMLButtonElement;
   private readonly drawerBadgeEl: HTMLSpanElement;
@@ -1192,13 +1193,13 @@ export class Hud {
       this.aiBuildBtnEl.blur();
     });
 
-    // 3D Arcade City (娱乐城: Snowball Fight + CS 1.6) quick-entry button
+    // 3D Victoria Arcade (维多利亚娱乐城: Snowball Arena + CS 1.6) quick-entry button
     this.arcadeBtnEl = document.createElement('button');
     this.arcadeBtnEl.type = 'button';
     this.arcadeBtnEl.className = 'vm-btn vm-btn-arcade vm-drawer-item';
     this.arcadeBtnEl.dataset.hudAction = 'open-arcade';
     this.arcadeBtnEl.title = t('arcadeBtnTitle');
-    this.arcadeBtnEl.setAttribute('aria-label', 'Arcade City');
+    this.arcadeBtnEl.setAttribute('aria-label', getLang() === 'zh' ? '维多利亚娱乐城' : 'Victoria Arcade');
     this.arcadeBtnEl.style.gridColumn = '1 / -1';
     this.arcadeBtnEl.style.borderColor = '#38e2d4';
     this.arcadeBtnEl.style.background =
@@ -1209,10 +1210,10 @@ export class Hud {
     this.arcadeLabelEl = document.createElement('span');
     this.arcadeLabelEl.className = 'vm-drawer-label';
     this.arcadeLabelEl.textContent = t('arcadeBtn');
-    const arcadeSub = document.createElement('span');
-    arcadeSub.className = 'vm-btn-key-tag';
-    arcadeSub.textContent = '雪球·CS1.6';
-    this.arcadeBtnEl.append(arcadeIcon, this.arcadeLabelEl, arcadeSub);
+    this.arcadeSubEl = document.createElement('span');
+    this.arcadeSubEl.className = 'vm-btn-key-tag';
+    this.arcadeSubEl.textContent = t('arcadeSub');
+    this.arcadeBtnEl.append(arcadeIcon, this.arcadeLabelEl, this.arcadeSubEl);
     this.arcadeBtnEl.addEventListener('click', () => {
       this.setDrawerOpen(false);
       this.callbacks.onOpenArcadeCity?.();
@@ -3923,7 +3924,9 @@ export class Hud {
     this.aiBuildBtnEl.title = t('aiBuildBtnTitle');
     this.aiBuildLabelEl.textContent = t('aiBuildBtn');
     this.arcadeBtnEl.title = t('arcadeBtnTitle');
+    this.arcadeBtnEl.setAttribute('aria-label', getLang() === 'zh' ? '维多利亚娱乐城' : 'Victoria Arcade');
     this.arcadeLabelEl.textContent = t('arcadeBtn');
+    this.arcadeSubEl.textContent = t('arcadeSub');
     this.netBadgeEl.title = t('onlinePlayersTitle', { count: this.onlineCount });
     this.bagStashBtnEl.title = t('stashItemTitle');
     this.bagStashLabelEl.textContent = t('stashItemBtn');

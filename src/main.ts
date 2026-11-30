@@ -1244,8 +1244,8 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
       ws: ARCADE_CITY_LOC.worldS,
       entranceWx: ARCADE_CITY_LOC.entranceX,
       entranceWs: ARCADE_CITY_LOC.entranceS,
-      labelZh: 'VIBE 娱乐城',
-      labelEn: 'VIBE ARCADE CITY',
+      labelZh: '维多利亚娱乐城',
+      labelEn: 'VICTORIA ARCADE',
     },
   };
 }
@@ -1547,7 +1547,7 @@ function handleContextInteract(): boolean {
     return true;
   }
 
-  // 2b. Enter 3D VIBE 娱乐城 (Arcade City) when near the entrance plaza
+  // 2b. Enter 3D 维多利亚娱乐城 (Victoria Arcade) when near the entrance plaza
   const pose = onFoot.state.active
     ? { wx: onFoot.state.wx, ws: onFoot.state.ws }
     : player.getWorldPose();

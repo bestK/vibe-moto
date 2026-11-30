@@ -153,7 +153,7 @@ function buildSnowballSchematicSvg(zh: boolean): string {
 
       <!-- Corner technical telemetry marks -->
       <text x="12" y="18" fill="rgba(46,230,214,0.65)" font-size="9.5" font-family="monospace" font-weight="700">ARENA 2600x2600 // MASS DEVOUR</text>
-      <text x="408" y="18" text-anchor="end" fill="rgba(162,184,210,0.6)" font-size="9.5" font-family="monospace">MQTT 18HZ</text>
+      <text x="408" y="18" text-anchor="end" fill="rgba(162,184,210,0.6)" font-size="9.5" font-family="monospace">LIVE SERVER 20HZ</text>
     </svg>
   `;
 }
@@ -1185,6 +1185,22 @@ export class ArcadeCityModal {
     return total;
   }
 
+  private getLivePingMs(): number | null {
+    if (this.activeRoom) {
+      const activePing = this.lobbyPresence[this.activeRoom.id]?.pingMs;
+      if (typeof activePing === 'number' && Number.isFinite(activePing) && activePing >= 0) {
+        return Math.max(1, Math.round(activePing));
+      }
+    }
+    for (const key of Object.keys(this.lobbyPresence)) {
+      const ping = this.lobbyPresence[key]?.pingMs;
+      if (typeof ping === 'number' && Number.isFinite(ping) && ping >= 0) {
+        return Math.max(1, Math.round(ping));
+      }
+    }
+    return null;
+  }
+
   private getDebugState(): ArcadeCityDebugState {
     const roomHumans: Record<string, number> = {};
     for (const r of [...SNOWBALL_ROOMS, ...CS16_ROOMS]) {
@@ -1266,7 +1282,9 @@ export class ArcadeCityModal {
   private renderLocalizedChrome(): void {
     const zh = this.lang === 'zh';
 
-    this.brandTitleEl.textContent = zh ? 'VIBE 娱乐城 // ARCADE' : 'ARCADE CITY // CONSOLE';
+    this.brandTitleEl.textContent = zh
+      ? '维多利亚娱乐城 // VICTORIA ARCADE'
+      : 'VICTORIA ARCADE // CONSOLE';
     this.modeSnowLabelEl.textContent = t('arcadeSnowballTitle');
     this.modeCsLabelEl.textContent = t('arcadeCs16Title');
 
@@ -1291,10 +1309,13 @@ export class ArcadeCityModal {
   private renderMqttTelemetry(): void {
     const status = this.mqttStatus;
     this.mqttChipEl.dataset.status = status;
+    const pingMs = status === 'online' ? this.getLivePingMs() : null;
 
     const statusLabel =
       status === 'online'
-        ? t('arcadeMqttOnline')
+        ? pingMs !== null
+          ? `${t('arcadeMqttOnline')} · ${pingMs}ms`
+          : t('arcadeMqttOnline')
         : status === 'connecting'
           ? t('arcadeMqttConnecting')
           : t('arcadeMqttOffline');
@@ -1328,8 +1349,8 @@ export class ArcadeCityModal {
       this.showcaseMetaEl.textContent = zh ? '吞噬成长 · 分裂博弈' : 'MASS DEVOUR · SPLIT';
       this.showcaseTitleEl.textContent = zh ? '雪球吞噬大作战' : 'SNOWBALL DEVOUR ARENA';
       this.showcaseDescEl.textContent = zh
-        ? '吞噬雪晶与较小雪球持续膨胀，利用分裂冲刺突袭、喷雪喂刺反杀巨球。支持 MQTT 真人实时同房竞技。'
-        : 'Devour snow crystals and smaller rivals to grow. Chain split dashes and spike-feeds in live MQTT multiplayer rooms.';
+        ? '吞噬雪晶与较小雪球持续膨胀，利用分裂冲刺突袭、喷雪喂刺反杀巨球。支持自建联机服真人实时同房竞技。'
+        : 'Devour snow crystals and smaller rivals to grow. Chain split dashes and spike-feeds in Live Server multiplayer rooms.';
       this.schematicEl.innerHTML = buildSnowballSchematicSvg(zh);
       this.keyguideEl.innerHTML = zh
         ? `
@@ -1348,8 +1369,8 @@ export class ArcadeCityModal {
       this.showcaseMetaEl.textContent = zh ? '第一人称射击 · CT vs T' : 'FIRST-PERSON · CT VS T';
       this.showcaseTitleEl.textContent = zh ? 'CS 1.6 竞技场' : 'CS 1.6 TACTICAL ARENA';
       this.showcaseDescEl.textContent = zh
-        ? '复刻经典沙漠二、意大利巷战与雪地四方阵，AK47 / M4A1 / AWP / 沙鹰全解锁，MQTT 真人实弹刚枪。'
-        : 'Classic de_dust2, cs_italy & fy_iceworld with AK-47, M4A1, AWP scope & Deagle in live MQTT tactical firefights.';
+        ? '复刻经典沙漠二、意大利巷战与雪地四方阵，AK47 / M4A1 / AWP / 沙鹰全解锁，自建联机服真人实弹刚枪。'
+        : 'Classic de_dust2, cs_italy & fy_iceworld with AK-47, M4A1, AWP scope & Deagle in Live Server tactical firefights.';
       this.schematicEl.innerHTML = buildCs16SchematicSvg(zh);
       this.keyguideEl.innerHTML = zh
         ? `
@@ -1370,8 +1391,8 @@ export class ArcadeCityModal {
     }
 
     this.roomsSubEl.textContent = zh
-      ? '点击整行即刻进房 · 真人实时同步 + BOT 自动补位'
-      : 'Click any row to deploy · Live MQTT + Bot auto-fill';
+      ? '点击整行即刻进房 · 自建联机服实时同步 + BOT 自动补位'
+      : 'Click any row to deploy · Live Server sync + Bot auto-fill';
 
     this.renderQuickMatchButton();
     this.renderRoomRows();
@@ -1583,20 +1604,21 @@ export class ArcadeCityModal {
     const status = snap?.connectionStatus ?? this.mqttStatus;
     const roomHumansFromPresence = this.activeRoom ? this.getRoomHumanCount(this.activeRoom.id) : 0;
     const humans = Math.max(snap?.onlineHumans ?? 0, roomHumansFromPresence, status === 'online' ? 1 : 0);
+    const pingMs = status === 'online' ? this.getLivePingMs() : null;
 
     this.stageMqttEl.dataset.status = status;
     const text =
       status === 'online'
-        ? zh
-          ? `${humans} 真人`
-          : `${humans} LIVE`
-        : status === 'connecting'
+        ? pingMs !== null
           ? zh
-            ? '联机中'
-            : 'SYNC'
+            ? `${humans} 真人 · ${pingMs}ms`
+            : `${humans} LIVE · ${pingMs}ms`
           : zh
-            ? '离线'
-            : 'OFFLINE';
+            ? `${humans} 真人`
+            : `${humans} LIVE`
+        : status === 'connecting'
+          ? t('arcadeMqttConnecting')
+          : t('arcadeMqttOffline');
 
     this.stageMqttEl.innerHTML = `<span class="vm-ac-mqtt-dot"></span><span>${escapeHtml(text)}</span>`;
   }

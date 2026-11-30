@@ -11,7 +11,7 @@ import {
 } from './RoadMath';
 
 /**
- * Spatial configuration & world-space coordinates for the VIBE 娱乐城 (Arcade City) landmark.
+ * Spatial configuration & world-space coordinates for the 维多利亚娱乐城 (Victoria Arcade) landmark.
  *
  * Coordinate convention (matching `RoadMath.ts`):
  * - `worldX`, `worldY`, `worldS`: open-world Euclidean coordinates passed to `worldAbsToLocal` /
@@ -470,15 +470,15 @@ function createMainMarqueeTexture(): THREE.CanvasTexture {
   ctx.stroke();
   ctx.restore();
 
-  // Main headline: VIBE 娱乐城 // ARCADE CITY
+  // Main headline: 维多利亚娱乐城 // VICTORIA ARCADE
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '900 64px "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif';
+  ctx.font = '900 50px "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif';
   ctx.shadowColor = '#ff2e63';
   ctx.shadowBlur = 24;
   ctx.fillStyle = '#fff9eb';
-  ctx.fillText('VIBE 娱乐城 // ARCADE CITY', W * 0.5, 98);
+  ctx.fillText('维多利亚娱乐城 // VICTORIA ARCADE', W * 0.5, 98, W - 264);
 
   // Crisp bright highlight pass
   ctx.shadowColor = '#22f3e6';
@@ -488,12 +488,12 @@ function createMainMarqueeTexture(): THREE.CanvasTexture {
   textGrad.addColorStop(0.55, '#eefcff');
   textGrad.addColorStop(1, '#ffd97d');
   ctx.fillStyle = textGrad;
-  ctx.fillText('VIBE 娱乐城 // ARCADE CITY', W * 0.5, 98);
+  ctx.fillText('维多利亚娱乐城 // VICTORIA ARCADE', W * 0.5, 98, W - 264);
   ctx.restore();
 
   // Subtitle pill bar
   ctx.save();
-  drawRoundedRectPath(ctx, 184, 158, W - 368, 54, 27);
+  drawRoundedRectPath(ctx, 152, 158, W - 304, 54, 27);
   ctx.fillStyle = 'rgba(7, 14, 34, 0.85)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(56, 226, 212, 0.85)';
@@ -502,11 +502,11 @@ function createMainMarqueeTexture(): THREE.CanvasTexture {
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '800 30px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.font = '800 28px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   ctx.shadowColor = '#22f3e6';
   ctx.shadowBlur = 10;
   ctx.fillStyle = '#7bf7ee';
-  ctx.fillText('雪球吞噬大作战  //  CS 1.6 竞技场  //  6大联机房', W * 0.5, 186);
+  ctx.fillText('雪球吞噬大作战 · CS 1.6 真人联机厅 · 6大房间', W * 0.5, 186, W - 340);
   ctx.restore();
 
   return finalizeCanvasTexture(canvas);
@@ -642,11 +642,11 @@ function createEntryBannerTexture(): THREE.CanvasTexture {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '900 48px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.font = '900 42px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   ctx.shadowColor = '#ffd166';
   ctx.shadowBlur = 16;
   ctx.fillStyle = '#fff5d6';
-  ctx.fillText('GRAND ENTRANCE  //  按 [E] 进入娱乐城', W * 0.5, H * 0.5 + 2);
+  ctx.fillText('VICTORIA ARCADE  //  按 [E] 进入维多利亚娱乐城', W * 0.5, H * 0.5 + 2, W - 80);
   ctx.restore();
 
   return finalizeCanvasTexture(canvas);
@@ -865,17 +865,17 @@ function createHoloGateSignTexture(): THREE.CanvasTexture {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '900 40px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.font = '900 36px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   ctx.shadowColor = '#38f2e8';
   ctx.shadowBlur = 14;
   ctx.fillStyle = '#ffffff';
-  ctx.fillText('VIBE 娱乐城入口', W * 0.5, 58);
+  ctx.fillText('维多利亚娱乐城入口', W * 0.5, 58, W - 56);
 
-  ctx.font = '800 24px "Segoe UI", system-ui, monospace';
+  ctx.font = '800 22px "Segoe UI", system-ui, monospace';
   ctx.shadowColor = '#ffd166';
   ctx.shadowBlur = 10;
   ctx.fillStyle = '#ffe184';
-  ctx.fillText('ARCADE CITY · [E] ENTER', W * 0.5, 112);
+  ctx.fillText('VICTORIA ARCADE · [E] ENTER', W * 0.5, 112, W - 56);
   ctx.restore();
 
   return finalizeCanvasTexture(canvas);
