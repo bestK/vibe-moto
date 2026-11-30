@@ -34,8 +34,17 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
-      target: 'es2022',
+      target: 'es2020',
       minify: 'esbuild',
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/three')) {
+              return 'three-vendor';
+            }
+          },
+        },
+      },
     },
   };
 });

@@ -2,6 +2,8 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>VIBE MOTO // 暴力摩托</title>
     <link
@@ -228,12 +230,78 @@
         var pct = 4;
         var fill = document.getElementById('vm-boot-bar-fill');
         var pctEl = document.getElementById('vm-boot-pct');
+        var statusEl = document.getElementById('vm-boot-status');
+        var failed = false;
+        function showBootIssue(msg) {
+          if (window.__VMOTO_BOOT__ && window.__VMOTO_BOOT__.done) return;
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.style.color = '#ffd166';
+          }
+          var hud = document.querySelector('.vm-boot-hud');
+          if (hud && !document.getElementById('vm-boot-reload')) {
+            var btn = document.createElement('button');
+            btn.id = 'vm-boot-reload';
+            btn.type = 'button';
+            btn.textContent = lang === 'en' ? 'Tap to Reload' : '点此刷新重试';
+            btn.style.cssText = 'margin-top:8px;align-self:flex-start;padding:7px 14px;border:1px solid rgba(255,209,102,0.75);background:rgba(19,22,30,0.86);color:#ffd166;font-size:12px;font-weight:700;cursor:pointer;';
+            btn.onclick = function () {
+              var u = new URL(location.href);
+              u.searchParams.set('_r', String(Date.now()));
+              location.replace(u.toString());
+            };
+            hud.appendChild(btn);
+          }
+        }
+        function tryAutoBustReload() {
+          try {
+            var last = Number(sessionStorage.getItem('vm_boot_bust') || '0');
+            if (Date.now() - last > 15000) {
+              sessionStorage.setItem('vm_boot_bust', String(Date.now()));
+              var u = new URL(location.href);
+              u.searchParams.set('_r', String(Date.now()));
+              location.replace(u.toString());
+              return true;
+            }
+          } catch (e) {}
+          return false;
+        }
+        window.addEventListener('error', function (ev) {
+          if (window.__VMOTO_BOOT__ && window.__VMOTO_BOOT__.done) return;
+          var target = ev && ev.target;
+          if (target && target.tagName === 'SCRIPT') {
+            failed = true;
+            if (tryAutoBustReload()) return;
+            showBootIssue(lang === 'en' ? 'Script cache outdated or blocked — tap reload' : '资源版本已更新或网络中断，请点此刷新');
+            return;
+          }
+          if (ev && ev.message) {
+            failed = true;
+            showBootIssue((lang === 'en' ? 'Boot error: ' : '启动异常: ') + String(ev.message).slice(0, 80));
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__VMOTO_BOOT__ && window.__VMOTO_BOOT__.done) return;
+          var reason = ev && ev.reason;
+          var txt = reason && reason.message ? reason.message : String(reason || '');
+          if (/dynamically imported module|Failed to fetch|Load failed/i.test(txt)) {
+            if (tryAutoBustReload()) return;
+          }
+          if (txt && !failed) {
+            showBootIssue((lang === 'en' ? 'Load error: ' : '加载异常: ') + txt.slice(0, 80));
+          }
+        });
         window.__VMOTO_BOOT_TIMER__ = window.setInterval(function () {
-          if (pct >= 16) return;
+          if (failed || pct >= 16) return;
           pct += 2;
           if (fill) fill.style.width = pct + '%';
           if (pctEl) pctEl.textContent = pct + '%';
         }, 160);
+        window.setTimeout(function () {
+          if (!failed && !window.__VMOTO_BOOT__) {
+            showBootIssue(lang === 'en' ? 'Downloading engine on slow network...' : '核心引擎下载较慢（GitHub 网络波动），可稍候或点此刷新');
+          }
+        }, 9000);
       })();
     </script>
     <canvas id="game-canvas"></canvas>

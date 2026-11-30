@@ -95,6 +95,7 @@ import {
   getShieldRemainingSeconds,
 } from './net/ServerClient';
 import { AiBuildBlock, AiBuilderModal } from './ui/AiBuilderModal';
+import { getBootLoader } from './ui/BootLoader';
 import { ArcadeCityModal } from './ui/ArcadeCityModal';
 import { AvatarStudioModal } from './ui/AvatarStudioModal';
 import { BlueprintSelectionInfo, EconomyModal, EconomyTab } from './ui/EconomyModal';
@@ -217,6 +218,7 @@ const hudContainer = document.getElementById('hud') as HTMLElement | null;
 if (!canvas || !hudContainer) {
   throw new Error('Missing #game-canvas or #hud root elements');
 }
+getBootLoader();
 
 const initialName = loadOrCreatePlayerName();
 const savedColor = loadSavedColorIdx();
