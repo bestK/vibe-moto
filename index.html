@@ -17,171 +17,198 @@
       media="print"
       onload="this.media='all'"
     />
+    <link rel="preload" as="image" href="./boot-bg.webp" fetchpriority="high" />
     <style>
       #vm-boot-loader {
         position: fixed;
         inset: 0;
         z-index: 99999;
         display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
-        background:
-          radial-gradient(circle at 50% 34%, rgba(45, 70, 128, 0.42) 0%, rgba(16, 20, 33, 0.96) 58%, #090c14 100%),
-          #090c14;
-        color: #f4f7ff;
+        flex-direction: column;
+        justify-content: flex-end;
+        background: linear-gradient(180deg, #346eb3 0%, #7baed8 34%, #423e3b 62%, #13161e 100%);
+        color: #ffffff;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         overflow: hidden;
         opacity: 1;
-        transition: opacity 0.32s ease-out;
+        transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1);
       }
       #vm-boot-loader.is-done {
         opacity: 0;
         pointer-events: none;
       }
-      #vm-boot-loader::after {
-        content: "";
+      .vm-boot-bg {
         position: absolute;
-        left: -20%;
-        right: -20%;
-        bottom: -8%;
-        height: 44%;
-        background-image:
-          linear-gradient(rgba(56, 226, 212, 0.14) 1px, transparent 1px),
-          linear-gradient(90deg, rgba(56, 226, 212, 0.12) 1px, transparent 1px);
-        background-size: 44px 36px;
-        transform: perspective(360px) rotateX(62deg);
-        mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent 90%);
-        -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent 90%);
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: 42% 48%;
+        transform: scale(1.04);
+        animation: vmBootKenBurns 7s ease-out forwards;
+        user-select: none;
         pointer-events: none;
       }
-      .vm-boot-card {
-        position: relative;
-        z-index: 1;
-        width: min(420px, 100%);
-        padding: 28px 26px 24px;
-        border-radius: 14px;
-        background: rgba(15, 20, 34, 0.84);
-        border: 1px solid rgba(148, 179, 255, 0.22);
-        box-shadow:
-          0 24px 64px rgba(0, 0, 0, 0.55),
-          inset 0 1px 0 rgba(255, 255, 255, 0.08);
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        text-align: center;
+      .vm-boot-scrim {
+        position: absolute;
+        inset: 0;
+        background:
+          linear-gradient(
+            to top,
+            rgba(6, 9, 15, 0.9) 0%,
+            rgba(6, 9, 15, 0.56) 22%,
+            rgba(6, 9, 15, 0.12) 44%,
+            rgba(6, 9, 15, 0) 64%
+          ),
+          radial-gradient(ellipse at 50% 42%, transparent 56%, rgba(4, 7, 12, 0.42) 100%);
+        pointer-events: none;
       }
-      .vm-boot-emblem {
-        width: 64px;
-        height: 64px;
-        margin: 0 auto 14px;
-        display: grid;
-        place-items: center;
-        border-radius: 14px;
-        background: rgba(239, 62, 86, 0.12);
-        border: 1px solid rgba(255, 190, 59, 0.3);
-        box-shadow: 0 0 28px rgba(239, 62, 86, 0.24);
-        animation: vmBootRev 1.1s ease-in-out infinite;
+      .vm-boot-hud {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 24px;
+        padding: 0 clamp(20px, 4vw, 52px) max(26px, calc(env(safe-area-inset-bottom) + 18px));
+      }
+      .vm-boot-brand {
+        display: flex;
+        align-items: stretch;
+        gap: 14px;
+        min-width: 0;
+      }
+      .vm-boot-slash {
+        width: 5px;
+        border-radius: 2px;
+        background: linear-gradient(180deg, #ffbe3b 0%, #ef3e56 100%);
+        box-shadow: 0 0 18px rgba(239, 62, 86, 0.7);
+        transform: skewX(-14deg);
+        flex-shrink: 0;
+      }
+      .vm-boot-title-wrap {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
       }
       .vm-boot-title {
         margin: 0;
-        font-size: 24px;
-        font-weight: 800;
-        letter-spacing: 0.12em;
-        background: linear-gradient(90deg, #ffffff 0%, #ffbe3b 52%, #38e2d4 100%);
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
+        font-size: clamp(28px, 4.4vw, 50px);
+        line-height: 0.98;
+        font-weight: 900;
+        font-style: italic;
+        letter-spacing: 0.04em;
+        color: #ffffff;
+        text-shadow: 0 6px 28px rgba(0, 0, 0, 0.65);
       }
       .vm-boot-sub {
-        margin: 6px 0 22px;
-        font-size: 12px;
-        letter-spacing: 0.22em;
-        color: rgba(212, 224, 255, 0.72);
+        margin: 7px 0 0;
+        font-size: clamp(11px, 1.2vw, 13px);
+        font-weight: 600;
+        letter-spacing: 0.24em;
+        color: rgba(255, 224, 168, 0.92);
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.75);
       }
-      .vm-boot-bar-row {
+      .vm-boot-telemetry {
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        margin-bottom: 8px;
-        font-size: 12px;
-        color: rgba(226, 236, 255, 0.88);
+        flex-direction: column;
+        align-items: flex-end;
+        text-align: right;
+        flex-shrink: 0;
+      }
+      #vm-boot-pct {
+        font-size: clamp(28px, 3.8vw, 44px);
+        line-height: 1;
+        font-weight: 800;
+        font-style: italic;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+        color: #ffffff;
+        text-shadow: 0 4px 20px rgba(0, 0, 0, 0.75);
       }
       #vm-boot-status {
+        margin-top: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        letter-spacing: 0.06em;
+        color: rgba(235, 241, 255, 0.78);
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+        max-width: 46vw;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        text-align: left;
-      }
-      #vm-boot-pct {
-        font-variant-numeric: tabular-nums;
-        font-weight: 700;
-        color: #ffbe3b;
-        flex-shrink: 0;
       }
       .vm-boot-bar-track {
         position: relative;
-        height: 10px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.09);
-        border: 1px solid rgba(255, 255, 255, 0.1);
+        z-index: 3;
+        width: 100%;
+        height: 4px;
+        background: rgba(255, 255, 255, 0.16);
         overflow: hidden;
       }
       #vm-boot-bar-fill {
         position: relative;
         height: 100%;
         width: 4%;
-        border-radius: 999px;
-        background: linear-gradient(90deg, #ef3e56 0%, #ffbe3b 55%, #38e2d4 100%);
-        box-shadow: 0 0 14px rgba(56, 226, 212, 0.45);
-        transition: width 0.22s ease-out;
+        background: linear-gradient(90deg, #ef3e56 0%, #ff8a3d 62%, #ffd166 100%);
+        box-shadow: 0 0 18px rgba(255, 190, 59, 0.85);
+        transition: width 0.2s ease-out;
       }
       #vm-boot-bar-fill::after {
         content: "";
         position: absolute;
-        inset: 0;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
-        animation: vmBootShine 1.4s linear infinite;
+        top: 0;
+        right: 0;
+        width: 48px;
+        height: 100%;
+        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92));
       }
-      .vm-boot-tip {
-        margin: 16px 0 0;
-        font-size: 11px;
-        color: rgba(176, 194, 232, 0.62);
-        line-height: 1.5;
+      @keyframes vmBootKenBurns {
+        from { transform: scale(1.05); }
+        to { transform: scale(1); }
       }
-      @keyframes vmBootRev {
-        0%, 100% { transform: translateY(0); }
-        50% { transform: translateY(-3px); }
-      }
-      @keyframes vmBootShine {
-        0% { transform: translateX(-100%); }
-        100% { transform: translateX(100%); }
+      @media (max-width: 640px) {
+        .vm-boot-bg {
+          object-position: 31% 46%;
+        }
+        .vm-boot-hud {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 14px;
+        }
+        .vm-boot-telemetry {
+          width: 100%;
+          flex-direction: row-reverse;
+          align-items: baseline;
+          justify-content: space-between;
+          text-align: left;
+        }
+        #vm-boot-status {
+          margin-top: 0;
+          max-width: 68vw;
+        }
       }
     </style>
   </head>
   <body>
     <div id="vm-boot-loader" role="status" aria-live="polite" aria-label="Loading Vibe Moto">
-      <div class="vm-boot-card">
-        <div class="vm-boot-emblem" aria-hidden="true">
-          <svg width="42" height="42" viewBox="0 0 16 16" shape-rendering="crispEdges">
-            <rect x="3" y="2" width="10" height="2" fill="#ef3e56" />
-            <rect x="2" y="4" width="12" height="7" fill="#ef3e56" />
-            <rect x="6" y="2" width="4" height="4" fill="#ffbe3b" />
-            <rect x="4" y="6" width="9" height="4" fill="#38e2d4" />
-            <rect x="5" y="7" width="3" height="1" fill="#ffffff" />
-            <rect x="3" y="11" width="10" height="3" fill="#2a3248" />
-          </svg>
+      <img class="vm-boot-bg" src="./boot-bg.webp" alt="" decoding="async" fetchpriority="high" />
+      <div class="vm-boot-scrim" aria-hidden="true"></div>
+      <div class="vm-boot-hud">
+        <div class="vm-boot-brand">
+          <div class="vm-boot-slash" aria-hidden="true"></div>
+          <div class="vm-boot-title-wrap">
+            <h1 class="vm-boot-title">VIBE MOTO</h1>
+            <p class="vm-boot-sub" id="vm-boot-sub">暴力摩托 · 开放世界</p>
+          </div>
         </div>
-        <h1 class="vm-boot-title">VIBE MOTO</h1>
-        <p class="vm-boot-sub" id="vm-boot-sub">暴力摩托 // OPEN WORLD</p>
-        <div class="vm-boot-bar-row">
-          <span id="vm-boot-status">正在加载游戏引擎...</span>
+        <div class="vm-boot-telemetry">
           <span id="vm-boot-pct">4%</span>
+          <span id="vm-boot-status">正在加载游戏引擎...</span>
         </div>
-        <div class="vm-boot-bar-track">
-          <div id="vm-boot-bar-fill"></div>
-        </div>
-        <p class="vm-boot-tip" id="vm-boot-tip">首次加载会缓存 3D 模型与高清贴图，后续打开秒进</p>
+      </div>
+      <div class="vm-boot-bar-track">
+        <div id="vm-boot-bar-fill"></div>
       </div>
     </div>
     <script>
@@ -195,10 +222,8 @@
         if (lang === 'en') {
           var sub = document.getElementById('vm-boot-sub');
           var st = document.getElementById('vm-boot-status');
-          var tip = document.getElementById('vm-boot-tip');
-          if (sub) sub.textContent = 'HIGHWAY BRAWLER // OPEN WORLD';
+          if (sub) sub.textContent = 'HIGHWAY BRAWLER · OPEN WORLD';
           if (st) st.textContent = 'Loading game engine...';
-          if (tip) tip.textContent = 'First load caches 3D models & PBR textures for faster replays';
         }
         var pct = 4;
         var fill = document.getElementById('vm-boot-bar-fill');
