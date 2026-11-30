@@ -1,5 +1,17 @@
 import type { BlockType } from '../game/VoxelWorld';
-import type { ItemType } from '../game/types';
+import type { ItemType, WeaponType } from '../game/types';
+import {
+  BUILDING_INCOME_INTERVAL_SEC,
+  BUILDING_INCOME_MAX_MINUTES,
+  MAX_BIKE_MOD_LEVEL,
+  UNLOCKABLE_WEAPONS,
+  computeBuildingIncomePerMin,
+  createDefaultGarageState,
+  getNextModPrice,
+  normalizeGarageState,
+  type BikeModId,
+  type GarageState,
+} from '../game/GarageSystem';
 import {
   sanitizeCustomSkin,
   type CustomAvatarSkin,
@@ -80,6 +92,8 @@ export interface EconomyState {
   savedItems: ItemType[];
   shieldUntil: number;
   teleportCards: number;
+  garage?: GarageState;
+  lastBuildingClaimAt?: number;
   shop: ShopItemSpec[];
 }
 
@@ -298,6 +312,8 @@ export function normalizeEconomyState(raw: unknown): EconomyState {
   const bagCapacity = Number(src.bagCapacity);
   const shieldUntil = Number(src.shieldUntil);
   const teleportCards = Number(src.teleportCards);
+  const lastBuildingClaimAt = Number(src.lastBuildingClaimAt);
+  const garage = src.garage && typeof src.garage === 'object' ? normalizeGarageState(src.garage) : undefined;
 
   return {
     coins: Number.isFinite(coins) ? Math.max(0, Math.floor(coins)) : def.coins,
@@ -309,6 +325,11 @@ export function normalizeEconomyState(raw: unknown): EconomyState {
     teleportCards: Number.isFinite(teleportCards)
       ? Math.max(0, Math.min(999, Math.floor(teleportCards)))
       : def.teleportCards,
+    garage,
+    lastBuildingClaimAt:
+      Number.isFinite(lastBuildingClaimAt) && lastBuildingClaimAt > 0
+        ? Math.floor(lastBuildingClaimAt)
+        : 0,
     shop,
   };
 }
@@ -994,6 +1015,231 @@ export class ServerClient {
     }
     this.lastEconomyState = base;
     return { ok: true, state: base };
+  }
+
+  async upgradeGarageMod(
+    modId: BikeModId,
+    localGarage: GarageState
+  ): Promise<{ ok: boolean; state: EconomyState; garage: GarageState; level?: number; error?: string }> {
+    const fallbackLocal = (): {
+      ok: boolean;
+      state: EconomyState;
+      garage: GarageState;
+      level?: number;
+      error?: string;
+    } => {
+      const curLv = localGarage.mods[modId] ?? 0;
+      const price = getNextModPrice(localGarage, modId);
+      if (price === null || curLv >= MAX_BIKE_MOD_LEVEL) {
+        return { ok: false, state: this.lastEconomyState, garage: localGarage, error: '该改装件已达满级' };
+      }
+      const st = this.token ? { ...this.lastEconomyState } : loadGuestEconomyState();
+      if (st.coins < price) {
+        return { ok: false, state: st, garage: localGarage, error: '金币不足' };
+      }
+      st.coins -= price;
+      const nextGarage: GarageState = {
+        mods: { ...localGarage.mods, [modId]: curLv + 1 },
+        unlockedWeapons: [...localGarage.unlockedWeapons],
+      };
+      st.garage = nextGarage;
+      if (!this.token) saveGuestEconomyState(st);
+      this.lastEconomyState = st;
+      return { ok: true, state: st, garage: nextGarage, level: curLv + 1 };
+    };
+
+    if (!this.token) {
+      return fallbackLocal();
+    }
+
+    try {
+      const res = await fetch(`${this.serverUrl}/api/economy/garage/upgrade`, {
+        method: 'POST',
+        headers: this.authHeaders(true),
+        body: JSON.stringify({ modId }),
+      });
+      if (res.status === 404 || res.status === 405) {
+        return fallbackLocal();
+      }
+      const data = (await res.json()) as Record<string, unknown>;
+      if (!res.ok || data.ok === false) {
+        return {
+          ok: false,
+          state: this.lastEconomyState,
+          garage: localGarage,
+          error: String(data.error || `HTTP ${res.status}`),
+        };
+      }
+      const state = normalizeEconomyState(data);
+      const nextGarage = state.garage ?? createDefaultGarageState();
+      this.lastEconomyState = state;
+      return {
+        ok: true,
+        state,
+        garage: nextGarage,
+        level: Number(data.level) || nextGarage.mods[modId],
+      };
+    } catch {
+      return fallbackLocal();
+    }
+  }
+
+  async unlockGarageWeapon(
+    weaponId: WeaponType,
+    localGarage: GarageState
+  ): Promise<{ ok: boolean; state: EconomyState; garage: GarageState; error?: string }> {
+    const fallbackLocal = (): {
+      ok: boolean;
+      state: EconomyState;
+      garage: GarageState;
+      error?: string;
+    } => {
+      if (localGarage.unlockedWeapons.includes(weaponId)) {
+        return { ok: true, state: this.lastEconomyState, garage: localGarage };
+      }
+      const meta = UNLOCKABLE_WEAPONS.find((w) => w.id === weaponId);
+      if (!meta) {
+        return { ok: false, state: this.lastEconomyState, garage: localGarage, error: '无效的武器' };
+      }
+      const st = this.token ? { ...this.lastEconomyState } : loadGuestEconomyState();
+      if (st.coins < meta.price) {
+        return { ok: false, state: st, garage: localGarage, error: '金币不足' };
+      }
+      st.coins -= meta.price;
+      const nextGarage: GarageState = {
+        mods: { ...localGarage.mods },
+        unlockedWeapons: Array.from(new Set([...localGarage.unlockedWeapons, weaponId])).sort((a, b) => a - b),
+      };
+      st.garage = nextGarage;
+      if (!this.token) saveGuestEconomyState(st);
+      this.lastEconomyState = st;
+      return { ok: true, state: st, garage: nextGarage };
+    };
+
+    if (!this.token) {
+      return fallbackLocal();
+    }
+
+    try {
+      const res = await fetch(`${this.serverUrl}/api/economy/garage/weapon`, {
+        method: 'POST',
+        headers: this.authHeaders(true),
+        body: JSON.stringify({ weaponId }),
+      });
+      if (res.status === 404 || res.status === 405) {
+        return fallbackLocal();
+      }
+      const data = (await res.json()) as Record<string, unknown>;
+      if (!res.ok || data.ok === false) {
+        return {
+          ok: false,
+          state: this.lastEconomyState,
+          garage: localGarage,
+          error: String(data.error || `HTTP ${res.status}`),
+        };
+      }
+      const state = normalizeEconomyState(data);
+      const nextGarage = state.garage ?? localGarage;
+      this.lastEconomyState = state;
+      return { ok: true, state, garage: nextGarage };
+    } catch {
+      return fallbackLocal();
+    }
+  }
+
+  async claimBuildingIncome(
+    room: string,
+    ownedBlocks: number,
+    namedCount: number
+  ): Promise<{
+    ok: boolean;
+    state: EconomyState;
+    earnedCoins: number;
+    ratePerMin: number;
+    nextClaimInSec: number;
+    error?: string;
+  }> {
+    const fallbackLocal = () => {
+      const now = Math.floor(Date.now() / 1000);
+      const st = this.token ? { ...this.lastEconomyState } : loadGuestEconomyState();
+      const shieldActive = getShieldRemainingSeconds(st.shieldUntil) > 0;
+      const ratePerMin = computeBuildingIncomePerMin(ownedBlocks, namedCount, shieldActive);
+      if (ratePerMin <= 0) {
+        return {
+          ok: false,
+          state: st,
+          earnedCoins: 0,
+          ratePerMin: 0,
+          nextClaimInSec: BUILDING_INCOME_INTERVAL_SEC,
+          error: '路边建筑不足（需至少 4 块自建方块或 1 座命名建筑）',
+        };
+      }
+      const lastClaim = st.lastBuildingClaimAt ?? 0;
+      let earned = ratePerMin;
+      if (lastClaim > 0) {
+        const elapsed = now - lastClaim;
+        if (elapsed < BUILDING_INCOME_INTERVAL_SEC) {
+          return {
+            ok: false,
+            state: st,
+            earnedCoins: 0,
+            ratePerMin,
+            nextClaimInSec: BUILDING_INCOME_INTERVAL_SEC - elapsed,
+            error: '建筑收益冷却中，请稍后再领',
+          };
+        }
+        const mins = Math.min(BUILDING_INCOME_MAX_MINUTES, Math.max(1, Math.floor(elapsed / BUILDING_INCOME_INTERVAL_SEC)));
+        earned = ratePerMin * mins;
+      }
+      st.coins += earned;
+      st.lastBuildingClaimAt = now;
+      if (!this.token) saveGuestEconomyState(st);
+      this.lastEconomyState = st;
+      return {
+        ok: true,
+        state: st,
+        earnedCoins: earned,
+        ratePerMin,
+        nextClaimInSec: BUILDING_INCOME_INTERVAL_SEC,
+      };
+    };
+
+    if (!this.token) {
+      return fallbackLocal();
+    }
+
+    try {
+      const res = await fetch(`${this.serverUrl}/api/economy/building/claim`, {
+        method: 'POST',
+        headers: this.authHeaders(true),
+        body: JSON.stringify({ room }),
+      });
+      if (res.status === 404 || res.status === 405) {
+        return fallbackLocal();
+      }
+      const data = (await res.json()) as Record<string, unknown>;
+      if (!res.ok || data.ok === false) {
+        return {
+          ok: false,
+          state: this.lastEconomyState,
+          earnedCoins: 0,
+          ratePerMin: Number(data.ratePerMin) || 0,
+          nextClaimInSec: Number(data.nextClaimInSec) || BUILDING_INCOME_INTERVAL_SEC,
+          error: String(data.error || `HTTP ${res.status}`),
+        };
+      }
+      const state = normalizeEconomyState(data);
+      this.lastEconomyState = state;
+      return {
+        ok: true,
+        state,
+        earnedCoins: Math.max(0, Math.floor(Number(data.earnedCoins) || 0)),
+        ratePerMin: Math.max(0, Math.floor(Number(data.ratePerMin) || 0)),
+        nextClaimInSec: Math.max(0, Math.floor(Number(data.nextClaimInSec) || BUILDING_INCOME_INTERVAL_SEC)),
+      };
+    } catch {
+      return fallbackLocal();
+    }
   }
 
   async buyShopItem(

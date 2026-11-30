@@ -150,6 +150,53 @@ func CloneInventory(src map[int]int) map[int]int {
 	return out
 }
 
+type GarageData struct {
+	Mods            map[string]int `json:"mods"`
+	UnlockedWeapons []int          `json:"unlockedWeapons"`
+}
+
+func DefaultGarageData() GarageData {
+	return GarageData{
+		Mods: map[string]int{
+			"engine":    0,
+			"nitroTank": 0,
+			"crashBar":  0,
+			"tires":     0,
+		},
+		UnlockedWeapons: []int{0, 1, 2},
+	}
+}
+
+func CloneGarageData(src GarageData) GarageData {
+	out := DefaultGarageData()
+	if src.Mods != nil {
+		for k := range out.Mods {
+			v := src.Mods[k]
+			if v < 0 {
+				v = 0
+			}
+			if v > 3 {
+				v = 3
+			}
+			out.Mods[k] = v
+		}
+	}
+	seen := map[int]bool{0: true, 1: true, 2: true}
+	for _, w := range src.UnlockedWeapons {
+		if w >= 0 && w <= 6 {
+			seen[w] = true
+		}
+	}
+	weapons := make([]int, 0, len(seen))
+	for w := 0; w <= 6; w++ {
+		if seen[w] {
+			weapons = append(weapons, w)
+		}
+	}
+	out.UnlockedWeapons = weapons
+	return out
+}
+
 type Account struct {
 	ID                   string              `json:"id"`
 	Username             string              `json:"username"`
@@ -173,6 +220,8 @@ type Account struct {
 	MapMarkers           []MapMarker         `json:"mapMarkers"`
 	CustomAvatars        []SavedCustomAvatar `json:"customAvatars"`
 	ActiveCustomAvatarID string              `json:"activeCustomAvatarId"`
+	Garage               GarageData          `json:"garage"`
+	LastBuildingClaimAt  int64               `json:"lastBuildingClaimAt"`
 	EconomyInit          bool                `json:"economyInit"`
 }
 
@@ -188,9 +237,11 @@ func ensureAccountDefaults(a *Account) {
 		a.Blueprints = []Blueprint{}
 		a.MapMarkers = []MapMarker{}
 		a.CustomAvatars = []SavedCustomAvatar{}
+		a.Garage = DefaultGarageData()
 		a.EconomyInit = true
 		return
 	}
+	a.Garage = CloneGarageData(a.Garage)
 	if !a.TeleportInit {
 		if a.TeleportCards < InitialTeleportCards {
 			a.TeleportCards = InitialTeleportCards

@@ -37,15 +37,17 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 
 func economyPayload(st economy.EconomyState, extra map[string]any) map[string]any {
 	out := map[string]any{
-		"ok":            true,
-		"coins":         st.Coins,
-		"inventory":     st.Inventory,
-		"caps":          st.Caps,
-		"bagCapacity":   st.BagCapacity,
-		"savedItems":    st.SavedItems,
-		"shieldUntil":   st.ShieldUntil,
-		"teleportCards": st.TeleportCards,
-		"shop":          st.Shop,
+		"ok":                  true,
+		"coins":               st.Coins,
+		"inventory":           st.Inventory,
+		"caps":                st.Caps,
+		"bagCapacity":         st.BagCapacity,
+		"savedItems":          st.SavedItems,
+		"shieldUntil":         st.ShieldUntil,
+		"teleportCards":       st.TeleportCards,
+		"garage":              st.Garage,
+		"lastBuildingClaimAt": st.LastBuildingClaimAt,
+		"shop":                st.Shop,
 	}
 	for k, v := range extra {
 		out[k] = v
@@ -359,6 +361,99 @@ func buildHandler(
 		}
 		writeJSON(w, http.StatusOK, economyPayload(st, map[string]any{
 			"state": st,
+		}))
+	})
+
+	mux.HandleFunc("/api/economy/garage/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		acc, err := accounts.VerifyToken(extractBearer(r))
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		var req struct {
+			ModID string `json:"modId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+			return
+		}
+		st, newLevel, err := econ.UpgradeGarageMod(acc.ID, req.ModID)
+		if err != nil {
+			writeJSON(w, economyErrorStatus(err), map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, economyPayload(st, map[string]any{
+			"modId": req.ModID,
+			"level": newLevel,
+		}))
+	})
+
+	mux.HandleFunc("/api/economy/garage/weapon", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		acc, err := accounts.VerifyToken(extractBearer(r))
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		var req struct {
+			WeaponID int `json:"weaponId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+			return
+		}
+		st, err := econ.UnlockGarageWeapon(acc.ID, req.WeaponID)
+		if err != nil {
+			writeJSON(w, economyErrorStatus(err), map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, economyPayload(st, map[string]any{
+			"weaponId": req.WeaponID,
+		}))
+	})
+
+	mux.HandleFunc("/api/economy/building/claim", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		acc, err := accounts.VerifyToken(extractBearer(r))
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		var req struct {
+			Room string `json:"room"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		room := world.SanitizeRoom(req.Room)
+		ownedBlocks := worlds.CountBlocksByOwner(room, acc.ID)
+		namedCount := buildingStore.CountByOwner(room, acc.ID)
+		st, earned, ratePerMin, nextClaimIn, err := econ.ClaimBuildingIncome(acc.ID, ownedBlocks, namedCount)
+		if err != nil {
+			writeJSON(w, economyErrorStatus(err), map[string]any{
+				"ok":             false,
+				"error":          err.Error(),
+				"ownedBlocks":    ownedBlocks,
+				"namedCount":     namedCount,
+				"ratePerMin":     ratePerMin,
+				"nextClaimInSec": nextClaimIn,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, economyPayload(st, map[string]any{
+			"earnedCoins":    earned,
+			"ownedBlocks":    ownedBlocks,
+			"namedCount":     namedCount,
+			"ratePerMin":     ratePerMin,
+			"nextClaimInSec": nextClaimIn,
 		}))
 	})
 

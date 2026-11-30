@@ -246,3 +246,87 @@ export function computeGarageModifiers(state: GarageState): GarageModifiers {
 export const DEFAULT_GARAGE_MODIFIERS: Readonly<GarageModifiers> = computeGarageModifiers(
   createDefaultGarageState()
 );
+
+export const BUILDING_INCOME_INTERVAL_SEC = 60;
+export const BUILDING_INCOME_MAX_MINUTES = 30;
+
+export interface BuildingIncomeSummary {
+  ownedBlocks: number;
+  namedCount: number;
+  shieldActive: boolean;
+  ratePerMin: number;
+  pendingCoins: number;
+  nextClaimInSec: number;
+}
+
+/**
+ * Computes roadside self-built service area passive coin income per minute.
+ * Mirrors the authoritative Go backend formula in server/internal/economy/store.go.
+ */
+export function computeBuildingIncomePerMin(
+  ownedBlocks: number,
+  namedCount: number,
+  shieldActive: boolean
+): number {
+  const blocks = Math.max(0, Math.floor(ownedBlocks));
+  const named = Math.max(0, Math.floor(namedCount));
+  if (blocks < 4 && named <= 0) return 0;
+  const blockTiers = Math.min(12, Math.floor(blocks / 8));
+  const namedBonus = Math.min(5, named);
+  let base = blockTiers * 2 + namedBonus * 4;
+  if (base < 4) base = 4;
+  if (shieldActive) {
+    base = Math.floor((base * 125 + 50) / 100);
+  }
+  return Math.min(60, base);
+}
+
+export function computeBuildingIncomeSummary(
+  ownedBlocks: number,
+  namedCount: number,
+  shieldActive: boolean,
+  lastClaimAtSec: number,
+  nowSec = Math.floor(Date.now() / 1000)
+): BuildingIncomeSummary {
+  const ratePerMin = computeBuildingIncomePerMin(ownedBlocks, namedCount, shieldActive);
+  if (ratePerMin <= 0) {
+    return {
+      ownedBlocks,
+      namedCount,
+      shieldActive,
+      ratePerMin: 0,
+      pendingCoins: 0,
+      nextClaimInSec: BUILDING_INCOME_INTERVAL_SEC,
+    };
+  }
+  if (!lastClaimAtSec || lastClaimAtSec <= 0) {
+    return {
+      ownedBlocks,
+      namedCount,
+      shieldActive,
+      ratePerMin,
+      pendingCoins: ratePerMin,
+      nextClaimInSec: 0,
+    };
+  }
+  const elapsed = Math.max(0, nowSec - lastClaimAtSec);
+  if (elapsed < BUILDING_INCOME_INTERVAL_SEC) {
+    return {
+      ownedBlocks,
+      namedCount,
+      shieldActive,
+      ratePerMin,
+      pendingCoins: 0,
+      nextClaimInSec: BUILDING_INCOME_INTERVAL_SEC - elapsed,
+    };
+  }
+  const mins = Math.min(BUILDING_INCOME_MAX_MINUTES, Math.max(1, Math.floor(elapsed / BUILDING_INCOME_INTERVAL_SEC)));
+  return {
+    ownedBlocks,
+    namedCount,
+    shieldActive,
+    ratePerMin,
+    pendingCoins: ratePerMin * mins,
+    nextClaimInSec: 0,
+  };
+}

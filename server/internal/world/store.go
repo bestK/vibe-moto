@@ -219,6 +219,22 @@ func (s *Store) TotalBlocks() int {
 	return total
 }
 
+func (s *Store) CountBlocksByOwner(room, ownerID string) int {
+	if ownerID == "" {
+		return 0
+	}
+	rw := s.GetRoom(room)
+	rw.mu.RLock()
+	defer rw.mu.RUnlock()
+	count := 0
+	for _, b := range rw.blocks {
+		if b.OwnerID == ownerID {
+			count++
+		}
+	}
+	return count
+}
+
 func (rw *RoomWorld) load() bool {
 	raw, err := os.ReadFile(rw.path)
 	if err != nil {

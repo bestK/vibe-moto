@@ -22,12 +22,14 @@ import {
   BIKE_MOD_BY_ID,
   MAX_BIKE_MOD_LEVEL,
   UNLOCKABLE_WEAPONS,
+  computeBuildingIncomeSummary,
   computeGarageModifiers,
   getNextModPrice,
   isWeaponUnlocked,
   loadGarageState,
   saveGarageState,
   type BikeModId,
+  type BuildingIncomeSummary,
   type GarageState,
 } from './game/GarageSystem';
 import { OnFootController, OnFootInput } from './game/OnFootController';
@@ -249,6 +251,8 @@ let intruderSitesBuf: IntruderSiteVisual[] = [];
 let namedBuildingsBuf: NamedBuildingVisual[] = [];
 let navTarget: NavTargetVisual | null = null;
 let shieldHudTickAccum = 0;
+let buildingIncomeTickAccum = 0;
+let buildingIncomeClaiming = false;
 let lastBlockSlowToastMs = 0;
 let lastInteractKind: 'none' | 'computer' | 'resource' | 'blueprint' = 'none';
 let lastInteractNodeId: string | null = null;
@@ -758,8 +762,30 @@ function countSelectedVoxels(b: { minX: number; minY: number; minZ: number; maxX
   return c;
 }
 
+function getLocalOwnerIdForIncome(): string {
+  return serverClient.getAccount()?.id || 'guest_local';
+}
+
+function getBuildingIncomeSummary(): BuildingIncomeSummary {
+  const ownerId = getLocalOwnerIdForIncome();
+  const ownedBlocks = voxels.countOwnedBlocks(ownerId);
+  const namedCount = namedBuildings.filter((b) => b.ownerId === ownerId).length;
+  const shieldActive = getShieldRemainingSeconds(economyState.shieldUntil) > 0;
+  return computeBuildingIncomeSummary(
+    ownedBlocks,
+    namedCount,
+    shieldActive,
+    economyState.lastBuildingClaimAt ?? 0
+  );
+}
+
 function syncEconomyUi(next: EconomyState): void {
   economyState = next;
+  if (next.garage) {
+    garageState = next.garage;
+    saveGarageState(garageState);
+    syncGarageToControllers(false);
+  }
   const shieldSec = getShieldRemainingSeconds(next.shieldUntil);
   hud.setEconomyHud(next.coins, shieldSec, next.bagCapacity, next.savedItems.length);
   hud.setInventoryCounts(next.inventory);
@@ -771,7 +797,8 @@ function syncEconomyUi(next: EconomyState): void {
       savedBlueprints,
       getBlueprintSelectionInfo(),
       garageState,
-      player.state.weapon
+      player.state.weapon,
+      getBuildingIncomeSummary()
     );
   }
 }
@@ -798,20 +825,18 @@ async function handleUpgradeBikeMod(modId: BikeModId): Promise<boolean> {
     hud.showToast(`${spec.zhName} 已达满级`, 'gold', 'shop');
     return false;
   }
-  const spend = await serverClient.spendCoins(price);
-  if (!spend.ok) {
-    hud.showToast(spend.error || '金币不足', 'red', 'warning');
+  const res = await serverClient.upgradeGarageMod(modId, garageState);
+  if (!res.ok) {
+    hud.showToast(res.error || '金币不足', 'red', 'warning');
     return false;
   }
-  garageState = {
-    ...garageState,
-    mods: { ...garageState.mods, [modId]: curLv + 1 },
-  };
+  garageState = res.garage;
   saveGarageState(garageState);
   syncGarageToControllers(true);
-  syncEconomyUi(spend.state);
+  syncEconomyUi(res.state);
   audio.playShopBuy();
-  hud.showToast(`🏍️ ${spec.zhName} 升级至 LV.${curLv + 1}！`, 'gold', spec.icon);
+  const newLv = res.level ?? garageState.mods[modId];
+  hud.showToast(`🏍️ ${spec.zhName} 升级至 LV.${newLv}！`, 'gold', spec.icon);
   return true;
 }
 
@@ -827,30 +852,63 @@ async function handleBuyOrEquipWeapon(weaponId: WeaponType): Promise<boolean> {
         savedBlueprints,
         getBlueprintSelectionInfo(),
         garageState,
-        player.state.weapon
+        player.state.weapon,
+        getBuildingIncomeSummary()
       );
     }
     return true;
   }
   const meta = UNLOCKABLE_WEAPONS.find((w) => w.id === weaponId);
   if (!meta) return false;
-  const spend = await serverClient.spendCoins(meta.price);
-  if (!spend.ok) {
-    hud.showToast(spend.error || '金币不足', 'red', 'warning');
+  const res = await serverClient.unlockGarageWeapon(weaponId, garageState);
+  if (!res.ok) {
+    hud.showToast(res.error || '金币不足', 'red', 'warning');
     return false;
   }
-  const nextUnlocked = Array.from(new Set([...garageState.unlockedWeapons, weaponId])).sort((a, b) => a - b);
-  garageState = {
-    ...garageState,
-    unlockedWeapons: nextUnlocked,
-  };
+  garageState = res.garage;
   saveGarageState(garageState);
   syncGarageToControllers(false);
   player.cycleWeapon(weaponId);
-  syncEconomyUi(spend.state);
+  syncEconomyUi(res.state);
   audio.playShopBuy();
   hud.showToast(`⚔️ 已解锁并装备：${weaponName(weaponId)}！`, 'gold', WEAPON_ICON_MAP[weaponId]);
   return true;
+}
+
+async function handleClaimBuildingIncome(isAuto = false): Promise<number> {
+  if (buildingIncomeClaiming) return 0;
+  const summary = getBuildingIncomeSummary();
+  if (summary.ratePerMin <= 0 || summary.nextClaimInSec > 0 || summary.pendingCoins <= 0) {
+    if (!isAuto && summary.ratePerMin <= 0) {
+      hud.showToast('请先按 G 下车在路边放置 ≥4 块方块或命名建筑', 'cyan', 'home');
+    }
+    return 0;
+  }
+  buildingIncomeClaiming = true;
+  try {
+    const res = await serverClient.claimBuildingIncome(
+      mqtt.getRoomInfo().room,
+      summary.ownedBlocks,
+      summary.namedCount
+    );
+    if (!res.ok || res.earnedCoins <= 0) {
+      if (!isAuto && res.error) {
+        hud.showToast(res.error, 'red', 'warning');
+      }
+      return 0;
+    }
+    syncEconomyUi(res.state);
+    audio.playFuelChime();
+    const shieldTag = summary.shieldActive ? ' · 护盾+25%' : '';
+    hud.showToast(
+      `🛣️ 路边建筑收益 +${res.earnedCoins} 金币${shieldTag}`,
+      'gold',
+      'coin'
+    );
+    return res.earnedCoins;
+  } finally {
+    buildingIncomeClaiming = false;
+  }
 }
 
 function syncIntruderVisuals(): void {
@@ -1224,7 +1282,7 @@ function stepPendingBuildQueue(): void {
       item.gz,
       item.b,
       true,
-      acc?.id,
+      acc?.id || 'guest_local',
       acc?.displayName || player.state.name
     );
     if (!ok) continue;
@@ -1501,7 +1559,7 @@ function placeAimedBlock(): boolean {
     return false;
   }
   const acc = serverClient.getAccount();
-  const ownerId = acc?.id;
+  const ownerId = acc?.id || 'guest_local';
   const ownerName = acc?.displayName || player.state.name;
   const ok = voxels.setBlock(hit.placeX, hit.placeY, hit.placeZ, blockType, true, ownerId, ownerName);
   if (!ok) return false;
@@ -2315,7 +2373,8 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
         savedBlueprints,
         getBlueprintSelectionInfo(),
         garageState,
-        player.state.weapon
+        player.state.weapon,
+        getBuildingIncomeSummary()
       );
       void refreshEconomyAndBlueprints();
     }
@@ -2339,6 +2398,9 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
   },
   async onBuyOrEquipWeapon(weaponId) {
     await handleBuyOrEquipWeapon(weaponId);
+  },
+  async onClaimBuildingIncome() {
+    await handleClaimBuildingIncome(false);
   },
   onStashHeldItem(_heldIdx, _item) {
     stashCurrentHeldItem();
@@ -4390,6 +4452,8 @@ const perfSnapshot: PerfSnapshot = {
       };
       upgradeBikeMod: (modId: BikeModId) => Promise<boolean>;
       buyOrEquipWeapon: (weaponId: WeaponType) => Promise<boolean>;
+      getBuildingIncome: () => BuildingIncomeSummary;
+      claimBuildingIncome: () => Promise<number>;
       openAi: () => void;
       openSsh: () => void;
       openMap: (tab?: 'markers' | 'buildings' | 'intruders' | 'players') => void;
@@ -4435,6 +4499,8 @@ const perfSnapshot: PerfSnapshot = {
   }),
   upgradeBikeMod: (modId: BikeModId) => handleUpgradeBikeMod(modId),
   buyOrEquipWeapon: (weaponId: WeaponType) => handleBuyOrEquipWeapon(weaponId),
+  getBuildingIncome: () => getBuildingIncomeSummary(),
+  claimBuildingIncome: () => handleClaimBuildingIncome(false),
   openAi: () => aiBuilderModal.open(economyState.inventory),
   openSsh: () => webSshModal.open(),
   openMap: (tab?: 'markers' | 'buildings' | 'intruders' | 'players') => {
@@ -5293,6 +5359,16 @@ function frame(nowPerfMs: number): void {
           economyState.bagCapacity,
           economyState.savedItems.length
         );
+      }
+    }
+
+    // Periodic roadside building passive income check (auto-payout every 60s when player owns structures)
+    buildingIncomeTickAccum += dt;
+    if (buildingIncomeTickAccum >= 5.0) {
+      buildingIncomeTickAccum = 0;
+      const inc = getBuildingIncomeSummary();
+      if (inc.ratePerMin > 0 && inc.nextClaimInSec <= 0 && inc.pendingCoins > 0) {
+        void handleClaimBuildingIncome(true);
       }
     }
   }

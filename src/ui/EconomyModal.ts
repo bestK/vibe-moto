@@ -8,6 +8,7 @@ import {
   getNextModPrice,
   isWeaponUnlocked,
   type BikeModId,
+  type BuildingIncomeSummary,
   type GarageState,
 } from '../game/GarageSystem';
 import { getBlockSwatchUrl, type BlockType } from '../game/VoxelWorld';
@@ -43,6 +44,7 @@ export interface EconomyModalCallbacks {
   onShopPurchased?(kind: 'block' | 'bag' | 'shield' | 'teleport'): void;
   onUpgradeBikeMod?(modId: BikeModId): Promise<void> | void;
   onBuyOrEquipWeapon?(weaponId: WeaponType): Promise<void> | void;
+  onClaimBuildingIncome?(): Promise<void> | void;
   onStashHeldItem?(heldIndex: number, item: ItemType): Promise<void> | void;
   onUseBagItem?(bagIndex: number, item: ItemType): Promise<void> | void;
   onSetBlueprintCornerA?(): void;
@@ -80,6 +82,7 @@ export class EconomyModal {
   private state: EconomyState = createDefaultEconomyState();
   private garageState: GarageState = createDefaultGarageState();
   private equippedWeapon: WeaponType = 0;
+  private buildingIncome: BuildingIncomeSummary | null = null;
   private heldItems: HeldItemSlot[] = [];
   private blueprints: ServerBlueprint[] = [];
   private selInfo: BlueprintSelectionInfo | null = null;
@@ -277,7 +280,8 @@ export class EconomyModal {
     blueprints?: ServerBlueprint[],
     selInfo?: BlueprintSelectionInfo | null,
     garageState?: GarageState,
-    equippedWeapon?: WeaponType
+    equippedWeapon?: WeaponType,
+    buildingIncome?: BuildingIncomeSummary | null
   ): void {
     this.state = state;
     if (heldItems !== undefined) this.heldItems = heldItems;
@@ -285,6 +289,7 @@ export class EconomyModal {
     if (selInfo !== undefined) this.selInfo = selInfo;
     if (garageState !== undefined) this.garageState = garageState;
     if (equippedWeapon !== undefined) this.equippedWeapon = equippedWeapon;
+    if (buildingIncome !== undefined) this.buildingIncome = buildingIncome;
     this.updateHeaderPills();
     if (this.modalOpen) {
       this.renderActiveTab();
@@ -486,6 +491,69 @@ export class EconomyModal {
       this.switchTab('garage');
     });
     this.bodyEl.appendChild(garageBanner);
+
+    // Roadside Building Passive Income Bar
+    if (this.buildingIncome) {
+      const inc = this.buildingIncome;
+      const zh = getLang() === 'zh';
+      const incBar = document.createElement('div');
+      incBar.className = `vm-income-bar${inc.ratePerMin > 0 ? ' is-active' : ''}`;
+
+      const info = document.createElement('div');
+      info.className = 'vm-income-info';
+      const title = document.createElement('div');
+      title.className = 'vm-income-title';
+      this.setIconText(
+        title,
+        'home',
+        inc.ratePerMin > 0
+          ? zh
+            ? `路边建筑收益：+${inc.ratePerMin} 金币/分${inc.shieldActive ? ' (护盾 +25%)' : ''}`
+            : `ROADSIDE INCOME: +${inc.ratePerMin} COINS/MIN${inc.shieldActive ? ' (SHIELD +25%)' : ''}`
+          : zh
+            ? '路边建筑被动收益（未激活）'
+            : 'ROADSIDE BUILDING INCOME (INACTIVE)',
+        'vm-icon-xs',
+        false
+      );
+      const sub = document.createElement('div');
+      sub.className = 'vm-income-sub';
+      sub.textContent =
+        inc.ratePerMin > 0
+          ? zh
+            ? `已建 ${inc.ownedBlocks} 方块 · ${inc.namedCount} 座命名服务区 · 每60秒自动结算`
+            : `${inc.ownedBlocks} blocks · ${inc.namedCount} named stops · Auto-payout every 60s`
+          : zh
+            ? '按 G 下车在路边放置 ≥4 块方块或命名建筑，即可持续躺赚金币（防护盾额外 +25%）'
+            : 'Press G to build ≥4 roadside blocks or name a stop for passive coins (+25% with Shield)';
+      info.append(title, sub);
+
+      const claimBtn = document.createElement('button');
+      claimBtn.type = 'button';
+      claimBtn.className = 'vm-income-claim-btn';
+      claimBtn.dataset.hudAction = 'claim-building-income';
+      const canClaim = inc.ratePerMin > 0 && inc.pendingCoins > 0 && inc.nextClaimInSec <= 0;
+      claimBtn.disabled = this.busy || !canClaim;
+      if (canClaim) {
+        this.setIconText(
+          claimBtn,
+          'coin',
+          zh ? `领取 +${inc.pendingCoins}` : `CLAIM +${inc.pendingCoins}`,
+          'vm-icon-xs',
+          false
+        );
+      } else if (inc.ratePerMin > 0) {
+        claimBtn.textContent = zh ? `冷却 ${inc.nextClaimInSec}s` : `WAIT ${inc.nextClaimInSec}s`;
+      } else {
+        claimBtn.textContent = zh ? '去盖房' : 'BUILD';
+      }
+      claimBtn.addEventListener('click', () => {
+        void this.cb.onClaimBuildingIncome?.();
+      });
+
+      incBar.append(info, claimBtn);
+      this.bodyEl.appendChild(incBar);
+    }
 
     // Section 1: Gear square slots
     const gearItems = this.state.shop.filter(

@@ -576,6 +576,15 @@ export class VoxelWorld {
     return this.blocks.size;
   }
 
+  countOwnedBlocks(ownerId?: string): number {
+    if (!ownerId) return 0;
+    let count = 0;
+    for (const entry of this.blocks.values()) {
+      if (entry.ownerId === ownerId) count++;
+    }
+    return count;
+  }
+
   values(): IterableIterator<VoxelBlockEntry> {
     return this.blocks.values();
   }

@@ -761,3 +761,97 @@ func TestV2TeleportMarkersIntrudersAndAvatars(t *testing.T) {
 		t.Fatalf("revert active avatar failed: status=%d body=%+v", resp.StatusCode, revBody)
 	}
 }
+
+func TestGarageSyncAndBuildingIncome(t *testing.T) {
+	ts, accounts, worlds, _ := setupTestServer(t)
+
+	// Register user (starts with 500 coins)
+	resp, reg := doJSON(t, http.MethodPost, ts.URL+"/api/auth/register", "", map[string]any{
+		"username":    "garagerider",
+		"password":    "pass1234",
+		"displayName": "改装老哥",
+		"colorIdx":    1,
+		"avatarIdx":   2,
+	})
+	if resp.StatusCode != http.StatusCreated || reg["ok"] != true {
+		t.Fatalf("register failed: status=%d body=%+v", resp.StatusCode, reg)
+	}
+	token := reg["token"].(string)
+	accID := reg["account"].(map[string]any)["id"].(string)
+
+	// 1. Default garage state present in /api/economy/state
+	resp, st0 := doJSON(t, http.MethodGet, ts.URL+"/api/economy/state", token, nil)
+	if resp.StatusCode != http.StatusOK || st0["garage"] == nil {
+		t.Fatalf("expected garage in economy state, got %+v", st0)
+	}
+
+	// 2. Upgrade engine Lv.0 -> Lv.1 (220 coins -> 280 left)
+	resp, up1 := doJSON(t, http.MethodPost, ts.URL+"/api/economy/garage/upgrade", token, map[string]any{
+		"modId": "engine",
+	})
+	if resp.StatusCode != http.StatusOK || int(up1["coins"].(float64)) != 280 || int(up1["level"].(float64)) != 1 {
+		t.Fatalf("engine upgrade failed: status=%d body=%+v", resp.StatusCode, up1)
+	}
+
+	// 3. Unlock weapon 5 (Shandong Scallion, 180 coins -> 100 left)
+	resp, wep1 := doJSON(t, http.MethodPost, ts.URL+"/api/economy/garage/weapon", token, map[string]any{
+		"weaponId": 5,
+	})
+	if resp.StatusCode != http.StatusOK || int(wep1["coins"].(float64)) != 100 {
+		t.Fatalf("weapon unlock failed: status=%d body=%+v", resp.StatusCode, wep1)
+	}
+
+	// 4. Duplicate weapon unlock rejected
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/economy/garage/weapon", token, map[string]any{
+		"weaponId": 5,
+	})
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("expected duplicate weapon unlock to fail")
+	}
+
+	// 5. Building income rejected when player has no blocks or named buildings
+	resp, noBld := doJSON(t, http.MethodPost, ts.URL+"/api/economy/building/claim", token, map[string]any{
+		"room": "global",
+	})
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("expected building claim without structures to fail, got %+v", noBld)
+	}
+
+	// 6. Place 16 owned blocks & create 1 named roadside building -> claim passive income!
+	rw := worlds.GetRoom("global")
+	for i := 0; i < 16; i++ {
+		_, _, _, _ = rw.SetBlockChecked(20+i, 2, 100, 3, accID, "改装老哥", nil)
+	}
+	resp, bldResp := doJSON(t, http.MethodPost, ts.URL+"/api/buildings", token, map[string]any{
+		"room": "global",
+		"name": "国道休息站",
+		"gx":   24,
+		"gy":   2,
+		"gz":   100,
+	})
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("create named building failed: status=%d body=%+v", resp.StatusCode, bldResp)
+	}
+
+	// Activate shield to verify +25% bonus
+	_ = accounts.WithAccount(accID, func(acc *auth.Account) error {
+		acc.ShieldUntil = time.Now().Unix() + 600
+		return nil
+	})
+
+	resp, claim1 := doJSON(t, http.MethodPost, ts.URL+"/api/economy/building/claim", token, map[string]any{
+		"room": "global",
+	})
+	// 16 blocks (2 tiers * 2 = 4) + 1 named building (+4) = 8 base -> *1.25 shield = 10 coins/min
+	if resp.StatusCode != http.StatusOK || int(claim1["earnedCoins"].(float64)) != 10 || int(claim1["coins"].(float64)) != 110 {
+		t.Fatalf("building income claim failed: status=%d body=%+v", resp.StatusCode, claim1)
+	}
+
+	// Immediate second claim hits cooldown
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/economy/building/claim", token, map[string]any{
+		"room": "global",
+	})
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("expected immediate second building income claim to hit cooldown")
+	}
+}

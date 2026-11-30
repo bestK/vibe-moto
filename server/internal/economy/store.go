@@ -42,6 +42,12 @@ var (
 	ErrBlueprintNotFound  = errors.New("蓝图不存在")
 	ErrTeleportCardsMaxed = errors.New("传送卡数量已达上限 (50)")
 	ErrNoTeleportCards    = errors.New("传送卡不足，请在世界商店购买")
+	ErrInvalidGarageMod   = errors.New("无效的改装项目")
+	ErrGarageModMaxed     = errors.New("该改装件已达满级")
+	ErrInvalidWeapon      = errors.New("无效的武器")
+	ErrWeaponOwned        = errors.New("已解锁该武器")
+	ErrNoBuildingIncome   = errors.New("路边建筑不足（需至少 4 块自建方块或 1 座命名建筑）")
+	ErrBuildingCooldown   = errors.New("建筑收益冷却中，请稍后再领")
 )
 
 var allowedBagItems = map[string]bool{
@@ -67,14 +73,16 @@ type ShopItemSpec struct {
 }
 
 type EconomyState struct {
-	Coins         int            `json:"coins"`
-	Inventory     map[int]int    `json:"inventory"`
-	Caps          map[int]int    `json:"caps"`
-	BagCapacity   int            `json:"bagCapacity"`
-	SavedItems    []string       `json:"savedItems"`
-	ShieldUntil   int64          `json:"shieldUntil"`
-	TeleportCards int            `json:"teleportCards"`
-	Shop          []ShopItemSpec `json:"shop"`
+	Coins               int             `json:"coins"`
+	Inventory           map[int]int     `json:"inventory"`
+	Caps                map[int]int     `json:"caps"`
+	BagCapacity         int             `json:"bagCapacity"`
+	SavedItems          []string        `json:"savedItems"`
+	ShieldUntil         int64           `json:"shieldUntil"`
+	TeleportCards       int             `json:"teleportCards"`
+	Garage              auth.GarageData `json:"garage"`
+	LastBuildingClaimAt int64           `json:"lastBuildingClaimAt"`
+	Shop                []ShopItemSpec  `json:"shop"`
 }
 
 type BlockReward struct {
@@ -127,14 +135,16 @@ func findShopItem(id string) (ShopItemSpec, bool) {
 
 func GuestDefaultState() EconomyState {
 	return EconomyState{
-		Coins:         auth.InitialCoins,
-		Inventory:     auth.DefaultStarterInventory(),
-		Caps:          auth.MaterialCaps(),
-		BagCapacity:   0,
-		SavedItems:    []string{},
-		ShieldUntil:   0,
-		TeleportCards: auth.InitialTeleportCards,
-		Shop:          ShopCatalog(),
+		Coins:               auth.InitialCoins,
+		Inventory:           auth.DefaultStarterInventory(),
+		Caps:                auth.MaterialCaps(),
+		BagCapacity:         0,
+		SavedItems:          []string{},
+		ShieldUntil:         0,
+		TeleportCards:       auth.InitialTeleportCards,
+		Garage:              auth.DefaultGarageData(),
+		LastBuildingClaimAt: 0,
+		Shop:                ShopCatalog(),
 	}
 }
 
@@ -142,14 +152,16 @@ func stateFromAccount(acc *auth.Account) EconomyState {
 	saved := make([]string, len(acc.SavedItems))
 	copy(saved, acc.SavedItems)
 	return EconomyState{
-		Coins:         acc.Coins,
-		Inventory:     auth.CloneInventory(acc.Inventory),
-		Caps:          auth.MaterialCaps(),
-		BagCapacity:   acc.BagCapacity,
-		SavedItems:    saved,
-		ShieldUntil:   acc.ShieldUntil,
-		TeleportCards: acc.TeleportCards,
-		Shop:          ShopCatalog(),
+		Coins:               acc.Coins,
+		Inventory:           auth.CloneInventory(acc.Inventory),
+		Caps:                auth.MaterialCaps(),
+		BagCapacity:         acc.BagCapacity,
+		SavedItems:          saved,
+		ShieldUntil:         acc.ShieldUntil,
+		TeleportCards:       acc.TeleportCards,
+		Garage:              auth.CloneGarageData(acc.Garage),
+		LastBuildingClaimAt: acc.LastBuildingClaimAt,
+		Shop:                ShopCatalog(),
 	}
 }
 
@@ -653,4 +665,158 @@ func (s *Store) DeleteBlueprint(accountID, bpID string) ([]auth.Blueprint, error
 		return nil
 	})
 	return all, err
+}
+
+// ---------------------------------------------------------------------------
+// Garage Mods, Unlockable Comedy Weapons & Roadside Building Passive Income
+// ---------------------------------------------------------------------------
+
+var garageModPrices = map[string][3]int{
+	"engine":    {220, 420, 700},
+	"nitroTank": {180, 350, 600},
+	"crashBar":  {200, 380, 650},
+	"tires":     {160, 320, 550},
+}
+
+var garageWeaponPrices = map[int]int{
+	3: 260, // 折叠凳
+	4: 320, // 平底锅
+	5: 180, // 山东大葱
+	6: 420, // 外卖箱
+}
+
+const (
+	BuildingIncomeIntervalSec = 60
+	BuildingIncomeMaxMinutes  = 30
+)
+
+func ComputeBuildingIncomePerMin(ownedBlocks, namedCount int, shieldActive bool) int {
+	if ownedBlocks < 4 && namedCount <= 0 {
+		return 0
+	}
+	blockTiers := ownedBlocks / 8
+	if blockTiers > 12 {
+		blockTiers = 12
+	}
+	namedBonus := namedCount
+	if namedBonus > 5 {
+		namedBonus = 5
+	}
+	base := blockTiers*2 + namedBonus*4
+	if base < 4 {
+		base = 4
+	}
+	if shieldActive {
+		base = (base*125 + 50) / 100
+	}
+	if base > 60 {
+		base = 60
+	}
+	return base
+}
+
+func (s *Store) UpgradeGarageMod(accountID, modID string) (EconomyState, int, error) {
+	key := strings.TrimSpace(modID)
+	prices, ok := garageModPrices[key]
+	if !ok {
+		return EconomyState{}, 0, ErrInvalidGarageMod
+	}
+
+	var st EconomyState
+	var newLevel int
+	err := s.accounts.WithAccount(accountID, func(acc *auth.Account) error {
+		acc.Garage = auth.CloneGarageData(acc.Garage)
+		curLv := acc.Garage.Mods[key]
+		if curLv >= 3 {
+			return ErrGarageModMaxed
+		}
+		cost := prices[curLv]
+		if acc.Coins < cost {
+			return ErrInsufficientCoins
+		}
+		acc.Coins -= cost
+		newLevel = curLv + 1
+		acc.Garage.Mods[key] = newLevel
+		st = stateFromAccount(acc)
+		return nil
+	})
+	if err != nil {
+		return EconomyState{}, 0, err
+	}
+	return st, newLevel, nil
+}
+
+func (s *Store) UnlockGarageWeapon(accountID string, weaponID int) (EconomyState, error) {
+	cost, ok := garageWeaponPrices[weaponID]
+	if !ok {
+		return EconomyState{}, ErrInvalidWeapon
+	}
+
+	var st EconomyState
+	err := s.accounts.WithAccount(accountID, func(acc *auth.Account) error {
+		acc.Garage = auth.CloneGarageData(acc.Garage)
+		for _, w := range acc.Garage.UnlockedWeapons {
+			if w == weaponID {
+				return ErrWeaponOwned
+			}
+		}
+		if acc.Coins < cost {
+			return ErrInsufficientCoins
+		}
+		acc.Coins -= cost
+		acc.Garage.UnlockedWeapons = append(acc.Garage.UnlockedWeapons, weaponID)
+		acc.Garage = auth.CloneGarageData(acc.Garage)
+		st = stateFromAccount(acc)
+		return nil
+	})
+	if err != nil {
+		return EconomyState{}, err
+	}
+	return st, nil
+}
+
+func (s *Store) ClaimBuildingIncome(accountID string, ownedBlocks, namedCount int) (EconomyState, int, int, int64, error) {
+	if ownedBlocks < 4 && namedCount <= 0 {
+		return EconomyState{}, 0, 0, BuildingIncomeIntervalSec, ErrNoBuildingIncome
+	}
+	now := time.Now().Unix()
+	var st EconomyState
+	var earned int
+	var ratePerMin int
+	var nextClaimIn int64
+
+	err := s.accounts.WithAccount(accountID, func(acc *auth.Account) error {
+		shieldActive := acc.ShieldUntil > now
+		ratePerMin = ComputeBuildingIncomePerMin(ownedBlocks, namedCount, shieldActive)
+		if ratePerMin <= 0 {
+			return ErrNoBuildingIncome
+		}
+		if acc.LastBuildingClaimAt > 0 {
+			elapsed := now - acc.LastBuildingClaimAt
+			if elapsed < BuildingIncomeIntervalSec {
+				nextClaimIn = BuildingIncomeIntervalSec - elapsed
+				return ErrBuildingCooldown
+			}
+			mins := int(elapsed / BuildingIncomeIntervalSec)
+			if mins < 1 {
+				mins = 1
+			}
+			if mins > BuildingIncomeMaxMinutes {
+				mins = BuildingIncomeMaxMinutes
+			}
+			earned = ratePerMin * mins
+		} else {
+			// First-time building service-area payout grants 1 minute immediately
+			earned = ratePerMin
+		}
+		acc.Coins += earned
+		acc.LastBuildingClaimAt = now
+		nextClaimIn = BuildingIncomeIntervalSec
+		st = stateFromAccount(acc)
+		return nil
+	})
+	if err != nil {
+		return EconomyState{}, 0, ratePerMin, nextClaimIn, err
+	}
+	return st, earned, ratePerMin, nextClaimIn, nil
 }

@@ -224,6 +224,22 @@ func (s *Store) Delete(ownerID, id string) error {
 	return nil
 }
 
+func (s *Store) CountByOwner(room, ownerID string) int {
+	if ownerID == "" {
+		return 0
+	}
+	slug := world.SanitizeRoom(room)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := 0
+	for _, b := range s.buildings {
+		if b.Room == slug && b.OwnerID == ownerID {
+			count++
+		}
+	}
+	return count
+}
+
 func (s *Store) listLocked(slug string) []NamedBuilding {
 	out := make([]NamedBuilding, 0)
 	for _, b := range s.buildings {
