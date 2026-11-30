@@ -36,7 +36,7 @@ export interface HqAssetBank {
   crystal: HqInstancedMeshSpec;
   // 5 Distinct Zelda Cel-Shaded Sculpted Animals
   animals: Record<HqAnimalKind, HqInstancedMeshSpec>;
-  // 10 Unique Sculpted Rigged 3D Avatars (avatar_0.glb .. avatar_9.glb, lazy-loaded on demand) + Fallback Human & Delivery Pod
+  // 12 Unique Sculpted Rigged 3D Avatars (avatar_0.glb .. avatar_11.glb, lazy-loaded on demand) + Fallback Human & Delivery Pod
   avatarScenes: (THREE.Group | null)[];
   characterHumanScene: THREE.Group;
   deliveryBoxScene: THREE.Group;
@@ -946,7 +946,7 @@ export function getHqAssetBankSync(): HqAssetBank | null {
 }
 
 /**
- * Lazily fetches and caches a sculpted rigged avatar GLB (`avatar_0..9.glb`) on demand.
+ * Lazily fetches and caches a sculpted rigged avatar GLB (`avatar_0..11.glb`) on demand.
  * Returns the prepared master group immediately if cached, or kicks off a deduplicated
  * background download and returns null (callers fall back to `characterHumanScene` until ready).
  */
@@ -973,7 +973,7 @@ export function ensureHqAvatarLoaded(
 
 /**
  * Asynchronously loads all core CC0 + Blender BVH-AO GLB models once.
- * Sculpted avatars (`avatar_0..9.glb`) are lazy-loaded on demand via `ensureHqAvatarLoaded`.
+ * Sculpted avatars (`avatar_0..11.glb`) are lazy-loaded on demand via `ensureHqAvatarLoaded`.
  */
 export function loadHqAssetBank(): Promise<HqAssetBank> {
   if (_cachedBank) return Promise.resolve(_cachedBank);
@@ -1472,15 +1472,31 @@ export function cloneHqHumanCharacter(
       lname.includes('metal') ||
       lname.includes('chrome') ||
       lname.includes('steel') ||
+      lname.includes('brass') ||
       lname.includes('bell');
+    const isGlossyFinish =
+      !isGlint &&
+      !isMetal &&
+      !isEyeOrVisor &&
+      (lname.includes('polish') || lname.includes('pomade') || lname.includes('leather'));
     const isBodySkin = hasVC || lname.includes('skinmat') || lname.includes('hand_mat');
 
     const pbr = convertMaterialToZeldaToon(m, hasVC, {
-      surfaceKind: isMetal ? 'metal' : isEyeOrVisor ? 'glass' : 'fabric',
-      roughness: isGlint ? 0.2 : isMetal ? 0.22 : isEyeOrVisor ? 0.1 : isBodySkin ? 0.88 : 0.84,
-      metalness: isMetal ? 0.88 : isEyeOrVisor ? 0.25 : 0.0,
-      envMapIntensity: isMetal ? 1.55 : isEyeOrVisor ? 1.8 : 0.3,
-      microDetailStrength: isMetal || isEyeOrVisor || isGlint ? 0 : 0.2,
+      surfaceKind: isMetal ? 'metal' : isEyeOrVisor ? 'glass' : isGlossyFinish ? 'paint' : 'fabric',
+      roughness: isGlint
+        ? 0.2
+        : isMetal
+          ? 0.2
+          : isEyeOrVisor
+            ? 0.1
+            : isGlossyFinish
+              ? 0.28
+              : isBodySkin
+                ? 0.88
+                : 0.84,
+      metalness: isMetal ? 0.9 : isEyeOrVisor ? 0.25 : isGlossyFinish ? 0.08 : 0.0,
+      envMapIntensity: isMetal ? 1.65 : isEyeOrVisor ? 1.8 : isGlossyFinish ? 0.85 : 0.3,
+      microDetailStrength: isMetal || isEyeOrVisor || isGlint || isGlossyFinish ? 0 : 0.2,
       preserveVertexColors: true,
     });
     if (isGlint) {
