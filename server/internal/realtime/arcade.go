@@ -28,6 +28,7 @@ type ArcadePeerState struct {
 	RoomID string          `json:"roomId"`
 	GameID string          `json:"gameId"`
 	TS     int64           `json:"ts"`
+	CTS    float64         `json:"cts,omitempty"`
 	Snow   json.RawMessage `json:"snow,omitempty"`
 	CS     json.RawMessage `json:"cs,omitempty"`
 }
@@ -92,6 +93,7 @@ type arcadeStateUpdate struct {
 	snow   json.RawMessage
 	cs     json.RawMessage
 	ts     int64
+	cts    float64
 }
 
 type arcadeJoinResult struct {
@@ -248,6 +250,7 @@ func (r *arcadeRoom) applyStateUpdate(upd arcadeStateUpdate) {
 		RoomID: r.roomID,
 		GameID: r.gameID,
 		TS:     upd.ts,
+		CTS:    upd.cts,
 		Snow:   upd.snow,
 		CS:     upd.cs,
 	}
@@ -604,6 +607,7 @@ func (c *arcadeClient) handleMessage(raw []byte) {
 	var env struct {
 		T      string          `json:"t"`
 		TS     any             `json:"ts"`
+		CTS    float64         `json:"cts"`
 		Name   string          `json:"name"`
 		RoomID string          `json:"roomId"`
 		GameID string          `json:"gameId"`
@@ -722,6 +726,7 @@ func (c *arcadeClient) handleMessage(raw []byte) {
 			snow:   snowCopy,
 			cs:     csCopy,
 			ts:     nowMs(),
+			cts:    env.CTS,
 		}:
 		case <-rm.done:
 		default:

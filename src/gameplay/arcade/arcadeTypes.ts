@@ -86,6 +86,7 @@ export interface ArcadePeerStatePacket {
   roomId: string;
   gameId: ArcadeGameId;
   ts: number;
+  cts?: number;
   snow?: {
     alive: boolean;
     color: string;
@@ -97,6 +98,8 @@ export interface ArcadePeerStatePacket {
     team: 'CT' | 'T';
     x: number;
     y: number;
+    vx?: number;
+    vy?: number;
     angle: number;
     hp: number;
     alive: boolean;

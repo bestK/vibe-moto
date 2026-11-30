@@ -356,6 +356,9 @@ export class PlayerPhysics {
     st.worldX = undefined;
     st.worldY = undefined;
     st.worldS = undefined;
+    st.worldVx = 0;
+    st.worldVy = 0;
+    st.worldVs = 0;
 
     this.vy = 0;
     this.hopCooldown = 0;
@@ -415,6 +418,9 @@ export class PlayerPhysics {
     st.worldX = this.freeWx;
     st.worldY = this.freeWy;
     st.worldS = this.freeWs;
+    st.worldVx = 0;
+    st.worldVy = 0;
+    st.worldVs = 0;
     st.s = this.freeWs;
     st.x = this.freeWx - roadX(this.freeWs);
     st.y = Math.max(0, this.freeWy - openWorldGroundY(this.freeWx, this.freeWs));
@@ -455,6 +461,9 @@ export class PlayerPhysics {
     st.worldX = wx;
     st.worldY = wy;
     st.worldS = ws;
+    st.worldVx = 0;
+    st.worldVy = 0;
+    st.worldVs = 0;
     st.s = ws;
     st.x = wx - roadX(ws);
     st.y = Math.max(0, wy - openWorldGroundY(wx, ws));
@@ -555,6 +564,9 @@ export class PlayerPhysics {
     st.worldX = wx;
     st.worldY = safeY;
     st.worldS = targetWs;
+    st.worldVx = 0;
+    st.worldVy = 0;
+    st.worldVs = 0;
     st.s = targetWs;
 
     if (onRoad) {
@@ -588,6 +600,9 @@ export class PlayerPhysics {
     st.worldX = this.freeWx;
     st.worldY = this.freeWy;
     st.worldS = this.freeWs;
+    st.worldVx = -Math.sin(this.freeYaw) * st.speed;
+    st.worldVy = this.vy;
+    st.worldVs = Math.cos(this.freeYaw) * st.speed;
     st.s = this.freeWs;
     st.x = this.freeWx - roadX(this.freeWs);
     st.y = Math.max(0, this.freeWy - openWorldGroundY(this.freeWx, this.freeWs));
@@ -2558,6 +2573,9 @@ export class PlayerPhysics {
     st.worldX = this.freeWx;
     st.worldY = this.freeWy;
     st.worldS = this.freeWs;
+    st.worldVx = fwdX * st.speed;
+    st.worldVy = this.vy;
+    st.worldVs = fwdS * st.speed;
 
     // Active melee swing timer, hit detection & clean recovery in free-roam
     if (st.attackSide !== 0) {
@@ -2675,6 +2693,9 @@ export class PlayerPhysics {
         st.worldX = undefined;
         st.worldY = undefined;
         st.worldS = undefined;
+        st.worldVx = 0;
+        st.worldVy = 0;
+        st.worldVs = 0;
         st.vx = clamp(-Math.sin(angleDiff) * st.speed, -14, 14);
         cb.onReturnTrack?.();
       }

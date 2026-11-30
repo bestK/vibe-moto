@@ -176,9 +176,16 @@ export interface RiderRenderState {
   worldX?: number;
   worldY?: number;
   worldS?: number;
+  worldVx?: number;
+  worldVy?: number;
+  worldVs?: number;
   footWx?: number;
   footWy?: number;
   footWs?: number;
+  footVx?: number;
+  footVy?: number;
+  footVs?: number;
+  footGrounded?: boolean;
   footYaw?: number;
   footWalkPhase?: number;
   footBlock?: number;

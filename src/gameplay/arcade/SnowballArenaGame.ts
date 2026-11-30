@@ -11,6 +11,14 @@ import {
   type ArcadeRoomSpec,
   type ArcadeSessionCallbacks,
 } from './arcadeTypes';
+import {
+  PeerClockEstimator,
+  SnapshotBuffer,
+  evalClampedHermite,
+  evalDampedExtrap,
+  type HermiteEvalResult,
+  type SnapshotQueryResult,
+} from '../../net/SyncInterpolator';
 
 // ============================================================================
 // Constants & Tuning
@@ -127,6 +135,16 @@ interface BotPlayer {
   nextCellId: number;
 }
 
+interface SnowCellSnap {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  mass: number;
+  sampleMs: number;
+  arrivalMs: number;
+}
+
 interface RemoteCellVisual {
   id: number;
   x: number;
@@ -139,6 +157,10 @@ interface RemoteCellVisual {
   targetMass: number;
   radius: number;
   rollPhase: number;
+  buf: SnapshotBuffer<SnowCellSnap>;
+  errX: number;
+  errY: number;
+  wasExtrap: boolean;
 }
 
 interface RemotePeerVisual {
@@ -149,6 +171,8 @@ interface RemotePeerVisual {
   kills: number;
   totalMass: number;
   lastSeenLocalMs: number;
+  lastSampleKey: number;
+  clock: PeerClockEstimator;
   cells: Map<number, RemoteCellVisual>;
 }
 
@@ -701,8 +725,13 @@ export class SnowballArenaGame implements ArcadeGameSession {
       if (pkt.id === this.localId || !pkt.snow) continue;
 
       seenIds.add(pkt.id);
+      const sampleKey = pkt.cts && pkt.cts > 0 ? pkt.cts : pkt.ts;
       let visual = this.remotePeers.get(pkt.id);
+      let sampleMs = nowLocal;
+      let isNewSample = true;
       if (!visual) {
+        const clock = new PeerClockEstimator(33, 40, 140);
+        sampleMs = clock.ingestMonotonic(pkt.cts, nowLocal);
         visual = {
           id: pkt.id,
           name: (pkt.name || 'Player').slice(0, 14),
@@ -711,6 +740,8 @@ export class SnowballArenaGame implements ArcadeGameSession {
           kills: pkt.snow.kills,
           totalMass: pkt.snow.totalMass,
           lastSeenLocalMs: nowLocal,
+          lastSampleKey: sampleKey,
+          clock,
           cells: new Map(),
         };
         this.remotePeers.set(pkt.id, visual);
@@ -721,6 +752,11 @@ export class SnowballArenaGame implements ArcadeGameSession {
         visual.kills = pkt.snow.kills;
         visual.totalMass = pkt.snow.totalMass;
         visual.lastSeenLocalMs = nowLocal;
+        isNewSample = sampleKey !== visual.lastSampleKey;
+        if (isNewSample) {
+          visual.lastSampleKey = sampleKey;
+          sampleMs = visual.clock.ingestMonotonic(pkt.cts, nowLocal);
+        }
       }
 
       const incomingIds = new Set<number>();
@@ -728,27 +764,54 @@ export class SnowballArenaGame implements ArcadeGameSession {
         const eatenKey = `${pkt.id}:${rc.id}`;
         if (this.recentEatenRemote.has(eatenKey)) continue;
         incomingIds.add(rc.id);
+        const cx = clamp(rc.x, 12, WORLD_SIZE - 12);
+        const cy = clamp(rc.y, 12, WORLD_SIZE - 12);
+        const safeMass = Math.max(10, rc.mass);
         const existing = visual.cells.get(rc.id);
         if (existing) {
-          existing.targetX = clamp(rc.x, 12, WORLD_SIZE - 12);
-          existing.targetY = clamp(rc.y, 12, WORLD_SIZE - 12);
+          existing.targetX = cx;
+          existing.targetY = cy;
           existing.vx = rc.vx;
           existing.vy = rc.vy;
-          existing.targetMass = Math.max(10, rc.mass);
+          existing.targetMass = safeMass;
+          if (isNewSample) {
+            existing.buf.push({
+              x: cx,
+              y: cy,
+              vx: rc.vx,
+              vy: rc.vy,
+              mass: safeMass,
+              sampleMs,
+              arrivalMs: nowLocal,
+            });
+          }
         } else {
-          const safeMass = Math.max(10, rc.mass);
+          const buf = new SnapshotBuffer<SnowCellSnap>(16);
+          buf.push({
+            x: cx,
+            y: cy,
+            vx: rc.vx,
+            vy: rc.vy,
+            mass: safeMass,
+            sampleMs,
+            arrivalMs: nowLocal,
+          });
           visual.cells.set(rc.id, {
             id: rc.id,
-            x: clamp(rc.x, 12, WORLD_SIZE - 12),
-            y: clamp(rc.y, 12, WORLD_SIZE - 12),
-            targetX: clamp(rc.x, 12, WORLD_SIZE - 12),
-            targetY: clamp(rc.y, 12, WORLD_SIZE - 12),
+            x: cx,
+            y: cy,
+            targetX: cx,
+            targetY: cy,
             vx: rc.vx,
             vy: rc.vy,
             mass: safeMass,
             targetMass: safeMass,
             radius: massToRadius(safeMass),
             rollPhase: 0,
+            buf,
+            errX: 0,
+            errY: 0,
+            wasExtrap: false,
           });
         }
       }
@@ -2148,24 +2211,72 @@ export class SnowballArenaGame implements ArcadeGameSession {
 
   private updateRemotePeers(dt: number): void {
     const nowLocal = performance.now();
-    const posBlend = 1 - Math.exp(-13 * dt);
-    const massBlend = 1 - Math.exp(-10 * dt);
+    const errDecay = Math.exp(-18 * dt);
+    const herm: HermiteEvalResult = { pos: 0, vel: 0 };
+    const q: SnapshotQueryResult<SnowCellSnap> = {
+      mode: 'hold',
+      prev: { x: 0, y: 0, vx: 0, vy: 0, mass: 10, sampleMs: 0, arrivalMs: 0 },
+      next: { x: 0, y: 0, vx: 0, vy: 0, mass: 10, sampleMs: 0, arrivalMs: 0 },
+      u: 0,
+      dtSec: 0,
+      extrapSec: 0,
+    };
 
     for (const [peerId, peer] of this.remotePeers.entries()) {
       if (nowLocal - peer.lastSeenLocalMs > 7500) {
         this.remotePeers.delete(peerId);
         continue;
       }
+      const renderMs = peer.clock.getRenderTimeMs(nowLocal, dt);
       for (const cell of peer.cells.values()) {
-        // Subtle velocity lead + exponential smoothing
-        const leadX = clamp(cell.targetX + cell.vx * 0.035, 12, WORLD_SIZE - 12);
-        const leadY = clamp(cell.targetY + cell.vy * 0.035, 12, WORLD_SIZE - 12);
         const prevX = cell.x;
         const prevY = cell.y;
-        cell.x = lerp(cell.x, leadX, posBlend);
-        cell.y = lerp(cell.y, leadY, posBlend);
-        cell.mass = lerp(cell.mass, cell.targetMass, massBlend);
-        cell.radius = massToRadius(cell.mass);
+        if (cell.buf.query(renderMs, q)) {
+          let bx = q.next.x;
+          let by = q.next.y;
+          let bMass = q.next.mass;
+          let isExtrap = false;
+
+          if (q.mode === 'interp') {
+            evalClampedHermite(q.prev.x, q.prev.vx, q.next.x, q.next.vx, q.dtSec, q.u, herm);
+            bx = clamp(herm.pos, 12, WORLD_SIZE - 12);
+            evalClampedHermite(q.prev.y, q.prev.vy, q.next.y, q.next.vy, q.dtSec, q.u, herm);
+            by = clamp(herm.pos, 12, WORLD_SIZE - 12);
+            bMass = lerp(q.prev.mass, q.next.mass, q.u);
+          } else if (q.mode === 'extrap') {
+            isExtrap = true;
+            evalDampedExtrap(q.next.x, q.next.vx, q.extrapSec, 0.09, 7.5, herm);
+            bx = clamp(herm.pos, 12, WORLD_SIZE - 12);
+            evalDampedExtrap(q.next.y, q.next.vy, q.extrapSec, 0.09, 7.5, herm);
+            by = clamp(herm.pos, 12, WORLD_SIZE - 12);
+          } else {
+            bx = q.prev.x;
+            by = q.prev.y;
+            bMass = q.prev.mass;
+          }
+
+          if (cell.wasExtrap && !isExtrap) {
+            const ex = cell.x - bx;
+            const ey = cell.y - by;
+            if (Math.hypot(ex, ey) <= 180) {
+              cell.errX = ex;
+              cell.errY = ey;
+            } else {
+              cell.errX = 0;
+              cell.errY = 0;
+            }
+          }
+          cell.wasExtrap = isExtrap;
+          if (Math.abs(cell.errX) > 0.05) cell.errX *= errDecay;
+          else cell.errX = 0;
+          if (Math.abs(cell.errY) > 0.05) cell.errY *= errDecay;
+          else cell.errY = 0;
+
+          cell.x = clamp(bx + cell.errX, 12, WORLD_SIZE - 12);
+          cell.y = clamp(by + cell.errY, 12, WORLD_SIZE - 12);
+          cell.mass = Math.max(10, bMass);
+          cell.radius = massToRadius(cell.mass);
+        }
         const moved = Math.hypot(cell.x - prevX, cell.y - prevY);
         cell.rollPhase += moved / Math.max(20, cell.radius);
       }

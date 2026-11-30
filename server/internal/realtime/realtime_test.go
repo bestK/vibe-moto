@@ -219,7 +219,24 @@ func TestWorldSnapshotBinaryFramesAndEvents(t *testing.T) {
 		t.Fatalf("unexpected hit ev: %+v", ev)
 	}
 
-	// 5. Stats check
+	// 5. Periodic OW pose batching (peer_ow_batch) & immediate stop-edge bypass (peer_ow)
+	_ = alice.WriteJSON(map[string]any{"t": "ow", "f": 1, "of": 1, "fx": 14.0, "fy": 2.0, "fs": 342.0, "fvx": 4.2, "fvs": 2.1, "ts": 1000})
+	_ = alice.WriteJSON(map[string]any{"t": "ow", "f": 1, "of": 1, "fx": 15.5, "fy": 2.0, "fs": 343.0, "fvx": 4.2, "fvs": 2.1, "ts": 1033})
+	owBatch := readJSONUntil(t, bob, 2*time.Second, func(m map[string]any) bool { return m["t"] == "peer_ow_batch" })
+	owPeers := owBatch["peers"].([]any)
+	if len(owPeers) != 1 || owPeers[0].(map[string]any)["id"] != "alice" || owPeers[0].(map[string]any)["fx"].(float64) != 15.5 {
+		t.Fatalf("unexpected peer_ow_batch: %+v", owBatch)
+	}
+	// Stop edge (st: 1) must broadcast immediately via reliable peer_ow
+	_ = alice.WriteJSON(map[string]any{"t": "ow", "f": 1, "of": 1, "st": 1, "fx": 16.0, "fy": 2.0, "fs": 343.5, "fvx": 0, "fvs": 0, "ts": 1050})
+	owStop := readJSONUntil(t, bob, 2*time.Second, func(m map[string]any) bool {
+		return m["t"] == "peer_ow" && m["id"] == "alice" && m["fx"].(float64) == 16.0
+	})
+	if owStop["fvx"].(float64) != 0 {
+		t.Fatalf("expected stop-edge fvx=0, got %+v", owStop)
+	}
+
+	// 6. Stats check
 	st := we.Stats()
 	if st.Online != 2 || st.RoomCounts["global"] != 2 {
 		t.Fatalf("unexpected world stats: %+v", st)

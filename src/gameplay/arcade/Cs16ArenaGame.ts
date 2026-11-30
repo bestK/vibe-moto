@@ -12,6 +12,14 @@ import {
   type ArcadeRoomSpec,
   type ArcadeSessionCallbacks,
 } from './arcadeTypes';
+import {
+  PeerClockEstimator,
+  SnapshotBuffer,
+  evalClampedHermite,
+  evalDampedExtrap,
+  type HermiteEvalResult,
+  type SnapshotQueryResult,
+} from '../../net/SyncInterpolator';
 
 type Team = 'CT' | 'T';
 type WeaponId = 'ak47' | 'm4a1' | 'awp' | 'deagle';
@@ -93,6 +101,17 @@ interface BotAgent {
   deaths: number;
 }
 
+interface CsRemoteSnap {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  walkPhase: number;
+  sampleMs: number;
+  arrivalMs: number;
+}
+
 interface RemoteHumanAgent {
   id: string;
   name: string;
@@ -103,6 +122,12 @@ interface RemoteHumanAgent {
   targetX: number;
   targetY: number;
   targetAngle: number;
+  clock: PeerClockEstimator;
+  buf: SnapshotBuffer<CsRemoteSnap>;
+  errX: number;
+  errY: number;
+  wasExtrap: boolean;
+  lastSampleKey: number;
   hp: number;
   maxHp: number;
   alive: boolean;
@@ -978,6 +1003,17 @@ export class Cs16ArenaGame implements ArcadeGameSession {
 
   // Player state
   private px = 9.5;
+  private pVx = 0;
+  private pVy = 0;
+  private readonly _csHermOut: HermiteEvalResult = { pos: 0, vel: 0 };
+  private readonly _csQuery: SnapshotQueryResult<CsRemoteSnap> = {
+    mode: 'hold',
+    prev: { x: 0, y: 0, vx: 0, vy: 0, angle: 0, walkPhase: 0, sampleMs: 0, arrivalMs: 0 },
+    next: { x: 0, y: 0, vx: 0, vy: 0, angle: 0, walkPhase: 0, sampleMs: 0, arrivalMs: 0 },
+    u: 0,
+    dtSec: 0,
+    extrapSec: 0,
+  };
   private py = 16.5;
   private pAngle = -Math.PI / 2;
   private pPitch = 0; // normalized -0.45..0.45
@@ -1641,15 +1677,30 @@ export class Cs16ArenaGame implements ArcadeGameSession {
   private syncRemoteHumansFromPeers(peers: ArcadePeerStatePacket[]): void {
     const activeIds = new Set<string>();
     let topologyChanged = false;
+    const nowLocal = performance.now();
 
     for (let i = 0; i < peers.length; i++) {
       const p = peers[i];
       if (!p.cs || p.roomId !== this.room.id || p.id === this.net?.localId) continue;
       activeIds.add(p.id);
       const cs = p.cs;
+      const sampleKey = p.cts && p.cts > 0 ? p.cts : p.ts;
       const existing = this.remoteHumans.get(p.id);
       if (!existing) {
         topologyChanged = true;
+        const clock = new PeerClockEstimator(33, 40, 140);
+        const sampleMs = clock.ingestMonotonic(p.cts, nowLocal);
+        const buf = new SnapshotBuffer<CsRemoteSnap>(16);
+        buf.push({
+          x: cs.x,
+          y: cs.y,
+          vx: cs.vx ?? 0,
+          vy: cs.vy ?? 0,
+          angle: cs.angle,
+          walkPhase: cs.walkPhase,
+          sampleMs,
+          arrivalMs: nowLocal,
+        });
         this.remoteHumans.set(p.id, {
           id: p.id,
           name: p.name,
@@ -1660,6 +1711,12 @@ export class Cs16ArenaGame implements ArcadeGameSession {
           targetX: cs.x,
           targetY: cs.y,
           targetAngle: cs.angle,
+          clock,
+          buf,
+          errX: 0,
+          errY: 0,
+          wasExtrap: false,
+          lastSampleKey: sampleKey,
           hp: cs.hp,
           maxHp: 100,
           alive: cs.alive,
@@ -1681,13 +1738,46 @@ export class Cs16ArenaGame implements ArcadeGameSession {
           existing.team = cs.team;
         }
         existing.name = p.name;
+        const respawned = !existing.alive && cs.alive;
+        const jumpedFar =
+          (cs.x - existing.targetX) ** 2 + (cs.y - existing.targetY) ** 2 > 12.25;
+        if (respawned || jumpedFar) {
+          existing.buf.clear();
+          existing.errX = 0;
+          existing.errY = 0;
+          existing.wasExtrap = false;
+        }
+        if (sampleKey !== existing.lastSampleKey || respawned || jumpedFar) {
+          existing.lastSampleKey = sampleKey;
+          const prevSnap = existing.buf.latest();
+          const sampleMs = existing.clock.ingestMonotonic(p.cts, nowLocal);
+          let vx = cs.vx ?? 0;
+          let vy = cs.vy ?? 0;
+          if (cs.vx === undefined && prevSnap && !respawned && !jumpedFar) {
+            const dtS = (sampleMs - prevSnap.sampleMs) / 1000;
+            if (dtS >= 0.02 && dtS <= 0.35) {
+              vx = clamp((cs.x - prevSnap.x) / dtS, -10, 10);
+              vy = clamp((cs.y - prevSnap.y) / dtS, -10, 10);
+            }
+          }
+          existing.buf.push({
+            x: cs.x,
+            y: cs.y,
+            vx,
+            vy,
+            angle: cs.angle,
+            walkPhase: cs.walkPhase,
+            sampleMs,
+            arrivalMs: nowLocal,
+          });
+        }
         existing.targetX = cs.x;
         existing.targetY = cs.y;
         existing.targetAngle = cs.angle;
         existing.hp = cs.hp;
         if (existing.alive && !cs.alive) {
           existing.deathAnim = Math.max(0.01, existing.deathAnim);
-        } else if (!existing.alive && cs.alive) {
+        } else if (respawned) {
           existing.deathAnim = 0;
           existing.x = cs.x;
           existing.y = cs.y;
@@ -1721,26 +1811,72 @@ export class Cs16ArenaGame implements ArcadeGameSession {
   }
 
   private updateRemoteHumans(dt: number): void {
-    const smoothAlpha = 1 - Math.exp(-14 * dt);
+    const nowLocal = performance.now();
+    const errDecay = Math.exp(-18 * dt);
+    const q = this._csQuery;
+
     for (const peer of this.remoteHumans.values()) {
       peer.hitFlash = Math.max(0, peer.hitFlash - dt);
       peer.muzzleFlash = Math.max(0, peer.muzzleFlash - dt);
       peer.spottedTimer = Math.max(0, peer.spottedTimer - dt);
 
-      const dx = peer.targetX - peer.x;
-      const dy = peer.targetY - peer.y;
-      if (dx * dx + dy * dy > 12.25) {
-        // Large jump (respawn/teleport) -> snap cleanly
-        peer.x = peer.targetX;
-        peer.y = peer.targetY;
-      } else {
-        peer.x += dx * smoothAlpha;
-        peer.y += dy * smoothAlpha;
-      }
+      const renderMs = peer.clock.getRenderTimeMs(nowLocal, dt);
+      if (peer.buf.query(renderMs, q)) {
+        let bx = q.next.x;
+        let by = q.next.y;
+        let bAngle = q.next.angle;
+        let bWalk = q.next.walkPhase;
+        let isExtrap = false;
 
-      const angDiff = normalizeAngle(peer.targetAngle - peer.angle);
-      peer.angle = normalizeAngle(peer.angle + angDiff * smoothAlpha);
-      peer.walkPhase += (peer.targetWalkPhase - peer.walkPhase) * smoothAlpha;
+        if (q.mode === 'interp') {
+          const d2 = (q.next.x - q.prev.x) ** 2 + (q.next.y - q.prev.y) ** 2;
+          if (d2 <= 12.25) {
+            evalClampedHermite(q.prev.x, q.prev.vx, q.next.x, q.next.vx, q.dtSec, q.u, this._csHermOut);
+            bx = this._csHermOut.pos;
+            evalClampedHermite(q.prev.y, q.prev.vy, q.next.y, q.next.vy, q.dtSec, q.u, this._csHermOut);
+            by = this._csHermOut.pos;
+            bAngle = normalizeAngle(q.prev.angle + normalizeAngle(q.next.angle - q.prev.angle) * q.u);
+            bWalk = q.prev.walkPhase + (q.next.walkPhase - q.prev.walkPhase) * q.u;
+          } else {
+            peer.errX = 0;
+            peer.errY = 0;
+          }
+        } else if (q.mode === 'extrap') {
+          isExtrap = true;
+          const moving = Math.hypot(q.next.vx, q.next.vy) >= 0.15;
+          evalDampedExtrap(q.next.x, moving ? q.next.vx : 0, q.extrapSec, 0.08, 9.0, this._csHermOut);
+          bx = this._csHermOut.pos;
+          evalDampedExtrap(q.next.y, moving ? q.next.vy : 0, q.extrapSec, 0.08, 9.0, this._csHermOut);
+          by = this._csHermOut.pos;
+        } else {
+          bx = q.prev.x;
+          by = q.prev.y;
+          bAngle = q.prev.angle;
+          bWalk = q.prev.walkPhase;
+        }
+
+        if (peer.wasExtrap && !isExtrap) {
+          const ex = peer.x - bx;
+          const ey = peer.y - by;
+          if (ex * ex + ey * ey <= 4.0) {
+            peer.errX = ex;
+            peer.errY = ey;
+          } else {
+            peer.errX = 0;
+            peer.errY = 0;
+          }
+        }
+        peer.wasExtrap = isExtrap;
+        if (Math.abs(peer.errX) > 1e-4) peer.errX *= errDecay;
+        else peer.errX = 0;
+        if (Math.abs(peer.errY) > 1e-4) peer.errY *= errDecay;
+        else peer.errY = 0;
+
+        peer.x = bx + peer.errX;
+        peer.y = by + peer.errY;
+        peer.angle = bAngle;
+        peer.walkPhase = bWalk;
+      }
 
       if (!peer.alive) {
         peer.deathAnim = Math.min(1, peer.deathAnim + dt * 2.4);
@@ -1759,6 +1895,8 @@ export class Cs16ArenaGame implements ArcadeGameSession {
         team: this.playerTeam,
         x: Math.round(this.px * 1000) / 1000,
         y: Math.round(this.py * 1000) / 1000,
+        vx: Math.round(this.pVx * 100) / 100,
+        vy: Math.round(this.pVy * 100) / 100,
         angle: Math.round(this.pAngle * 1000) / 1000,
         hp: Math.max(0, Math.round(this.pHp)),
         alive: this.pAlive,
@@ -2256,12 +2394,20 @@ export class Cs16ArenaGame implements ArcadeGameSession {
       const sin = Math.sin(this.pAngle);
       const vx = (cos * f - sin * s) * speed;
       const vy = (sin * f + cos * s) * speed;
+      const prevPx = this.px;
+      const prevPy = this.py;
       const moved = this.tryMove(this.px, this.py, vx * dt, vy * dt, PLAYER_RADIUS);
       this.px = moved.x;
       this.py = moved.y;
+      if (dt > 1e-4) {
+        this.pVx = (this.px - prevPx) / dt;
+        this.pVy = (this.py - prevPy) / dt;
+      }
       this.pWalkPhase += dt * (this.scoped ? 6 : 10.5) * Math.min(1, len);
       this.pMoveSpeedNorm = Math.min(1, len);
     } else {
+      this.pVx = 0;
+      this.pVy = 0;
       this.pMoveSpeedNorm = Math.max(0, this.pMoveSpeedNorm - dt * 6);
     }
 

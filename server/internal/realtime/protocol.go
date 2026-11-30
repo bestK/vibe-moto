@@ -36,7 +36,7 @@ const (
 	WriteWait            = 10 * time.Second
 	ReadPongWait         = 45 * time.Second
 	PingPeriod           = 20 * time.Second
-	RoomTickInterval     = 50 * time.Millisecond // 20Hz authoritative broadcast tick
+	RoomTickInterval     = 25 * time.Millisecond // 40Hz low-jitter authoritative broadcast tick
 	LobbyThrottleWindow  = 250 * time.Millisecond
 	ArcadeSeedWindowMs   = 600_000 // 10-minute deterministic seed window
 )

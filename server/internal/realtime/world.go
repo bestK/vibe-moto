@@ -407,24 +407,43 @@ func (r *worldRoom) flushTick() {
 		}
 	}
 
-	// 2. Flush any dirty open-world / on-foot poses at 20Hz.
+	// 2. Flush any dirty open-world / on-foot poses at 40Hz via coalesced batch frames
+	// so slow links never queue stale poses (eliminates rubber-banding & catch-up drift).
+	dirtyOWPeers := make([]*worldPeer, 0, len(r.members))
 	for _, p := range r.members {
-		if !p.owDirty || p.ow == nil {
-			continue
+		if p.owDirty && p.ow != nil {
+			dirtyOWPeers = append(dirtyOWPeers, p)
 		}
-		p.owDirty = false
-		raw := marshalPeerOW(p.id, p.ow)
-		if raw == nil {
-			continue
-		}
+	}
+	if len(dirtyOWPeers) > 0 {
+		sort.Slice(dirtyOWPeers, func(i, j int) bool { return dirtyOWPeers[i].id < dirtyOWPeers[j].id })
 		for _, rc := range r.members {
-			if rc == p {
+			entries := make([]map[string]any, 0, len(dirtyOWPeers))
+			for _, dp := range dirtyOWPeers {
+				if dp == rc {
+					continue
+				}
+				entry := make(map[string]any, len(dp.ow)+1)
+				for k, v := range dp.ow {
+					entry[k] = v
+				}
+				entry["id"] = dp.id
+				entries = append(entries, entry)
+			}
+			if len(entries) == 0 {
 				continue
 			}
-			// Shed periodic OW pose updates only if a slow consumer's reliable queue is >75% full.
-			if len(rc.client.tr.reliableCh) < (ReliableSendBuffer*3)/4 {
-				rc.client.tr.SendReliableRaw(raw)
+			raw, err := json.Marshal(map[string]any{
+				"t":     "peer_ow_batch",
+				"peers": entries,
+			})
+			if err != nil {
+				continue
 			}
+			rc.client.tr.SendCoalescedStateJSON(raw)
+		}
+		for _, dp := range dirtyOWPeers {
+			dp.owDirty = false
 		}
 	}
 }
@@ -1299,7 +1318,8 @@ func (c *worldClient) handleOpenWorldPose(raw []byte) {
 			owBoolFlag(p.ow, "f") != owBoolFlag(pose, "f") ||
 			owBoolFlag(p.ow, "of") != owBoolFlag(pose, "of") ||
 			owBoolFlag(p.ow, "freeRoam") != owBoolFlag(pose, "freeRoam") ||
-			owBoolFlag(p.ow, "onFoot") != owBoolFlag(pose, "onFoot")
+			owBoolFlag(p.ow, "onFoot") != owBoolFlag(pose, "onFoot") ||
+			owBoolFlag(pose, "st")
 		p.ow = pose
 		if edge {
 			p.owDirty = false

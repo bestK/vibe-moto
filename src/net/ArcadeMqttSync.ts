@@ -11,8 +11,8 @@ import {
 } from '../gameplay/arcade/arcadeTypes';
 import { resolveRealtimeWsUrl } from './ServerClient';
 
-const STATE_PUBLISH_MIN_MS = 50; // 20Hz high-frequency sync
-const STATE_EDGE_MIN_MS = 20; // Immediate edge trigger for alive/split/fire
+const STATE_PUBLISH_MIN_MS = 33; // 30Hz high-frequency sync
+const STATE_EDGE_MIN_MS = 16; // Immediate edge trigger for alive/split/fire
 const PEER_SAFETY_TTL_MS = 15_000; // Primary removal is instant via server peer_leave
 
 const PING_INTERVAL_MS = 8_000;
@@ -122,7 +122,8 @@ function parsePeerStatePacket(
 
   const name = sanitizeName(typeof o.name === 'string' ? o.name : '', fallbackName(id));
   const ts = finiteNumber(o.ts, Date.now());
-  const packet: ArcadePeerStatePacket = { id, name, roomId, gameId, ts };
+  const cts = typeof o.cts === 'number' && Number.isFinite(o.cts) && o.cts > 0 ? o.cts : undefined;
+  const packet: ArcadePeerStatePacket = { id, name, roomId, gameId, ts, cts };
 
   if (o.snow && typeof o.snow === 'object') {
     const s = o.snow as Record<string, unknown>;
@@ -158,6 +159,8 @@ function parsePeerStatePacket(
       team: isValidTeam(c.team) ? c.team : 'CT',
       x: finiteNumber(c.x, 0),
       y: finiteNumber(c.y, 0),
+      vx: typeof c.vx === 'number' && Number.isFinite(c.vx) ? clamp(c.vx, -20, 20) : undefined,
+      vy: typeof c.vy === 'number' && Number.isFinite(c.vy) ? clamp(c.vy, -20, 20) : undefined,
       angle: finiteNumber(c.angle, 0),
       hp: Math.max(0, Math.min(200, finiteNumber(c.hp, 100))),
       alive: Boolean(c.alive),
@@ -694,6 +697,7 @@ export class ArcadeMqttSync {
       t: 'state',
       roomId,
       gameId: packet.gameId,
+      cts: Math.round(now),
     };
     if (packet.snow !== undefined) msg.snow = packet.snow;
     if (packet.cs !== undefined) msg.cs = packet.cs;

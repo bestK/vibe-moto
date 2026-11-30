@@ -9,7 +9,22 @@ import {
   type VoxelNetEvent,
   type WeaponType,
 } from '../game/types';
-import { ROAD_HALF_WIDTH, dsForMeters, signedTrackDelta, wrapTrackS } from '../game/RoadMath';
+import {
+  ROAD_HALF_WIDTH,
+  dsForMeters,
+  roadTangentLength,
+  signedTrackDelta,
+  wrapTrackS,
+} from '../game/RoadMath';
+import {
+  PeerClockEstimator,
+  SnapshotBuffer,
+  evalClampedHermite,
+  evalClampedHermiteTrack,
+  evalDampedExtrap,
+  type HermiteEvalResult,
+  type SnapshotQueryResult,
+} from './SyncInterpolator';
 import { AVATAR_COUNT, isValidCustomAvatarDataUrl } from '../game/PixelAvatars';
 import { sanitizeCustomSkin, type CustomAvatarSkin } from '../game/CustomAvatarSystem';
 import { ABILITY_BY_ID } from '../vfx/abilities/AbilitySpecs';
@@ -90,21 +105,31 @@ const BIN_OP_SERVER_BATCH = 0x02;
 const STATE_PACKET_MIN_BYTES = 32;
 const STATE_PACKET_BYTES = 34;
 
-// High-frequency sync & edge-trigger pacing (~20Hz active)
-const ACTIVE_PUBLISH_MS = 50;
-const IDLE_PUBLISH_MS = 400;
-const EDGE_PUBLISH_MIN_MS = 24;
-const OW_ACTIVE_PUBLISH_MS = 50;
-const OW_IDLE_PUBLISH_MS = 1_000;
-const OW_EDGE_PUBLISH_MS = 24;
+// High-frequency sync & edge-trigger pacing (30Hz active, 16ms edge/stop triggers)
+const ACTIVE_PUBLISH_MS = 33;
+const IDLE_PUBLISH_MS = 320;
+const EDGE_PUBLISH_MIN_MS = 16;
+const OW_ACTIVE_PUBLISH_MS = 33;
+const OW_IDLE_PUBLISH_MS = 600;
+const OW_EDGE_PUBLISH_MS = 16;
 
-// Interpolation, dead-reckoning & parked-bike anchor tuning
+// Snapshot interpolation, damped extrapolation & parked-bike anchor tuning
 const OW_SNAP_DIST = 28.0;
-const STOP_LEAD_SPEED = 0.35;
-const MAX_OW_LEAD_SEC = 0.08;
-const PARKED_BIKE_LOCK_EPS = 0.08;
-const MAX_LEAD_S_SEC = 0.16;
-const MAX_LEAD_X_SEC = 0.12;
+const STOP_LEAD_SPEED = 0.25;
+const MAX_EXTRAP_HIGHWAY_SEC = 0.13;
+const MAX_EXTRAP_HIGHWAY_X_SEC = 0.09;
+const MAX_EXTRAP_OW_BIKE_SEC = 0.09;
+const MAX_EXTRAP_OW_FOOT_SEC = 0.08;
+const EXTRAP_DECAY_HIGHWAY_S = 5.2;
+const EXTRAP_DECAY_HIGHWAY_X = 8.0;
+const EXTRAP_DECAY_OW_BIKE = 7.0;
+const EXTRAP_DECAY_OW_FOOT = 9.0;
+const ERROR_DECAY_RATE = 18.0;
+const MAX_BLEND_ERR_HIGHWAY = 10.0;
+const MAX_BLEND_ERR_OW = 8.0;
+const PARKED_BIKE_LOCK_EPS = 0.06;
+const MAX_LEAD_S_SEC = 0.14;
+const MAX_LEAD_X_SEC = 0.1;
 const TELEPORT_SNAP_S = 28.0;
 const SPAWN_BEHIND_METERS = 5.0;
 const SPAWN_LATERAL_SHIFT = 2.3;
@@ -168,6 +193,7 @@ interface StateSnapshot {
   spinOut: boolean;
   seq: number;
   sentTs: number;
+  sampleMs: number;
   arrivalMs: number;
 }
 
@@ -178,13 +204,22 @@ interface OpenWorldPose {
   wy?: number;
   ws?: number;
   hd?: number;
+  bvx?: number;
+  bvy?: number;
+  bvs?: number;
   fx?: number;
   fy?: number;
   fs?: number;
   fyaw?: number;
+  fvx?: number;
+  fvy?: number;
+  fvs?: number;
+  fg?: boolean;
   wp?: number;
   fb?: number;
   sw?: number;
+  sentTs?: number;
+  sampleMs: number;
   arrivalMs: number;
 }
 
@@ -199,14 +234,26 @@ interface RemotePeer {
   id: string;
   hasLiveState: boolean;
   customAvatar: string | null;
-  prevSnap: StateSnapshot;
+  stateClock: PeerClockEstimator;
+  stateBuf: SnapshotBuffer<StateSnapshot>;
   currSnap: StateSnapshot;
+  owClock: PeerClockEstimator;
+  owBuf: SnapshotBuffer<OpenWorldPose>;
   owTarget: OpenWorldPose | null;
-  footVx: number;
-  footVs: number;
-  bikeVx: number;
-  bikeVs: number;
   parkedBike: ParkedBikeAnchor | null;
+  // Seamless error-decay offsets when transitioning out of brief packet-gap extrapolation
+  errS: number;
+  errX: number;
+  errY: number;
+  wasExtrapState: boolean;
+  errBikeWx: number;
+  errBikeWy: number;
+  errBikeWs: number;
+  wasExtrapBike: boolean;
+  errFootWx: number;
+  errFootWy: number;
+  errFootWs: number;
+  wasExtrapFoot: boolean;
   lastSeq: number;
   lastStateAt: number;
   render: RiderRenderState;
@@ -299,6 +346,7 @@ function copySnapshot(dst: StateSnapshot, src: StateSnapshot): void {
   dst.spinOut = src.spinOut;
   dst.seq = src.seq;
   dst.sentTs = src.sentTs;
+  dst.sampleMs = src.sampleMs;
   dst.arrivalMs = src.arrivalMs;
 }
 
@@ -325,6 +373,7 @@ function createEmptySnapshot(): StateSnapshot {
     spinOut: false,
     seq: 0,
     sentTs: 0,
+    sampleMs: 0,
     arrivalMs: 0,
   };
 }
@@ -529,8 +578,12 @@ export class MqttSync {
   private prevLocalNitro = false;
   private prevLocalWheelie = false;
   private prevLocalWeapon: WeaponType = 0;
+  private prevLocalMoving = false;
   private prevLocalOwActive = false;
   private prevLocalOnFoot = false;
+  private prevLocalOwBikeMoving = false;
+  private prevLocalOwFootMoving = false;
+  private prevLocalFootGrounded = true;
   private prevLocalOwWx = Number.NaN;
   private prevLocalOwWy = Number.NaN;
   private prevLocalOwWs = Number.NaN;
@@ -541,6 +594,25 @@ export class MqttSync {
   private prevLocalFootYaw = Number.NaN;
   private prevLocalFootBlock = -1;
   private prevLocalFootSwing = 0;
+
+  // Reusable zero-GC scratch objects for snapshot interpolation
+  private readonly _hermOut: HermiteEvalResult = { pos: 0, vel: 0 };
+  private readonly _stateQuery: SnapshotQueryResult<StateSnapshot> = {
+    mode: 'hold',
+    prev: createEmptySnapshot(),
+    next: createEmptySnapshot(),
+    u: 0,
+    dtSec: 0,
+    extrapSec: 0,
+  };
+  private readonly _owQuery: SnapshotQueryResult<OpenWorldPose> = {
+    mode: 'hold',
+    prev: { freeRoam: false, onFoot: false, sampleMs: 0, arrivalMs: 0 },
+    next: { freeRoam: false, onFoot: false, sampleMs: 0, arrivalMs: 0 },
+    u: 0,
+    dtSec: 0,
+    extrapSec: 0,
+  };
 
   // Instant 0ms spawn after welcome/join_res (with brief fallback if peers exist without state yet)
   private initialSpawnDone = false;
@@ -854,6 +926,169 @@ export class MqttSync {
 
   tick(local: RiderRenderState, nowMs: number, dt: number): void {
     if (this.disposed) return;
+    this.publishLocal(local, nowMs);
+    this.stepRemote(nowMs, dt);
+  }
+
+  /**
+   * Publishes local player highway & open-world / on-foot pose at 30Hz (16ms on state/stop edges).
+   * Call immediately after local physics simulation to eliminate 1-frame outbound latency.
+   */
+  publishLocal(local: RiderRenderState, nowMs: number): void {
+    if (this.disposed) return;
+    const clockMs = this.resolveClockMs(nowMs);
+
+    if (!this.isRoomActive()) return;
+
+    const kos = Math.max(0, Math.trunc(local.kos));
+    if (kos !== this.lastPublishedKos) {
+      this.lastPublishedKos = kos;
+      this.publishProfile();
+    }
+
+    const isWheelie = local.wheelie > 0.15;
+    const isMoving = Math.abs(local.speed) > 0.35 || Math.abs(local.vx) > 0.12;
+    const stopEdge = !isMoving && this.prevLocalMoving;
+    const isActive =
+      isMoving ||
+      local.attackSide !== 0 ||
+      local.y > 0.04 ||
+      local.nitroActive ||
+      local.crashed ||
+      local.wheelieCharge > 0.05 ||
+      local.spinOutTimer > 0 ||
+      local.turboShieldTimer > 0 ||
+      local.magnetTimer > 0;
+
+    const edgeTriggered =
+      stopEdge ||
+      (local.attackSide !== 0 && local.attackSide !== this.prevLocalAttackSide) ||
+      local.crashed !== this.prevLocalCrashed ||
+      local.nitroActive !== this.prevLocalNitro ||
+      isWheelie !== this.prevLocalWheelie ||
+      local.weapon !== this.prevLocalWeapon;
+
+    const minInterval = edgeTriggered
+      ? EDGE_PUBLISH_MIN_MS
+      : isActive
+        ? ACTIVE_PUBLISH_MS
+        : IDLE_PUBLISH_MS;
+    if (clockMs - this.lastStatePublishMs >= minInterval) {
+      this.publishBinaryState(local);
+      this.lastStatePublishMs = clockMs;
+      this.prevLocalAttackSide = local.attackSide;
+      this.prevLocalCrashed = local.crashed;
+      this.prevLocalNitro = local.nitroActive;
+      this.prevLocalWheelie = isWheelie;
+      this.prevLocalWeapon = local.weapon;
+      this.prevLocalMoving = isMoving;
+    }
+
+    // Open-world & On-Foot pose sync (30Hz moving / 16ms transitions, jumps & stop-edges)
+    const owFreeRoam = Boolean(local.freeRoam);
+    const owOnFoot = Boolean(local.onFoot);
+    const owActive = owFreeRoam || owOnFoot;
+    if (owActive) {
+      const wx = local.worldX;
+      const wy = local.worldY;
+      const ws = local.worldS;
+      const hd = local.heading ?? 0;
+      const fx = local.footWx;
+      const fy = local.footWy;
+      const fs = local.footWs;
+      const fyaw = local.footYaw ?? 0;
+      const fb = local.footBlock ?? 3;
+      const sw = local.footSwing ?? 0;
+      const fGrounded = local.footGrounded ?? true;
+
+      const modeChanged = !this.prevLocalOwActive || owOnFoot !== this.prevLocalOnFoot;
+      const swingEdge = sw > 0.12 && this.prevLocalFootSwing <= 0.12;
+      const blockChanged = owOnFoot && fb !== this.prevLocalFootBlock;
+      const groundChanged = owOnFoot && fGrounded !== this.prevLocalFootGrounded;
+
+      const bikeSpeed = Math.hypot(local.worldVx ?? 0, local.worldVs ?? 0);
+      const bikeMovingNow =
+        !owOnFoot &&
+        (Math.abs(local.speed) > 0.25 ||
+          bikeSpeed > 0.25 ||
+          Math.abs(local.worldVy ?? 0) > 0.2);
+      const bikeStopEdge = !owOnFoot && !bikeMovingNow && this.prevLocalOwBikeMoving;
+
+      const bikeMoved =
+        !owOnFoot &&
+        (bikeMovingNow ||
+          (wx !== undefined &&
+            (!Number.isFinite(this.prevLocalOwWx) || Math.abs(wx - this.prevLocalOwWx) > 0.015)) ||
+          (wy !== undefined &&
+            (!Number.isFinite(this.prevLocalOwWy) || Math.abs(wy - this.prevLocalOwWy) > 0.015)) ||
+          (ws !== undefined &&
+            (!Number.isFinite(this.prevLocalOwWs) ||
+              Math.abs(signedTrackDelta(ws, this.prevLocalOwWs)) > 0.015)) ||
+          !Number.isFinite(this.prevLocalOwHd) ||
+          Math.abs(angleDiff(hd, this.prevLocalOwHd)) > 0.015);
+
+      const footSpeed = Math.hypot(local.footVx ?? 0, local.footVs ?? 0);
+      const footMovingNow = owOnFoot && (footSpeed > 0.18 || Math.abs(local.footVy ?? 0) > 0.18);
+      const footStopEdge = owOnFoot && !footMovingNow && this.prevLocalOwFootMoving;
+
+      const footMoved =
+        owOnFoot &&
+        (footMovingNow ||
+          (fx !== undefined &&
+            (!Number.isFinite(this.prevLocalFootWx) || Math.abs(fx - this.prevLocalFootWx) > 0.012)) ||
+          (fy !== undefined &&
+            (!Number.isFinite(this.prevLocalFootWy) || Math.abs(fy - this.prevLocalFootWy) > 0.012)) ||
+          (fs !== undefined &&
+            (!Number.isFinite(this.prevLocalFootWs) ||
+              Math.abs(signedTrackDelta(fs, this.prevLocalFootWs)) > 0.012)) ||
+          !Number.isFinite(this.prevLocalFootYaw) ||
+          Math.abs(angleDiff(fyaw, this.prevLocalFootYaw)) > 0.015 ||
+          sw > 0.01);
+
+      const isStopEdge = bikeStopEdge || footStopEdge;
+      const owInterval =
+        modeChanged || swingEdge || blockChanged || groundChanged || isStopEdge
+          ? OW_EDGE_PUBLISH_MS
+          : bikeMoved || footMoved
+            ? OW_ACTIVE_PUBLISH_MS
+            : OW_IDLE_PUBLISH_MS;
+
+      if (clockMs - this.lastOwPublishMs >= owInterval) {
+        this.publishOpenWorldPose(local, isStopEdge);
+        this.lastOwPublishMs = clockMs;
+        this.prevLocalOwActive = true;
+        this.prevLocalOnFoot = owOnFoot;
+        this.prevLocalOwBikeMoving = bikeMovingNow;
+        this.prevLocalOwFootMoving = footMovingNow;
+        this.prevLocalFootGrounded = fGrounded;
+        this.prevLocalOwWx = wx ?? Number.NaN;
+        this.prevLocalOwWy = wy ?? Number.NaN;
+        this.prevLocalOwWs = ws ?? Number.NaN;
+        this.prevLocalOwHd = hd;
+        this.prevLocalFootWx = fx ?? Number.NaN;
+        this.prevLocalFootWy = fy ?? Number.NaN;
+        this.prevLocalFootWs = fs ?? Number.NaN;
+        this.prevLocalFootYaw = fyaw;
+        this.prevLocalFootBlock = fb;
+        this.prevLocalFootSwing = sw;
+      }
+    } else if (this.prevLocalOwActive) {
+      this.publishOpenWorldClear();
+      this.lastOwPublishMs = clockMs;
+      this.prevLocalOwActive = false;
+      this.prevLocalOnFoot = false;
+      this.prevLocalOwBikeMoving = false;
+      this.prevLocalOwFootMoving = false;
+      this.prevLocalFootGrounded = true;
+      this.prevLocalFootSwing = 0;
+    }
+  }
+
+  /**
+   * Advances adaptive jitter-buffered Hermite snapshot interpolation for all remote peers.
+   */
+  stepRemote(nowMs: number, dt: number): void {
+    if (this.disposed) return;
 
     const clockMs = this.resolveClockMs(nowMs);
     const clampedDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
@@ -861,128 +1096,7 @@ export class MqttSync {
     // 1. Check fallback initial pack spawn if welcome had peers without binary state yet
     this.checkFallbackPackSpawn(clockMs);
 
-    // 2. Publish local state (~20Hz active / 2.5Hz idle / immediate on edges) & open-world pose
-    if (this.isRoomActive()) {
-      const kos = Math.max(0, Math.trunc(local.kos));
-      if (kos !== this.lastPublishedKos) {
-        this.lastPublishedKos = kos;
-        this.publishProfile();
-      }
-
-      const isWheelie = local.wheelie > 0.15;
-      const isActive =
-        Math.abs(local.speed) > 0.6 ||
-        Math.abs(local.vx) > 0.15 ||
-        local.attackSide !== 0 ||
-        local.y > 0.05 ||
-        local.nitroActive ||
-        local.crashed ||
-        local.wheelieCharge > 0.05 ||
-        local.spinOutTimer > 0 ||
-        local.turboShieldTimer > 0 ||
-        local.magnetTimer > 0;
-
-      const edgeTriggered =
-        (local.attackSide !== 0 && local.attackSide !== this.prevLocalAttackSide) ||
-        local.crashed !== this.prevLocalCrashed ||
-        local.nitroActive !== this.prevLocalNitro ||
-        isWheelie !== this.prevLocalWheelie ||
-        local.weapon !== this.prevLocalWeapon;
-
-      const minInterval = edgeTriggered
-        ? EDGE_PUBLISH_MIN_MS
-        : isActive
-          ? ACTIVE_PUBLISH_MS
-          : IDLE_PUBLISH_MS;
-      if (clockMs - this.lastStatePublishMs >= minInterval) {
-        this.publishBinaryState(local);
-        this.lastStatePublishMs = clockMs;
-        this.prevLocalAttackSide = local.attackSide;
-        this.prevLocalCrashed = local.crashed;
-        this.prevLocalNitro = local.nitroActive;
-        this.prevLocalWheelie = isWheelie;
-        this.prevLocalWeapon = local.weapon;
-      }
-
-      // Open-world & On-Foot pose sync (~20Hz moving / 1Hz idle / immediate on transitions & swings)
-      const owFreeRoam = Boolean(local.freeRoam);
-      const owOnFoot = Boolean(local.onFoot);
-      const owActive = owFreeRoam || owOnFoot;
-      if (owActive) {
-        const wx = local.worldX;
-        const wy = local.worldY;
-        const ws = local.worldS;
-        const hd = local.heading ?? 0;
-        const fx = local.footWx;
-        const fy = local.footWy;
-        const fs = local.footWs;
-        const fyaw = local.footYaw ?? 0;
-        const fb = local.footBlock ?? 3;
-        const sw = local.footSwing ?? 0;
-
-        const modeChanged = !this.prevLocalOwActive || owOnFoot !== this.prevLocalOnFoot;
-        const swingEdge = sw > 0.12 && this.prevLocalFootSwing <= 0.12;
-        const blockChanged = owOnFoot && fb !== this.prevLocalFootBlock;
-
-        const bikeMoved =
-          !owOnFoot &&
-          (Math.abs(local.speed) > 0.35 ||
-            (wx !== undefined &&
-              (!Number.isFinite(this.prevLocalOwWx) || Math.abs(wx - this.prevLocalOwWx) > 0.02)) ||
-            (wy !== undefined &&
-              (!Number.isFinite(this.prevLocalOwWy) || Math.abs(wy - this.prevLocalOwWy) > 0.02)) ||
-            (ws !== undefined &&
-              (!Number.isFinite(this.prevLocalOwWs) ||
-                Math.abs(signedTrackDelta(ws, this.prevLocalOwWs)) > 0.02)) ||
-            !Number.isFinite(this.prevLocalOwHd) ||
-            Math.abs(angleDiff(hd, this.prevLocalOwHd)) > 0.018);
-
-        const footMoved =
-          owOnFoot &&
-          ((fx !== undefined &&
-            (!Number.isFinite(this.prevLocalFootWx) || Math.abs(fx - this.prevLocalFootWx) > 0.015)) ||
-            (fy !== undefined &&
-              (!Number.isFinite(this.prevLocalFootWy) || Math.abs(fy - this.prevLocalFootWy) > 0.015)) ||
-            (fs !== undefined &&
-              (!Number.isFinite(this.prevLocalFootWs) ||
-                Math.abs(signedTrackDelta(fs, this.prevLocalFootWs)) > 0.015)) ||
-            !Number.isFinite(this.prevLocalFootYaw) ||
-            Math.abs(angleDiff(fyaw, this.prevLocalFootYaw)) > 0.018 ||
-            sw > 0.01);
-
-        const owInterval =
-          modeChanged || swingEdge || blockChanged
-            ? OW_EDGE_PUBLISH_MS
-            : bikeMoved || footMoved
-              ? OW_ACTIVE_PUBLISH_MS
-              : OW_IDLE_PUBLISH_MS;
-
-        if (clockMs - this.lastOwPublishMs >= owInterval) {
-          this.publishOpenWorldPose(local);
-          this.lastOwPublishMs = clockMs;
-          this.prevLocalOwActive = true;
-          this.prevLocalOnFoot = owOnFoot;
-          this.prevLocalOwWx = wx ?? Number.NaN;
-          this.prevLocalOwWy = wy ?? Number.NaN;
-          this.prevLocalOwWs = ws ?? Number.NaN;
-          this.prevLocalOwHd = hd;
-          this.prevLocalFootWx = fx ?? Number.NaN;
-          this.prevLocalFootWy = fy ?? Number.NaN;
-          this.prevLocalFootWs = fs ?? Number.NaN;
-          this.prevLocalFootYaw = fyaw;
-          this.prevLocalFootBlock = fb;
-          this.prevLocalFootSwing = sw;
-        }
-      } else if (this.prevLocalOwActive) {
-        this.publishOpenWorldClear();
-        this.lastOwPublishMs = clockMs;
-        this.prevLocalOwActive = false;
-        this.prevLocalOnFoot = false;
-        this.prevLocalFootSwing = 0;
-      }
-    }
-
-    // 3. Advance smooth dead-reckoning / interpolation (zero array alloc)
+    // 2. Advance smooth Hermite snapshot interpolation (zero array alloc)
     // Primary removal is instant via server peer_leave; safety timeout handles silent stalls.
     this.remoteList.length = 0;
     let prunedAny = false;
@@ -1120,7 +1234,8 @@ export class MqttSync {
 
       const ageSec = Math.max(0, (clockMs - peer.currSnap.arrivalMs) / 1000);
       const leadSec = Math.min(ageSec, MAX_LEAD_S_SEC);
-      const liveS = peer.currSnap.s + peer.currSnap.speed * leadSec;
+      const dsRate = peer.currSnap.speed / roadTangentLength(peer.currSnap.s);
+      const liveS = peer.currSnap.s + dsRate * leadSec;
 
       if (liveS < minS) {
         minS = liveS;
@@ -1531,7 +1646,8 @@ export class MqttSync {
     view.setUint8(25, flags);
     view.setUint8(26, attackPhaseByte);
     view.setUint8(27, seqByte);
-    view.setUint32(28, this.serverNowMs() >>> 0, true);
+    // Monotonic sender millisecond clock (immune to NTP/pong offset jumps)
+    view.setUint32(28, Math.round(monotonicNow()) >>> 0, true);
     view.setUint8(32, wheelieChargeByte);
     view.setUint8(33, itemBits);
 
@@ -1542,7 +1658,7 @@ export class MqttSync {
     }
   }
 
-  private publishOpenWorldPose(local: RiderRenderState): void {
+  private publishOpenWorldPose(local: RiderRenderState, isStopEdge = false): void {
     const ws = this.ws;
     if (!this.activeInRoom || !this.wsReady || !ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
@@ -1551,7 +1667,11 @@ export class MqttSync {
       t: 'ow',
       f: local.freeRoam ? 1 : 0,
       of: local.onFoot ? 1 : 0,
+      ts: Math.round(monotonicNow()),
     };
+    if (isStopEdge) {
+      body.st = 1;
+    }
     if (local.worldX !== undefined && Number.isFinite(local.worldX)) body.wx = round3(local.worldX);
     if (local.worldY !== undefined && Number.isFinite(local.worldY)) body.wy = round3(local.worldY);
     if (local.worldS !== undefined && Number.isFinite(local.worldS)) {
@@ -1561,7 +1681,17 @@ export class MqttSync {
       body.hd = round3(normalizeAngle(local.heading));
     }
 
-    if (local.onFoot) {
+    if (!local.onFoot) {
+      if (local.worldVx !== undefined && Number.isFinite(local.worldVx)) {
+        body.bvx = round2(local.worldVx);
+      }
+      if (local.worldVy !== undefined && Number.isFinite(local.worldVy)) {
+        body.bvy = round2(local.worldVy);
+      }
+      if (local.worldVs !== undefined && Number.isFinite(local.worldVs)) {
+        body.bvs = round2(local.worldVs);
+      }
+    } else {
       if (local.footWx !== undefined && Number.isFinite(local.footWx)) body.fx = round3(local.footWx);
       if (local.footWy !== undefined && Number.isFinite(local.footWy)) body.fy = round3(local.footWy);
       if (local.footWs !== undefined && Number.isFinite(local.footWs)) {
@@ -1569,6 +1699,18 @@ export class MqttSync {
       }
       if (local.footYaw !== undefined && Number.isFinite(local.footYaw)) {
         body.fyaw = round3(normalizeAngle(local.footYaw));
+      }
+      if (local.footVx !== undefined && Number.isFinite(local.footVx)) {
+        body.fvx = round2(local.footVx);
+      }
+      if (local.footVy !== undefined && Number.isFinite(local.footVy)) {
+        body.fvy = round2(local.footVy);
+      }
+      if (local.footVs !== undefined && Number.isFinite(local.footVs)) {
+        body.fvs = round2(local.footVs);
+      }
+      if (local.footGrounded !== undefined) {
+        body.fg = local.footGrounded ? 1 : 0;
       }
       if (local.footWalkPhase !== undefined && Number.isFinite(local.footWalkPhase)) {
         body.wp = round2(local.footWalkPhase);
@@ -1686,6 +1828,20 @@ export class MqttSync {
               ? (msg.pose as Record<string, unknown>)
               : msg;
           this.handleOpenWorldObject(msg.id, poseSrc);
+        }
+        return;
+
+      case 'peer_ow_batch':
+        if (Array.isArray(msg.peers)) {
+          for (let i = 0; i < msg.peers.length; i++) {
+            const entry = msg.peers[i];
+            if (entry && typeof entry === 'object') {
+              const obj = entry as Record<string, unknown>;
+              if (typeof obj.id === 'string' && obj.id && obj.id !== this.clientId) {
+                this.handleOpenWorldObject(obj.id, obj);
+              }
+            }
+          }
         }
         return;
 
@@ -2247,62 +2403,94 @@ export class MqttSync {
           return;
         }
       }
-      copySnapshot(existing.prevSnap, existing.currSnap);
-      const dst = existing.currSnap;
-      dst.s = s;
-      dst.x = cx;
-      dst.y = cy;
-      dst.speed = cspeed;
-      dst.vx = cvx;
-      dst.lean = clean;
-      dst.hp = hp;
-      dst.weapon = weapon;
-      dst.attackSide = attackSide;
-      dst.attackPhase = attackPhase;
-      dst.nitroActive = nitroActive;
-      dst.wheelie = wheelie;
-      dst.crashed = crashed;
-      dst.braking = braking;
-      dst.wheelieCharge = wheelieCharge;
-      dst.heldItem = heldItem;
-      dst.magnetActive = magnetActive;
-      dst.turboShield = turboShield;
-      dst.spinOut = spinOut;
-      dst.seq = seq;
-      dst.sentTs = sentTs;
-      dst.arrivalMs = arrivalMs;
+
+      if (fromSnapshot) {
+        existing.stateClock.reset();
+        existing.stateBuf.clear();
+        existing.errS = 0;
+        existing.errX = 0;
+        existing.errY = 0;
+        existing.wasExtrapState = false;
+      }
+
+      const sampleMs = fromSnapshot
+        ? arrivalMs
+        : existing.stateClock.ingestUint32(sentTs, arrivalMs);
+
+      const snap: StateSnapshot = {
+        s,
+        x: cx,
+        y: cy,
+        speed: cspeed,
+        vx: cvx,
+        lean: clean,
+        hp,
+        weapon,
+        attackSide,
+        attackPhase,
+        nitroActive,
+        wheelie,
+        crashed,
+        braking,
+        wheelieCharge,
+        heldItem,
+        magnetActive,
+        turboShield,
+        spinOut,
+        seq,
+        sentTs,
+        sampleMs,
+        arrivalMs,
+      };
+
+      // If peer teleported far away, flush old interpolation history to prevent warp smears
+      if (Math.abs(s - existing.currSnap.s) > TELEPORT_SNAP_S) {
+        existing.stateBuf.clear();
+        existing.errS = 0;
+        existing.errX = 0;
+        existing.errY = 0;
+        existing.wasExtrapState = false;
+      }
+
+      copySnapshot(existing.currSnap, snap);
+      existing.stateBuf.push(snap);
       existing.hasLiveState = true;
       existing.lastSeq = seq;
       existing.lastStateAt = arrivalMs;
       return;
     }
 
-    const currSnap = createEmptySnapshot();
-    currSnap.s = s;
-    currSnap.x = cx;
-    currSnap.y = cy;
-    currSnap.speed = cspeed;
-    currSnap.vx = cvx;
-    currSnap.lean = clean;
-    currSnap.hp = hp;
-    currSnap.weapon = weapon;
-    currSnap.attackSide = attackSide;
-    currSnap.attackPhase = attackPhase;
-    currSnap.nitroActive = nitroActive;
-    currSnap.wheelie = wheelie;
-    currSnap.crashed = crashed;
-    currSnap.braking = braking;
-    currSnap.wheelieCharge = wheelieCharge;
-    currSnap.heldItem = heldItem;
-    currSnap.magnetActive = magnetActive;
-    currSnap.turboShield = turboShield;
-    currSnap.spinOut = spinOut;
-    currSnap.seq = seq;
-    currSnap.sentTs = sentTs;
-    currSnap.arrivalMs = arrivalMs;
+    const stateClock = new PeerClockEstimator(ACTIVE_PUBLISH_MS, 42, 150);
+    const sampleMs = fromSnapshot ? arrivalMs : stateClock.ingestUint32(sentTs, arrivalMs);
 
-    const prevSnap = createEmptySnapshot();
-    copySnapshot(prevSnap, currSnap);
+    const currSnap: StateSnapshot = {
+      s,
+      x: cx,
+      y: cy,
+      speed: cspeed,
+      vx: cvx,
+      lean: clean,
+      hp,
+      weapon,
+      attackSide,
+      attackPhase,
+      nitroActive,
+      wheelie,
+      crashed,
+      braking,
+      wheelieCharge,
+      heldItem,
+      magnetActive,
+      turboShield,
+      spinOut,
+      seq,
+      sentTs,
+      sampleMs,
+      arrivalMs,
+    };
+
+    const stateBuf = new SnapshotBuffer<StateSnapshot>(16);
+    stateBuf.push({ ...currSnap });
 
     const profile = this.profiles.get(peerId);
     const name = profile ? profile.name : fallbackPeerName(peerId);
@@ -2346,19 +2534,30 @@ export class MqttSync {
       incomingLockName: null,
     };
 
+    const owClock = new PeerClockEstimator(OW_ACTIVE_PUBLISH_MS, 42, 150);
+    const owBuf = new SnapshotBuffer<OpenWorldPose>(16);
     const pendingOw = this.openWorldPoses.get(peerId) ?? null;
     if (pendingOw) {
+      pendingOw.sampleMs = owClock.ingestMonotonic(pendingOw.sentTs, pendingOw.arrivalMs);
+      owBuf.push(pendingOw);
       render.freeRoam = pendingOw.freeRoam;
       render.onFoot = pendingOw.onFoot;
       if (pendingOw.wx !== undefined) render.worldX = pendingOw.wx;
       if (pendingOw.wy !== undefined) render.worldY = pendingOw.wy;
       if (pendingOw.ws !== undefined) render.worldS = pendingOw.ws;
       if (pendingOw.hd !== undefined) render.heading = pendingOw.hd;
+      if (pendingOw.bvx !== undefined) render.worldVx = pendingOw.bvx;
+      if (pendingOw.bvy !== undefined) render.worldVy = pendingOw.bvy;
+      if (pendingOw.bvs !== undefined) render.worldVs = pendingOw.bvs;
       if (pendingOw.onFoot) {
         if (pendingOw.fx !== undefined) render.footWx = pendingOw.fx;
         if (pendingOw.fy !== undefined) render.footWy = pendingOw.fy;
         if (pendingOw.fs !== undefined) render.footWs = pendingOw.fs;
         if (pendingOw.fyaw !== undefined) render.footYaw = pendingOw.fyaw;
+        if (pendingOw.fvx !== undefined) render.footVx = pendingOw.fvx;
+        if (pendingOw.fvy !== undefined) render.footVy = pendingOw.fvy;
+        if (pendingOw.fvs !== undefined) render.footVs = pendingOw.fvs;
+        if (pendingOw.fg !== undefined) render.footGrounded = pendingOw.fg;
         if (pendingOw.wp !== undefined) render.footWalkPhase = pendingOw.wp;
         if (pendingOw.fb !== undefined) render.footBlock = pendingOw.fb;
         if (pendingOw.sw !== undefined) render.footSwing = pendingOw.sw;
@@ -2369,13 +2568,12 @@ export class MqttSync {
       id: peerId,
       hasLiveState: true,
       customAvatar: pendingCustomAvatar,
-      prevSnap,
+      stateClock,
+      stateBuf,
       currSnap,
+      owClock,
+      owBuf,
       owTarget: pendingOw,
-      footVx: 0,
-      footVs: 0,
-      bikeVx: 0,
-      bikeVs: 0,
       parkedBike:
         pendingOw &&
         pendingOw.onFoot &&
@@ -2389,6 +2587,18 @@ export class MqttSync {
               hd: normalizeAngle(pendingOw.hd ?? 0),
             }
           : null,
+      errS: 0,
+      errX: 0,
+      errY: 0,
+      wasExtrapState: false,
+      errBikeWx: 0,
+      errBikeWy: 0,
+      errBikeWs: 0,
+      wasExtrapBike: false,
+      errFootWx: 0,
+      errFootWy: 0,
+      errFootWs: 0,
+      wasExtrapFoot: false,
       lastSeq: seq,
       lastStateAt: arrivalMs,
       render,
@@ -2426,21 +2636,34 @@ export class MqttSync {
 
   private clearPeerOpenWorld(peer: RemotePeer): void {
     peer.owTarget = null;
-    peer.footVx = 0;
-    peer.footVs = 0;
-    peer.bikeVx = 0;
-    peer.bikeVs = 0;
+    peer.owBuf.clear();
+    peer.owClock.reset();
     peer.parkedBike = null;
+    peer.errBikeWx = 0;
+    peer.errBikeWy = 0;
+    peer.errBikeWs = 0;
+    peer.wasExtrapBike = false;
+    peer.errFootWx = 0;
+    peer.errFootWy = 0;
+    peer.errFootWs = 0;
+    peer.wasExtrapFoot = false;
     const r = peer.render;
     r.freeRoam = false;
     r.onFoot = false;
     r.worldX = undefined;
     r.worldY = undefined;
     r.worldS = undefined;
+    r.worldVx = undefined;
+    r.worldVy = undefined;
+    r.worldVs = undefined;
     r.heading = undefined;
     r.footWx = undefined;
     r.footWy = undefined;
     r.footWs = undefined;
+    r.footVx = undefined;
+    r.footVy = undefined;
+    r.footVs = undefined;
+    r.footGrounded = undefined;
     r.footYaw = undefined;
     r.footWalkPhase = undefined;
     r.footBlock = undefined;
@@ -2461,6 +2684,7 @@ export class MqttSync {
       typeof v === 'number' && Number.isFinite(v) ? clamp(v, lo, hi) : undefined;
 
     const nowMs = monotonicNow();
+    const sentTs = typeof obj.ts === 'number' && Number.isFinite(obj.ts) && obj.ts > 0 ? obj.ts : undefined;
     const pose: OpenWorldPose = {
       freeRoam: freeRoam || onFoot,
       onFoot,
@@ -2471,6 +2695,9 @@ export class MqttSync {
         typeof obj.hd === 'number' && Number.isFinite(obj.hd)
           ? normalizeAngle(obj.hd)
           : undefined,
+      bvx: num(obj.bvx, -120, 120),
+      bvy: num(obj.bvy, -60, 60),
+      bvs: num(obj.bvs, -120, 120),
       fx: num(obj.fx, -100_000, 100_000),
       fy: num(obj.fy, -128, 512),
       fs: typeof obj.fs === 'number' && Number.isFinite(obj.fs) ? wrapTrackS(obj.fs) : undefined,
@@ -2478,51 +2705,74 @@ export class MqttSync {
         typeof obj.fyaw === 'number' && Number.isFinite(obj.fyaw)
           ? normalizeAngle(obj.fyaw)
           : undefined,
+      fvx: num(obj.fvx, -30, 30),
+      fvy: num(obj.fvy, -40, 30),
+      fvs: num(obj.fvs, -30, 30),
+      fg: obj.fg !== undefined ? Boolean(obj.fg) : undefined,
       wp: typeof obj.wp === 'number' && Number.isFinite(obj.wp) ? obj.wp : undefined,
       fb:
         typeof obj.fb === 'number' && Number.isFinite(obj.fb)
           ? clamp(Math.trunc(obj.fb), 1, 10)
           : undefined,
       sw: num(obj.sw, 0, 1),
+      sentTs,
+      sampleMs: nowMs,
       arrivalMs: nowMs,
     };
 
     const prevPose = this.openWorldPoses.get(peerId) ?? null;
-    this.openWorldPoses.set(peerId, pose);
     const peer = this.peers.get(peerId);
     if (peer) {
       peer.lastStateAt = nowMs;
-      const dtSec = prevPose ? (nowMs - prevPose.arrivalMs) / 1000 : 0;
 
-      if (
-        prevPose &&
-        dtSec >= 0.02 &&
-        dtSec <= 0.45 &&
-        pose.onFoot &&
-        prevPose.onFoot &&
-        pose.fx !== undefined &&
-        prevPose.fx !== undefined &&
-        pose.fs !== undefined &&
-        prevPose.fs !== undefined
-      ) {
-        const fdx = pose.fx - prevPose.fx;
-        const fds = signedTrackDelta(pose.fs, prevPose.fs);
-        const dist = Math.hypot(fdx, fds);
-        if (dist <= OW_SNAP_DIST && dist / dtSec >= STOP_LEAD_SPEED) {
-          peer.footVx = clamp(fdx / dtSec, -18, 18);
-          peer.footVs = clamp(fds / dtSec, -18, 18);
-        } else {
-          peer.footVx = 0;
-          peer.footVs = 0;
-        }
-      } else {
-        peer.footVx = 0;
-        peer.footVs = 0;
+      // Flush interpolation buffer cleanly on dismount/remount transitions to avoid blending across modes
+      const modeSwitched = prevPose !== null && prevPose.onFoot !== pose.onFoot;
+      if (modeSwitched) {
+        peer.owBuf.clear();
+        peer.errBikeWx = 0;
+        peer.errBikeWy = 0;
+        peer.errBikeWs = 0;
+        peer.wasExtrapBike = false;
+        peer.errFootWx = 0;
+        peer.errFootWy = 0;
+        peer.errFootWs = 0;
+        peer.wasExtrapFoot = false;
       }
 
+      pose.sampleMs = peer.owClock.ingestMonotonic(sentTs, nowMs);
+
+      // Legacy fallback: only estimate velocity when sender did not include explicit velocities,
+      // and always use mapped sampleMs (immune to WebSocket arrival bursts).
+      const sampleDtSec = prevPose && !modeSwitched ? (pose.sampleMs - prevPose.sampleMs) / 1000 : 0;
       if (pose.onFoot) {
-        peer.bikeVx = 0;
-        peer.bikeVs = 0;
+        if (
+          pose.fvx === undefined &&
+          prevPose &&
+          prevPose.onFoot &&
+          sampleDtSec >= 0.025 &&
+          sampleDtSec <= 0.45 &&
+          pose.fx !== undefined &&
+          prevPose.fx !== undefined &&
+          pose.fs !== undefined &&
+          prevPose.fs !== undefined
+        ) {
+          const fdx = pose.fx - prevPose.fx;
+          const fds = signedTrackDelta(pose.fs, prevPose.fs);
+          const dist = Math.hypot(fdx, fds);
+          if (dist <= OW_SNAP_DIST && dist / sampleDtSec >= STOP_LEAD_SPEED) {
+            pose.fvx = clamp(fdx / sampleDtSec, -16, 16);
+            pose.fvs = clamp(fds / sampleDtSec, -16, 16);
+            pose.fvy =
+              pose.fy !== undefined && prevPose.fy !== undefined
+                ? clamp((pose.fy - prevPose.fy) / sampleDtSec, -32, 16)
+                : 0;
+          } else {
+            pose.fvx = 0;
+            pose.fvy = 0;
+            pose.fvs = 0;
+          }
+        }
+
         if (pose.wx !== undefined && pose.wy !== undefined && pose.ws !== undefined) {
           const hd = pose.hd ?? peer.parkedBike?.hd ?? 0;
           if (!peer.parkedBike) {
@@ -2544,10 +2794,11 @@ export class MqttSync {
       } else {
         peer.parkedBike = null;
         if (
+          pose.bvx === undefined &&
           prevPose &&
           !prevPose.onFoot &&
-          dtSec >= 0.02 &&
-          dtSec <= 0.45 &&
+          sampleDtSec >= 0.025 &&
+          sampleDtSec <= 0.45 &&
           pose.wx !== undefined &&
           prevPose.wx !== undefined &&
           pose.ws !== undefined &&
@@ -2556,20 +2807,51 @@ export class MqttSync {
           const bdx = pose.wx - prevPose.wx;
           const bds = signedTrackDelta(pose.ws, prevPose.ws);
           const dist = Math.hypot(bdx, bds);
-          if (dist <= OW_SNAP_DIST && dist / dtSec >= STOP_LEAD_SPEED) {
-            peer.bikeVx = clamp(bdx / dtSec, -90, 90);
-            peer.bikeVs = clamp(bds / dtSec, -90, 90);
+          if (dist <= OW_SNAP_DIST && dist / sampleDtSec >= STOP_LEAD_SPEED) {
+            pose.bvx = clamp(bdx / sampleDtSec, -90, 90);
+            pose.bvs = clamp(bds / sampleDtSec, -90, 90);
+            pose.bvy =
+              pose.wy !== undefined && prevPose.wy !== undefined
+                ? clamp((pose.wy - prevPose.wy) / sampleDtSec, -40, 40)
+                : 0;
           } else {
-            peer.bikeVx = 0;
-            peer.bikeVs = 0;
+            pose.bvx = 0;
+            pose.bvy = 0;
+            pose.bvs = 0;
           }
-        } else {
-          peer.bikeVx = 0;
-          peer.bikeVs = 0;
+        }
+      }
+
+      // Teleport guard: flush old OW buffer if peer jumped far
+      if (prevPose && !modeSwitched) {
+        const jumpDist = pose.onFoot
+          ? pose.fx !== undefined &&
+            prevPose.fx !== undefined &&
+            pose.fs !== undefined &&
+            prevPose.fs !== undefined
+            ? Math.hypot(pose.fx - prevPose.fx, signedTrackDelta(pose.fs, prevPose.fs))
+            : 0
+          : pose.wx !== undefined &&
+              prevPose.wx !== undefined &&
+              pose.ws !== undefined &&
+              prevPose.ws !== undefined
+            ? Math.hypot(pose.wx - prevPose.wx, signedTrackDelta(pose.ws, prevPose.ws))
+            : 0;
+        if (jumpDist > OW_SNAP_DIST) {
+          peer.owBuf.clear();
+          peer.errBikeWx = 0;
+          peer.errBikeWy = 0;
+          peer.errBikeWs = 0;
+          peer.errFootWx = 0;
+          peer.errFootWy = 0;
+          peer.errFootWs = 0;
+          peer.wasExtrapBike = false;
+          peer.wasExtrapFoot = false;
         }
       }
 
       peer.owTarget = pose;
+      peer.owBuf.push(pose);
       if (pose.fb !== undefined) {
         peer.render.footBlock = pose.fb;
       }
@@ -2577,6 +2859,7 @@ export class MqttSync {
         peer.render.footSwing = pose.sw;
       }
     }
+    this.openWorldPoses.set(peerId, pose);
   }
 
   private handleServerEventEnvelope(msg: Record<string, unknown>): void {
@@ -2997,8 +3280,12 @@ export class MqttSync {
   private resetLocalPublishTracking(): void {
     this.lastStatePublishMs = -Infinity;
     this.lastOwPublishMs = -Infinity;
+    this.prevLocalMoving = false;
     this.prevLocalOwActive = false;
     this.prevLocalOnFoot = false;
+    this.prevLocalOwBikeMoving = false;
+    this.prevLocalOwFootMoving = false;
+    this.prevLocalFootGrounded = true;
     this.prevLocalOwWx = Number.NaN;
     this.prevLocalOwWy = Number.NaN;
     this.prevLocalOwWs = Number.NaN;
@@ -3035,106 +3322,181 @@ export class MqttSync {
     this.callbacks.onLobbyRoomsChange?.(this.getLobbyRooms());
   }
 
-  // ---- Smooth Interpolation, Clamped Extrapolation & Parked-Bike Anchor ----
+  // ---- Adaptive Jitter-Buffered Hermite Interpolation & Damped Extrapolation ----
 
   private integrateRemotePeer(peer: RemotePeer, clockMs: number, dt: number): void {
-    const snap = peer.currSnap;
     const r = peer.render;
     const ow = peer.owTarget;
     const isOnFoot = Boolean(ow && ow.onFoot);
+    const errDecay = Math.exp(-ERROR_DECAY_RATE * dt);
 
-    const ageSec = Math.max(0, (clockMs - snap.arrivalMs) / 1000);
-    const speedMoving = !isOnFoot && Math.abs(snap.speed) >= STOP_LEAD_SPEED;
-    const lateralMoving = speedMoving && Math.abs(snap.vx) >= 0.15;
-    const leadS = speedMoving ? Math.min(ageSec, MAX_LEAD_S_SEC) : 0;
-    const leadX = lateralMoving ? Math.min(ageSec, MAX_LEAD_X_SEC) : 0;
+    // 1. Highway state: adaptive jitter buffer + chord-clamped Cubic Hermite spline
+    const stateRenderMs = peer.stateClock.getRenderTimeMs(clockMs, dt);
+    const sq = this._stateQuery;
+    const hasStateBracket = peer.stateBuf.query(stateRenderMs, sq);
+    const snap = hasStateBracket ? sq.next : peer.currSnap;
+    const prevS = hasStateBracket ? sq.prev : snap;
 
-    const targetS = snap.s + (speedMoving ? snap.speed * leadS : 0);
-    const targetX = clamp(snap.x + (lateralMoving ? snap.vx * leadX : 0), -11.2, 11.2);
-    const targetY = snap.y;
+    let baseS = snap.s;
+    let baseX = clamp(snap.x, -11.2, 11.2);
+    let baseY = snap.y;
+    let baseSpeed = isOnFoot ? 0 : snap.speed;
+    let baseVx = isOnFoot ? 0 : snap.vx;
+    let baseLean = snap.lean;
+    let isExtrapState = false;
 
-    const errS = targetS - r.s;
-    if (Math.abs(errS) > TELEPORT_SNAP_S) {
-      r.s = targetS;
-      r.x = targetX;
-      r.y = targetY;
-      r.speed = speedMoving ? snap.speed : 0;
-      r.vx = lateralMoving ? snap.vx : 0;
-      r.lean = snap.lean;
-    } else {
-      const alphaS = 1 - Math.exp(-12 * dt);
-      const alphaX = 1 - Math.exp(-15 * dt);
-      const alphaY = 1 - Math.exp(-18 * dt);
-      const alphaRate = 1 - Math.exp(-14 * dt);
+    if (hasStateBracket) {
+      if (sq.mode === 'interp') {
+        const u = sq.u;
+        const spanSec = sq.dtSec;
+        if (Math.abs(snap.s - prevS.s) > TELEPORT_SNAP_S) {
+          baseS = snap.s;
+          baseX = clamp(snap.x, -11.2, 11.2);
+          baseY = snap.y;
+          baseSpeed = isOnFoot ? 0 : snap.speed;
+          baseVx = isOnFoot ? 0 : snap.vx;
+          baseLean = snap.lean;
+          peer.errS = 0;
+          peer.errX = 0;
+          peer.errY = 0;
+        } else {
+          // Exact road arc-length derivative: ds/dt = speed / roadTangentLength(s)
+          const ds0 = isOnFoot ? 0 : prevS.speed / roadTangentLength(prevS.s);
+          const ds1 = isOnFoot ? 0 : snap.speed / roadTangentLength(snap.s);
+          evalClampedHermite(prevS.s, ds0, snap.s, ds1, spanSec, u, this._hermOut);
+          baseS = this._hermOut.pos;
+          const interpDsRate = this._hermOut.vel;
 
-      if (speedMoving) {
-        const extrapWeightS =
-          ageSec <= MAX_LEAD_S_SEC ? 1 : Math.max(0, 1 - (ageSec - MAX_LEAD_S_SEC) / 0.35);
-        r.s += r.speed * dt * extrapWeightS;
+          const x0 = clamp(prevS.x, -11.2, 11.2);
+          const x1 = clamp(snap.x, -11.2, 11.2);
+          const vx0 = isOnFoot ? 0 : prevS.vx;
+          const vx1 = isOnFoot ? 0 : snap.vx;
+          evalClampedHermite(x0, vx0, x1, vx1, spanSec, u, this._hermOut);
+          baseX = clamp(this._hermOut.pos, -11.2, 11.2);
+          baseVx = isOnFoot ? 0 : this._hermOut.vel;
+
+          // Linear/smooth Y (jumps follow smooth parabolic arc across 30Hz snapshots)
+          const yAvg = (snap.y - prevS.y) / spanSec;
+          evalClampedHermite(prevS.y, yAvg, snap.y, yAvg, spanSec, u, this._hermOut);
+          baseY = Math.max(0, this._hermOut.pos);
+
+          const linSpeed = prevS.speed + (snap.speed - prevS.speed) * u;
+          baseSpeed = isOnFoot
+            ? 0
+            : Math.abs(linSpeed) < STOP_LEAD_SPEED && Math.abs(interpDsRate) < STOP_LEAD_SPEED
+              ? 0
+              : linSpeed;
+          baseLean = prevS.lean + (snap.lean - prevS.lean) * u;
+        }
+      } else if (sq.mode === 'extrap') {
+        isExtrapState = true;
+        const speedMoving = !isOnFoot && Math.abs(snap.speed) >= STOP_LEAD_SPEED;
+        const dsRate = speedMoving ? snap.speed / roadTangentLength(snap.s) : 0;
+        evalDampedExtrap(
+          snap.s,
+          dsRate,
+          sq.extrapSec,
+          MAX_EXTRAP_HIGHWAY_SEC,
+          EXTRAP_DECAY_HIGHWAY_S,
+          this._hermOut
+        );
+        baseS = this._hermOut.pos;
+        baseSpeed = speedMoving ? this._hermOut.vel * roadTangentLength(baseS) : 0;
+
+        const latMoving = speedMoving && Math.abs(snap.vx) >= 0.15;
+        evalDampedExtrap(
+          clamp(snap.x, -11.2, 11.2),
+          latMoving ? snap.vx : 0,
+          sq.extrapSec,
+          MAX_EXTRAP_HIGHWAY_X_SEC,
+          EXTRAP_DECAY_HIGHWAY_X,
+          this._hermOut
+        );
+        baseX = clamp(this._hermOut.pos, -11.2, 11.2);
+        baseVx = latMoving ? this._hermOut.vel : 0;
+        baseY = snap.y;
+        baseLean = snap.lean * Math.exp(-3.0 * Math.min(sq.extrapSec, MAX_EXTRAP_HIGHWAY_SEC));
+      } else {
+        baseS = prevS.s;
+        baseX = clamp(prevS.x, -11.2, 11.2);
+        baseY = prevS.y;
+        baseSpeed = isOnFoot ? 0 : prevS.speed;
+        baseVx = isOnFoot ? 0 : prevS.vx;
+        baseLean = prevS.lean;
       }
-      r.s += (targetS - r.s) * alphaS;
-      if (!speedMoving && Math.abs(targetS - r.s) < 0.005) {
-        r.s = targetS;
-      }
-
-      if (lateralMoving && ageSec <= MAX_LEAD_X_SEC) {
-        r.x += r.vx * dt;
-      }
-      r.x += (targetX - r.x) * alphaX;
-      if (!lateralMoving && Math.abs(targetX - r.x) < 0.004) {
-        r.x = targetX;
-      }
-
-      r.y += (targetY - r.y) * alphaY;
-      if (r.y < 0.01 && targetY <= 0.01) r.y = 0;
-
-      const targetSpeed = speedMoving ? snap.speed : 0;
-      const targetVx = lateralMoving ? snap.vx : 0;
-      r.speed += (targetSpeed - r.speed) * alphaRate;
-      if (!speedMoving && Math.abs(r.speed) < 0.08) r.speed = 0;
-      r.vx += (targetVx - r.vx) * alphaRate;
-      if (!lateralMoving && Math.abs(r.vx) < 0.05) r.vx = 0;
-      r.lean += (snap.lean - r.lean) * alphaRate;
     }
 
-    if (!r.onFoot) {
-      r.wheelAngle += (Math.max(0, r.speed) / WHEEL_RADIUS) * dt;
+    // Seamlessly absorb any tiny deviation when returning from brief packet-gap extrapolation
+    if (peer.wasExtrapState && !isExtrapState) {
+      const dsErr = r.s - baseS;
+      const dxErr = r.x - baseX;
+      const dyErr = r.y - baseY;
+      if (Math.abs(dsErr) <= MAX_BLEND_ERR_HIGHWAY && Math.abs(dxErr) <= MAX_BLEND_ERR_HIGHWAY) {
+        peer.errS = dsErr;
+        peer.errX = dxErr;
+        peer.errY = dyErr;
+      } else {
+        peer.errS = 0;
+        peer.errX = 0;
+        peer.errY = 0;
+      }
     }
-    r.hp = snap.hp;
-    r.weapon = snap.weapon;
-    r.nitroActive = snap.nitroActive;
-    r.nitro = snap.nitroActive ? 80 : 50;
-    r.braking = snap.braking;
+    peer.wasExtrapState = isExtrapState;
 
-    r.wheelieCharge += (snap.wheelieCharge - r.wheelieCharge) * Math.min(1, dt * 14);
-    const wheelieTarget = snap.wheelieCharge > 0.02 ? snap.wheelieCharge : snap.wheelie ? 1 : 0;
-    r.wheelie += (wheelieTarget - r.wheelie) * Math.min(1, dt * 12);
+    if (Math.abs(peer.errS) > 1e-4) peer.errS *= errDecay;
+    else peer.errS = 0;
+    if (Math.abs(peer.errX) > 1e-4) peer.errX *= errDecay;
+    else peer.errX = 0;
+    if (Math.abs(peer.errY) > 1e-4) peer.errY *= errDecay;
+    else peer.errY = 0;
 
-    r.heldItem = snap.heldItem;
-    r.magnetTimer = snap.magnetActive ? 1 : 0;
-    r.turboShieldTimer = snap.turboShield ? 1 : 0;
-    if (snap.spinOut) {
+    r.s = baseS + peer.errS;
+    r.x = clamp(baseX + peer.errX, -11.2, 11.2);
+    r.y = Math.max(0, baseY + peer.errY);
+    if (r.y < 0.008 && baseY <= 0.008) r.y = 0;
+    r.speed = Math.abs(baseSpeed) < 0.06 ? 0 : baseSpeed;
+    r.vx = Math.abs(baseVx) < 0.04 ? 0 : baseVx;
+    r.lean = baseLean;
+
+    // Discrete & cosmetic state (driven by newest snapshot in bracket for snappy responsiveness)
+    const latestSnap = peer.currSnap;
+    const latestAgeSec = Math.max(0, (clockMs - latestSnap.arrivalMs) / 1000);
+    r.hp = latestSnap.hp;
+    r.weapon = latestSnap.weapon;
+    r.nitroActive = latestSnap.nitroActive;
+    r.nitro = latestSnap.nitroActive ? 80 : 50;
+    r.braking = latestSnap.braking;
+
+    r.wheelieCharge += (latestSnap.wheelieCharge - r.wheelieCharge) * (1 - Math.exp(-15 * dt));
+    const wheelieTarget =
+      latestSnap.wheelieCharge > 0.02 ? latestSnap.wheelieCharge : latestSnap.wheelie ? 1 : 0;
+    r.wheelie += (wheelieTarget - r.wheelie) * (1 - Math.exp(-14 * dt));
+
+    r.heldItem = latestSnap.heldItem;
+    r.magnetTimer = latestSnap.magnetActive ? 1 : 0;
+    r.turboShieldTimer = latestSnap.turboShield ? 1 : 0;
+    if (latestSnap.spinOut) {
       r.spinOutTimer = r.spinOutTimer > 0 ? Math.max(0.05, r.spinOutTimer - dt) : 1.3;
     } else {
       r.spinOutTimer = 0;
     }
     r.incomingLockName = null;
 
-    if (snap.attackSide !== 0) {
-      if (r.attackSide !== snap.attackSide) {
-        r.attackSide = snap.attackSide;
-        r.attackPhase = snap.attackPhase;
+    if (latestSnap.attackSide !== 0) {
+      if (r.attackSide !== latestSnap.attackSide) {
+        r.attackSide = latestSnap.attackSide;
+        r.attackPhase = latestSnap.attackPhase;
       } else {
         const predictedPhase = Math.min(1, r.attackPhase + dt * 3.4);
-        const snapAdvance = Math.min(1, snap.attackPhase + Math.min(ageSec, 0.12) * 3.4);
-        r.attackPhase = predictedPhase + (snapAdvance - predictedPhase) * Math.min(1, dt * 18);
+        const snapAdvance = Math.min(1, latestSnap.attackPhase + Math.min(latestAgeSec, 0.1) * 3.4);
+        r.attackPhase = predictedPhase + (snapAdvance - predictedPhase) * (1 - Math.exp(-18 * dt));
       }
     } else {
       r.attackSide = 0;
       r.attackPhase = 0;
     }
 
-    if (snap.crashed) {
+    if (latestSnap.crashed) {
       if (!r.crashed) {
         r.crashed = true;
         r.crashTimer = 0;
@@ -3152,123 +3514,399 @@ export class MqttSync {
       }
     }
 
-    // Smooth open-world bike & on-foot walking character interpolation
+    // 2. Open-world bike & on-foot walking character: jitter-buffered Hermite spline interpolation
     if (ow && (ow.freeRoam || ow.onFoot)) {
       r.freeRoam = ow.freeRoam;
       r.onFoot = ow.onFoot;
 
-      const owAgeSec = Math.max(0, (clockMs - ow.arrivalMs) / 1000);
-      const alphaBike = 1 - Math.exp(-15 * dt);
-      const alphaBikeY = 1 - Math.exp(-18 * dt);
+      const owRenderMs = peer.owClock.getRenderTimeMs(clockMs, dt);
+      const oq = this._owQuery;
+      const hasOwBracket = peer.owBuf.query(owRenderMs, oq);
+      const owPrev = hasOwBracket ? oq.prev : ow;
+      const owNext = hasOwBracket ? oq.next : ow;
 
-      const parked = ow.onFoot ? peer.parkedBike : null;
-      const goalBikeWx = parked ? parked.wx : ow.wx;
-      const goalBikeWy = parked ? parked.wy : ow.wy;
-      const goalBikeWs = parked ? parked.ws : ow.ws;
-      const goalBikeHd = parked ? parked.hd : ow.hd;
-
-      if (goalBikeWx !== undefined && goalBikeWy !== undefined && goalBikeWs !== undefined) {
-        if (r.worldX === undefined || r.worldY === undefined || r.worldS === undefined) {
-          r.worldX = goalBikeWx;
-          r.worldY = goalBikeWy;
-          r.worldS = wrapTrackS(goalBikeWs);
-          r.heading = normalizeAngle(goalBikeHd ?? 0);
-        } else if (ow.onFoot) {
-          const dx = goalBikeWx - r.worldX;
-          const dy = goalBikeWy - r.worldY;
-          const ds = signedTrackDelta(goalBikeWs, r.worldS);
-          const dist = Math.hypot(dx, ds);
-          if (
-            dist > OW_SNAP_DIST ||
-            (dist < PARKED_BIKE_LOCK_EPS && Math.abs(dy) < PARKED_BIKE_LOCK_EPS)
-          ) {
-            r.worldX = goalBikeWx;
-            r.worldY = goalBikeWy;
-            r.worldS = wrapTrackS(goalBikeWs);
-            if (goalBikeHd !== undefined) {
-              r.heading = normalizeAngle(goalBikeHd);
-            }
+      // 2a. Motorcycle world pose (parked anchor when onFoot, Hermite spline when free-roam riding)
+      if (ow.onFoot) {
+        const parked = peer.parkedBike;
+        const goalWx = parked ? parked.wx : ow.wx;
+        const goalWy = parked ? parked.wy : ow.wy;
+        const goalWs = parked ? parked.ws : ow.ws;
+        const goalHd = parked ? parked.hd : ow.hd;
+        if (goalWx !== undefined && goalWy !== undefined && goalWs !== undefined) {
+          if (r.worldX === undefined || r.worldY === undefined || r.worldS === undefined) {
+            r.worldX = goalWx;
+            r.worldY = goalWy;
+            r.worldS = wrapTrackS(goalWs);
+            r.heading = normalizeAngle(goalHd ?? 0);
           } else {
-            r.worldX += dx * alphaBike;
-            r.worldY += dy * alphaBikeY;
-            r.worldS = wrapTrackS(r.worldS + ds * alphaBike);
-            if (goalBikeHd !== undefined) {
-              r.heading = lerpAngle(r.heading ?? goalBikeHd, goalBikeHd, alphaBike);
+            const dx = goalWx - r.worldX;
+            const dy = goalWy - r.worldY;
+            const ds = signedTrackDelta(goalWs, r.worldS);
+            const dist = Math.hypot(dx, ds);
+            if (
+              dist > OW_SNAP_DIST ||
+              (dist < PARKED_BIKE_LOCK_EPS && Math.abs(dy) < PARKED_BIKE_LOCK_EPS)
+            ) {
+              r.worldX = goalWx;
+              r.worldY = goalWy;
+              r.worldS = wrapTrackS(goalWs);
+              if (goalHd !== undefined) r.heading = normalizeAngle(goalHd);
+            } else {
+              const alphaPark = 1 - Math.exp(-18 * dt);
+              r.worldX += dx * alphaPark;
+              r.worldY += dy * alphaPark;
+              r.worldS = wrapTrackS(r.worldS + ds * alphaPark);
+              if (goalHd !== undefined) {
+                r.heading = lerpAngle(r.heading ?? goalHd, goalHd, alphaPark);
+              }
             }
           }
-        } else {
-          const bikeSpeed = Math.hypot(peer.bikeVx, peer.bikeVs);
-          const bikeLead = bikeSpeed >= STOP_LEAD_SPEED ? Math.min(owAgeSec, MAX_OW_LEAD_SEC) : 0;
-          const targetWx = goalBikeWx + peer.bikeVx * bikeLead;
-          const targetWs = wrapTrackS(goalBikeWs + peer.bikeVs * bikeLead);
-          const dx = targetWx - r.worldX;
-          const ds = signedTrackDelta(targetWs, r.worldS);
-          if (Math.hypot(dx, ds) > OW_SNAP_DIST) {
-            r.worldX = goalBikeWx;
-            r.worldY = goalBikeWy;
-            r.worldS = wrapTrackS(goalBikeWs);
-            if (goalBikeHd !== undefined) r.heading = normalizeAngle(goalBikeHd);
-          } else {
-            r.worldX += dx * alphaBike;
-            r.worldY += (goalBikeWy - r.worldY) * alphaBikeY;
-            r.worldS = wrapTrackS(r.worldS + ds * alphaBike);
-            if (goalBikeHd !== undefined) {
-              r.heading = lerpAngle(r.heading ?? goalBikeHd, goalBikeHd, alphaBike);
-            }
-          }
+          r.worldVx = 0;
+          r.worldVy = 0;
+          r.worldVs = 0;
         }
+        peer.errBikeWx = 0;
+        peer.errBikeWy = 0;
+        peer.errBikeWs = 0;
+        peer.wasExtrapBike = false;
+      } else if (
+        owNext.wx !== undefined &&
+        owNext.wy !== undefined &&
+        owNext.ws !== undefined
+      ) {
+        let bWx = owNext.wx;
+        let bWy = owNext.wy;
+        let bWs = wrapTrackS(owNext.ws);
+        let bVx = owNext.bvx ?? 0;
+        let bVy = owNext.bvy ?? 0;
+        let bVs = owNext.bvs ?? 0;
+        let bHd = owNext.hd ?? r.heading ?? 0;
+        let isExtrapBike = false;
+
+        if (
+          hasOwBracket &&
+          oq.mode === 'interp' &&
+          owPrev.wx !== undefined &&
+          owPrev.wy !== undefined &&
+          owPrev.ws !== undefined
+        ) {
+          const jumpDist = Math.hypot(
+            owNext.wx - owPrev.wx,
+            signedTrackDelta(owNext.ws, owPrev.ws)
+          );
+          if (jumpDist <= OW_SNAP_DIST) {
+            const u = oq.u;
+            const spanSec = oq.dtSec;
+            evalClampedHermite(
+              owPrev.wx,
+              owPrev.bvx ?? 0,
+              owNext.wx,
+              owNext.bvx ?? 0,
+              spanSec,
+              u,
+              this._hermOut
+            );
+            bWx = this._hermOut.pos;
+            bVx = this._hermOut.vel;
+
+            evalClampedHermiteTrack(
+              owPrev.ws,
+              owPrev.bvs ?? 0,
+              owNext.ws,
+              owNext.bvs ?? 0,
+              spanSec,
+              u,
+              this._hermOut
+            );
+            bWs = this._hermOut.pos;
+            bVs = this._hermOut.vel;
+
+            evalClampedHermite(
+              owPrev.wy,
+              owPrev.bvy ?? 0,
+              owNext.wy,
+              owNext.bvy ?? 0,
+              spanSec,
+              u,
+              this._hermOut
+            );
+            bWy = this._hermOut.pos;
+            bVy = this._hermOut.vel;
+
+            if (owPrev.hd !== undefined && owNext.hd !== undefined) {
+              bHd = lerpAngle(owPrev.hd, owNext.hd, u);
+            }
+          } else {
+            peer.errBikeWx = 0;
+            peer.errBikeWy = 0;
+            peer.errBikeWs = 0;
+          }
+        } else if (hasOwBracket && oq.mode === 'extrap') {
+          isExtrapBike = true;
+          const speedMag = Math.hypot(bVx, bVs);
+          const moving = speedMag >= STOP_LEAD_SPEED;
+          evalDampedExtrap(
+            owNext.wx,
+            moving ? bVx : 0,
+            oq.extrapSec,
+            MAX_EXTRAP_OW_BIKE_SEC,
+            EXTRAP_DECAY_OW_BIKE,
+            this._hermOut
+          );
+          bWx = this._hermOut.pos;
+          bVx = moving ? this._hermOut.vel : 0;
+
+          evalDampedExtrap(
+            0,
+            moving ? bVs : 0,
+            oq.extrapSec,
+            MAX_EXTRAP_OW_BIKE_SEC,
+            EXTRAP_DECAY_OW_BIKE,
+            this._hermOut
+          );
+          bWs = wrapTrackS(owNext.ws + this._hermOut.pos);
+          bVs = moving ? this._hermOut.vel : 0;
+        } else if (owPrev.wx !== undefined && owPrev.wy !== undefined && owPrev.ws !== undefined) {
+          bWx = owPrev.wx;
+          bWy = owPrev.wy;
+          bWs = wrapTrackS(owPrev.ws);
+          bVx = owPrev.bvx ?? 0;
+          bVy = owPrev.bvy ?? 0;
+          bVs = owPrev.bvs ?? 0;
+          bHd = owPrev.hd ?? bHd;
+        }
+
+        if (r.worldX === undefined || r.worldY === undefined || r.worldS === undefined) {
+          r.worldX = bWx;
+          r.worldY = bWy;
+          r.worldS = bWs;
+          r.heading = normalizeAngle(bHd);
+          peer.errBikeWx = 0;
+          peer.errBikeWy = 0;
+          peer.errBikeWs = 0;
+        } else {
+          if (peer.wasExtrapBike && !isExtrapBike) {
+            const ex = r.worldX - bWx;
+            const ey = r.worldY - bWy;
+            const es = signedTrackDelta(r.worldS, bWs);
+            if (Math.hypot(ex, es) <= MAX_BLEND_ERR_OW) {
+              peer.errBikeWx = ex;
+              peer.errBikeWy = ey;
+              peer.errBikeWs = es;
+            } else {
+              peer.errBikeWx = 0;
+              peer.errBikeWy = 0;
+              peer.errBikeWs = 0;
+            }
+          }
+          if (Math.abs(peer.errBikeWx) > 1e-4) peer.errBikeWx *= errDecay;
+          else peer.errBikeWx = 0;
+          if (Math.abs(peer.errBikeWy) > 1e-4) peer.errBikeWy *= errDecay;
+          else peer.errBikeWy = 0;
+          if (Math.abs(peer.errBikeWs) > 1e-4) peer.errBikeWs *= errDecay;
+          else peer.errBikeWs = 0;
+
+          r.worldX = bWx + peer.errBikeWx;
+          r.worldY = bWy + peer.errBikeWy;
+          r.worldS = wrapTrackS(bWs + peer.errBikeWs);
+          r.heading = normalizeAngle(bHd);
+        }
+        peer.wasExtrapBike = isExtrapBike;
+        r.worldVx = Math.abs(bVx) < 0.04 ? 0 : bVx;
+        r.worldVy = Math.abs(bVy) < 0.04 ? 0 : bVy;
+        r.worldVs = Math.abs(bVs) < 0.04 ? 0 : bVs;
       }
 
-      if (ow.onFoot && ow.fx !== undefined && ow.fy !== undefined && ow.fs !== undefined) {
-        const alphaFoot = 1 - Math.exp(-16 * dt);
-        const alphaFootY = 1 - Math.exp(-20 * dt);
-        const alphaYaw = 1 - Math.exp(-18 * dt);
+      // 2b. On-foot walking character: jitter-buffered Hermite spline with true velocity & facing
+      if (ow.onFoot && owNext.fx !== undefined && owNext.fy !== undefined && owNext.fs !== undefined) {
+        let fWx = owNext.fx;
+        let fWy = owNext.fy;
+        let fWs = wrapTrackS(owNext.fs);
+        let fVx = owNext.fvx ?? 0;
+        let fVy = owNext.fvy ?? 0;
+        let fVs = owNext.fvs ?? 0;
+        let fYaw = owNext.fyaw ?? r.footYaw ?? 0;
+        let fGrounded = owNext.fg;
+        let isExtrapFoot = false;
+
+        if (
+          hasOwBracket &&
+          oq.mode === 'interp' &&
+          owPrev.onFoot &&
+          owPrev.fx !== undefined &&
+          owPrev.fy !== undefined &&
+          owPrev.fs !== undefined
+        ) {
+          const jumpDist = Math.hypot(
+            owNext.fx - owPrev.fx,
+            signedTrackDelta(owNext.fs, owPrev.fs)
+          );
+          if (jumpDist <= OW_SNAP_DIST) {
+            const u = oq.u;
+            const spanSec = oq.dtSec;
+            evalClampedHermite(
+              owPrev.fx,
+              owPrev.fvx ?? 0,
+              owNext.fx,
+              owNext.fvx ?? 0,
+              spanSec,
+              u,
+              this._hermOut
+            );
+            fWx = this._hermOut.pos;
+            fVx = this._hermOut.vel;
+
+            evalClampedHermiteTrack(
+              owPrev.fs,
+              owPrev.fvs ?? 0,
+              owNext.fs,
+              owNext.fvs ?? 0,
+              spanSec,
+              u,
+              this._hermOut
+            );
+            fWs = this._hermOut.pos;
+            fVs = this._hermOut.vel;
+
+            evalClampedHermite(
+              owPrev.fy,
+              owPrev.fvy ?? 0,
+              owNext.fy,
+              owNext.fvy ?? 0,
+              spanSec,
+              u,
+              this._hermOut
+            );
+            fWy = this._hermOut.pos;
+            fVy = this._hermOut.vel;
+
+            if (owPrev.fyaw !== undefined && owNext.fyaw !== undefined) {
+              fYaw = lerpAngle(owPrev.fyaw, owNext.fyaw, u);
+            }
+            if (owPrev.fg !== undefined && owNext.fg !== undefined) {
+              fGrounded = u < 0.5 ? owPrev.fg : owNext.fg;
+            }
+          } else {
+            peer.errFootWx = 0;
+            peer.errFootWy = 0;
+            peer.errFootWs = 0;
+          }
+        } else if (hasOwBracket && oq.mode === 'extrap') {
+          isExtrapFoot = true;
+          const speedMag = Math.hypot(fVx, fVs);
+          const moving = speedMag >= STOP_LEAD_SPEED;
+          evalDampedExtrap(
+            owNext.fx,
+            moving ? fVx : 0,
+            oq.extrapSec,
+            MAX_EXTRAP_OW_FOOT_SEC,
+            EXTRAP_DECAY_OW_FOOT,
+            this._hermOut
+          );
+          fWx = this._hermOut.pos;
+          fVx = moving ? this._hermOut.vel : 0;
+
+          evalDampedExtrap(
+            0,
+            moving ? fVs : 0,
+            oq.extrapSec,
+            MAX_EXTRAP_OW_FOOT_SEC,
+            EXTRAP_DECAY_OW_FOOT,
+            this._hermOut
+          );
+          fWs = wrapTrackS(owNext.fs + this._hermOut.pos);
+          fVs = moving ? this._hermOut.vel : 0;
+
+          if (fGrounded === false && Math.abs(fVy) > 0.1) {
+            const tAir = Math.min(oq.extrapSec, MAX_EXTRAP_OW_FOOT_SEC);
+            fWy = owNext.fy + fVy * tAir - 0.5 * 24.0 * tAir * tAir;
+            fVy = fVy - 24.0 * tAir;
+          }
+        } else if (
+          owPrev.onFoot &&
+          owPrev.fx !== undefined &&
+          owPrev.fy !== undefined &&
+          owPrev.fs !== undefined
+        ) {
+          fWx = owPrev.fx;
+          fWy = owPrev.fy;
+          fWs = wrapTrackS(owPrev.fs);
+          fVx = owPrev.fvx ?? 0;
+          fVy = owPrev.fvy ?? 0;
+          fVs = owPrev.fvs ?? 0;
+          fYaw = owPrev.fyaw ?? fYaw;
+          fGrounded = owPrev.fg;
+        }
+
         if (r.footWx === undefined || r.footWy === undefined || r.footWs === undefined) {
-          r.footWx = ow.fx;
-          r.footWy = ow.fy;
-          r.footWs = wrapTrackS(ow.fs);
-          r.footYaw = normalizeAngle(ow.fyaw ?? 0);
-          r.footWalkPhase = ow.wp ?? 0;
+          r.footWx = fWx;
+          r.footWy = fWy;
+          r.footWs = fWs;
+          r.footYaw = normalizeAngle(fYaw);
+          r.footWalkPhase = owNext.wp ?? 0;
           r.footBlock = ow.fb ?? 3;
           r.footSwing = ow.sw ?? 0;
+          peer.errFootWx = 0;
+          peer.errFootWy = 0;
+          peer.errFootWs = 0;
         } else {
-          const footSpeed = Math.hypot(peer.footVx, peer.footVs);
-          const footLead = footSpeed >= STOP_LEAD_SPEED ? Math.min(owAgeSec, MAX_OW_LEAD_SEC) : 0;
-          const targetFx = ow.fx + peer.footVx * footLead;
-          const targetFs = wrapTrackS(ow.fs + peer.footVs * footLead);
-          const fdx = targetFx - r.footWx;
-          const fds = signedTrackDelta(targetFs, r.footWs);
-          if (Math.hypot(fdx, fds) > OW_SNAP_DIST) {
-            r.footWx = ow.fx;
-            r.footWy = ow.fy;
-            r.footWs = wrapTrackS(ow.fs);
-            if (ow.fyaw !== undefined) r.footYaw = normalizeAngle(ow.fyaw);
-            if (ow.wp !== undefined) r.footWalkPhase = ow.wp;
-          } else {
-            const stepX = fdx * alphaFoot;
-            const stepS = fds * alphaFoot;
-            r.footWx += stepX;
-            r.footWy += (ow.fy - r.footWy) * alphaFootY;
-            r.footWs = wrapTrackS(r.footWs + stepS);
-            if (ow.fyaw !== undefined) {
-              r.footYaw = lerpAngle(r.footYaw ?? ow.fyaw, ow.fyaw, alphaYaw);
-            }
-            const movedMeters = Math.hypot(stepX, stepS);
-            if (movedMeters > 0.002) {
-              r.footWalkPhase = (r.footWalkPhase ?? 0) + movedMeters * 1.45;
+          if (peer.wasExtrapFoot && !isExtrapFoot) {
+            const ex = r.footWx - fWx;
+            const ey = r.footWy - fWy;
+            const es = signedTrackDelta(r.footWs, fWs);
+            if (Math.hypot(ex, es) <= MAX_BLEND_ERR_OW) {
+              peer.errFootWx = ex;
+              peer.errFootWy = ey;
+              peer.errFootWs = es;
+            } else {
+              peer.errFootWx = 0;
+              peer.errFootWy = 0;
+              peer.errFootWs = 0;
             }
           }
-          if (ow.fb !== undefined) {
-            r.footBlock = ow.fb;
+          if (Math.abs(peer.errFootWx) > 1e-4) peer.errFootWx *= errDecay;
+          else peer.errFootWx = 0;
+          if (Math.abs(peer.errFootWy) > 1e-4) peer.errFootWy *= errDecay;
+          else peer.errFootWy = 0;
+          if (Math.abs(peer.errFootWs) > 1e-4) peer.errFootWs *= errDecay;
+          else peer.errFootWs = 0;
+
+          const prevFootX = r.footWx;
+          const prevFootS = r.footWs;
+          r.footWx = fWx + peer.errFootWx;
+          r.footWy = fWy + peer.errFootWy;
+          r.footWs = wrapTrackS(fWs + peer.errFootWs);
+          r.footYaw = normalizeAngle(fYaw);
+
+          const movedMeters = Math.hypot(
+            r.footWx - prevFootX,
+            signedTrackDelta(r.footWs, prevFootS)
+          );
+          if (movedMeters > 0.0015 && fGrounded !== false) {
+            const sprintRatio = clamp((Math.hypot(fVx, fVs) - 6.0) / 3.8, 0, 1);
+            const phaseRate = 1.26 - 0.12 * sprintRatio;
+            r.footWalkPhase = (r.footWalkPhase ?? 0) + movedMeters * phaseRate;
           }
-          if ((r.footSwing ?? 0) > 0) {
-            r.footSwing = Math.max(0, (r.footSwing ?? 0) - dt);
-          }
+        }
+        peer.wasExtrapFoot = isExtrapFoot;
+        r.footVx = Math.abs(fVx) < 0.04 ? 0 : fVx;
+        r.footVy = Math.abs(fVy) < 0.04 ? 0 : fVy;
+        r.footVs = Math.abs(fVs) < 0.04 ? 0 : fVs;
+        r.footGrounded = fGrounded;
+        if (ow.fb !== undefined) {
+          r.footBlock = ow.fb;
+        }
+        if ((r.footSwing ?? 0) > 0) {
+          r.footSwing = Math.max(0, (r.footSwing ?? 0) - dt);
         }
       } else if (!ow.onFoot) {
         r.footWx = undefined;
         r.footWy = undefined;
         r.footWs = undefined;
+        r.footVx = undefined;
+        r.footVy = undefined;
+        r.footVs = undefined;
+        r.footGrounded = undefined;
         r.footYaw = undefined;
         r.footWalkPhase = undefined;
         r.footBlock = undefined;
@@ -3276,6 +3914,14 @@ export class MqttSync {
       }
     } else if (r.freeRoam || r.onFoot) {
       this.clearPeerOpenWorld(peer);
+    }
+
+    if (!r.onFoot) {
+      const wheelSpeed =
+        r.freeRoam && r.worldVx !== undefined && r.worldVs !== undefined
+          ? Math.hypot(r.worldVx, r.worldVs)
+          : Math.max(0, r.speed);
+      r.wheelAngle += (wheelSpeed / WHEEL_RADIUS) * dt;
     }
   }
 }

@@ -5537,20 +5537,45 @@ export class WorldRenderer {
 
         let anim = this.remoteCharAnim.get(r.id);
         let instVy = 0;
+        const hasSyncedVel =
+          r.footVx !== undefined &&
+          r.footVs !== undefined &&
+          Number.isFinite(r.footVx) &&
+          Number.isFinite(r.footVs);
         if (!anim) {
-          anim = { lastWx: r.footWx, lastWy: r.footWy, lastWs: r.footWs, smoothSpeed: 0, smoothVy: 0 };
+          const initSpd = hasSyncedVel ? Math.min(14, Math.hypot(r.footVx!, r.footVs!)) : 0;
+          const initVy =
+            r.footVy !== undefined && Number.isFinite(r.footVy)
+              ? THREE.MathUtils.clamp(r.footVy, -26, 16)
+              : 0;
+          anim = {
+            lastWx: r.footWx,
+            lastWy: r.footWy,
+            lastWs: r.footWs,
+            smoothSpeed: initSpd,
+            smoothVy: initVy,
+          };
           this.remoteCharAnim.set(r.id, anim);
         } else if (dt > 0.0001) {
           const stepDist = Math.hypot(
             r.footWx - anim.lastWx,
             signedTrackDelta(r.footWs, anim.lastWs)
           );
-          const instSpeed = Math.min(12, stepDist / dt);
-          anim.smoothSpeed += (instSpeed - anim.smoothSpeed) * Math.min(1, dt * 12);
-          if (anim.smoothSpeed < 0.08 && instSpeed < 0.08) anim.smoothSpeed = 0;
-          instVy = THREE.MathUtils.clamp((r.footWy - anim.lastWy) / dt, -26, 16);
-          anim.smoothVy += (instVy - anim.smoothVy) * Math.min(1, dt * 16);
-          if (Math.abs(anim.smoothVy) < 0.12 && Math.abs(instVy) < 0.12) anim.smoothVy = 0;
+          const posSpeed = Math.min(14, stepDist / dt);
+          const instSpeed = hasSyncedVel
+            ? Math.min(14, Math.hypot(r.footVx!, r.footVs!))
+            : posSpeed;
+          // Blend synced physical speed with actual rendered foot motion so legs match ground travel 1:1
+          const targetSpd = hasSyncedVel ? instSpeed * 0.72 + posSpeed * 0.28 : posSpeed;
+          anim.smoothSpeed += (targetSpd - anim.smoothSpeed) * (1 - Math.exp(-16 * dt));
+          if (anim.smoothSpeed < 0.06 && targetSpd < 0.06) anim.smoothSpeed = 0;
+
+          instVy =
+            r.footVy !== undefined && Number.isFinite(r.footVy)
+              ? THREE.MathUtils.clamp(r.footVy, -26, 16)
+              : THREE.MathUtils.clamp((r.footWy - anim.lastWy) / dt, -26, 16);
+          anim.smoothVy += (instVy - anim.smoothVy) * (1 - Math.exp(-18 * dt));
+          if (Math.abs(anim.smoothVy) < 0.1 && Math.abs(instVy) < 0.1) anim.smoothVy = 0;
           anim.lastWx = r.footWx;
           anim.lastWy = r.footWy;
           anim.lastWs = r.footWs;
@@ -5570,7 +5595,10 @@ export class WorldRenderer {
           const remoteGroundY = openWorldGroundY(r.footWx, r.footWs);
           const remoteClearance = Math.max(0, r.footWy - remoteGroundY);
           const remoteGrounded =
-            Math.abs(anim.smoothVy) < 0.75 && (remoteClearance < 0.16 || Math.abs(instVy) < 0.25);
+            r.footGrounded !== undefined
+              ? r.footGrounded
+              : Math.abs(anim.smoothVy) < 0.75 &&
+                (remoteClearance < 0.16 || Math.abs(instVy) < 0.25);
           charVis.updateAnimation(
             r.footWalkPhase ?? 0,
             anim.smoothSpeed,

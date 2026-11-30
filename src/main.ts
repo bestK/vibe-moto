@@ -1025,12 +1025,21 @@ function syncLocalOnFootToPlayerState(): void {
     player.state.footWx = onFoot.state.wx;
     player.state.footWy = onFoot.state.wy;
     player.state.footWs = onFoot.state.ws;
-    player.state.footYaw = onFoot.state.yaw;
+    player.state.footVx = onFoot.state.vx;
+    player.state.footVy = onFoot.state.vy;
+    player.state.footVs = onFoot.state.vs;
+    player.state.footGrounded = onFoot.state.grounded;
+    // Publish true character facing yaw (matches local 3rd-person body orientation & 1st-person aim)
+    player.state.footYaw = onFoot.state.facingYaw;
     player.state.footWalkPhase = onFoot.state.walkPhase;
     player.state.footBlock = onFoot.state.selectedBlock;
     player.state.footSwing = onFoot.state.swingTimer;
   } else if (player.state.onFoot) {
     player.state.onFoot = false;
+    player.state.footVx = 0;
+    player.state.footVy = 0;
+    player.state.footVs = 0;
+    player.state.footGrounded = true;
   }
 }
 
@@ -5380,9 +5389,8 @@ function frame(nowPerfMs: number): void {
 
   syncInputState();
 
-  // 1. Network sync & remote rider interpolation (sync live on-foot pose first!)
-  syncLocalOnFootToPlayerState();
-  mqtt.tick(player.state, nowPerfMs, dt);
+  // 1. Advance smooth remote rider snapshot interpolation before local combat/AI queries
+  mqtt.stepRemote(nowPerfMs, dt);
   const remoteRiders = mqtt.getRemoteRiders();
 
   const onlineCount = mqtt.getOnlineCount();
@@ -5407,6 +5415,8 @@ function frame(nowPerfMs: number): void {
   // 2. Step gameplay simulation (pauses briefly during 42ms melee hitstop)
   if (hitstopTimer > 0) {
     hitstopTimer = Math.max(0, hitstopTimer - dt);
+    syncLocalOnFootToPlayerState();
+    mqtt.publishLocal(player.state, nowPerfMs);
   } else {
     const simOriginS = onFoot.state.active ? onFoot.state.ws : player.state.s;
     currentTraffic = traffic.update(
@@ -5493,6 +5503,10 @@ function frame(nowPerfMs: number): void {
       pendingLookYaw = 0;
       pendingLookPitch = 0;
     }
+
+    // Publish post-simulation local pose immediately (eliminates 1-frame outbound latency)
+    syncLocalOnFootToPlayerState();
+    mqtt.publishLocal(player.state, nowPerfMs);
 
     // Crossing village animals on the Chinese National Highway (only hit when riding on road)
     currentAnimals = animals.update(
