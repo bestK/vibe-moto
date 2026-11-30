@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { getBootLoader } from '../ui/BootLoader';
 
 export interface PbrTextureSet {
   map: THREE.Texture;
@@ -37,9 +38,10 @@ function loadPbrTex(
   loader: THREE.TextureLoader,
   relPath: string,
   srgb: boolean,
-  maxAniso: number
+  maxAniso: number,
+  onSettled?: () => void
 ): THREE.Texture {
-  const tex = loader.load(resolvePublicUrl(relPath));
+  const tex = loader.load(resolvePublicUrl(relPath), onSettled, undefined, onSettled);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.LinearFilter;
@@ -64,11 +66,18 @@ export function getRealPbrBank(renderer?: THREE.WebGLRenderer): RealPbrBank {
 
   const loader = new THREE.TextureLoader();
   const maxAniso = renderer ? renderer.capabilities.getMaxAnisotropy() : 8;
+  const boot = getBootLoader();
+  const totalTextures = 7 * 3;
+  let loadedTextures = 0;
+  const onTexSettled = () => {
+    loadedTextures++;
+    boot.reportPbrTextureProgress(loadedTextures, totalTextures);
+  };
 
   const makeSet = (prefix: string): PbrTextureSet => ({
-    map: loadPbrTex(loader, `textures/${prefix}_diff.webp`, true, maxAniso),
-    normalMap: loadPbrTex(loader, `textures/${prefix}_nor.webp`, false, maxAniso),
-    roughnessMap: loadPbrTex(loader, `textures/${prefix}_rough.webp`, false, maxAniso),
+    map: loadPbrTex(loader, `textures/${prefix}_diff.webp`, true, maxAniso, onTexSettled),
+    normalMap: loadPbrTex(loader, `textures/${prefix}_nor.webp`, false, maxAniso, onTexSettled),
+    roughnessMap: loadPbrTex(loader, `textures/${prefix}_rough.webp`, false, maxAniso, onTexSettled),
   });
 
   _cachedBank = {
@@ -107,14 +116,17 @@ export function loadRealHdriEnvironment(
           hdrTex.dispose();
           pmrem.dispose();
           _cachedHdriEnv = rt.texture;
+          getBootLoader().reportHdriDone();
           resolve(_cachedHdriEnv);
         } catch {
           hdrTex.dispose();
+          getBootLoader().reportHdriDone();
           resolve(null);
         }
       },
       undefined,
       () => {
+        getBootLoader().reportHdriDone();
         resolve(null);
       }
     );

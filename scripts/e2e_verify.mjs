@@ -678,6 +678,12 @@ async function main() {
 
       await cdp.waitFrames(12);
 
+      // Wait for boot loader overlay to dismiss cleanly after HQ models & textures load
+      await cdp.waitFor(
+        `document.getElementById('vm-boot-loader') === null && window.__VMOTO_BOOT__?.done === true`,
+        { timeoutMs: 8000, label: 'boot loading overlay dismissed' }
+      );
+
       const missingGlbs = REQUIRED_GLBS.filter((f) => !glbResponses.has(f));
       const non200Glbs = [...glbResponses.entries()]
         .filter(([, v]) => v.status !== 200)

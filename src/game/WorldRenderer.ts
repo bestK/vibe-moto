@@ -25,6 +25,7 @@ import { getChinaAtlas } from './ChinaTextures';
 import { getHqAssetBankSync, loadHqAssetBank, type HqAssetBank } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
 import { getRealPbrBank, loadRealHdriEnvironment } from './PbrAssets';
+import { getBootLoader } from '../ui/BootLoader';
 import {
   createOutdoorPbrEnvironment,
   createZeldaToonMaterial,
@@ -1943,18 +1944,23 @@ export class WorldRenderer {
     this.applyUnifiedQuality(initialVfxQuality, false);
 
     this.resize();
+    const bootLoader = getBootLoader();
+    bootLoader.reportEngineReady();
 
     // Non-blocking async load of sculpted Blender PBR GLB asset bank
     const cachedBank = getHqAssetBankSync();
     if (cachedBank) {
       this.applyHqModels(cachedBank);
+      bootLoader.reportHqModelsApplied();
     } else {
       void loadHqAssetBank()
         .then((bank) => {
           this.applyHqModels(bank);
+          bootLoader.reportHqModelsApplied();
         })
         .catch((err) => {
           console.warn('[WorldRenderer] Failed to load HQ Blender asset bank, keeping procedural meshes:', err);
+          bootLoader.reportHqModelsApplied();
         });
     }
   }

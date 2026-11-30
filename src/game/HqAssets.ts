@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { AVATAR_COUNT } from './PixelAvatars';
+import { getBootLoader } from '../ui/BootLoader';
 import {
   convertMaterialToZeldaToon,
   convertSceneMaterialsToZeldaToon,
@@ -979,42 +980,50 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
   if (_loadPromise) return _loadPromise;
 
   const loader = new GLTFLoader();
+  const boot = getBootLoader();
+  const totalGlbs = 31;
+  let settledGlbs = 0;
+  const track = <T>(p: Promise<T>): Promise<T> =>
+    p.finally(() => {
+      settledGlbs++;
+      boot.reportGlbProgress(settledGlbs, totalGlbs);
+    });
 
   const corePromise = Promise.all([
-    loadGlbScene(loader, 'superbike.glb'),
-    loadGlbScene(loader, 'pine_tree.glb'),
-    loadGlbScene(loader, 'palm_tree.glb'),
-    loadGlbScene(loader, 'boulder.glb'),
-    loadGlbScene(loader, 'sedan.glb'),
-    loadGlbScene(loader, 'truck.glb'),
-    loadGlbScene(loader, 'police.glb'),
-    loadGlbScene(loader, 'crate.glb'),
-    loadGlbScene(loader, 'crystal.glb'),
-    loadOptionalGlbScene(loader, 'character_human.glb'),
-    loadGlbScene(loader, 'delivery_box.glb'),
-    loadGlbScene(loader, 'gas_station.glb'),
-    loadGlbScene(loader, 'diner.glb'),
-    loadGlbScene(loader, 'lap_arch.glb'),
-    loadGlbScene(loader, 'arch_block.glb'),
-    loadGlbScene(loader, 'arch_pillar.glb'),
-    loadGlbScene(loader, 'arch_foliage.glb'),
-    loadGlbScene(loader, 'arch_glass.glb'),
-    loadGlbScene(loader, 'arch_neon.glb'),
-    loadGlbScene(loader, 'arch_computer.glb'),
+    track(loadGlbScene(loader, 'superbike.glb')),
+    track(loadGlbScene(loader, 'pine_tree.glb')),
+    track(loadGlbScene(loader, 'palm_tree.glb')),
+    track(loadGlbScene(loader, 'boulder.glb')),
+    track(loadGlbScene(loader, 'sedan.glb')),
+    track(loadGlbScene(loader, 'truck.glb')),
+    track(loadGlbScene(loader, 'police.glb')),
+    track(loadGlbScene(loader, 'crate.glb')),
+    track(loadGlbScene(loader, 'crystal.glb')),
+    track(loadOptionalGlbScene(loader, 'character_human.glb')),
+    track(loadGlbScene(loader, 'delivery_box.glb')),
+    track(loadGlbScene(loader, 'gas_station.glb')),
+    track(loadGlbScene(loader, 'diner.glb')),
+    track(loadGlbScene(loader, 'lap_arch.glb')),
+    track(loadGlbScene(loader, 'arch_block.glb')),
+    track(loadGlbScene(loader, 'arch_pillar.glb')),
+    track(loadGlbScene(loader, 'arch_foliage.glb')),
+    track(loadGlbScene(loader, 'arch_glass.glb')),
+    track(loadGlbScene(loader, 'arch_neon.glb')),
+    track(loadGlbScene(loader, 'arch_computer.glb')),
   ]);
 
   const extraPromise = Promise.all([
-    loadOptionalGlbScene(loader, 'race_car.glb'),
-    loadOptionalGlbScene(loader, 'animal_cow.glb'),
-    loadOptionalGlbScene(loader, 'animal_sheep.glb'),
-    loadOptionalGlbScene(loader, 'animal_dog.glb'),
-    loadOptionalGlbScene(loader, 'animal_boar.glb'),
-    loadOptionalGlbScene(loader, 'animal_goose.glb'),
-    loadOptionalGlbScene(loader, 'delivery_meituan.glb'),
-    loadOptionalGlbScene(loader, 'delivery_eleme.glb'),
-    loadOptionalGlbScene(loader, 'weapon_fist.glb'),
-    loadOptionalGlbScene(loader, 'weapon_bat.glb'),
-    loadOptionalGlbScene(loader, 'weapon_chain.glb'),
+    track(loadOptionalGlbScene(loader, 'race_car.glb')),
+    track(loadOptionalGlbScene(loader, 'animal_cow.glb')),
+    track(loadOptionalGlbScene(loader, 'animal_sheep.glb')),
+    track(loadOptionalGlbScene(loader, 'animal_dog.glb')),
+    track(loadOptionalGlbScene(loader, 'animal_boar.glb')),
+    track(loadOptionalGlbScene(loader, 'animal_goose.glb')),
+    track(loadOptionalGlbScene(loader, 'delivery_meituan.glb')),
+    track(loadOptionalGlbScene(loader, 'delivery_eleme.glb')),
+    track(loadOptionalGlbScene(loader, 'weapon_fist.glb')),
+    track(loadOptionalGlbScene(loader, 'weapon_bat.glb')),
+    track(loadOptionalGlbScene(loader, 'weapon_chain.glb')),
   ]);
 
   _loadPromise = Promise.all([corePromise, extraPromise])
