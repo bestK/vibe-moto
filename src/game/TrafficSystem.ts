@@ -1175,6 +1175,9 @@ export class TrafficSystem {
     carLat: number,
     body: CarBodySpec
   ): number | null {
+    if (!voxels.hasBlocksInTrackRange(carS - body.halfL - 1, carS + body.halfL + 1)) {
+      return null;
+    }
     const ws = wrapTrackS(carS);
     const wx = roadX(ws) + carLat;
     const roadBase = roadY(ws);
@@ -1212,6 +1215,9 @@ export class TrafficSystem {
     body: CarBodySpec,
     baseSpeed: number
   ): boolean {
+    if (!voxels.hasBlocksInTrackRange(carS + body.halfL, carS + body.halfL + 18)) {
+      return false;
+    }
     // Only proactively swerve around tough structural materials (brick, stone, log, wood);
     // fragile glass / leaves / neon get smashed straight through!
     const smashThreshold = body.mass * baseSpeed * 0.65;
@@ -1304,6 +1310,10 @@ export class TrafficSystem {
         c.speed = 0;
         slot.blockedByVoxel = true;
       }
+      return;
+    }
+
+    if (!voxels.hasBlocksInTrackRange(prevS - body.halfL - 1, prevS + totalDs + body.halfL + 1)) {
       return;
     }
 

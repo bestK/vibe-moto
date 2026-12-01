@@ -557,9 +557,14 @@ function getVoxelMaterials(): Map<BlockType, THREE.Material | THREE.Material[]> 
   return _sharedMaterials;
 }
 
+const Z_SLICE_SHIFT = 2; // 4m track buckets for O(1) spatial rejection
+const Z_SLICE_SIZE = 1 << Z_SLICE_SHIFT;
+const Z_SLICE_COUNT = Math.ceil(TRACK_LENGTH / Z_SLICE_SIZE);
+
 export class VoxelWorld {
   private readonly blocks = new Map<string, VoxelBlockEntry>();
   private readonly blockDamage = new Map<string, number>();
+  private readonly zSliceCounts = new Uint16Array(Z_SLICE_COUNT);
   private version = 1;
   private roomKey = 'global';
   private saveTimer: number | null = null;
@@ -576,6 +581,27 @@ export class VoxelWorld {
     return this.blocks.size;
   }
 
+  /**
+   * O(1) spatial range check along cyclic highway track S [startS, endS] (endS >= startS).
+   * Eliminates expensive roadX/roadY + triple-nested voxel probes when no blocks exist near a vehicle.
+   */
+  hasBlocksInTrackRange(startS: number, endS: number): boolean {
+    if (this.blocks.size === 0) return false;
+    const span = endS - startS;
+    if (span >= TRACK_LENGTH) return true;
+    const minZ = Math.floor(startS);
+    const maxZ = Math.floor(endS);
+    const zCount = Math.max(0, maxZ - minZ);
+    const firstSlice = wrapGridZ(minZ) >> Z_SLICE_SHIFT;
+    const sliceSteps = Math.min(Z_SLICE_COUNT, Math.ceil((zCount + Z_SLICE_SIZE) / Z_SLICE_SIZE) + 1);
+    for (let i = 0; i < sliceSteps; i++) {
+      let idx = firstSlice + i;
+      if (idx >= Z_SLICE_COUNT) idx -= Z_SLICE_COUNT;
+      if (this.zSliceCounts[idx] > 0) return true;
+    }
+    return false;
+  }
+
   countOwnedBlocks(ownerId?: string): number {
     if (!ownerId) return 0;
     let count = 0;
@@ -590,16 +616,25 @@ export class VoxelWorld {
   }
 
   getBlock(gx: number, gy: number, gz: number): BlockType | null {
-    const entry = this.blocks.get(makeKey(Math.floor(gx), Math.floor(gy), wrapGridZ(gz)));
+    if (this.blocks.size === 0) return null;
+    const iz = wrapGridZ(gz);
+    if (this.zSliceCounts[iz >> Z_SLICE_SHIFT] === 0) return null;
+    const entry = this.blocks.get(makeKey(Math.floor(gx), Math.floor(gy), iz));
     return entry ? entry.type : null;
   }
 
   getBlockEntry(gx: number, gy: number, gz: number): VoxelBlockEntry | null {
-    return this.blocks.get(makeKey(Math.floor(gx), Math.floor(gy), wrapGridZ(gz))) ?? null;
+    if (this.blocks.size === 0) return null;
+    const iz = wrapGridZ(gz);
+    if (this.zSliceCounts[iz >> Z_SLICE_SHIFT] === 0) return null;
+    return this.blocks.get(makeKey(Math.floor(gx), Math.floor(gy), iz)) ?? null;
   }
 
   hasBlock(gx: number, gy: number, gz: number): boolean {
-    return this.blocks.has(makeKey(Math.floor(gx), Math.floor(gy), wrapGridZ(gz)));
+    if (this.blocks.size === 0) return false;
+    const iz = wrapGridZ(gz);
+    if (this.zSliceCounts[iz >> Z_SLICE_SHIFT] === 0) return false;
+    return this.blocks.has(makeKey(Math.floor(gx), Math.floor(gy), iz));
   }
 
   setBlock(
@@ -635,6 +670,9 @@ export class VoxelWorld {
     if (nextOwnerName !== undefined) entry.ownerName = nextOwnerName;
 
     this.blocks.set(key, entry);
+    if (!prev) {
+      this.zSliceCounts[iz >> Z_SLICE_SHIFT]++;
+    }
     this.blockDamage.delete(key);
     this.version++;
     if (save) this.scheduleSave();
@@ -649,6 +687,8 @@ export class VoxelWorld {
     const prev = this.blocks.get(key);
     if (!prev) return null;
     this.blocks.delete(key);
+    const slice = iz >> Z_SLICE_SHIFT;
+    if (this.zSliceCounts[slice] > 0) this.zSliceCounts[slice]--;
     this.blockDamage.delete(key);
     this.version++;
     if (save) this.scheduleSave();
@@ -712,6 +752,8 @@ export class VoxelWorld {
 
     if (nextDmg >= spec.maxHp) {
       this.blocks.delete(key);
+      const slice = iz >> Z_SLICE_SHIFT;
+      if (this.zSliceCounts[slice] > 0) this.zSliceCounts[slice]--;
       this.blockDamage.delete(key);
       this.version++;
       if (save) this.scheduleSave();
@@ -745,6 +787,7 @@ export class VoxelWorld {
     if (this.blocks.size === 0) return;
     this.blocks.clear();
     this.blockDamage.clear();
+    this.zSliceCounts.fill(0);
     this.version++;
     if (save) this.scheduleSave();
   }
@@ -752,6 +795,7 @@ export class VoxelWorld {
   replaceFromServer(compact: readonly CompactVoxelTuple[]): void {
     this.blocks.clear();
     this.blockDamage.clear();
+    this.zSliceCounts.fill(0);
     for (let i = 0; i < compact.length; i++) {
       const item = compact[i];
       if (
@@ -777,6 +821,7 @@ export class VoxelWorld {
     this.roomKey = roomSlug || 'global';
     this.blocks.clear();
     this.blockDamage.clear();
+    this.zSliceCounts.fill(0);
     let loaded = false;
 
     try {

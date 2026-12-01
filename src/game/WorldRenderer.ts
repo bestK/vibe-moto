@@ -51,7 +51,7 @@ import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
 import { getPeerCustomSkin } from './CustomAvatarSystem';
 import { ItemVisuals } from './ItemSystem';
-import { OnFootState } from './OnFootController';
+import { ON_FOOT_SWING_SEC, type OnFootState } from './OnFootController';
 import { PlayerCharacterVisual } from './PlayerCharacterVisual';
 import type { ResourceNode } from './ResourceNodes';
 import { getLang } from '../i18n';
@@ -927,6 +927,9 @@ export class WorldRenderer {
   private lastPropsRange = -1;
   private lastCssW = 0;
   private lastCssH = 0;
+  private observedCssW = 0;
+  private observedCssH = 0;
+  private canvasResizeObserver: ResizeObserver | null = null;
   private lastDpr = 0;
   private lastPixelScale = 0;
   private shakeTime = 0;
@@ -2238,6 +2241,25 @@ export class WorldRenderer {
     this.itemGlslVfx = new ItemGlslVfx(this.vfxContext);
     this.applyUnifiedQuality(initialVfxQuality, false);
 
+    // Freeze local matrices on stationary world-root meshes (their geometries slide in local space)
+    for (const staticObj of [this.roadMesh, this.curbLMesh, this.curbRMesh, this.infiniteTerrainMesh]) {
+      staticObj.updateMatrix();
+      staticObj.matrixAutoUpdate = false;
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      this.canvasResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const w = Math.round(entry.contentRect.width);
+        const h = Math.round(entry.contentRect.height);
+        if (w > 0 && h > 0) {
+          this.observedCssW = w;
+          this.observedCssH = h;
+        }
+      });
+      this.canvasResizeObserver.observe(canvas);
+    }
+
     this.resize();
     const bootLoader = getBootLoader();
     bootLoader.reportEngineReady();
@@ -2809,11 +2831,16 @@ export class WorldRenderer {
     this.wildRockInst.instanceMatrix.needsUpdate = true;
   }
 
-  private measureCanvasCssSize(): { w: number; h: number } {
+  private measureCanvasCssSize(forceDom = false): { w: number; h: number } {
+    if (!forceDom && this.observedCssW > 0 && this.observedCssH > 0) {
+      return { w: this.observedCssW, h: this.observedCssH };
+    }
     const dom = this.renderer.domElement;
     const rect = dom.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width || dom.clientWidth || window.innerWidth));
     const h = Math.max(1, Math.round(rect.height || dom.clientHeight || window.innerHeight));
+    this.observedCssW = w;
+    this.observedCssH = h;
     return { w, h };
   }
 
@@ -2832,7 +2859,7 @@ export class WorldRenderer {
   resize(): void {
     this.refreshPointerCoarseness();
     const dom = this.renderer.domElement;
-    const { w, h } = this.measureCanvasCssSize();
+    const { w, h } = this.measureCanvasCssSize(true);
     const dpr = this.getTargetDpr();
     const effectiveRatio = this.pixelScale === 1 ? dpr : Math.min(dpr, 1 / this.pixelScale);
 
@@ -2959,11 +2986,12 @@ export class WorldRenderer {
     this.curbRMesh.receiveShadow = isHq;
     this.pineInst.castShadow = useHqModels;
     this.pineInst.receiveShadow = useHqModels;
-    this.wildPineInst.castShadow = useHqModels;
+    // Far wilderness props (>56m off highway) sit outside the +-31m sun shadow frustum — skip shadow caster pass
+    this.wildPineInst.castShadow = false;
     this.palmInst.castShadow = useHqModels;
     this.rockInst.castShadow = useHqModels;
     this.rockInst.receiveShadow = useHqModels;
-    this.wildRockInst.castShadow = useHqModels;
+    this.wildRockInst.castShadow = false;
     this.carBodyInst.castShadow = useHqModels;
     this.carBodyInst.receiveShadow = useHqModels;
     this.truckCabInst.castShadow = useHqModels;
@@ -3261,7 +3289,9 @@ export class WorldRenderer {
       this.vfxAnchorY - this.lastOriginY,
       -signedTrackDelta(this.vfxAnchorS, this.lastOriginS)
     );
-    this.vfxWorldRoot.updateMatrixWorld(false);
+    this.vfxWorldRoot.updateMatrix();
+    this.vfxWorldRoot.matrixWorld.copy(this.vfxWorldRoot.matrix);
+    this.vfxWorldRoot.matrixWorldNeedsUpdate = true;
   }
 
   getVfxGroundY(vx: number, vz: number): number {
@@ -3855,7 +3885,9 @@ export class WorldRenderer {
       this.vfxAnchorY - originY,
       -signedTrackDelta(this.vfxAnchorS, originS)
     );
-    this.vfxWorldRoot.updateMatrixWorld(false);
+    this.vfxWorldRoot.updateMatrix();
+    this.vfxWorldRoot.matrixWorld.copy(this.vfxWorldRoot.matrix);
+    this.vfxWorldRoot.matrixWorldNeedsUpdate = true;
 
     // Smooth biome + weather atmosphere blending
     const biome = getBiomeAt(originS);
@@ -3973,9 +4005,11 @@ export class WorldRenderer {
       );
       if (isFirstPerson) {
         this.charVisual.root.visible = false;
+        this.charVisual.root.matrixWorldAutoUpdate = false;
       } else {
         // Visible in BOTH mode 1 (3rd-person rear) and mode 2 (3rd-person front selfie)!
         this.charVisual.root.visible = true;
+        this.charVisual.root.matrixWorldAutoUpdate = true;
         worldAbsToLocal(onFoot.wx, onFoot.wy, onFoot.ws, originS, originX, originY, this._v1);
         this.charVisual.root.position.copy(this._v1);
         this.charVisual.root.rotation.set(0, onFoot.facingYaw ?? onFoot.yaw, 0);
@@ -4000,6 +4034,7 @@ export class WorldRenderer {
       }
     } else {
       this.charVisual.root.visible = false;
+      this.charVisual.root.matrixWorldAutoUpdate = false;
       this.charVisual.fpHandGroup.visible = false;
       this.bikeBeaconMesh.visible = false;
     }
@@ -4148,7 +4183,10 @@ export class WorldRenderer {
     this.shadowFrameCounter++;
     if (
       this.renderer.shadowMap.enabled &&
-      ((onFoot?.active && this.qualityTier >= 1) || (this.shadowFrameCounter & 1) === 0)
+      ((onFoot?.active && this.qualityTier >= 1) ||
+        (this.qualityTier === 0
+          ? (this.shadowFrameCounter & 3) === 0
+          : (this.shadowFrameCounter & 1) === 0))
     ) {
       this.renderer.shadowMap.needsUpdate = true;
     }
@@ -5400,6 +5438,7 @@ export class WorldRenderer {
       if (this.navBeaconGroup.visible) {
         this.navBeaconGroup.visible = false;
       }
+      this.navBeaconGroup.matrixWorldAutoUpdate = false;
       return;
     }
 
@@ -5407,6 +5446,7 @@ export class WorldRenderer {
     worldAbsToLocal(navTarget.wx, groundY, navTarget.ws, originS, originX, originY, this._v1);
     this.navBeaconGroup.position.copy(this._v1);
     this.navBeaconGroup.visible = true;
+    this.navBeaconGroup.matrixWorldAutoUpdate = true;
 
     const dist = Math.hypot(this._v1.x, this._v1.z);
     const distRounded = Math.max(0, Math.round(dist));
@@ -5739,6 +5779,7 @@ export class WorldRenderer {
       }
     }
     this.gasStationGroup.visible = gasVisible;
+    this.gasStationGroup.matrixWorldAutoUpdate = gasVisible;
 
     // Nearest National Highway Restaurant ("国道饭店") at cyclic s = 900m or 2100m, left side x = -17.5m
     let dinerVisible = false;
@@ -5755,6 +5796,7 @@ export class WorldRenderer {
       }
     }
     this.dinerGroup.visible = dinerVisible;
+    this.dinerGroup.matrixWorldAutoUpdate = dinerVisible;
 
     // 3D VIBE 娱乐城 (Arcade City) open-world landmark & animated entrance beacon
     if (this.arcadeCityRig.syncWorldPosition(originS, originX, originY)) {
@@ -6195,8 +6237,10 @@ export class WorldRenderer {
       const bikeDx = useWorldBikePos ? Math.abs(r.worldX! - originX) : 0;
       if (bikeDs < -140 || bikeDs > 320 || bikeDx > 320) {
         vis.root.visible = false;
+        vis.root.matrixWorldAutoUpdate = false;
       } else {
         vis.root.visible = true;
+        vis.root.matrixWorldAutoUpdate = true;
         vis.setDistanceLod(Math.hypot(bikeDs, bikeDx));
         if (useWorldBikePos) {
           worldAbsToLocal(r.worldX!, r.worldY!, r.worldS!, originS, originX, originY, pos);
@@ -6284,8 +6328,10 @@ export class WorldRenderer {
         const footDx = Math.abs(r.footWx - originX);
         if (Math.abs(footDs) > 260 || footDx > 260) {
           charVis.root.visible = false;
+          charVis.root.matrixWorldAutoUpdate = false;
         } else {
           charVis.root.visible = true;
+          charVis.root.matrixWorldAutoUpdate = true;
           charVis.setAvatar(r.avatarIdx, r.isBot ? null : getPeerCustomSkin(r.id));
           const rawBlock = r.footBlock !== undefined ? Math.trunc(r.footBlock) : 3;
           const blockId = (rawBlock >= 1 && rawBlock <= 10 ? rawBlock : 3) as BlockType;

@@ -644,20 +644,21 @@ export class VfxCombatHud {
     this.skillDock.classList.toggle('is-hidden', !visible);
   }
 
+  private lastSkillKeyBadgeKey = '';
+  private lastPerfText = '';
+
   public setBuildDockOffset(elevated: boolean): void {
-    const changed = this.onFootElevated !== elevated;
+    if (this.onFootElevated === elevated) return;
     this.onFootElevated = elevated;
     this.skillDock.classList.toggle('is-on-foot', elevated);
     this.refreshSkillKeyBadgeState();
-    if (changed) {
-      if (elevated) {
-        // On-foot build & skill docks are strictly mutually exclusive
-        this.expanded = this.skillModeEnabled;
-      } else {
-        this.expanded = this.userPinnedExpanded || this.isArmed || this.relicActive;
-      }
-      this.syncTrayDom();
+    if (elevated) {
+      // On-foot build & skill docks are strictly mutually exclusive
+      this.expanded = this.skillModeEnabled;
+    } else {
+      this.expanded = this.userPinnedExpanded || this.isArmed || this.relicActive;
     }
+    this.syncTrayDom();
   }
 
   public setSelectedAbility(id: AbilityId | null): void {
@@ -688,6 +689,7 @@ export class VfxCombatHud {
   }
 
   public setSkillModeEnabled(enabled: boolean): void {
+    if (this.skillModeEnabled === enabled) return;
     this.skillModeEnabled = enabled;
     this.refreshSkillKeyBadgeState();
     if (this.onFootElevated) {
@@ -700,6 +702,9 @@ export class VfxCombatHud {
     // Riding: 1-9/0 are ALWAYS dedicated to the 10 GLSL skills (zero conflict!).
     // On-foot: Z cleanly switches 1-9/0 between Voxel Build Bar and 10-Skill Bar so the two rows never collide.
     const keysActive = !this.onFootElevated || this.skillModeEnabled;
+    const badgeKey = `${this.onFootElevated ? 1 : 0}:${this.skillModeEnabled ? 1 : 0}`;
+    if (this.lastSkillKeyBadgeKey === badgeKey) return;
+    this.lastSkillKeyBadgeKey = badgeKey;
     this.skillBar.classList.toggle('is-keys-inactive', !keysActive);
     this.skillModeBtn.classList.toggle('is-on', keysActive);
     const modeLabel = !this.onFootElevated
@@ -777,12 +782,17 @@ export class VfxCombatHud {
   }
 
   public updatePerfStats(stats: VfxStatsSnapshot): void {
+    if (!this.perfVisible) return;
     const fps = Math.max(0, Math.round(stats.fps));
     const pText =
       stats.particles >= 1000
         ? `${(stats.particles / 1000).toFixed(1)}kP`
         : `${Math.round(stats.particles)}P`;
-    this.perfText.textContent = `${fps} FPS · ${pText} · ${Math.round(stats.drawCalls)}DC`;
+    const nextText = `${fps} FPS · ${pText} · ${Math.round(stats.drawCalls)}DC`;
+    if (nextText !== this.lastPerfText) {
+      this.lastPerfText = nextText;
+      this.perfText.textContent = nextText;
+    }
     if (stats.quality !== this.currentQuality) {
       this.setQuality(stats.quality);
     }

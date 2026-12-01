@@ -119,8 +119,8 @@ function clampByte(v: number): number {
  * Written directly into a Uint8Array DataTexture (zero 2D canvas allocation).
  */
 function createRoadPackedSurfaceMap(): THREE.Texture {
-  const W = 512;
-  const H = 1024;
+  const W = 256;
+  const H = 512;
   const d = new Uint8Array(W * H * 4);
   const laneCenters = [0.125, 0.375, 0.625, 0.875];
 

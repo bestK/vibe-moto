@@ -1622,6 +1622,22 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
   const _syncPos = new THREE.Vector3();
 
   // Cached read-only snapshots (no per-call allocations if reused, fresh shallow object on call)
+  // Freeze local matrices on all static architectural sub-meshes (only the 5 entrance beacon/holo nodes animate)
+  const animatedNodes = new Set<THREE.Object3D>([
+    group,
+    beaconOuterRing,
+    beaconInnerRing,
+    beaconAuraCylinder,
+    holoDiamond,
+    holoSign,
+  ]);
+  group.traverse((obj) => {
+    if (!animatedNodes.has(obj)) {
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+    }
+  });
+
   const entranceX = ARCADE_CITY_CONFIG.entranceWorldX;
   const entranceY = ARCADE_CITY_CONFIG.entranceWorldY;
   const entranceZ = ARCADE_CITY_CONFIG.entranceWorldZ;
@@ -1665,6 +1681,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
       const ds = signedTrackDelta(ARCADE_CITY_CONFIG.worldS, originS);
       const visible = ds >= -110 && ds <= 380;
       group.visible = visible;
+      group.matrixWorldAutoUpdate = visible;
       if (visible) {
         worldAbsToLocal(
           ARCADE_CITY_CONFIG.worldX,

@@ -46,10 +46,13 @@ export class MinimapHud {
   private lastDrawMs = 0;
   private cssW = 0;
   private cssH = 0;
+  private observedW = 0;
+  private observedH = 0;
   private lastDpr = 0;
   private lastCoordText = '';
   private lastGapText = '';
   private lastIntruderCount = -1;
+  private resizeObserver: ResizeObserver | null = null;
 
   constructor(container: HTMLElement, callbacks: MinimapHudCallbacks) {
     this.cb = callbacks;
@@ -125,6 +128,19 @@ export class MinimapHud {
       container.querySelector('.vm-hud-root') ??
       container;
     mountParent.appendChild(this.rootEl);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const cr = entry.contentRect;
+        if (cr.width >= 2 && cr.height >= 2) {
+          this.observedW = Math.round(cr.width);
+          this.observedH = Math.round(cr.height);
+        }
+      });
+      this.resizeObserver.observe(this.canvasEl);
+    }
   }
 
   private loadCollapsed(): boolean {
@@ -196,8 +212,16 @@ export class MinimapHud {
 
     if (this.collapsed || this.autoCollapsed) return;
     if (!force && nowMs - this.lastDrawMs < 50) return;
-    const rect = this.canvasEl.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return;
+    let measuredW = this.observedW;
+    let measuredH = this.observedH;
+    if (measuredW < 2 || measuredH < 2) {
+      const rect = this.canvasEl.getBoundingClientRect();
+      measuredW = Math.round(rect.width);
+      measuredH = Math.round(rect.height);
+      if (measuredW < 2 || measuredH < 2) return;
+      this.observedW = measuredW;
+      this.observedH = measuredH;
+    }
     this.lastDrawMs = nowMs;
 
     const coordText = `${Math.round(snapshot.playerWx)}, ${Math.round(wrapTrackS(snapshot.playerWs))}`;
@@ -206,8 +230,8 @@ export class MinimapHud {
       this.coordEl.textContent = coordText;
     }
 
-    const w = Math.max(64, Math.round(rect.width || 124));
-    const h = Math.max(64, Math.round(rect.height || 124));
+    const w = Math.max(64, measuredW || 124);
+    const h = Math.max(64, measuredH || 124);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (w !== this.cssW || h !== this.cssH || dpr !== this.lastDpr) {
       this.cssW = w;
