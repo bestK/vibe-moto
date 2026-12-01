@@ -298,6 +298,13 @@ export class AbilitySystem {
     return this.activeList.length;
   }
 
+  hasLocalActiveAbility(): boolean {
+    for (let i = 0; i < this.activeList.length; i++) {
+      if (this.activeList[i].isLocalCast) return true;
+    }
+    return false;
+  }
+
   resetCooldowns(): void {
     for (const spec of ABILITY_SPECS) {
       this.cooldownRemaining.set(spec.id, 0);

@@ -809,6 +809,9 @@ export class ServerClient {
   private lastEconomyState: EconomyState;
   private lastPosSendMs = 0;
   private lastPosOnFoot: boolean | null = null;
+  private lastPosWx = Number.NaN;
+  private lastPosWy = Number.NaN;
+  private lastPosWs = Number.NaN;
 
   constructor(clientId: string, playerName: string, cb: ServerClientCallbacks) {
     this.clientId = clientId;
@@ -2535,17 +2538,29 @@ export class ServerClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(ws)) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const minInterval = this.lastPosOnFoot !== null && this.lastPosOnFoot !== onFoot ? 250 : 950;
+    const rwx = Math.round(wx * 100) / 100;
+    const rwy = Math.round(wy * 100) / 100;
+    const rws = Math.round(ws * 100) / 100;
+    const modeChanged = this.lastPosOnFoot !== null && this.lastPosOnFoot !== onFoot;
+    const moved =
+      !Number.isFinite(this.lastPosWx) ||
+      Math.abs(rwx - this.lastPosWx) >= 0.05 ||
+      Math.abs(rwy - this.lastPosWy) >= 0.05 ||
+      Math.abs(rws - this.lastPosWs) >= 0.05;
+    const minInterval = modeChanged ? 250 : moved ? 950 : 95_000;
     if (now - this.lastPosSendMs < minInterval) return;
     this.lastPosSendMs = now;
     this.lastPosOnFoot = onFoot;
+    this.lastPosWx = rwx;
+    this.lastPosWy = rwy;
+    this.lastPosWs = rws;
     try {
       this.ws.send(
         JSON.stringify({
           t: 'pos',
-          wx: Math.round(wx * 100) / 100,
-          wy: Math.round(wy * 100) / 100,
-          ws: Math.round(ws * 100) / 100,
+          wx: rwx,
+          wy: rwy,
+          ws: rws,
           onFoot,
         })
       );
@@ -2668,6 +2683,10 @@ export class ServerClient {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.reconnectAttempt = 0;
+      this.lastPosSendMs = 0;
+      this.lastPosWx = Number.NaN;
+      this.lastPosWy = Number.NaN;
+      this.lastPosWs = Number.NaN;
       this.setStatus('connected');
     };
 

@@ -554,3 +554,185 @@ func TestRealtimeConcurrencyStress(t *testing.T) {
 	}
 	t.Fatalf("expected zero leftover sessions after stress test, got world=%+v arcade=%+v", we.Stats(), ae.Stats())
 }
+
+type wsMsg struct {
+	mt  int
+	raw []byte
+}
+
+func startWSReader(conn *websocket.Conn) <-chan wsMsg {
+	ch := make(chan wsMsg, 64)
+	go func() {
+		defer close(ch)
+		for {
+			mt, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			ch <- wsMsg{mt: mt, raw: raw}
+		}
+	}()
+	return ch
+}
+
+func waitBinaryFromCh(t *testing.T, ch <-chan wsMsg, timeout time.Duration, match func([]byte) bool) []byte {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case msg, ok := <-ch:
+			if !ok {
+				t.Fatalf("reader channel closed before matching binary frame")
+			}
+			if msg.mt == websocket.BinaryMessage && match(msg.raw) {
+				return msg.raw
+			}
+		case <-timer.C:
+			t.Fatalf("waitBinaryFromCh timed out after %v", timeout)
+		}
+	}
+}
+
+func waitJSONFromCh(t *testing.T, ch <-chan wsMsg, timeout time.Duration, match func(map[string]any) bool) map[string]any {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case msg, ok := <-ch:
+			if !ok {
+				t.Fatalf("reader channel closed before matching JSON frame")
+			}
+			if msg.mt != websocket.TextMessage {
+				continue
+			}
+			var m map[string]any
+			if err := json.Unmarshal(msg.raw, &m); err != nil {
+				continue
+			}
+			if match(m) {
+				return m
+			}
+		case <-timer.C:
+			t.Fatalf("waitJSONFromCh timed out after %v", timeout)
+		}
+	}
+}
+
+func assertNoMatchingMsgWithin(t *testing.T, ch <-chan wsMsg, dur time.Duration, match func(wsMsg) bool) {
+	t.Helper()
+	timer := time.NewTimer(dur)
+	defer timer.Stop()
+	for {
+		select {
+		case msg, ok := <-ch:
+			if !ok {
+				return
+			}
+			if match(msg) {
+				t.Fatalf("expected no matching frame within %v, got type=%d payload=%q", dur, msg.mt, string(msg.raw))
+			}
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func TestWorldAndArcadeServerDeduplication(t *testing.T) {
+	ts, _, _ := newTestRealtimeServer(t)
+
+	alice := dialWS(t, ts, "/ws/world?cid=alice&name=Alice&room=global")
+	_ = readJSONUntil(t, alice, 2*time.Second, func(m map[string]any) bool { return m["t"] == "welcome" })
+	bob := dialWS(t, ts, "/ws/world?cid=bob&name=Bob&room=global")
+	_ = readJSONUntil(t, bob, 2*time.Second, func(m map[string]any) bool { return m["t"] == "welcome" })
+	_ = readJSONUntil(t, alice, 2*time.Second, func(m map[string]any) bool { return m["t"] == "peer_join" })
+
+	bobCh := startWSReader(bob)
+
+	// 1. Binary rider state dedup: identical core state with different seq (byte 27) & ts (bytes 28..31) must NOT re-broadcast
+	frame1 := makeRiderStateFrame(0x40)
+	if err := alice.WriteMessage(websocket.BinaryMessage, frame1); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitBinaryFromCh(t, bobCh, 2*time.Second, func(b []byte) bool {
+		return len(b) >= 3 && b[0] == realtime.OpServerStateBatch
+	})
+
+	frameDup := append([]byte(nil), frame1...)
+	frameDup[1+27]++                                           // seq changed
+	binary.LittleEndian.PutUint32(frameDup[1+28:1+32], 999999) // ts changed
+	if err := alice.WriteMessage(websocket.BinaryMessage, frameDup); err != nil {
+		t.Fatal(err)
+	}
+	assertNoMatchingMsgWithin(t, bobCh, 140*time.Millisecond, func(msg wsMsg) bool {
+		return msg.mt == websocket.BinaryMessage && len(msg.raw) >= 3 && msg.raw[0] == realtime.OpServerStateBatch
+	})
+
+	// Changing a meaningful tail byte (itemBits at payload offset 33) must broadcast immediately
+	frameChanged := append([]byte(nil), frameDup...)
+	frameChanged[1+33] ^= 0x01
+	if err := alice.WriteMessage(websocket.BinaryMessage, frameChanged); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitBinaryFromCh(t, bobCh, 2*time.Second, func(b []byte) bool {
+		return len(b) >= 3 && b[0] == realtime.OpServerStateBatch
+	})
+
+	// 2. Open-world pose dedup: identical pose with different ts (or after st: 1 stop-edge) must NOT re-broadcast
+	_ = alice.WriteJSON(map[string]any{"t": "ow", "f": 1, "of": 1, "st": 1, "fx": 10.0, "fy": 1.0, "fs": 200.0, "fvx": 0, "fvs": 0, "ts": 1000})
+	_ = waitJSONFromCh(t, bobCh, 2*time.Second, func(m map[string]any) bool { return m["t"] == "peer_ow" })
+
+	// Follow-up keepalive without st and with newer ts must be deduplicated
+	_ = alice.WriteJSON(map[string]any{"t": "ow", "f": 1, "of": 1, "fx": 10.0, "fy": 1.0, "fs": 200.0, "fvx": 0, "fvs": 0, "ts": 61000})
+	assertNoMatchingMsgWithin(t, bobCh, 140*time.Millisecond, func(msg wsMsg) bool {
+		if msg.mt != websocket.TextMessage {
+			return false
+		}
+		var m map[string]any
+		if err := json.Unmarshal(msg.raw, &m); err != nil {
+			return false
+		}
+		return m["t"] == "peer_ow" || m["t"] == "peer_ow_batch"
+	})
+
+	// Meaningful position change must broadcast via peer_ow_batch
+	_ = alice.WriteJSON(map[string]any{"t": "ow", "f": 1, "of": 1, "fx": 10.5, "fy": 1.0, "fs": 200.0, "fvx": 1.2, "fvs": 0, "ts": 61033})
+	owBatch := waitJSONFromCh(t, bobCh, 2*time.Second, func(m map[string]any) bool { return m["t"] == "peer_ow_batch" })
+	if owBatch["peers"].([]any)[0].(map[string]any)["fx"].(float64) != 10.5 {
+		t.Fatalf("unexpected ow batch after change: %+v", owBatch)
+	}
+
+	// 3. Arcade room state dedup: identical snow/cs payload must NOT re-broadcast room_states
+	p1 := dialWS(t, ts, "/ws/arcade?cid=d1&name=D1")
+	_ = readJSONUntil(t, p1, 2*time.Second, func(m map[string]any) bool { return m["t"] == "welcome" })
+	p2 := dialWS(t, ts, "/ws/arcade?cid=d2&name=D2")
+	_ = readJSONUntil(t, p2, 2*time.Second, func(m map[string]any) bool { return m["t"] == "welcome" })
+	_ = p1.WriteJSON(map[string]any{"t": "join", "roomId": "cs-1", "gameId": "cs16"})
+	_ = readJSONUntil(t, p1, 2*time.Second, func(m map[string]any) bool { return m["t"] == "room_joined" })
+	_ = p2.WriteJSON(map[string]any{"t": "join", "roomId": "cs-1", "gameId": "cs16"})
+	_ = readJSONUntil(t, p2, 2*time.Second, func(m map[string]any) bool { return m["t"] == "room_joined" })
+
+	p2Ch := startWSReader(p2)
+
+	csState := map[string]any{"t": "state", "roomId": "cs-1", "gameId": "cs16", "cts": 1000, "cs": map[string]any{"x": 1, "y": 2, "alive": true}}
+	_ = p1.WriteJSON(csState)
+	_ = waitJSONFromCh(t, p2Ch, 2*time.Second, func(m map[string]any) bool { return m["t"] == "room_states" })
+
+	csStateDup := map[string]any{"t": "state", "roomId": "cs-1", "gameId": "cs16", "cts": 2000, "cs": map[string]any{"x": 1, "y": 2, "alive": true}}
+	_ = p1.WriteJSON(csStateDup)
+	assertNoMatchingMsgWithin(t, p2Ch, 140*time.Millisecond, func(msg wsMsg) bool {
+		if msg.mt != websocket.TextMessage {
+			return false
+		}
+		var m map[string]any
+		if err := json.Unmarshal(msg.raw, &m); err != nil {
+			return false
+		}
+		return m["t"] == "room_states"
+	})
+
+	csStateChanged := map[string]any{"t": "state", "roomId": "cs-1", "gameId": "cs16", "cts": 2033, "cs": map[string]any{"x": 3, "y": 2, "alive": true}}
+	_ = p1.WriteJSON(csStateChanged)
+	_ = waitJSONFromCh(t, p2Ch, 2*time.Second, func(m map[string]any) bool { return m["t"] == "room_states" })
+}

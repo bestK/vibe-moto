@@ -346,9 +346,12 @@ func (r *worldRoom) applyStateUpdate(upd riderStateUpdate) {
 	if !ok || p.client != upd.client {
 		return
 	}
+	changed := !p.hasState || !riderStateMeaningfullyEqual(p.state, upd.state)
 	p.state = upd.state
 	p.hasState = true
-	p.stateDirty = true
+	if changed {
+		p.stateDirty = true
+	}
 }
 
 func (r *worldRoom) flushTick() {
@@ -1320,13 +1323,14 @@ func (c *worldClient) handleOpenWorldPose(raw []byte) {
 			owBoolFlag(p.ow, "freeRoam") != owBoolFlag(pose, "freeRoam") ||
 			owBoolFlag(p.ow, "onFoot") != owBoolFlag(pose, "onFoot") ||
 			owBoolFlag(pose, "st")
+		changed := edge || !owPoseMeaningfullyEqual(p.ow, pose)
 		p.ow = pose
 		if edge {
 			p.owDirty = false
 			if out := marshalPeerOW(p.id, pose); out != nil {
 				r.broadcastReliable(out, c.id)
 			}
-		} else {
+		} else if changed {
 			p.owDirty = true
 		}
 	})
@@ -1410,6 +1414,68 @@ func owBoolFlag(m map[string]any, key string) bool {
 		return v
 	case float64:
 		return v != 0
+	default:
+		return false
+	}
+}
+
+// riderStateMeaningfullyEqual compares two 34-byte rider state packets ignoring
+// per-packet monotonic metadata: byte 27 (seq) and bytes 28..31 (sender timestamp).
+func riderStateMeaningfullyEqual(a, b [RiderStateBytes]byte) bool {
+	for i := 0; i < 27; i++ {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	for i := 32; i < RiderStateBytes; i++ {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// owPoseMeaningfullyEqual compares two open-world / on-foot pose maps ignoring
+// volatile timestamps ("ts") and one-shot stop-edge markers ("st").
+func owPoseMeaningfullyEqual(a, b map[string]any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	countA := 0
+	for k, va := range a {
+		if k == "ts" || k == "st" {
+			continue
+		}
+		countA++
+		vb, ok := b[k]
+		if !ok || !jsonScalarEqual(va, vb) {
+			return false
+		}
+	}
+	countB := 0
+	for k := range b {
+		if k == "ts" || k == "st" {
+			continue
+		}
+		countB++
+	}
+	return countA == countB
+}
+
+func jsonScalarEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	switch va := a.(type) {
+	case float64:
+		vb, ok := b.(float64)
+		return ok && va == vb
+	case bool:
+		vb, ok := b.(bool)
+		return ok && va == vb
+	case string:
+		vb, ok := b.(string)
+		return ok && va == vb
 	default:
 		return false
 	}

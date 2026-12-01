@@ -22,6 +22,10 @@ export abstract class AbilityBase {
   protected isLocal = true;
   protected seed = 1;
 
+  get isLocalCast(): boolean {
+    return this.isLocal;
+  }
+
   constructor(id: AbilityId, ctx: VfxCoreContext) {
     this.id = id;
     this.ctx = ctx;

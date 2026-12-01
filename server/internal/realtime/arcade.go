@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -244,6 +245,10 @@ func (r *arcadeRoom) applyStateUpdate(upd arcadeStateUpdate) {
 	if upd.name != "" {
 		m.name = upd.name
 	}
+	unchanged := m.state != nil &&
+		m.state.Name == m.name &&
+		bytes.Equal(m.state.Snow, upd.snow) &&
+		bytes.Equal(m.state.CS, upd.cs)
 	m.state = &ArcadePeerState{
 		ID:     m.id,
 		Name:   m.name,
@@ -254,7 +259,9 @@ func (r *arcadeRoom) applyStateUpdate(upd arcadeStateUpdate) {
 		Snow:   upd.snow,
 		CS:     upd.cs,
 	}
-	r.stateDirty = true
+	if !unchanged {
+		r.stateDirty = true
+	}
 }
 
 func (r *arcadeRoom) flushStates() {

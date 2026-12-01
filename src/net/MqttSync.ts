@@ -110,13 +110,14 @@ const BIN_OP_SERVER_BATCH = 0x02;
 const STATE_PACKET_MIN_BYTES = 32;
 const STATE_PACKET_BYTES = 34;
 
-// High-frequency sync & edge-trigger pacing (30Hz active, 16ms edge/stop triggers)
+// High-frequency sync & edge-trigger pacing (30Hz active, 16ms edge/stop triggers, 100x idle backoff)
 const ACTIVE_PUBLISH_MS = 33;
-const IDLE_PUBLISH_MS = 320;
+const IDLE_PUBLISH_MS = 32_000;
 const EDGE_PUBLISH_MIN_MS = 16;
 const OW_ACTIVE_PUBLISH_MS = 33;
-const OW_IDLE_PUBLISH_MS = 600;
+const OW_IDLE_PUBLISH_MS = 60_000;
 const OW_EDGE_PUBLISH_MS = 16;
+const IDLE_WAKEUP_RESET_MS = 1_500;
 
 // Snapshot interpolation, damped extrapolation & parked-bike anchor tuning
 const OW_SNAP_DIST = 28.0;
@@ -538,6 +539,9 @@ export class MqttSync {
   // Pre-allocated zero-GC binary frame: [0x01][34B rider state]
   private readonly stateFrameBuf = new Uint8Array(1 + STATE_PACKET_BYTES);
   private readonly statePayloadView: DataView;
+  private readonly lastSentStatePayload = new Uint8Array(STATE_PACKET_BYTES);
+  private hasSentState = false;
+  private hasSentOw = false;
 
   private ws: WebSocket | null = null;
   private wsReady = false;
@@ -609,6 +613,7 @@ export class MqttSync {
   private prevLocalFootSwing = 0;
   private prevLocalWandSlow = false;
   private prevLocalWandCollapse = false;
+  private prevLocalWandStacks = 0;
 
   // Reusable zero-GC scratch objects for snapshot interpolation
   private readonly _hermOut: HermiteEvalResult = { pos: 0, vel: 0 };
@@ -983,20 +988,23 @@ export class MqttSync {
       isWheelie !== this.prevLocalWheelie ||
       local.weapon !== this.prevLocalWeapon;
 
-    const minInterval = edgeTriggered
-      ? EDGE_PUBLISH_MIN_MS
-      : isActive
-        ? ACTIVE_PUBLISH_MS
-        : IDLE_PUBLISH_MS;
+    const stateChanged = this.packAndCheckBinaryStateChanged(local);
+    const minInterval =
+      !this.hasSentState || edgeTriggered
+        ? EDGE_PUBLISH_MIN_MS
+        : isActive || stateChanged
+          ? ACTIVE_PUBLISH_MS
+          : IDLE_PUBLISH_MS;
     if (clockMs - this.lastStatePublishMs >= minInterval) {
-      this.publishBinaryState(local);
-      this.lastStatePublishMs = clockMs;
-      this.prevLocalAttackSide = local.attackSide;
-      this.prevLocalCrashed = local.crashed;
-      this.prevLocalNitro = local.nitroActive;
-      this.prevLocalWheelie = isWheelie;
-      this.prevLocalWeapon = local.weapon;
-      this.prevLocalMoving = isMoving;
+      if (this.flushPreparedBinaryState()) {
+        this.lastStatePublishMs = clockMs;
+        this.prevLocalAttackSide = local.attackSide;
+        this.prevLocalCrashed = local.crashed;
+        this.prevLocalNitro = local.nitroActive;
+        this.prevLocalWheelie = isWheelie;
+        this.prevLocalWeapon = local.weapon;
+        this.prevLocalMoving = isMoving;
+      }
     }
 
     // Open-world & On-Foot pose sync (30Hz moving / 16ms transitions, jumps & stop-edges)
@@ -1022,8 +1030,11 @@ export class MqttSync {
       const groundChanged = owOnFoot && fGrounded !== this.prevLocalFootGrounded;
       const wandSlowActive = (local.wandSlow ?? 0) > 0.01;
       const wandColActive = (local.wandCollapse ?? 0) > 0.01;
+      const wandStacks = local.wandHitStacks ?? 0;
       const wandChanged =
-        wandSlowActive !== this.prevLocalWandSlow || wandColActive !== this.prevLocalWandCollapse;
+        wandSlowActive !== this.prevLocalWandSlow ||
+        wandColActive !== this.prevLocalWandCollapse ||
+        wandStacks !== this.prevLocalWandStacks;
 
       const bikeSpeed = Math.hypot(local.worldVx ?? 0, local.worldVs ?? 0);
       const bikeMovingNow =
@@ -1066,42 +1077,53 @@ export class MqttSync {
 
       const isStopEdge = bikeStopEdge || footStopEdge;
       const owInterval =
-        modeChanged || swingEdge || blockChanged || groundChanged || isStopEdge || wandChanged
+        !this.hasSentOw ||
+        modeChanged ||
+        swingEdge ||
+        blockChanged ||
+        groundChanged ||
+        isStopEdge ||
+        wandChanged
           ? OW_EDGE_PUBLISH_MS
           : bikeMoved || footMoved || wandColActive
             ? OW_ACTIVE_PUBLISH_MS
             : OW_IDLE_PUBLISH_MS;
 
       if (clockMs - this.lastOwPublishMs >= owInterval) {
-        this.publishOpenWorldPose(local, isStopEdge);
-        this.lastOwPublishMs = clockMs;
-        this.prevLocalOwActive = true;
-        this.prevLocalOnFoot = owOnFoot;
-        this.prevLocalOwBikeMoving = bikeMovingNow;
-        this.prevLocalOwFootMoving = footMovingNow;
-        this.prevLocalFootGrounded = fGrounded;
-        this.prevLocalOwWx = wx ?? Number.NaN;
-        this.prevLocalOwWy = wy ?? Number.NaN;
-        this.prevLocalOwWs = ws ?? Number.NaN;
-        this.prevLocalOwHd = hd;
-        this.prevLocalFootWx = fx ?? Number.NaN;
-        this.prevLocalFootWy = fy ?? Number.NaN;
-        this.prevLocalFootWs = fs ?? Number.NaN;
-        this.prevLocalFootYaw = fyaw;
-        this.prevLocalFootBlock = fb;
-        this.prevLocalFootSwing = sw;
-        this.prevLocalWandSlow = wandSlowActive;
-        this.prevLocalWandCollapse = wandColActive;
+        if (this.publishOpenWorldPose(local, isStopEdge)) {
+          this.lastOwPublishMs = clockMs;
+          this.hasSentOw = true;
+          this.prevLocalOwActive = true;
+          this.prevLocalOnFoot = owOnFoot;
+          this.prevLocalOwBikeMoving = bikeMovingNow;
+          this.prevLocalOwFootMoving = footMovingNow;
+          this.prevLocalFootGrounded = fGrounded;
+          this.prevLocalOwWx = wx ?? Number.NaN;
+          this.prevLocalOwWy = wy ?? Number.NaN;
+          this.prevLocalOwWs = ws ?? Number.NaN;
+          this.prevLocalOwHd = hd;
+          this.prevLocalFootWx = fx ?? Number.NaN;
+          this.prevLocalFootWy = fy ?? Number.NaN;
+          this.prevLocalFootWs = fs ?? Number.NaN;
+          this.prevLocalFootYaw = fyaw;
+          this.prevLocalFootBlock = fb;
+          this.prevLocalFootSwing = sw;
+          this.prevLocalWandSlow = wandSlowActive;
+          this.prevLocalWandCollapse = wandColActive;
+          this.prevLocalWandStacks = wandStacks;
+        }
       }
     } else if (this.prevLocalOwActive) {
       this.publishOpenWorldClear();
       this.lastOwPublishMs = clockMs;
+      this.hasSentOw = false;
       this.prevLocalOwActive = false;
       this.prevLocalOnFoot = false;
       this.prevLocalOwBikeMoving = false;
       this.prevLocalOwFootMoving = false;
       this.prevLocalFootGrounded = true;
       this.prevLocalFootSwing = 0;
+      this.prevLocalWandStacks = 0;
     }
   }
 
@@ -1118,11 +1140,12 @@ export class MqttSync {
     this.checkFallbackPackSpawn(clockMs);
 
     // 2. Advance smooth Hermite snapshot interpolation (zero array alloc)
-    // Primary removal is instant via server peer_leave; safety timeout handles silent stalls.
+    // Authoritative removal happens via server peer_leave; safety timeout only prunes non-member orphans
+    // so stationary peers stay visible indefinitely without periodic state spam.
     this.remoteList.length = 0;
     let prunedAny = false;
     for (const [peerId, peer] of this.peers) {
-      if (clockMs - peer.lastStateAt > PEER_SAFETY_TIMEOUT_MS) {
+      if (!this.roomMemberIds.has(peerId) && clockMs - peer.lastStateAt > PEER_SAFETY_TIMEOUT_MS) {
         this.removePeerInternal(peerId, false);
         prunedAny = true;
         continue;
@@ -1331,7 +1354,7 @@ export class MqttSync {
     for (const peer of this.peers.values()) {
       if (!peer.hasLiveState) continue;
       const ageMs = clockMs - peer.lastStateAt;
-      if (ageMs > PEER_SAFETY_TIMEOUT_MS) continue;
+      if (!this.roomMemberIds.has(peer.id) && ageMs > PEER_SAFETY_TIMEOUT_MS) continue;
 
       const ageSec = Math.max(0, (clockMs - peer.currSnap.arrivalMs) / 1000);
       const leadSec = Math.min(ageSec, MAX_LEAD_S_SEC);
@@ -1705,11 +1728,7 @@ export class MqttSync {
     });
   }
 
-  private publishBinaryState(local: RiderRenderState): void {
-    const ws = this.ws;
-    if (!this.activeInRoom || !this.wsReady || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
-
+  private packAndCheckBinaryStateChanged(local: RiderRenderState): boolean {
     const view = this.statePayloadView;
     const vxScaled = clamp(Math.round(local.vx * 100), -32768, 32767);
     const leanScaled = clamp(Math.round(local.lean * 1000), -32768, 32767);
@@ -1724,9 +1743,6 @@ export class MqttSync {
     if (local.braking) flags |= 1 << 7;
 
     const attackPhaseByte = clamp(Math.round(local.attackPhase * 255), 0, 255);
-    const seqByte = this.seq & 0xff;
-    this.seq = (this.seq + 1) & 0xff;
-
     const wheelieChargeByte = clamp(Math.round(local.wheelieCharge * 255), 0, 255);
     let itemBits = 0;
     if (local.heldItem && isValidItemType(local.heldItem)) {
@@ -1746,23 +1762,47 @@ export class MqttSync {
     view.setUint8(24, hpByte);
     view.setUint8(25, flags);
     view.setUint8(26, attackPhaseByte);
-    view.setUint8(27, seqByte);
-    // Monotonic sender millisecond clock (immune to NTP/pong offset jumps)
-    view.setUint32(28, Math.round(monotonicNow()) >>> 0, true);
     view.setUint8(32, wheelieChargeByte);
     view.setUint8(33, itemBits);
 
+    if (!this.hasSentState) return true;
+    const prev = this.lastSentStatePayload;
+    const buf = this.stateFrameBuf;
+    for (let i = 0; i < 27; i++) {
+      if (buf[1 + i] !== prev[i]) return true;
+    }
+    for (let i = 32; i < STATE_PACKET_BYTES; i++) {
+      if (buf[1 + i] !== prev[i]) return true;
+    }
+    return false;
+  }
+
+  private flushPreparedBinaryState(): boolean {
+    const ws = this.ws;
+    if (!this.activeInRoom || !this.wsReady || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return false;
+
+    const seqByte = this.seq & 0xff;
+    this.seq = (this.seq + 1) & 0xff;
+    this.statePayloadView.setUint8(27, seqByte);
+    // Monotonic sender millisecond clock (immune to NTP/pong offset jumps)
+    this.statePayloadView.setUint32(28, Math.round(monotonicNow()) >>> 0, true);
+
     try {
       ws.send(this.stateFrameBuf);
+      this.lastSentStatePayload.set(this.stateFrameBuf.subarray(1));
+      this.hasSentState = true;
+      return true;
     } catch {
       // Socket closing; onclose will recover
+      return false;
     }
   }
 
-  private publishOpenWorldPose(local: RiderRenderState, isStopEdge = false): void {
+  private publishOpenWorldPose(local: RiderRenderState, isStopEdge = false): boolean {
     const ws = this.ws;
-    if (!this.activeInRoom || !this.wsReady || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
+    if (!this.activeInRoom || !this.wsReady || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return false;
 
     const body: Record<string, unknown> = {
       t: 'ow',
@@ -1838,7 +1878,7 @@ export class MqttSync {
       body.wstk = clamp(Math.trunc(local.wandHitStacks), 0, WAND_STACK_THRESHOLD);
     }
 
-    this.sendJson(body);
+    return this.sendJson(body);
   }
 
   private publishOpenWorldClear(): void {
@@ -2519,7 +2559,8 @@ export class MqttSync {
         }
       }
 
-      if (fromSnapshot) {
+      const idleWakeup = !fromSnapshot && arrivalMs - existing.lastStateAt > IDLE_WAKEUP_RESET_MS;
+      if (fromSnapshot || idleWakeup) {
         existing.stateClock.reset();
         existing.stateBuf.clear();
         existing.errS = 0;
@@ -2866,9 +2907,13 @@ export class MqttSync {
         peer.wandStackDecayTimer = WAND_STACK_WINDOW;
       }
 
-      // Flush interpolation buffer cleanly on dismount/remount transitions to avoid blending across modes
+      // Flush interpolation buffer cleanly on dismount/remount transitions or long idle wakeups
       const modeSwitched = prevPose !== null && prevPose.onFoot !== pose.onFoot;
-      if (modeSwitched) {
+      const idleWakeup = prevPose !== null && nowMs - prevPose.arrivalMs > IDLE_WAKEUP_RESET_MS;
+      if (modeSwitched || idleWakeup) {
+        if (idleWakeup) {
+          peer.owClock.reset();
+        }
         peer.owBuf.clear();
         peer.errBikeWx = 0;
         peer.errBikeWy = 0;
@@ -3444,6 +3489,8 @@ export class MqttSync {
   private resetLocalPublishTracking(): void {
     this.lastStatePublishMs = -Infinity;
     this.lastOwPublishMs = -Infinity;
+    this.hasSentState = false;
+    this.hasSentOw = false;
     this.prevLocalMoving = false;
     this.prevLocalOwActive = false;
     this.prevLocalOnFoot = false;
@@ -3460,6 +3507,9 @@ export class MqttSync {
     this.prevLocalFootYaw = Number.NaN;
     this.prevLocalFootBlock = -1;
     this.prevLocalFootSwing = 0;
+    this.prevLocalWandSlow = false;
+    this.prevLocalWandCollapse = false;
+    this.prevLocalWandStacks = 0;
     this.seq = 0;
   }
 

@@ -3875,7 +3875,8 @@ export class WorldRenderer {
     blueprint?: BlueprintManager | BlueprintRenderData | null,
     intruderSites?: readonly IntruderSiteVisual[],
     namedBuildings?: readonly NamedBuildingVisual[],
-    navTarget?: NavTargetVisual | null
+    navTarget?: NavTargetVisual | null,
+    hideVoxelGuide = false
   ): void {
     // Self-healing zero-stretch & HiDPI guard: keeps camera.aspect, CSS size & WebGL backing buffer synced
     const dom = this.renderer.domElement;
@@ -3990,7 +3991,7 @@ export class WorldRenderer {
         this.voxelAnchorY,
         onFoot?.aimHit ?? null,
         onFoot?.selectedBlock ?? 3,
-        Boolean(onFoot?.active),
+        Boolean(onFoot?.active) && !hideVoxelGuide,
         onFoot?.canPlaceAim ?? true
       );
       this.voxelVisual.group.position.set(

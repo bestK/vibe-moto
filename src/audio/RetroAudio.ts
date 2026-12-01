@@ -1523,7 +1523,7 @@ export class RetroAudio {
       filterPeakHz: 600,
       filterEndHz: 480,
       filterQ: 2.5,
-      gainPeak: 0.44,
+      gainPeak: 0.56,
       pan,
       pulseSwells: [
         [0.24, 0.82],

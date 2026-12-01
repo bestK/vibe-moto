@@ -1763,7 +1763,9 @@ function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
   onFoot.triggerSwing();
   guideMeleeCount++;
   audio.playSwing(weapon);
-  audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
+  if (weapon !== 7) {
+    audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
+  }
 
   if (bestTarget) {
     const tp = getRiderWorldPos(bestTarget);
@@ -3340,7 +3342,9 @@ itemCallbacks = {
 const playerCallbacks: PlayerCallbacks = {
   onAttackSwing(side: 1 | 2, weapon: WeaponType) {
     audio.playSwing(weapon);
-    audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
+    if (weapon !== 7) {
+      audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
+    }
     if (relicManager?.isActive()) {
       const pose = onFoot.state.active
         ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
@@ -7197,6 +7201,11 @@ function frame(nowPerfMs: number): void {
     dt
   );
   audio.updateWeatherAmbience(weather.render.ambienceMode, weather.render.ambienceLevel, dt);
+  const hideVoxelGuide =
+    skillModeEnabled ||
+    armedAbilityId !== null ||
+    radialSkillAimState !== null ||
+    abilitySystem.hasLocalActiveAbility();
   world.renderFrame(
     player.state,
     allRiders,
@@ -7213,7 +7222,8 @@ function frame(nowPerfMs: number): void {
     blueprints,
     intruderSitesBuf,
     namedBuildingsBuf,
-    navTarget
+    navTarget,
+    hideVoxelGuide
   );
 
   // Project floating 3D->2D combat damage numbers after camera matrices are updated
