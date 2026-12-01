@@ -94,66 +94,74 @@ const ICONS = {
 } as const;
 
 function buildSnowballSchematicSvg(zh: boolean): string {
-  const splitLabel = zh ? '分裂冲刺' : 'SPLIT DASH';
-  const spikeLabel = zh ? '霜刺陷阱' : 'FROST SPIKE';
-  const liveLabel = zh ? '真人对手' : 'LIVE PEER';
+  const palaceLabel = zh ? '水晶冰宫 12,000KG' : 'ICE PALACE 12,000KG';
+  const tierLabel = zh ? '撞碎长大 →' : 'ROLL · SMASH · GROW →';
   return `
     <svg class="vm-ac-schematic-svg" viewBox="0 0 420 176" aria-hidden="true">
       <defs>
-        <pattern id="vm-ac-grid-snow" width="24" height="24" patternUnits="userSpaceOnUse">
-          <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(46,230,214,0.08)" stroke-width="1"/>
-        </pattern>
-        <radialGradient id="vm-ac-snow-core" cx="35%" cy="32%" r="65%">
-          <stop offset="0%" stop-color="#e8fffd"/>
-          <stop offset="55%" stop-color="#2ee6d6"/>
-          <stop offset="100%" stop-color="#0e5b66"/>
-        </radialGradient>
-        <radialGradient id="vm-ac-snow-peer" cx="35%" cy="32%" r="65%">
-          <stop offset="0%" stop-color="#e6ffef"/>
-          <stop offset="60%" stop-color="#35e07b"/>
-          <stop offset="100%" stop-color="#145a36"/>
+        <linearGradient id="vm-ac-night-sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#071022"/>
+          <stop offset="100%" stop-color="#172c4d"/>
+        </linearGradient>
+        <linearGradient id="vm-ac-aurora" x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stop-color="#49f2b0" stop-opacity="0"/>
+          <stop offset="35%" stop-color="#49f2b0" stop-opacity="0.48"/>
+          <stop offset="70%" stop-color="#8a6bff" stop-opacity="0.38"/>
+          <stop offset="100%" stop-color="#6be2ff" stop-opacity="0"/>
+        </linearGradient>
+        <radialGradient id="vm-ac-snowball-3d" cx="35%" cy="30%" r="72%">
+          <stop offset="0%" stop-color="#ffffff"/>
+          <stop offset="60%" stop-color="#dceaff"/>
+          <stop offset="100%" stop-color="#7c98c2"/>
         </radialGradient>
       </defs>
-      <rect width="420" height="176" fill="#090d13"/>
-      <rect width="420" height="176" fill="url(#vm-ac-grid-snow)"/>
-      <line x1="0" y1="88" x2="420" y2="88" stroke="rgba(46,230,214,0.12)" stroke-dasharray="4 4"/>
-      <line x1="210" y1="0" x2="210" y2="176" stroke="rgba(46,230,214,0.12)" stroke-dasharray="4 4"/>
-
-      <!-- Snow crystal pellets -->
-      <circle cx="48" cy="42" r="4" fill="#5ce8ff" opacity="0.85"/>
-      <circle cx="64" cy="132" r="3.5" fill="#f5c249" opacity="0.9"/>
-      <circle cx="152" cy="144" r="4" fill="#2ee6d6" opacity="0.85"/>
-      <circle cx="244" cy="36" r="4.5" fill="#f5c249"/>
-      <circle cx="294" cy="140" r="3.5" fill="#5ce8ff" opacity="0.85"/>
-      <circle cx="378" cy="118" r="4" fill="#9cf8ef" opacity="0.8"/>
-
-      <!-- Frost Spike Virus Polygon -->
-      <g transform="translate(324 54)">
-        <polygon points="0,-24 6,-16 15,-19 15,-10 24,-7 18,0 24,7 15,10 15,19 6,16 0,24 -6,16 -15,19 -15,10 -24,7 -18,0 -24,-7 -15,-10 -15,-19 -6,-16"
-          fill="rgba(46,230,214,0.14)" stroke="#2ee6d6" stroke-width="1.6"/>
-        <circle cx="0" cy="0" r="9" fill="rgba(46,230,214,0.22)" stroke="#7ef7ee" stroke-width="1"/>
-        <text x="0" y="38" text-anchor="middle" fill="#7fa2b8" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(spikeLabel)}</text>
+      <rect width="420" height="176" fill="url(#vm-ac-night-sky)"/>
+      <!-- Aurora Ribbon -->
+      <path d="M 10 42 Q 120 8 220 38 T 410 26 L 410 56 Q 310 72 210 58 T 10 68 Z" fill="url(#vm-ac-aurora)"/>
+      <!-- Full Moon -->
+      <circle cx="52" cy="38" r="16" fill="#eef6ff" opacity="0.95"/>
+      <circle cx="52" cy="38" r="26" fill="#8fd0ff" opacity="0.16"/>
+      <!-- Snowy Village Hill -->
+      <path d="M 0 132 Q 110 120 220 128 T 420 96 L 420 176 L 0 176 Z" fill="#1b3254"/>
+      <path d="M 0 144 Q 150 130 270 138 T 420 112 L 420 176 L 0 176 Z" fill="#2a4872"/>
+      <!-- Glowing Ice Palace atop Hill -->
+      <g transform="translate(332 76)">
+        <polygon points="0,-42 14,-8 -14,-8" fill="#9cf2ff" stroke="#e4fbff" stroke-width="1.2"/>
+        <polygon points="-22,-22 -11,8 -33,8" fill="#5cc6ff" opacity="0.9"/>
+        <polygon points="22,-22 33,8 11,8" fill="#5cc6ff" opacity="0.9"/>
+        <rect x="-24" y="-8" width="48" height="24" fill="#69d2ff" opacity="0.85"/>
+        <rect x="-5" y="2" width="10" height="14" fill="#ffd27a"/>
+        <text x="0" y="34" text-anchor="middle" fill="#8fe8ff" font-size="9" font-family="monospace" font-weight="800">${escapeHtml(palaceLabel)}</text>
       </g>
-
-      <!-- Main Player Snowball + Split Trajectory -->
-      <line x1="126" y1="88" x2="206" y2="88" stroke="#2ee6d6" stroke-width="1.8" stroke-dasharray="5 3"/>
-      <polygon points="204,83 214,88 204,93" fill="#2ee6d6"/>
-      <circle cx="96" cy="88" r="34" fill="url(#vm-ac-snow-core)" stroke="#aefcf7" stroke-width="2"/>
-      <text x="96" y="92" text-anchor="middle" fill="#06141a" font-size="13" font-family="monospace" font-weight="800">186</text>
-
-      <!-- Split Dash Cell -->
-      <circle cx="228" cy="88" r="19" fill="url(#vm-ac-snow-core)" stroke="#aefcf7" stroke-width="1.6"/>
-      <text x="228" y="92" text-anchor="middle" fill="#06141a" font-size="10.5" font-family="monospace" font-weight="800">92</text>
-      <text x="170" y="75" text-anchor="middle" fill="#2ee6d6" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(splitLabel)}</text>
-
-      <!-- Live Remote Human Peer -->
-      <circle cx="332" cy="126" r="14" fill="url(#vm-ac-snow-peer)" stroke="#b6ffd2" stroke-width="1.6"/>
-      <rect x="303" y="144" width="58" height="15" rx="2" fill="rgba(53,224,123,0.16)" stroke="rgba(53,224,123,0.65)" stroke-width="1"/>
-      <text x="332" y="155" text-anchor="middle" fill="#63f59d" font-size="9" font-family="monospace" font-weight="700">${escapeHtml(liveLabel)}</text>
-
-      <!-- Corner technical telemetry marks -->
-      <text x="12" y="18" fill="rgba(46,230,214,0.65)" font-size="9.5" font-family="monospace" font-weight="700">ARENA 2600x2600 // MASS DEVOUR</text>
-      <text x="408" y="18" text-anchor="end" fill="rgba(162,184,210,0.6)" font-size="9.5" font-family="monospace">LIVE SERVER 20HZ</text>
+      <!-- Cozy Cottages & Christmas Firs -->
+      <g transform="translate(185 118)">
+        <rect x="-12" y="0" width="24" height="16" fill="#855638"/>
+        <polygon points="-16,0 0,-14 16,0" fill="#eef6ff"/>
+        <rect x="-6" y="4" width="5" height="5" fill="#ffd27a"/>
+        <rect x="2" y="4" width="5" height="5" fill="#ffd27a"/>
+      </g>
+      <g transform="translate(232 122)">
+        <polygon points="0,-24 10,0 -10,0" fill="#1e543f"/>
+        <polygon points="0,-24 6,-10 -6,-10" fill="#eef6ff"/>
+      </g>
+      <!-- Iconic Smiling Snowball with Carrot Nose -->
+      <g transform="translate(98 114)">
+        <circle cx="0" cy="0" r="30" fill="url(#vm-ac-snowball-3d)" stroke="#eef8ff" stroke-width="1.5"/>
+        <circle cx="-10" cy="-7" r="3.6" fill="#1b1c24"/>
+        <circle cx="9" cy="-7" r="3.6" fill="#1b1c24"/>
+        <polygon points="0,-1 16,2 0,6" fill="#f2761d"/>
+        <circle cx="-11" cy="9" r="2.1" fill="#232530"/>
+        <circle cx="-5" cy="12" r="2.1" fill="#232530"/>
+        <circle cx="1" cy="13" r="2.1" fill="#232530"/>
+        <circle cx="7" cy="12" r="2.1" fill="#232530"/>
+        <circle cx="12" cy="9" r="2.1" fill="#232530"/>
+      </g>
+      <!-- Trajectory Arrow -->
+      <path d="M 136 112 Q 210 92 288 86" fill="none" stroke="#ffd27a" stroke-width="1.8" stroke-dasharray="5 3"/>
+      <polygon points="286,81 296,85 287,91" fill="#ffd27a"/>
+      <text x="208" y="84" text-anchor="middle" fill="#ffd27a" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(tierLabel)}</text>
+      <text x="12" y="16" fill="rgba(143,232,255,0.8)" font-size="9.5" font-family="monospace" font-weight="700">3D WINTER ARENA // ROLL · SMASH · GROW</text>
+      <text x="408" y="16" text-anchor="end" fill="rgba(255,210,122,0.8)" font-size="9.5" font-family="monospace">WEBGL 3D</text>
     </svg>
   `;
 }
@@ -278,7 +286,7 @@ export class ArcadeCityModal {
   private readonly backLobbyBtn: HTMLButtonElement;
   private readonly exitArcadeBtn: HTMLButtonElement;
   private readonly viewportEl: HTMLDivElement;
-  private readonly canvas: HTMLCanvasElement;
+  private canvas: HTMLCanvasElement;
   private readonly leaderboardEl: HTMLElement;
   private readonly leaderboardHeadEl: HTMLDivElement;
   private readonly leaderboardListEl: HTMLDivElement;
@@ -1046,6 +1054,8 @@ export class ArcadeCityModal {
       net,
     };
 
+    this.replaceStageCanvas();
+
     this.session = isSnow
       ? new SnowballArenaGame(this.canvas, room, playerName, sessionCallbacks)
       : new Cs16ArenaGame(this.canvas, room, playerName, sessionCallbacks);
@@ -1345,23 +1355,23 @@ export class ArcadeCityModal {
     this.modeCsBtn.setAttribute('aria-selected', String(!isSnow));
 
     if (isSnow) {
-      this.showcaseTagEl.textContent = 'MODE 01 // AGAR SNOWBALL';
-      this.showcaseMetaEl.textContent = zh ? '吞噬成长 · 分裂博弈' : 'MASS DEVOUR · SPLIT';
-      this.showcaseTitleEl.textContent = zh ? '雪球吞噬大作战' : 'SNOWBALL DEVOUR ARENA';
+      this.showcaseTagEl.textContent = 'MODE 01 // 3D SNOWBALL';
+      this.showcaseMetaEl.textContent = zh ? '3D滚雪 · 撞碎长大 · 推冰宫' : '3D ROLL · SMASH · GROW';
+      this.showcaseTitleEl.textContent = zh ? '3D 雪球大作战' : 'SNOWBALL — ROLL. SMASH. GROW.';
       this.showcaseDescEl.textContent = zh
-        ? '吞噬雪晶与较小雪球持续膨胀，利用分裂冲刺突袭、喷雪喂刺反杀巨球。支持自建联机服真人实时同房竞技。'
-        : 'Devour snow crystals and smaller rivals to grow. Chain split dashes and spike-feeds in Live Server multiplayer rooms.';
+        ? '在极光雪夜童话村落中滚动 3D 雪球，撞碎比你轻的一切不断变大（雪人→栅栏→冰驯鹿→冷杉→木屋→钟楼），冲上山巅推倒 12,000kg 水晶冰宫！'
+        : 'Roll a 3D snowball through a snowy fairy-tale village at night, smash what you outweigh, grow, and topple the 12,000 kg Ice Palace.';
       this.schematicEl.innerHTML = buildSnowballSchematicSvg(zh);
       this.keyguideEl.innerHTML = zh
         ? `
-          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">鼠标 / WASD</kbd><span>控制滚动方向</span></div>
-          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">SPACE</kbd><span>分裂冲刺突袭</span></div>
-          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">W / E</kbd><span>吐雪加速 / 喂刺</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">WASD / 方向键</kbd><span>控制滚动方向</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">SPACE / 左键</kbd><span>极光冲刺加速</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">拖拽 / 滚轮</kbd><span>旋转与缩放视角</span></div>
         `
         : `
-          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">MOUSE / WASD</kbd><span>Steer Roll</span></div>
-          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">SPACE</kbd><span>Split Dash</span></div>
-          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">W / E</kbd><span>Eject Mass</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">WASD / ARROWS</kbd><span>Roll Snowball</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">SPACE / LMB</kbd><span>Flare Boost</span></div>
+          <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">DRAG / WHEEL</kbd><span>Orbit & Zoom</span></div>
         `;
       this.roomsHeadingEl.textContent = zh ? '雪球大作战房间 // 03' : 'SNOWBALL ROOMS // 03';
     } else {
@@ -1557,14 +1567,14 @@ export class ArcadeCityModal {
     if (isSnow) {
       this.controlsKeysEl.innerHTML = zh
         ? `
-          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">鼠标 / WASD</kbd><span>移动</span></span>
-          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE</kbd><span>分裂冲刺</span></span>
-          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">W / E</kbd><span>吐雪加速</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">WASD</kbd><span>滚动</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE / 左键</kbd><span>极光冲刺</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">拖拽 / C</kbd><span>视角 / 回正</span></span>
         `
         : `
-          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">MOUSE / WASD</kbd><span>Move</span></span>
-          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE</kbd><span>Split Dash</span></span>
-          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">W / E</kbd><span>Eject</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">WASD</kbd><span>Roll</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE / LMB</kbd><span>Flare Boost</span></span>
+          <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">DRAG / C</kbd><span>Orbit / Center</span></span>
         `;
       this.snowSplitHintChip = this.controlsKeysEl.querySelector<HTMLSpanElement>('[data-hint="split"]');
       this.snowEjectHintChip = this.controlsKeysEl.querySelector<HTMLSpanElement>('[data-hint="eject"]');
@@ -1625,8 +1635,8 @@ export class ArcadeCityModal {
 
   private renderTouchLabels(): void {
     const zh = this.lang === 'zh';
-    this.touchSplitBtn.innerHTML = `${ICONS.split}<span class="vm-ac-touch-lbl">${zh ? '分裂' : 'SPLIT'}</span>`;
-    this.touchEjectBtn.innerHTML = `${ICONS.eject}<span class="vm-ac-touch-lbl">${zh ? '吐球' : 'EJECT'}</span>`;
+    this.touchSplitBtn.innerHTML = `${ICONS.bolt}<span class="vm-ac-touch-lbl">${zh ? '冲刺' : 'FLARE'}</span>`;
+    this.touchEjectBtn.innerHTML = `${ICONS.refresh}<span class="vm-ac-touch-lbl">${zh ? '回正' : 'VIEW'}</span>`;
     this.touchAimPadEl.textContent = zh ? '划屏瞄准' : 'DRAG AIM';
     this.touchFireBtn.innerHTML = `${ICONS.fire}<span class="vm-ac-touch-lbl">${zh ? '开火' : 'FIRE'}</span>`;
     this.touchScopeBtn.innerHTML = `${ICONS.scope}<span class="vm-ac-touch-lbl">${zh ? '开镜' : 'SCOPE'}</span>`;
@@ -1644,7 +1654,7 @@ export class ArcadeCityModal {
 
     if (this.activeGame === 'snowball') {
       const mass = Math.max(0, Math.round(snap.mass ?? snap.playerScore));
-      this.snowMassValEl.textContent = String(mass);
+      this.snowMassValEl.textContent = `${mass.toLocaleString('en-US')} kg`;
 
       const cells = snap.cellCount ?? 1;
       if (cells > 1) {
@@ -1828,6 +1838,18 @@ export class ArcadeCityModal {
   // ===========================================================================
   // Canvas Sizing & Touch Controls
   // ===========================================================================
+
+  private replaceStageCanvas(): void {
+    const nextCanvas = document.createElement('canvas');
+    nextCanvas.className = 'vm-arcade-canvas';
+    nextCanvas.tabIndex = 0;
+    if (this.canvas.parentElement === this.viewportEl) {
+      this.viewportEl.replaceChild(nextCanvas, this.canvas);
+    } else {
+      this.viewportEl.prepend(nextCanvas);
+    }
+    this.canvas = nextCanvas;
+  }
 
   private syncCanvasSize(): void {
     if (!this.session) return;
