@@ -332,9 +332,9 @@ export class WebSshModal {
     this.termOutEl.style.margin = '0';
     this.termOutEl.style.overflowY = 'auto';
     this.termOutEl.style.padding = '10px';
-    this.termOutEl.style.background = '#2a1d15';
-    this.termOutEl.style.border = '2px solid var(--vm-steel-hi)';
-    this.termOutEl.style.color = '#f4deb8';
+    this.termOutEl.style.background = '#0b101b';
+    this.termOutEl.style.border = '1.5px solid var(--vm-steel)';
+    this.termOutEl.style.color = '#8cf0c8';
     this.termOutEl.style.fontFamily = "'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace";
     this.termOutEl.style.fontSize = '12px';
     this.termOutEl.style.lineHeight = '1.42';

@@ -3,7 +3,13 @@ import type { WorldMapSnapshot } from './WorldMapModal';
 
 const STORAGE_COLLAPSED_KEY = 'vibemoto_minimap_collapsed_v1';
 const VIEW_RADIUS_M = 175; // ±175m around player (350m diameter live radar)
-const BIOME_BG = ['#eddcb9', '#e3dec2', '#ebd4b6', '#e1dcd0'] as const;
+// Slate-navy radar base tints (subtle per-biome hue shift)
+const BIOME_BG = ['#101a2b', '#0f1f2c', '#161b2e', '#101d28'] as const;
+// Route / accent colours (safety orange route, cyan accents, white hairlines)
+const GOLD = '#ff8a2a';
+const GOLD_SOFT = 'rgba(255, 138, 42, 0.62)';
+const CYAN = '#38e2ff';
+const HAIRLINE = 'rgba(255, 255, 255, 0.92)';
 
 export interface MinimapRivalDot {
   wx: number;
@@ -229,18 +235,24 @@ export class MinimapHud {
       };
     };
 
-    // 1. Warm printed parchment biome background fill
+    // 1. Dark obsidian radar base with soft radial falloff
     const biome = getBiomeAt(pWs);
-    ctx.fillStyle = BIOME_BG[biome] ?? '#efe0c2';
+    ctx.fillStyle = BIOME_BG[biome] ?? '#101a2b';
+    ctx.fillRect(0, 0, w, h);
+    const radarGlow = ctx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(w, h) * 0.62);
+    radarGlow.addColorStop(0, 'rgba(56, 226, 255, 0.10)');
+    radarGlow.addColorStop(0.55, 'rgba(60, 100, 170, 0.06)');
+    radarGlow.addColorStop(1, 'rgba(0, 0, 0, 0.38)');
+    ctx.fillStyle = radarGlow;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Subtle 50m hand-inked grid lines
+    // 2. Faint 50m radar grid lines
     const gridStep = 50;
     const startX = Math.floor((pWx - VIEW_RADIUS_M) / gridStep) * gridStep;
     const endX = pWx + VIEW_RADIUS_M;
     const startS = Math.floor((pWs - VIEW_RADIUS_M) / gridStep) * gridStep;
     const endS = pWs + VIEW_RADIUS_M;
-    ctx.strokeStyle = 'rgba(90, 58, 40, 0.15)';
+    ctx.strokeStyle = 'rgba(170, 205, 255, 0.08)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let gx = startX; gx <= endX; gx += gridStep) {
@@ -260,8 +272,7 @@ export class MinimapHud {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#7e654e';
-    ctx.lineWidth = Math.max(5, 11 * pxPerMeter);
+    const roadW = Math.max(5, 11 * pxPerMeter);
     ctx.beginPath();
     let started = false;
     for (let ds = -VIEW_RADIUS_M - 20; ds <= VIEW_RADIUS_M + 20; ds += sStep) {
@@ -275,12 +286,18 @@ export class MinimapHud {
         ctx.lineTo(sx, sy);
       }
     }
+    // Soft cyan outer glow, slate asphalt body, then glowing safety-orange route core line
+    ctx.strokeStyle = 'rgba(56, 226, 255, 0.16)';
+    ctx.lineWidth = roadW + 4;
     ctx.stroke();
-
-    // Highway center cream core dashed line
-    ctx.strokeStyle = '#fbf6ea';
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = '#33415a';
+    ctx.lineWidth = roadW;
+    ctx.stroke();
+    ctx.shadowColor = 'rgba(255, 122, 24, 0.9)';
+    ctx.shadowBlur = 6;
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([5, 4]);
     ctx.stroke();
     ctx.restore();
 
@@ -289,7 +306,7 @@ export class MinimapHud {
       const n = snapshot.resourceNodes[i];
       const p = toScreen(n.wx, n.ws);
       if (p.sx < -4 || p.sx > w + 4 || p.sy < -4 || p.sy > h + 4) continue;
-      ctx.fillStyle = n.ready === false ? '#9a8268' : n.color || '#4b6b32';
+      ctx.fillStyle = n.ready === false ? '#5b6272' : n.color || '#7fe3a0';
       ctx.save();
       ctx.translate(p.sx, p.sy);
       ctx.rotate(Math.PI / 4);
@@ -302,9 +319,9 @@ export class MinimapHud {
       const b = snapshot.myBuildingCenters[i];
       const p = toScreen(b.wx, b.ws);
       if (p.sx < -5 || p.sx > w + 5 || p.sy < -5 || p.sy > h + 5) continue;
-      ctx.fillStyle = b.label ? '#c98821' : '#3c5f87';
+      ctx.fillStyle = b.label ? '#ffb347' : '#6fa8ff';
       ctx.fillRect(p.sx - 3, p.sy - 3, 6, 6);
-      ctx.strokeStyle = '#5a3a28';
+      ctx.strokeStyle = 'rgba(6, 12, 24, 0.85)';
       ctx.lineWidth = 1;
       ctx.strokeRect(p.sx - 3, p.sy - 3, 6, 6);
     }
@@ -313,9 +330,9 @@ export class MinimapHud {
         const nb = snapshot.namedBuildings[i];
         const p = toScreen(nb.gx + 0.5, wrapTrackS(nb.gz + 0.5));
         if (p.sx < -5 || p.sx > w + 5 || p.sy < -5 || p.sy > h + 5) continue;
-        ctx.fillStyle = '#c98821';
+        ctx.fillStyle = '#ffb347';
         ctx.fillRect(p.sx - 3.2, p.sy - 3.2, 6.4, 6.4);
-        ctx.strokeStyle = '#fbf6ea';
+        ctx.strokeStyle = HAIRLINE;
         ctx.lineWidth = 1;
         ctx.strokeRect(p.sx - 3.2, p.sy - 3.2, 6.4, 6.4);
       }
@@ -326,11 +343,11 @@ export class MinimapHud {
       const mk = snapshot.markers[i];
       const p = toScreen(mk.wx, mk.ws);
       if (p.sx < -6 || p.sx > w + 6 || p.sy < -6 || p.sy > h + 6) continue;
-      ctx.fillStyle = mk.color || '#a4512f';
+      ctx.fillStyle = mk.color || '#ff8a5c';
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, 3.3, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#5a3a28';
+      ctx.strokeStyle = 'rgba(6, 12, 24, 0.85)';
       ctx.lineWidth = 1;
       ctx.stroke();
     }
@@ -341,26 +358,31 @@ export class MinimapHud {
         const rv = rivals[i];
         const p = toScreen(rv.wx, rv.ws);
         if (p.sx < -6 || p.sx > w + 6 || p.sy < -6 || p.sy > h + 6) continue;
+        const rr = rv.isDelivery ? 3.2 : 2.8;
+        ctx.save();
+        ctx.shadowColor = rv.color;
+        ctx.shadowBlur = 5;
         ctx.fillStyle = rv.color;
         ctx.beginPath();
-        ctx.arc(p.sx, p.sy, rv.isDelivery ? 3.2 : 2.6, 0, Math.PI * 2);
+        ctx.arc(p.sx, p.sy, rr, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#5a3a28';
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
         ctx.lineWidth = 1;
         ctx.stroke();
       }
     }
 
-    // 7. Online remote players (printed teal with cream core rim)
+    // 7. Online remote players (teal with bright rim)
     for (let i = 0; i < snapshot.remotePlayers.length; i++) {
       const rp = snapshot.remotePlayers[i];
       const p = toScreen(rp.wx, rp.ws);
       if (p.sx < -6 || p.sx > w + 6 || p.sy < -6 || p.sy > h + 6) continue;
-      ctx.fillStyle = '#2f6e6c';
+      ctx.fillStyle = '#2fd6c6';
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, 3.4, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#fbf6ea';
+      ctx.strokeStyle = HAIRLINE;
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
@@ -379,7 +401,7 @@ export class MinimapHud {
 
       if (lp) {
         ctx.save();
-        ctx.strokeStyle = `rgba(166, 58, 53, ${0.55 + pulse * 0.45})`;
+        ctx.strokeStyle = `rgba(255, 92, 92, ${0.55 + pulse * 0.45})`;
         ctx.lineWidth = 1.4;
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
@@ -391,11 +413,11 @@ export class MinimapHud {
 
       const drawDot = (pt: { sx: number; sy: number }, r: number): void => {
         if (pt.sx < -8 || pt.sx > w + 8 || pt.sy < -8 || pt.sy > h + 8) return;
-        ctx.fillStyle = `rgba(166, 58, 53, ${0.7 + pulse * 0.3})`;
+        ctx.fillStyle = `rgba(255, 84, 84, ${0.75 + pulse * 0.25})`;
         ctx.beginPath();
         ctx.arc(pt.sx, pt.sy, r, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#fbf6ea';
+        ctx.strokeStyle = HAIRLINE;
         ctx.lineWidth = 1;
         ctx.stroke();
       };
@@ -408,7 +430,9 @@ export class MinimapHud {
     if (nav) {
       const np = toScreen(nav.wx, nav.ws);
       ctx.save();
-      ctx.strokeStyle = '#2f6e6c';
+      ctx.strokeStyle = GOLD_SOFT;
+      ctx.shadowColor = 'rgba(255, 122, 24, 0.85)';
+      ctx.shadowBlur = 5;
       ctx.lineWidth = 1.8;
       ctx.setLineDash([5, 4]);
       ctx.lineDashOffset = -((nowMs * 0.03) % 18);
@@ -423,12 +447,12 @@ export class MinimapHud {
         np.sx >= margin && np.sx <= w - margin && np.sy >= margin && np.sy <= h - margin;
       if (inBounds) {
         ctx.save();
-        ctx.strokeStyle = '#a4512f';
+        ctx.strokeStyle = GOLD;
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.arc(np.sx, np.sy, 4.5 + pulse * 2.5, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.fillStyle = '#2f6e6c';
+        ctx.fillStyle = GOLD;
         ctx.beginPath();
         ctx.arc(np.sx, np.sy, 2.5, 0, Math.PI * 2);
         ctx.fill();
@@ -441,7 +465,7 @@ export class MinimapHud {
         ctx.save();
         ctx.translate(ex, ey);
         ctx.rotate(ang);
-        ctx.fillStyle = '#a4512f';
+        ctx.fillStyle = GOLD;
         ctx.beginPath();
         ctx.moveTo(5, 0);
         ctx.lineTo(-4, -4);
@@ -449,7 +473,7 @@ export class MinimapHud {
         ctx.lineTo(-4, 4);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = '#fbf6ea';
+        ctx.strokeStyle = 'rgba(6, 12, 24, 0.85)';
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.restore();
@@ -465,14 +489,14 @@ export class MinimapHud {
         rp.sx >= margin && rp.sx <= w - margin && rp.sy >= margin && rp.sy <= h - margin;
       if (inBounds) {
         ctx.save();
-        ctx.strokeStyle = `rgba(47, 110, 108, ${0.45 + pulse * 0.5})`;
+        ctx.strokeStyle = `rgba(95, 232, 255, ${0.45 + pulse * 0.5})`;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.arc(rp.sx, rp.sy, 5 + pulse * 3.5, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = '#2f6e6c';
-        ctx.strokeStyle = '#fbf6ea';
+        ctx.fillStyle = CYAN;
+        ctx.strokeStyle = HAIRLINE;
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(rp.sx, rp.sy - 4.8);
@@ -491,7 +515,7 @@ export class MinimapHud {
         ctx.save();
         ctx.translate(ex, ey);
         ctx.rotate(ang);
-        ctx.fillStyle = '#2f6e6c';
+        ctx.fillStyle = CYAN;
         ctx.beginPath();
         ctx.moveTo(5.5, 0);
         ctx.lineTo(-3.8, -4);
@@ -499,7 +523,7 @@ export class MinimapHud {
         ctx.lineTo(-3.8, 4);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = '#fbf6ea';
+        ctx.strokeStyle = 'rgba(6, 12, 24, 0.85)';
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.restore();
@@ -513,14 +537,14 @@ export class MinimapHud {
       const margin = 6;
       if (ap.sx >= margin && ap.sx <= w - margin && ap.sy >= margin && ap.sy <= h - margin) {
         ctx.save();
-        ctx.strokeStyle = `rgba(184, 101, 38, ${0.45 + pulse * 0.45})`;
+        ctx.strokeStyle = `rgba(255, 170, 70, ${0.45 + pulse * 0.45})`;
         ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.arc(ap.sx, ap.sy, 4.5 + pulse * 2.5, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = '#d9a441';
-        ctx.strokeStyle = '#5a3a28';
+        ctx.fillStyle = '#ffc45a';
+        ctx.strokeStyle = 'rgba(6, 12, 24, 0.85)';
         ctx.lineWidth = 1.2;
         ctx.fillRect(ap.sx - 3.2, ap.sy - 3.2, 6.4, 6.4);
         ctx.strokeRect(ap.sx - 3.2, ap.sy - 3.2, 6.4, 6.4);
@@ -528,28 +552,74 @@ export class MinimapHud {
       }
     }
 
-    // 10. Local Player Heading Arrow (Terracotta pin with cream core outline)
+    // 10. Local Player Heading Arrow (glowing amber chevron with bright hairline)
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(-snapshot.playerYaw);
-    ctx.fillStyle = '#a4512f';
+    ctx.shadowColor = 'rgba(255, 122, 24, 0.95)';
+    ctx.shadowBlur = 8;
+    const arrowFill = ctx.createLinearGradient(0, -6.5, 0, 5.2);
+    arrowFill.addColorStop(0, '#ffffff');
+    arrowFill.addColorStop(1, '#ff8a2a');
+    ctx.fillStyle = arrowFill;
     ctx.beginPath();
-    ctx.moveTo(0, -6.5);
+    ctx.moveTo(0, -6.8);
     ctx.lineTo(4.8, 5.2);
     ctx.lineTo(0, 2.6);
     ctx.lineTo(-4.8, 5.2);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#fbf6ea';
-    ctx.lineWidth = 1.4;
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(8, 10, 16, 0.9)';
+    ctx.lineWidth = 1.2;
     ctx.stroke();
+    ctx.restore();
+
+    // 11. Radar chrome: range rings, edge vignette, N-compass badge
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.min(cx, cy) * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.min(cx, cy) * 0.98, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    const bx = 12;
+    const by = 12;
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 17, 30, 0.78)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(bx, by, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = GOLD;
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 8.2);
+    ctx.lineTo(bx - 2.2, by - 5);
+    ctx.lineTo(bx + 2.2, by - 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 8px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', bx, by + 1.6);
     ctx.restore();
 
     // Subtle track loop wrap indicator when near wrap seam (0 / 2400)
     if (pWs < 40 || pWs > TRACK_LENGTH - 40) {
-      ctx.fillStyle = 'rgba(90, 58, 40, 0.78)';
-      ctx.font = 'bold 8px monospace';
-      ctx.fillText('START', 4, 11);
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 138, 42, 0.95)';
+      ctx.font = '700 8px system-ui, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText('START', w - 34, 11);
+      ctx.restore();
     }
   }
 

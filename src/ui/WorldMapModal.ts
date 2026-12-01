@@ -178,19 +178,19 @@ function rectsOverlap(a: MapLabelRect, b: MapLabelRect, gap = 2): boolean {
 }
 
 const MARKER_PRESET_COLORS = [
-  '#a4512f',
-  '#2f6e6c',
-  '#4b6b32',
-  '#a63a35',
-  '#3c5f87',
-  '#b87a24',
+  '#ff9a3d',
+  '#38e2ff',
+  '#5fe3a0',
+  '#ff6b6b',
+  '#78b4f8',
+  '#c084fc',
 ] as const;
 
 const BIOME_LABELS = [
-  { s: 300, zh: '海岸日落', en: 'COAST', bg: 'rgba(217, 164, 65, 0.14)' },
-  { s: 900, zh: '松林高地', en: 'PINES', bg: 'rgba(142, 154, 91, 0.17)' },
-  { s: 1500, zh: '红岩峡谷', en: 'CANYON', bg: 'rgba(185, 96, 63, 0.14)' },
-  { s: 2100, zh: '霓虹夜色', en: 'NEON', bg: 'rgba(95, 134, 180, 0.15)' },
+  { s: 300, zh: '海岸日落', en: 'COAST', bg: 'rgba(255, 138, 42, 0.08)' },
+  { s: 900, zh: '松林高地', en: 'PINES', bg: 'rgba(95, 227, 160, 0.07)' },
+  { s: 1500, zh: '红岩峡谷', en: 'CANYON', bg: 'rgba(255, 107, 107, 0.08)' },
+  { s: 2100, zh: '霓虹夜色', en: 'NEON', bg: 'rgba(56, 226, 255, 0.07)' },
 ] as const;
 
 const MIN_METERS_PER_PX = 0.55;
@@ -638,11 +638,11 @@ export class WorldMapModal {
     legend.style.fontSize = '10px';
     legend.style.color = 'var(--vm-dim)';
     legend.innerHTML =
-      '<span style="color:#a4512f;font-weight:700">▲ 我</span>' +
-      '<span style="color:#2f6e6c;font-weight:700">● 玩家</span>' +
-      '<span style="color:#4b6b32;font-weight:700">◆ 资源点</span>' +
-      '<span style="color:#3c5f87;font-weight:700">■ 建筑</span>' +
-      '<span style="color:#a63a35;font-weight:700">⚠ 入侵追踪</span>';
+      '<span style="color:#ff9a3d;font-weight:700">▲ 我</span>' +
+      '<span style="color:#38e2ff;font-weight:700">● 玩家</span>' +
+      '<span style="color:#5fe3a0;font-weight:700">◆ 资源点</span>' +
+      '<span style="color:#78b4f8;font-weight:700">■ 建筑</span>' +
+      '<span style="color:#ff6b6b;font-weight:700">⚠ 入侵追踪</span>';
 
     mapCol.append(mapToolbar, canvasWrap, coordBar, quickBar, legend);
 
@@ -1041,10 +1041,10 @@ export class WorldMapModal {
       placedRects.push({ x: rx, y: chosenY, w: pillW, h: pillH });
     }
 
-    drawRoundedRectPath(ctx, rx + 0.5, chosenY + 0.5, pillW - 1, pillH - 1, 4);
-    ctx.fillStyle = 'rgba(244, 234, 214, 0.95)';
+    drawRoundedRectPath(ctx, rx + 0.5, chosenY + 0.5, pillW - 1, pillH - 1, 5);
+    ctx.fillStyle = 'rgba(13, 21, 36, 0.92)';
     ctx.fill();
-    ctx.strokeStyle = borderColor || 'rgba(125, 90, 64, 0.78)';
+    ctx.strokeStyle = borderColor || 'rgba(110, 140, 190, 0.65)';
     ctx.lineWidth = 1.1;
     ctx.stroke();
 
@@ -1083,8 +1083,8 @@ export class WorldMapModal {
     const pendingLabels: PendingMapLabel[] = [];
     const placedRects: MapLabelRect[] = [];
 
-    // 1. Warm printed parchment cardstock map backdrop
-    ctx.fillStyle = '#efe0c2';
+    // 1. Dusk slate-navy map backdrop (matches MinimapHud & 3D twilight highway)
+    ctx.fillStyle = '#101a2b';
     ctx.fillRect(0, 0, w, h);
 
     // 2. Biome vertical bands along cyclic S
@@ -1101,9 +1101,9 @@ export class WorldMapModal {
       }
     }
 
-    // 3. Hand-inked coordinate grid lines
+    // 3. Coordinate grid lines
     const gridStep = mpp > 3.5 ? 200 : mpp > 1.4 ? 100 : 50;
-    ctx.strokeStyle = 'rgba(90, 58, 40, 0.16)';
+    ctx.strokeStyle = 'rgba(130, 165, 215, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
 
@@ -1140,25 +1140,25 @@ export class WorldMapModal {
     }
 
     if (roadPts.length > 1) {
-      // Soft kraft buildable meadow shoulder tint
+      // Soft buildable meadow shoulder tint
       ctx.save();
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(90, 58, 40, 0.08)';
+      ctx.strokeStyle = 'rgba(56, 226, 255, 0.06)';
       ctx.lineWidth = Math.max(12, 84 / mpp);
       ctx.beginPath();
       roadPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Printed warm slate-umber road ribbon
-      ctx.strokeStyle = '#7e654e';
+      // Asphalt highway ribbon
+      ctx.strokeStyle = '#33425c';
       ctx.lineWidth = Math.max(5, 16 / mpp);
       ctx.beginPath();
       roadPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Cream paper dashed center divider
-      ctx.strokeStyle = '#fbf6ea';
+      // Sunset orange-amber dashed center divider
+      ctx.strokeStyle = 'rgba(255, 154, 61, 0.8)';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([6, 6]);
       ctx.beginPath();
@@ -1167,15 +1167,15 @@ export class WorldMapModal {
       ctx.restore();
     }
 
-    // Biome labels along road (umber ink with cream paper halo)
+    // Biome labels along road
     ctx.save();
     ctx.font = MAP_BIOME_FONT;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(244, 234, 214, 0.92)';
+    ctx.strokeStyle = 'rgba(10, 16, 28, 0.9)';
     ctx.lineWidth = 3;
-    ctx.fillStyle = '#5a3a28';
+    ctx.fillStyle = 'rgba(205, 220, 245, 0.85)';
     for (const b of BIOME_LABELS) {
       const p = this.worldToScreen(roadX(b.s) + 28, b.s);
       if (p.sx > -40 && p.sx < w + 40 && p.sy > 12 && p.sy < h - 12) {
@@ -1190,13 +1190,13 @@ export class WorldMapModal {
     for (const node of this.snapshot.resourceNodes) {
       const p = this.worldToScreen(node.wx, node.ws);
       if (p.sx < -12 || p.sx > w + 12 || p.sy < -12 || p.sy > h + 12) continue;
-      const color = node.color || (node.ready === false ? '#9a8268' : '#4b6b32');
+      const color = node.color || (node.ready === false ? '#5a6b85' : '#5fe3a0');
       ctx.save();
       ctx.translate(p.sx, p.sy);
       ctx.rotate(Math.PI / 4);
       ctx.fillStyle = color;
       ctx.fillRect(-3.5, -3.5, 7, 7);
-      ctx.strokeStyle = '#5a3a28';
+      ctx.strokeStyle = '#0c1322';
       ctx.lineWidth = 1;
       ctx.strokeRect(-3.5, -3.5, 7, 7);
       ctx.restore();
@@ -1206,18 +1206,18 @@ export class WorldMapModal {
     for (const b of this.snapshot.myBuildingCenters) {
       const p = this.worldToScreen(b.wx, b.ws);
       if (p.sx < -16 || p.sx > w + 16 || p.sy < -16 || p.sy > h + 16) continue;
-      ctx.fillStyle = b.label ? '#c98821' : '#3c5f87';
+      ctx.fillStyle = b.label ? '#ffb444' : '#78b4f8';
       ctx.fillRect(p.sx - 5, p.sy - 5, 10, 10);
-      ctx.strokeStyle = '#fbf6ea';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#f0f5fc';
+      ctx.lineWidth = 1.4;
       ctx.strokeRect(p.sx - 5, p.sy - 5, 10, 10);
       if (b.label || b.count) {
         pendingLabels.push({
           text: b.label || `建筑(${b.count})`,
           x: p.sx + 9,
           y: p.sy,
-          textColor: b.label ? '#8a5812' : '#2d4b6e',
-          borderColor: b.label ? '#c98821' : '#3c5f87',
+          textColor: b.label ? '#ffd699' : '#c8e2ff',
+          borderColor: b.label ? '#ffb444' : '#78b4f8',
           priority: b.label ? 65 : 30,
         });
       }
@@ -1226,17 +1226,17 @@ export class WorldMapModal {
       for (const nb of this.snapshot.namedBuildings) {
         const p = this.worldToScreen(nb.gx + 0.5, wrapTrackS(nb.gz + 0.5));
         if (p.sx < -24 || p.sx > w + 24 || p.sy < -24 || p.sy > h + 24) continue;
-        ctx.fillStyle = '#c98821';
+        ctx.fillStyle = '#ffb444';
         ctx.fillRect(p.sx - 5, p.sy - 5, 10, 10);
-        ctx.strokeStyle = '#5a3a28';
+        ctx.strokeStyle = '#0c1322';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(p.sx - 5, p.sy - 5, 10, 10);
         pendingLabels.push({
           text: `🏠 ${nb.name}`,
           x: p.sx + 9,
           y: p.sy,
-          textColor: '#5a3a28',
-          borderColor: '#c98821',
+          textColor: '#ffe4b5',
+          borderColor: '#ffb444',
           priority: 70,
         });
       }
@@ -1246,7 +1246,7 @@ export class WorldMapModal {
     for (const mk of this.snapshot.markers) {
       const p = this.worldToScreen(mk.wx, mk.ws);
       if (p.sx < -20 || p.sx > w + 20 || p.sy < -20 || p.sy > h + 20) continue;
-      const color = mk.color || '#a4512f';
+      const color = mk.color || '#ff9a3d';
       ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(p.sx, p.sy - 4, 5, 0, Math.PI * 2);
@@ -1257,7 +1257,7 @@ export class WorldMapModal {
       ctx.lineTo(p.sx, p.sy + 5);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = '#5a3a28';
+      ctx.strokeStyle = '#0c1322';
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
@@ -1265,7 +1265,7 @@ export class WorldMapModal {
         text: mk.name,
         x: p.sx + 9,
         y: p.sy - 2,
-        textColor: '#4a2e1f',
+        textColor: '#f0f5fc',
         borderColor: color,
         priority: 60,
       });
@@ -1275,12 +1275,12 @@ export class WorldMapModal {
     for (const rp of this.snapshot.remotePlayers) {
       const p = this.worldToScreen(rp.wx, rp.ws);
       if (p.sx < -16 || p.sx > w + 16 || p.sy < -16 || p.sy > h + 16) continue;
-      const color = '#2f6e6c';
+      const color = '#38e2ff';
       ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, 5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#fbf6ea';
+      ctx.strokeStyle = '#f0f5fc';
       ctx.lineWidth = 1.6;
       ctx.stroke();
 
@@ -1288,13 +1288,13 @@ export class WorldMapModal {
         text: rp.name,
         x: p.sx + 9,
         y: p.sy,
-        textColor: '#245856',
+        textColor: '#b5f3ff',
         borderColor: color,
         priority: 50,
       });
     }
 
-    // 9. Intruders: Flashing vermilion site icon + animated dashed vector to live position
+    // 9. Intruders: Flashing crimson site icon + animated dashed vector to live position
     const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.009);
     const dashOff = -((nowMs * 0.04) % 16);
     for (const rec of this.snapshot.intruders) {
@@ -1309,10 +1309,9 @@ export class WorldMapModal {
         Number.isFinite(rec.liveWs);
       const lp = hasLive ? this.worldToScreen(rec.liveWx!, rec.liveWs!) : null;
 
-      // Dashed vermilion tracking vector
       if (lp) {
         ctx.save();
-        ctx.strokeStyle = `rgba(166, 58, 53, ${0.55 + pulse * 0.45})`;
+        ctx.strokeStyle = `rgba(255, 107, 107, ${0.55 + pulse * 0.45})`;
         ctx.lineWidth = 2;
         ctx.setLineDash([6, 4]);
         ctx.lineDashOffset = dashOff;
@@ -1323,20 +1322,19 @@ export class WorldMapModal {
         ctx.restore();
       }
 
-      // Destroyed site flashing triangle
       if (sp.sx > -20 && sp.sx < w + 20 && sp.sy > -20 && sp.sy < h + 20) {
         ctx.save();
-        ctx.fillStyle = `rgba(166, 58, 53, ${0.65 + pulse * 0.35})`;
+        ctx.fillStyle = `rgba(242, 92, 102, ${0.65 + pulse * 0.35})`;
         ctx.beginPath();
         ctx.moveTo(sp.sx, sp.sy - 8);
         ctx.lineTo(sp.sx + 7, sp.sy + 5);
         ctx.lineTo(sp.sx - 7, sp.sy + 5);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = '#fbf6ea';
+        ctx.strokeStyle = '#f0f5fc';
         ctx.lineWidth = 1.2;
         ctx.stroke();
-        ctx.fillStyle = '#fbf6ea';
+        ctx.fillStyle = '#0c1322';
         ctx.font = 'bold 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -1344,17 +1342,16 @@ export class WorldMapModal {
         ctx.restore();
       }
 
-      // Live intruder position pulsing crosshair
       if (lp && lp.sx > -24 && lp.sx < w + 24 && lp.sy > -24 && lp.sy < h + 24) {
         ctx.save();
         const r = 7 + pulse * 4;
-        ctx.strokeStyle = rec.online ? '#a63a35' : '#b86526';
+        ctx.strokeStyle = rec.online ? '#ff6b6b' : '#ff9a3d';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(lp.sx, lp.sy, r, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = rec.online ? '#a63a35' : '#b86526';
+        ctx.fillStyle = rec.online ? '#ff6b6b' : '#ff9a3d';
         ctx.beginPath();
         ctx.arc(lp.sx, lp.sy, 4, 0, Math.PI * 2);
         ctx.fill();
@@ -1364,8 +1361,8 @@ export class WorldMapModal {
           text: `⚠ ${rec.intruderName}${rec.online ? '' : '(离线)'}`,
           x: lp.sx + 10,
           y: lp.sy - 2,
-          textColor: '#8f2924',
-          borderColor: rec.online ? '#a63a35' : '#b86526',
+          textColor: '#ffb8be',
+          borderColor: rec.online ? '#ff6b6b' : '#ff9a3d',
           priority: 90,
           force: true,
         });
@@ -1381,18 +1378,16 @@ export class WorldMapModal {
 
       ctx.save();
       ctx.lineCap = 'round';
-      // Soft teal wash under route
-      ctx.strokeStyle = 'rgba(47, 110, 108, 0.22)';
+      ctx.strokeStyle = 'rgba(56, 226, 255, 0.22)';
       ctx.lineWidth = 5;
       ctx.beginPath();
       ctx.moveTo(me.sx, me.sy);
       ctx.lineTo(nt.sx, nt.sy);
       ctx.stroke();
 
-      // Animated dashed teal-to-terracotta route line
       const grad = ctx.createLinearGradient(me.sx, me.sy, nt.sx, nt.sy);
-      grad.addColorStop(0, '#2f6e6c');
-      grad.addColorStop(1, '#a4512f');
+      grad.addColorStop(0, '#38e2ff');
+      grad.addColorStop(1, '#ff9a3d');
       ctx.strokeStyle = grad;
       ctx.lineWidth = 2.4;
       ctx.setLineDash([9, 7]);
@@ -1403,23 +1398,22 @@ export class WorldMapModal {
       ctx.stroke();
       ctx.restore();
 
-      // Pulsing destination ring
       if (nt.sx > -36 && nt.sx < w + 36 && nt.sy > -36 && nt.sy < h + 36) {
         ctx.save();
         const outerR = 9 + pulse * 6;
-        ctx.strokeStyle = `rgba(164, 81, 47, ${0.45 + pulse * 0.45})`;
+        ctx.strokeStyle = `rgba(255, 154, 61, ${0.45 + pulse * 0.45})`;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(nt.sx, nt.sy, outerR, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.strokeStyle = '#2f6e6c';
+        ctx.strokeStyle = '#38e2ff';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(nt.sx, nt.sy, 5.5, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = '#a4512f';
+        ctx.fillStyle = '#ff9a3d';
         ctx.beginPath();
         ctx.arc(nt.sx, nt.sy, 2.8, 0, Math.PI * 2);
         ctx.fill();
@@ -1429,8 +1423,8 @@ export class WorldMapModal {
           text: `🧭 ${navTarget.name}`,
           x: nt.sx + 12,
           y: nt.sy,
-          textColor: '#4a2e1f',
-          borderColor: '#2f6e6c',
+          textColor: '#ffe0b2',
+          borderColor: '#38e2ff',
           priority: 100,
           force: true,
         });
@@ -1448,19 +1442,19 @@ export class WorldMapModal {
           : 100;
 
       ctx.save();
-      ctx.strokeStyle = `rgba(47, 110, 108, ${(1 - relicPulse) * 0.72})`;
+      ctx.strokeStyle = `rgba(56, 226, 255, ${(1 - relicPulse) * 0.72})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(rp.sx, rp.sy, 8 + relicPulse * 22, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(47, 110, 108, 0.16)';
+      ctx.fillStyle = 'rgba(56, 226, 255, 0.16)';
       ctx.beginPath();
       ctx.arc(rp.sx, rp.sy, 14, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#2f6e6c';
-      ctx.strokeStyle = '#fbf6ea';
+      ctx.fillStyle = '#38e2ff';
+      ctx.strokeStyle = '#f0f5fc';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(rp.sx, rp.sy - 9);
@@ -1476,8 +1470,8 @@ export class WorldMapModal {
         text: `🏛️ 联机遗迹 W${activeRelic.wave} · ${activeRelic.coopCount}人 (${hpPct}%)`,
         x: rp.sx + 13,
         y: rp.sy - 2,
-        textColor: '#245856',
-        borderColor: '#2f6e6c',
+        textColor: '#b5f3ff',
+        borderColor: '#38e2ff',
         priority: 105,
         force: true,
       });
@@ -1490,23 +1484,23 @@ export class WorldMapModal {
       if (ap.sx > -40 && ap.sx < w + 40 && ap.sy > -40 && ap.sy < h + 40) {
         const arcPulse = (nowMs * 0.0014) % 1;
         ctx.save();
-        ctx.strokeStyle = `rgba(184, 101, 38, ${(1 - arcPulse) * 0.65})`;
+        ctx.strokeStyle = `rgba(255, 154, 61, ${(1 - arcPulse) * 0.65})`;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(ap.sx, ap.sy, 8 + arcPulse * 18, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = 'rgba(217, 164, 65, 0.24)';
+        ctx.fillStyle = 'rgba(255, 154, 61, 0.2)';
         ctx.beginPath();
         ctx.arc(ap.sx, ap.sy, 12, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = '#d9a441';
-        ctx.strokeStyle = '#5a3a28';
+        ctx.fillStyle = '#ff9a3d';
+        ctx.strokeStyle = '#38e2ff';
         ctx.lineWidth = 1.8;
         ctx.fillRect(ap.sx - 6, ap.sy - 6, 12, 12);
         ctx.strokeRect(ap.sx - 6, ap.sy - 6, 12, 12);
-        ctx.fillStyle = '#fbf6ea';
+        ctx.fillStyle = '#f0f5fc';
         ctx.fillRect(ap.sx - 2, ap.sy - 2, 4, 4);
         ctx.restore();
 
@@ -1515,19 +1509,19 @@ export class WorldMapModal {
           text: isZh ? arcade.labelZh || '维多利亚娱乐城' : arcade.labelEn || 'Victoria Arcade',
           x: ap.sx + 12,
           y: ap.sy,
-          textColor: '#5a3a28',
-          borderColor: '#c98821',
+          textColor: '#ffe0b2',
+          borderColor: '#ff9a3d',
           priority: 98,
           force: true,
         });
       }
     }
 
-    // 11. Selected Target Crosshair (hand-inked terracotta crosshair)
+    // 11. Selected Target Crosshair
     if (this.selectedWx !== null && this.selectedWs !== null) {
       const sel = this.worldToScreen(this.selectedWx, this.selectedWs);
       ctx.save();
-      ctx.strokeStyle = '#a4512f';
+      ctx.strokeStyle = '#ff9a3d';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(sel.sx, sel.sy, 8, 0, Math.PI * 2);
@@ -1539,11 +1533,11 @@ export class WorldMapModal {
       ctx.restore();
     }
 
-    // 12. Local Player Heading Arrow (Terracotta pin with cream core outline)
+    // 12. Local Player Heading Arrow (Sunset amber-orange with crisp light rim)
     ctx.save();
     ctx.translate(me.sx, me.sy);
     ctx.rotate(-this.snapshot.playerYaw);
-    ctx.fillStyle = '#a4512f';
+    ctx.fillStyle = '#ff9a3d';
     ctx.beginPath();
     ctx.moveTo(0, -10);
     ctx.lineTo(7, 8);
@@ -1551,7 +1545,7 @@ export class WorldMapModal {
     ctx.lineTo(-7, 8);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#fbf6ea';
+    ctx.strokeStyle = '#f0f5fc';
     ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.restore();
@@ -1940,8 +1934,8 @@ export class WorldMapModal {
           : 100;
       const card = document.createElement('div');
       card.className = 'vm-eco-card vm-home-lobby vm-map-card';
-      card.style.borderColor = 'var(--vm-cyan)';
-      card.style.background = 'var(--vm-paper), #e8efe9';
+      card.style.borderColor = 'rgba(60, 216, 240, 0.55)';
+      card.style.background = 'linear-gradient(135deg, rgba(16, 36, 56, 0.92), rgba(14, 44, 52, 0.88))';
       card.style.marginBottom = '4px';
 
       const title = document.createElement('div');
@@ -2007,8 +2001,8 @@ export class WorldMapModal {
       const card = document.createElement('div');
       card.className = 'vm-eco-card vm-home-lobby vm-map-card';
       card.dataset.mapLandmark = 'arcade-city';
-      card.style.borderColor = 'var(--vm-ochre)';
-      card.style.background = 'var(--vm-paper), var(--vm-page-hi)';
+      card.style.borderColor = 'rgba(255, 180, 68, 0.6)';
+      card.style.background = 'linear-gradient(135deg, rgba(24, 34, 54, 0.94), rgba(44, 28, 22, 0.88))';
       card.style.marginBottom = '4px';
 
       const title = document.createElement('div');

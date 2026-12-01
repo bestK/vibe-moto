@@ -614,83 +614,87 @@ html[data-layout-tier='mobile-landscape'] .vm-guide-next-btn {
 @keyframes vm-guide-spotlight-pulse {
   0%,
   100% {
-    outline-color: var(--vm-accent, #a4512f);
+    outline-color: var(--vm-gold, #ffb444);
   }
   50% {
-    outline-color: var(--vm-cyan, #2f6e6c);
+    outline-color: var(--vm-cyan, #3cd8f0);
   }
 }
 
 /* ==========================================================================
- * PAPERCRAFT CARDSTOCK & UMBER INK THEME (xikhar/papercraft)
+ * DUSK SLATE-NAVY & SUNSET AMBER THEME (unified with Vibe Moto HUD)
  * ========================================================================== */
 .vm-guide-root {
-  color: var(--vm-text, #4a2e1f);
+  color: var(--vm-text, #f0f5fc);
 }
 
 .vm-guide-card {
-  --guide-accent: var(--vm-accent, #a4512f);
-  --guide-accent-soft: rgba(164, 81, 47, 0.14);
-  --guide-accent-glow: rgba(164, 81, 47, 0.28);
-  background: var(--vm-paper, none), var(--vm-page, #efe0c2);
-  border-color: var(--vm-steel-hi, #7d5a40);
-  border-radius: 3px 5px 4px 6px;
-  box-shadow: var(--vm-shadow, 1px 2px 0 #d1b991, 2px 3px 2px rgba(74, 44, 34, 0.38));
+  --guide-accent: var(--vm-accent, #f28c28);
+  --guide-accent-soft: rgba(242, 140, 40, 0.16);
+  --guide-accent-glow: rgba(242, 140, 40, 0.34);
+  background: var(--vm-paper, none), rgba(18, 25, 40, 0.92);
+  border-color: rgba(120, 150, 200, 0.42);
+  border-radius: 10px;
+  box-shadow: 0 10px 26px rgba(6, 10, 20, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }
 
 .vm-guide-card::before {
   background: repeating-linear-gradient(
     -45deg,
     var(--guide-accent) 0 7px,
-    rgba(228, 209, 173, 0.9) 7px 12px
+    rgba(16, 22, 36, 0.92) 7px 12px
   );
 }
 
 .vm-guide-card[data-accent='gold'] {
-  --guide-accent: var(--vm-ochre, #d9a441);
+  --guide-accent: var(--vm-gold, #ffb444);
 }
 
 .vm-guide-card[data-accent='crimson'] {
-  --guide-accent: var(--vm-crimson, #a63a35);
+  --guide-accent: var(--vm-crimson, #f25c66);
 }
 
 .vm-guide-card[data-accent='cyan'] {
-  --guide-accent: var(--vm-cyan, #2f6e6c);
+  --guide-accent: var(--vm-cyan, #3cd8f0);
 }
 
 .vm-guide-title,
 .vm-guide-desc,
 .vm-guide-progress-text,
 .vm-guide-step-badge {
-  color: var(--vm-text, #4a2e1f);
-  text-shadow: none;
+  color: var(--vm-text, #f0f5fc);
+  text-shadow: 0 1px 3px rgba(5, 8, 16, 0.65);
 }
 
 .vm-guide-sub,
 .vm-guide-hint,
 .vm-guide-skip {
-  color: var(--vm-dim, #7a5942);
+  color: var(--vm-dim, #9eb0cc);
 }
 
 .vm-guide-badge,
 .vm-guide-progress-track,
 .vm-guide-keycap,
 .vm-guide-btn {
-  background: var(--vm-bg-deep, #e4d1ad);
-  border-color: var(--vm-steel-hi, #7d5a40);
-  color: var(--vm-text, #4a2e1f);
-  box-shadow: var(--vm-shadow-sm, 1px 2px 0 #d1b991);
+  background: rgba(12, 18, 30, 0.85);
+  border-color: var(--vm-steel-hi, #4d6288);
+  border-radius: 6px;
+  color: var(--vm-text, #f0f5fc);
+  box-shadow: var(--vm-shadow-sm, 0 2px 6px rgba(5, 8, 16, 0.4));
 }
 
 .vm-guide-btn--primary {
-  background: var(--vm-accent, #a4512f);
-  border-color: #7d391d;
-  color: var(--vm-core, #fbf6ea);
+  background: linear-gradient(180deg, #ff9d3b 0%, #e57a1c 100%);
+  border-color: #ffb866;
+  color: var(--vm-accent-ink, #1a1005);
+  text-shadow: none;
 }
 
 .vm-guide-reward {
-  background: rgba(75, 107, 50, 0.16);
-  border-color: var(--vm-green, #4b6b32);
-  color: var(--vm-green, #4b6b32);
+  background: rgba(87, 217, 150, 0.16);
+  border-color: rgba(87, 217, 150, 0.6);
+  color: var(--vm-green, #57d996);
   text-shadow: none;
 }

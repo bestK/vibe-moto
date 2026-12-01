@@ -14,32 +14,32 @@
 }
 
 .vm-arcade-modal {
-  --ac-bg-base: #efe0c2;
-  --ac-bg-deck: #f4ead6;
-  --ac-bg-panel: #e4d1ad;
-  --ac-bg-well: #d9c49c;
-  --ac-border: rgba(90, 58, 40, 0.26);
-  --ac-border-strong: rgba(90, 58, 40, 0.56);
-  --ac-text: #4a2e1f;
-  --ac-muted: #7a5942;
-  --ac-dim: #8f6c50;
-  --ac-snow: #2f6e6c;
-  --ac-snow-soft: rgba(47, 110, 108, 0.14);
-  --ac-snow-border: rgba(47, 110, 108, 0.48);
-  --ac-cs: #a4512f;
-  --ac-cs-soft: rgba(164, 81, 47, 0.14);
-  --ac-cs-border: rgba(164, 81, 47, 0.48);
-  --ac-live: #4b6b32;
-  --ac-live-soft: rgba(75, 107, 50, 0.15);
-  --ac-live-border: rgba(75, 107, 50, 0.48);
-  --ac-warn: #b86526;
-  --ac-danger: #a63a35;
-  --ac-gold: #9e6b18;
+  --ac-bg-base: #121826;
+  --ac-bg-deck: #1a2234;
+  --ac-bg-panel: #161d2e;
+  --ac-bg-well: #0d1320;
+  --ac-border: rgba(155, 185, 230, 0.14);
+  --ac-border-strong: rgba(155, 185, 230, 0.28);
+  --ac-text: #f0f5fc;
+  --ac-muted: #9eb0cc;
+  --ac-dim: #6c7f9e;
+  --ac-snow: #38e2ff;
+  --ac-snow-soft: rgba(56, 226, 255, 0.12);
+  --ac-snow-border: rgba(56, 226, 255, 0.45);
+  --ac-cs: #ff9a3d;
+  --ac-cs-soft: rgba(255, 154, 61, 0.12);
+  --ac-cs-border: rgba(255, 154, 61, 0.48);
+  --ac-live: #57d996;
+  --ac-live-soft: rgba(87, 217, 150, 0.13);
+  --ac-live-border: rgba(87, 217, 150, 0.46);
+  --ac-warn: #ffb444;
+  --ac-danger: #f25c66;
+  --ac-gold: #ffb444;
   --ac-accent: var(--ac-snow);
   --ac-accent-soft: var(--ac-snow-soft);
   --ac-accent-border: var(--ac-snow-border);
   --ac-font-mono: var(--vm-font-ui, 'JetBrains Mono', 'SF Mono', 'Consolas', monospace);
-  --ac-font-sans: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Georgia, serif;
+  --ac-font-sans: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
 
   position: fixed;
   inset: 0;
@@ -50,7 +50,7 @@
   justify-content: center;
   padding: max(8px, var(--vm-safe-top, 0px)) max(8px, var(--vm-safe-right, 0px))
     max(8px, var(--vm-safe-bottom, 0px)) max(8px, var(--vm-safe-left, 0px));
-  background: rgba(42, 26, 18, 0.72);
+  background: rgba(7, 11, 20, 0.82);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   color: var(--ac-text);
@@ -98,12 +98,11 @@
   height: min(690px, calc(100dvh - 20px));
   max-height: 100%;
   background: var(--vm-paper, none), var(--ac-bg-base);
-  border: 2px solid var(--ac-border-strong);
-  border-radius: 4px 6px 5px 7px;
+  border: 1.5px solid var(--ac-border-strong);
+  border-radius: 10px;
   box-shadow:
-    inset 1px 1px 0 rgba(251, 246, 234, 0.8),
-    1px 2px 0 #d1b991,
-    10px 14px 28px rgba(42, 26, 18, 0.45);
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 24px 64px rgba(5, 9, 18, 0.75);
   overflow: hidden;
 }
 
@@ -398,39 +397,39 @@
 }
 
 .vm-ac-btn--close {
-  background: rgba(166, 58, 53, 0.14);
-  border-color: rgba(166, 58, 53, 0.45);
-  color: var(--ac-danger);
+  background: rgba(242, 92, 102, 0.14);
+  border-color: rgba(242, 92, 102, 0.42);
+  color: #ffb8be;
 }
 
 .vm-ac-btn--close:hover {
-  background: var(--ac-danger);
-  border-color: #7d2420;
-  color: #fbf6ea;
+  background: rgba(242, 92, 102, 0.28);
+  border-color: var(--ac-danger);
+  color: #ffffff;
 }
 
 .vm-ac-btn--primary {
   background: var(--ac-snow);
-  border-color: #1f504e;
-  color: #fbf6ea;
+  border-color: #93f0ff;
+  color: #071520;
 }
 
 .vm-ac-btn--primary:hover {
-  background: #39817e;
-  border-color: #1f504e;
-  color: #fbf6ea;
+  background: #6aebff;
+  border-color: #ffffff;
+  color: #071520;
 }
 
 .vm-ac-btn--amber {
   background: var(--ac-cs);
-  border-color: #7d391d;
-  color: #fbf6ea;
+  border-color: #ffd099;
+  color: #1c1004;
 }
 
 .vm-ac-btn--amber:hover {
-  background: #b9603f;
-  border-color: #7d391d;
-  color: #fbf6ea;
+  background: #ffad5c;
+  border-color: #ffffff;
+  color: #1c1004;
 }
 
 .vm-ac-kbd,
@@ -1999,4 +1998,133 @@
     top: 4px;
     right: 6px;
   }
+}
+
+/* Snowball Lobby Wardrobe Selector */
+.vm-ac-showcase {
+  overflow-y: auto;
+}
+
+.vm-ac-lobby[data-mode='snowball'] .vm-ac-schematic-svg {
+  max-height: 122px;
+}
+
+.vm-ac-lobby[data-mode='snowball'] .vm-ac-showcase-desc {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.vm-ac-snow-wardrobe {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(9, 17, 30, 0.78);
+  border: 1px solid rgba(46, 230, 214, 0.24);
+}
+
+.vm-ac-snow-wardrobe.is-hidden {
+  display: none !important;
+}
+
+.vm-ac-sw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--ac-font-mono), var(--ac-font-sans);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: var(--ac-snow);
+}
+
+.vm-ac-sw-summary {
+  color: #ffd27a;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm-ac-sw-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.vm-ac-sw-lbl {
+  flex-shrink: 0;
+  width: 30px;
+  padding-top: 3px;
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--ac-muted);
+}
+
+.vm-ac-sw-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vm-ac-sw-dot {
+  appearance: none;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  cursor: pointer;
+  transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+
+.vm-ac-sw-dot:hover {
+  transform: scale(1.12);
+}
+
+.vm-ac-sw-dot.is-active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(46, 230, 214, 0.85);
+  transform: scale(1.12);
+}
+
+.vm-ac-sw-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vm-ac-sw-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cfe4ff;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.vm-ac-sw-pill:hover {
+  border-color: rgba(46, 230, 214, 0.55);
+  color: #ffffff;
+}
+
+.vm-ac-sw-pill.is-active {
+  border-color: var(--ac-snow);
+  background: rgba(46, 230, 214, 0.22);
+  color: #ffffff;
+}
+
+.vm-ac-sw-pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
