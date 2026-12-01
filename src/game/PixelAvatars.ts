@@ -559,7 +559,11 @@ function getBaseAvatarCanvas(idx: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = GRID_SIZE;
   canvas.height = GRID_SIZE;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    baseCanvasCache.set(idx, canvas);
+    return canvas;
+  }
   ctx.imageSmoothingEnabled = false;
 
   const bgColor = def.palette['.'] ?? def.meta.bg;
@@ -595,7 +599,8 @@ function blitScaledCanvas(base: HTMLCanvasElement, scale: number): HTMLCanvasEle
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(base, 0, 0, size, size);
   return canvas;
@@ -747,7 +752,8 @@ function drawSquareCrop(
 ): void {
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   ctx.imageSmoothingEnabled = true;
   if ('imageSmoothingQuality' in ctx) {
     ctx.imageSmoothingQuality = 'high';

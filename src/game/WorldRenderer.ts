@@ -766,12 +766,14 @@ export class WorldRenderer {
   private readonly bpPreviewInst: THREE.InstancedMesh;
   private lastBpPreviewCount = 0;
 
-  // 3D Intruder Warning Markers at destroyed player buildings (up to 16 active)
+  // 3D Intruder Warning Markers at destroyed player buildings (up to 16 active, created lazily)
   private readonly intruderPillarInst: THREE.InstancedMesh;
+  private readonly intruderUnitEdgesGeo: THREE.EdgesGeometry;
+  private readonly intruderWireMat: THREE.LineBasicMaterial;
   private readonly intruderMarkers: IntruderMarkerSlot[] = [];
   private lastIntruderCount = 0;
 
-  // 3D Floating Signposts for Named Buildings (up to 24 active)
+  // 3D Floating Signposts for Named Buildings (up to 24 active, created lazily)
   private readonly buildingSigns: {
     sprite: THREE.Sprite;
     canvas: HTMLCanvasElement;
@@ -781,17 +783,17 @@ export class WorldRenderer {
   }[] = [];
   private lastBuildingSignCount = 0;
 
-  // 3D Cyan/Gold Navigation Waypoint Sky Pillar + Ground Ring + Billboard Sprite
+  // 3D Cyan/Gold Navigation Waypoint Sky Pillar + Ground Ring + Billboard Sprite (label canvas created lazily)
   private readonly navBeaconGroup = new THREE.Group();
   private readonly navOuterPillar: THREE.Mesh;
   private readonly navInnerPillar: THREE.Mesh;
   private readonly navOuterRing: THREE.Mesh;
   private readonly navInnerRing: THREE.Mesh;
   private readonly navDiamond: THREE.Mesh;
-  private readonly navLabelSprite: THREE.Sprite;
-  private readonly navLabelCanvas: HTMLCanvasElement;
-  private readonly navLabelCtx: CanvasRenderingContext2D;
-  private readonly navLabelTex: THREE.CanvasTexture;
+  private navLabelSprite: THREE.Sprite | null = null;
+  private navLabelCanvas: HTMLCanvasElement | null = null;
+  private navLabelCtx: CanvasRenderingContext2D | null = null;
+  private navLabelTex: THREE.CanvasTexture | null = null;
   private lastNavLabelKey = '';
 
   // Instanced roadside scenery pools
@@ -1043,10 +1045,9 @@ export class WorldRenderer {
     pbrBank.concrete.roughnessMap.repeat.set(0.6, 3);
 
     // Dual-layer legacy sky domes (active in 'pixel' mode; replaced by ZeldaSkySystem in 'hq' mode)
-    const initialSky = hqAtlas.skyTextures.clear;
     const skyGeo = new THREE.SphereGeometry(460, 24, 16);
     this.skyDomeMat = new THREE.MeshBasicMaterial({
-      map: initialSky,
+      map: null,
       side: THREE.BackSide,
       fog: false,
       depthWrite: false,
@@ -1057,7 +1058,7 @@ export class WorldRenderer {
 
     const skyBlendGeo = new THREE.SphereGeometry(452, 24, 16);
     this.skyDomeBlendMat = new THREE.MeshBasicMaterial({
-      map: initialSky,
+      map: null,
       side: THREE.BackSide,
       fog: false,
       depthWrite: false,
@@ -1358,69 +1359,14 @@ export class WorldRenderer {
       MAX_INTRUDER_SITES
     );
 
-    const intruderWireMat = new THREE.LineBasicMaterial({
+    this.intruderUnitEdgesGeo = unitEdgesGeo;
+    this.intruderWireMat = new THREE.LineBasicMaterial({
       color: 0xff2a44,
       transparent: true,
       opacity: 0.96,
     });
-    for (let i = 0; i < MAX_INTRUDER_SITES; i++) {
-      const wire = new THREE.LineSegments(unitEdgesGeo, intruderWireMat);
-      wire.frustumCulled = false;
-      wire.visible = false;
-      this.scene.add(wire);
-
-      const canvas = document.createElement('canvas');
-      canvas.width = 256;
-      canvas.height = 64;
-      const ctx = canvas.getContext('2d')!;
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.magFilter = THREE.NearestFilter;
-      tex.minFilter = THREE.NearestFilter;
-      tex.generateMipmaps = false;
-      tex.colorSpace = THREE.SRGBColorSpace;
-
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: tex,
-          transparent: true,
-          depthTest: false,
-          depthWrite: false,
-        })
-      );
-      sprite.scale.set(4.2, 1.05, 1);
-      sprite.frustumCulled = false;
-      sprite.visible = false;
-      this.scene.add(sprite);
-
-      this.intruderMarkers.push({ wire, sprite, canvas, ctx, tex, lastKey: '' });
-    }
-
-    // Floating 3D signposts above named player buildings
-    for (let i = 0; i < MAX_NAMED_BUILDINGS; i++) {
-      const canvas = document.createElement('canvas');
-      canvas.width = 256;
-      canvas.height = 56;
-      const ctx = canvas.getContext('2d')!;
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.magFilter = THREE.NearestFilter;
-      tex.minFilter = THREE.NearestFilter;
-      tex.generateMipmaps = false;
-      tex.colorSpace = THREE.SRGBColorSpace;
-
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: tex,
-          transparent: true,
-          depthTest: true,
-          depthWrite: false,
-        })
-      );
-      sprite.scale.set(4.0, 0.88, 1);
-      sprite.frustumCulled = false;
-      sprite.visible = false;
-      this.scene.add(sprite);
-      this.buildingSigns.push({ sprite, canvas, ctx, tex, lastKey: '' });
-    }
+    // Intruder warning markers (up to 16) and named building signposts (up to 24)
+    // allocate their 2D canvas/sprite slots lazily on first use to minimize mobile canvas memory.
 
     // 3D Navigation Waypoint Sky Pillar (120m tall cyan/gold beam + ground rings + billboard sprite)
     const navOuterGeo = new THREE.CylinderGeometry(0.62, 1.08, 120, 8, 1, true);
@@ -1499,28 +1445,7 @@ export class WorldRenderer {
     this.navDiamond.frustumCulled = false;
     this.navBeaconGroup.add(this.navDiamond);
 
-    this.navLabelCanvas = document.createElement('canvas');
-    this.navLabelCanvas.width = 320;
-    this.navLabelCanvas.height = 72;
-    this.navLabelCtx = this.navLabelCanvas.getContext('2d')!;
-    this.navLabelTex = new THREE.CanvasTexture(this.navLabelCanvas);
-    this.navLabelTex.magFilter = THREE.NearestFilter;
-    this.navLabelTex.minFilter = THREE.NearestFilter;
-    this.navLabelTex.generateMipmaps = false;
-    this.navLabelTex.colorSpace = THREE.SRGBColorSpace;
-    this.navLabelSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.navLabelTex,
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-        fog: false,
-      })
-    );
-    this.navLabelSprite.position.set(0, 7.6, 0);
-    this.navLabelSprite.scale.set(5.2, 1.17, 1);
-    this.navLabelSprite.frustumCulled = false;
-    this.navBeaconGroup.add(this.navLabelSprite);
+    // Navigation billboard canvas/sprite is allocated lazily in ensureNavLabel() on first waypoint.
 
     this.navBeaconGroup.visible = false;
     this.navBeaconGroup.frustumCulled = false;
@@ -2979,8 +2904,7 @@ export class WorldRenderer {
 
   private getSkyTexture(weather: WeatherId): THREE.Texture {
     if (this.visualStyle === 'hq') {
-      const hqSkies = getHqAtlas().skyTextures;
-      return hqSkies[weather] ?? hqSkies.clear;
+      return getHqAtlas().getSky(weather);
     }
     return getPixelAtlas().getSky(weather);
   }
@@ -3053,15 +2977,17 @@ export class WorldRenderer {
     this.curbRMesh.material = isHq ? this.hqCurbMat : this.pixelCurbMat;
     this.infiniteTerrainMesh.material = isHq ? this.hqTerrainMat : this.pixelTerrainMat;
 
-    const prevSky = this.getSkyTexture(this.lastSkyPrev);
-    const curSky = this.getSkyTexture(this.lastSkyWeather);
-    if (this.skyDomeMat.map !== prevSky) {
-      this.skyDomeMat.map = prevSky;
-      this.skyDomeMat.needsUpdate = true;
-    }
-    if (this.skyDomeBlendMat.map !== curSky) {
-      this.skyDomeBlendMat.map = curSky;
-      this.skyDomeBlendMat.needsUpdate = true;
+    if (!isHq) {
+      const prevSky = this.getSkyTexture(this.lastSkyPrev);
+      const curSky = this.getSkyTexture(this.lastSkyWeather);
+      if (this.skyDomeMat.map !== prevSky) {
+        this.skyDomeMat.map = prevSky;
+        this.skyDomeMat.needsUpdate = true;
+      }
+      if (this.skyDomeBlendMat.map !== curSky) {
+        this.skyDomeBlendMat.map = curSky;
+        this.skyDomeBlendMat.needsUpdate = true;
+      }
     }
 
     // 3. Roadside & wilderness trees + boulders (1 draw call per instanced pool!)
@@ -4235,7 +4161,13 @@ export class WorldRenderer {
 
     // Crossfade legacy sky dome textures cleanly in pixel mode (HQ uses ZeldaSkySystem)
     const isHqStyle = this.visualStyle === 'hq';
-    if (w.transition < 0.999) {
+    if (isHqStyle) {
+      this.lastSkyPrev = w.prev;
+      this.lastSkyWeather = w.current;
+      if (this.skyDomeBlend.visible) {
+        this.skyDomeBlend.visible = false;
+      }
+    } else if (w.transition < 0.999) {
       if (this.lastSkyPrev !== w.prev || this.lastSkyWeather !== w.current) {
         this.lastSkyPrev = w.prev;
         this.lastSkyWeather = w.current;
@@ -4244,7 +4176,7 @@ export class WorldRenderer {
         this.skyDomeBlendMat.map = this.getSkyTexture(w.current);
         this.skyDomeBlendMat.needsUpdate = true;
       }
-      this.skyDomeBlend.visible = !isHqStyle;
+      this.skyDomeBlend.visible = true;
       this.skyDomeBlendMat.opacity = w.transition;
     } else {
       const targetSky = this.getSkyTexture(w.current);
@@ -5112,6 +5044,118 @@ export class WorldRenderer {
     ctx.fillText(coordLine, w * 0.5, 48);
   }
 
+  private getOrCreateIntruderMarker(index: number): IntruderMarkerSlot | null {
+    while (this.intruderMarkers.length <= index && this.intruderMarkers.length < MAX_INTRUDER_SITES) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        canvas.width = 0;
+        canvas.height = 0;
+        return null;
+      }
+      const wire = new THREE.LineSegments(this.intruderUnitEdgesGeo, this.intruderWireMat);
+      wire.frustumCulled = false;
+      wire.visible = false;
+      this.scene.add(wire);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.colorSpace = THREE.SRGBColorSpace;
+
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          depthTest: false,
+          depthWrite: false,
+        })
+      );
+      sprite.scale.set(4.2, 1.05, 1);
+      sprite.frustumCulled = false;
+      sprite.visible = false;
+      this.scene.add(sprite);
+
+      this.intruderMarkers.push({ wire, sprite, canvas, ctx, tex, lastKey: '' });
+    }
+    return this.intruderMarkers[index] ?? null;
+  }
+
+  private getOrCreateBuildingSign(index: number) {
+    while (this.buildingSigns.length <= index && this.buildingSigns.length < MAX_NAMED_BUILDINGS) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 56;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        canvas.width = 0;
+        canvas.height = 0;
+        return null;
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.colorSpace = THREE.SRGBColorSpace;
+
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          depthTest: true,
+          depthWrite: false,
+        })
+      );
+      sprite.scale.set(4.0, 0.88, 1);
+      sprite.frustumCulled = false;
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.buildingSigns.push({ sprite, canvas, ctx, tex, lastKey: '' });
+    }
+    return this.buildingSigns[index] ?? null;
+  }
+
+  private ensureNavLabel(): boolean {
+    if (this.navLabelCanvas && this.navLabelCtx && this.navLabelTex && this.navLabelSprite) {
+      return true;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 72;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return false;
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        fog: false,
+      })
+    );
+    sprite.position.set(0, 7.6, 0);
+    sprite.scale.set(5.2, 1.17, 1);
+    sprite.frustumCulled = false;
+    this.navBeaconGroup.add(sprite);
+    this.navLabelCanvas = canvas;
+    this.navLabelCtx = ctx;
+    this.navLabelTex = tex;
+    this.navLabelSprite = sprite;
+    return true;
+  }
+
   private updateIntruderSiteVisuals(
     sites: readonly IntruderSiteVisual[] | undefined,
     originS: number,
@@ -5123,6 +5167,7 @@ export class WorldRenderer {
       if (this.lastIntruderCount > 0) {
         for (let i = 0; i < this.lastIntruderCount; i++) {
           const slot = this.intruderMarkers[i];
+          if (!slot) continue;
           slot.wire.visible = false;
           slot.sprite.visible = false;
         }
@@ -5147,7 +5192,8 @@ export class WorldRenderer {
 
       worldAbsToLocal(wx, wy, ws, originS, originX, originY, pos);
 
-      const slot = this.intruderMarkers[count];
+      const slot = this.getOrCreateIntruderMarker(count);
+      if (!slot) break;
       const boxPulse = 1.12 + 0.1 * Math.sin(timeSec * 8.0 + count * 1.1);
       slot.wire.position.copy(pos);
       slot.wire.scale.set(boxPulse, boxPulse, boxPulse);
@@ -5188,6 +5234,7 @@ export class WorldRenderer {
 
     for (let i = count; i < this.lastIntruderCount; i++) {
       const slot = this.intruderMarkers[i];
+      if (!slot) continue;
       slot.wire.visible = false;
       slot.sprite.visible = false;
     }
@@ -5240,7 +5287,8 @@ export class WorldRenderer {
     if (!buildings || buildings.length === 0) {
       if (this.lastBuildingSignCount > 0) {
         for (let i = 0; i < this.lastBuildingSignCount; i++) {
-          this.buildingSigns[i].sprite.visible = false;
+          const sign = this.buildingSigns[i];
+          if (sign) sign.sprite.visible = false;
         }
         this.lastBuildingSignCount = 0;
       }
@@ -5258,7 +5306,8 @@ export class WorldRenderer {
       if (Math.abs(ds) > 220 || Math.abs(wx - originX) > 220) continue;
 
       worldAbsToLocal(wx, wy, ws, originS, originX, originY, pos);
-      const slot = this.buildingSigns[count];
+      const slot = this.getOrCreateBuildingSign(count);
+      if (!slot) break;
       const key = `${b.name}|${b.ownerName ?? ''}`;
       if (slot.lastKey !== key) {
         slot.lastKey = key;
@@ -5272,15 +5321,18 @@ export class WorldRenderer {
     }
 
     for (let i = count; i < this.lastBuildingSignCount; i++) {
-      this.buildingSigns[i].sprite.visible = false;
+      const sign = this.buildingSigns[i];
+      if (sign) sign.sprite.visible = false;
     }
     this.lastBuildingSignCount = count;
   }
 
   private drawNavBeaconCanvas(name: string, distMeters: number): void {
     const ctx = this.navLabelCtx;
-    const w = this.navLabelCanvas.width;
-    const h = this.navLabelCanvas.height;
+    const canvas = this.navLabelCanvas;
+    if (!ctx || !canvas) return;
+    const w = canvas.width;
+    const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
     // High-contrast retro cyan/gold navigation banner
@@ -5359,10 +5411,10 @@ export class WorldRenderer {
     const dist = Math.hypot(this._v1.x, this._v1.z);
     const distRounded = Math.max(0, Math.round(dist));
     const key = `${navTarget.name}|${distRounded}`;
-    if (this.lastNavLabelKey !== key) {
+    if (this.lastNavLabelKey !== key && this.ensureNavLabel()) {
       this.lastNavLabelKey = key;
       this.drawNavBeaconCanvas(navTarget.name, distRounded);
-      this.navLabelTex.needsUpdate = true;
+      if (this.navLabelTex) this.navLabelTex.needsUpdate = true;
     }
 
     // Pulsing cyan/gold sky pillar + rotating ground target rings + floating diamond & billboard
@@ -5386,8 +5438,10 @@ export class WorldRenderer {
     // Gently lift & scale billboard with distance so the destination name stays legible across hills
     const scaleMul = Math.max(1.0, Math.min(4.6, dist / 26));
     const labelLift = Math.min(26, dist * 0.12);
-    this.navLabelSprite.position.y = 7.4 + labelLift + Math.sin(timeSec * 2.8) * 0.35;
-    this.navLabelSprite.scale.set(5.2 * scaleMul, 1.17 * scaleMul, 1);
+    if (this.navLabelSprite) {
+      this.navLabelSprite.position.y = 7.4 + labelLift + Math.sin(timeSec * 2.8) * 0.35;
+      this.navLabelSprite.scale.set(5.2 * scaleMul, 1.17 * scaleMul, 1);
+    }
   }
 
   private updateTrafficVisuals(

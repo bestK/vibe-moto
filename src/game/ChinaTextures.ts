@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { canvasToDataTexture } from './CanvasTextureUtils';
 
 function makePixelCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
@@ -12,16 +13,15 @@ function makePixelCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRender
 function toCrispTexture(
   canvas: HTMLCanvasElement,
   repeat = false
-): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+): THREE.Texture {
+  return canvasToDataTexture(canvas, {
+    magFilter: THREE.NearestFilter,
+    minFilter: THREE.NearestFilter,
+    generateMipmaps: false,
+    wrapS: repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping,
+    wrapT: repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping,
+    colorSpace: THREE.SRGBColorSpace,
+  });
 }
 
 const CJK_FONT_STACK = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "SimHei", sans-serif';
@@ -48,15 +48,15 @@ function drawCrispText(
 }
 
 export interface ChinaTextureAtlas {
-  gasSign: THREE.CanvasTexture;
-  gasStore: THREE.CanvasTexture;
-  dinerSign: THREE.CanvasTexture;
-  dinerFacade: THREE.CanvasTexture;
-  meituanBox: THREE.CanvasTexture;
-  elemeBox: THREE.CanvasTexture;
-  truckTarp: THREE.CanvasTexture;
-  truckRear: THREE.CanvasTexture;
-  lantern: THREE.CanvasTexture;
+  gasSign: THREE.Texture;
+  gasStore: THREE.Texture;
+  dinerSign: THREE.Texture;
+  dinerFacade: THREE.Texture;
+  meituanBox: THREE.Texture;
+  elemeBox: THREE.Texture;
+  truckTarp: THREE.Texture;
+  truckRear: THREE.Texture;
+  lantern: THREE.Texture;
 }
 
 let _cachedChinaAtlas: ChinaTextureAtlas | null = null;
@@ -84,7 +84,7 @@ export function getChinaAtlas(): ChinaTextureAtlas {
 /**
  * 128x48 red-and-white Sinopec/PetroChina-inspired fascia (`中国加油  92# 95#`).
  */
-function createGasSignTexture(): THREE.CanvasTexture {
+function createGasSignTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(128, 48);
 
   // Iconic bold crimson fascia
@@ -147,7 +147,7 @@ function createGasSignTexture(): THREE.CanvasTexture {
 /**
  * 96x48 24H convenience store facade (`24H 便利店`).
  */
-function createGasStoreTexture(): THREE.CanvasTexture {
+function createGasStoreTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(96, 48);
 
   // Clean light-gray concrete wall base
@@ -223,7 +223,7 @@ function createGasStoreTexture(): THREE.CanvasTexture {
 /**
  * 128x48 vibrant Chinese national highway restaurant signboard (`国道饭店 · 司机之家`).
  */
-function createDinerSignTexture(): THREE.CanvasTexture {
+function createDinerSignTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(128, 48);
 
   // Rich crimson signboard base
@@ -295,7 +295,7 @@ function createDinerSignTexture(): THREE.CanvasTexture {
 /**
  * 64x64 classic roadside restaurant white ceramic tiles with warm glowing windows & red door frame.
  */
-function createDinerFacadeTexture(): THREE.CanvasTexture {
+function createDinerFacadeTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(64, 64);
 
   // White/cream exterior ceramic tiles
@@ -365,7 +365,7 @@ function createDinerFacadeTexture(): THREE.CanvasTexture {
 /**
  * 32x32 bright Meituan yellow (#ffc300) delivery box with black border + kangaroo emblem & `美团`.
  */
-function createMeituanBoxTexture(): THREE.CanvasTexture {
+function createMeituanBoxTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(32, 32);
 
   // Vivid Meituan yellow shell
@@ -421,7 +421,7 @@ function createMeituanBoxTexture(): THREE.CanvasTexture {
 /**
  * 32x32 bright Ele.me blue (#0091ff) delivery box with white border + `e` emblem & `饿了么`.
  */
-function createElemeBoxTexture(): THREE.CanvasTexture {
+function createElemeBoxTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(32, 32);
 
   // Vivid Ele.me blue shell
@@ -468,7 +468,7 @@ function createElemeBoxTexture(): THREE.CanvasTexture {
 /**
  * 64x64 classic Chinese freight truck woven blue-green striped tarpaulin tied with rope bands.
  */
-function createTruckTarpTexture(): THREE.CanvasTexture {
+function createTruckTarpTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(64, 64);
 
   // Classic Chinese woven freight tarp base (deep teal-blue)
@@ -529,7 +529,7 @@ function createTruckTarpTexture(): THREE.CanvasTexture {
 /**
  * 64x32 yellow-black diagonal hazard bumper stripes + red `保持车距` rear placard.
  */
-function createTruckRearTexture(): THREE.CanvasTexture {
+function createTruckRearTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(64, 32);
 
   // Metal tailgate top half
@@ -582,7 +582,7 @@ function createTruckRearTexture(): THREE.CanvasTexture {
 /**
  * 16x16 glowing traditional red/gold Chinese pixel lantern texture.
  */
-function createLanternTexture(): THREE.CanvasTexture {
+function createLanternTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(16, 16);
 
   // Deep red glowing body

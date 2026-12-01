@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { canvasToDataTexture } from './CanvasTextureUtils';
 import { getRealPbrBank, loadPbrTextureSetInstance, type RealPbrBank } from './PbrAssets';
 import {
   openWorldGroundY,
@@ -329,17 +330,16 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
 function finalizeCanvasTexture(
   canvas: HTMLCanvasElement,
   repeat = false
-): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
+): THREE.Texture {
+  return canvasToDataTexture(canvas, {
+    colorSpace: THREE.SRGBColorSpace,
+    wrapS: repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping,
+    wrapT: repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping,
+    magFilter: THREE.LinearFilter,
+    minFilter: THREE.LinearMipmapLinearFilter,
+    generateMipmaps: true,
+    anisotropy: 8,
+  });
 }
 
 function drawRoundedRectPath(
@@ -364,7 +364,7 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
-function createMainMarqueeTexture(): THREE.CanvasTexture {
+function createMainMarqueeTexture(): THREE.Texture {
   const W = 1024;
   const H = 256;
   const [canvas, ctx] = makeCanvas(W, H);
@@ -512,7 +512,7 @@ function createMainMarqueeTexture(): THREE.CanvasTexture {
   return finalizeCanvasTexture(canvas);
 }
 
-function createWingSignTexture(kind: 'snowball' | 'cs16'): THREE.CanvasTexture {
+function createWingSignTexture(kind: 'snowball' | 'cs16'): THREE.Texture {
   const W = 1024;
   const H = 256;
   const [canvas, ctx] = makeCanvas(W, H);
@@ -617,7 +617,7 @@ function createWingSignTexture(kind: 'snowball' | 'cs16'): THREE.CanvasTexture {
   return finalizeCanvasTexture(canvas);
 }
 
-function createEntryBannerTexture(): THREE.CanvasTexture {
+function createEntryBannerTexture(): THREE.Texture {
   const W = 1024;
   const H = 192;
   const [canvas, ctx] = makeCanvas(W, H);
@@ -652,7 +652,7 @@ function createEntryBannerTexture(): THREE.CanvasTexture {
   return finalizeCanvasTexture(canvas);
 }
 
-function createRoomPortalsAtlas(kind: 'snowball' | 'cs16'): THREE.CanvasTexture {
+function createRoomPortalsAtlas(kind: 'snowball' | 'cs16'): THREE.Texture {
   const W = 768;
   const H = 384;
   const [canvas, ctx] = makeCanvas(W, H);
@@ -754,7 +754,7 @@ function createRoomPortalsAtlas(kind: 'snowball' | 'cs16'): THREE.CanvasTexture 
   return finalizeCanvasTexture(canvas);
 }
 
-function createBeaconRingTexture(): THREE.CanvasTexture {
+function createBeaconRingTexture(): THREE.Texture {
   const S = 512;
   const [canvas, ctx] = makeCanvas(S, S);
   if (!ctx) return finalizeCanvasTexture(canvas);
@@ -806,7 +806,7 @@ function createBeaconRingTexture(): THREE.CanvasTexture {
   return finalizeCanvasTexture(canvas);
 }
 
-function createBeaconAuraTexture(): THREE.CanvasTexture {
+function createBeaconAuraTexture(): THREE.Texture {
   const W = 256;
   const H = 256;
   const [canvas, ctx] = makeCanvas(W, H);
@@ -835,7 +835,7 @@ function createBeaconAuraTexture(): THREE.CanvasTexture {
   return finalizeCanvasTexture(canvas, true);
 }
 
-function createHoloGateSignTexture(): THREE.CanvasTexture {
+function createHoloGateSignTexture(): THREE.Texture {
   const W = 512;
   const H = 160;
   const [canvas, ctx] = makeCanvas(W, H);
@@ -892,9 +892,9 @@ function createHoloGateSignTexture(): THREE.CanvasTexture {
  * - roughnessMap: mirror-smooth glass (0.05) vs satin anodised frames (0.42)
  */
 function createGlassFacadeTextures(): {
-  map: THREE.CanvasTexture;
-  emissiveMap: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
+  map: THREE.Texture;
+  emissiveMap: THREE.Texture;
+  roughnessMap: THREE.Texture;
 } {
   const S = 512;
   const P = 128; // pane pitch

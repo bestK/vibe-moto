@@ -1,36 +1,29 @@
 import * as THREE from 'three';
+import { canvasToDataTexture } from './CanvasTextureUtils';
 import type { WeatherId } from './WeatherSystem';
 
 export interface HqArchBlockTextures {
-  grass: THREE.CanvasTexture;
-  stone: THREE.CanvasTexture;
-  wood: THREE.CanvasTexture;
-  brick: THREE.CanvasTexture;
-  road: THREE.CanvasTexture;
+  grass: THREE.Texture;
+  stone: THREE.Texture;
+  wood: THREE.Texture;
+  brick: THREE.Texture;
+  road: THREE.Texture;
 }
 
 export interface HqTextureAtlas {
-  roadMap: THREE.CanvasTexture;
-  roadRoughnessMap: THREE.CanvasTexture;
-  roadNormalMap: THREE.CanvasTexture;
-  terrainMap: THREE.CanvasTexture;
-  terrainNormalMap: THREE.CanvasTexture;
-  terrainRoughnessMap: THREE.CanvasTexture;
-  curbMap: THREE.CanvasTexture;
-  curbNormalMap: THREE.CanvasTexture;
-  curbRoughnessMap: THREE.CanvasTexture;
-  radialShadowMap: THREE.CanvasTexture;
-  boostPadMap: THREE.CanvasTexture;
-  billboardMaps: THREE.CanvasTexture[];
-  lapArchMap: THREE.CanvasTexture;
-  gasSignMap: THREE.CanvasTexture;
-  dinerSignMap: THREE.CanvasTexture;
+  roadRoughnessMap: THREE.Texture;
+  radialShadowMap: THREE.Texture;
+  boostPadMap: THREE.Texture;
+  billboardMaps: THREE.Texture[];
+  lapArchMap: THREE.Texture;
+  gasSignMap: THREE.Texture;
+  dinerSignMap: THREE.Texture;
   archBlockMaps: HqArchBlockTextures;
-  skyTextures: Record<WeatherId, THREE.CanvasTexture>;
-  getSky(weather: WeatherId): THREE.CanvasTexture;
+  getSky(weather: WeatherId): THREE.Texture;
 }
 
 let _cachedHqAtlas: HqTextureAtlas | null = null;
+const _lazyHqSkies: Partial<Record<WeatherId, THREE.Texture>> = {};
 
 function makeSmoothCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
@@ -48,17 +41,16 @@ function toSmoothPbrTexture(
   wrapT: THREE.Wrapping,
   srgb: boolean,
   anisotropy = 8
-): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.anisotropy = anisotropy;
-  tex.wrapS = wrapS;
-  tex.wrapT = wrapT;
-  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+): THREE.Texture {
+  return canvasToDataTexture(canvas, {
+    magFilter: THREE.LinearFilter,
+    minFilter: THREE.LinearMipmapLinearFilter,
+    generateMipmaps: true,
+    anisotropy,
+    wrapS,
+    wrapT,
+    colorSpace: srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace,
+  });
 }
 
 /** Deterministic 2D hash in [0, 1] for tileable smooth procedural noise. */
@@ -118,75 +110,18 @@ function clampByte(v: number): number {
 }
 
 /**
- * Converts a scalar heightfield [0..1] into a tileable tangent-space normal map via Sobel gradients.
- */
-function heightFieldToNormalTexture(
-  heights: Float32Array,
-  W: number,
-  H: number,
-  strength: number,
-  wrapS: THREE.Wrapping,
-  wrapT: THREE.Wrapping,
-  anisotropy = 8
-): THREE.CanvasTexture {
-  const [c, ctx] = makeSmoothCanvas(W, H);
-  const img = ctx.createImageData(W, H);
-  const out = img.data;
-  const wrapX = wrapS === THREE.RepeatWrapping;
-  const wrapY = wrapT === THREE.RepeatWrapping;
-
-  const sample = (x: number, y: number): number => {
-    const sx = wrapX ? ((x % W) + W) % W : x < 0 ? 0 : x >= W ? W - 1 : x;
-    const sy = wrapY ? ((y % H) + H) % H : y < 0 ? 0 : y >= H ? H - 1 : y;
-    return heights[sy * W + sx];
-  };
-
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const tl = sample(x - 1, y - 1);
-      const tc = sample(x, y - 1);
-      const tr = sample(x + 1, y - 1);
-      const ml = sample(x - 1, y);
-      const mr = sample(x + 1, y);
-      const bl = sample(x - 1, y + 1);
-      const bc = sample(x, y + 1);
-      const br = sample(x + 1, y + 1);
-
-      const dX = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * strength;
-      const dY = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * strength;
-      let nx = -dX;
-      let ny = dY; // flip Y for OpenGL/Three.js UV orientation
-      let nz = 1.0;
-      const inv = 1.0 / Math.hypot(nx, ny, nz);
-      nx *= inv;
-      ny *= inv;
-      nz *= inv;
-
-      const idx = (y * W + x) * 4;
-      out[idx] = clampByte((nx * 0.5 + 0.5) * 255);
-      out[idx + 1] = clampByte((ny * 0.5 + 0.5) * 255);
-      out[idx + 2] = clampByte((nz * 0.5 + 0.5) * 255);
-      out[idx + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return toSmoothPbrTexture(c, wrapS, wrapT, false, anisotropy);
-}
-
-/**
  * 512x1024 lane-aligned packed highway surface map (one 15.2 m x 12 m road tile, repeat 1:1 on road UV):
  * - R: thermoplastic paint integrity (1 = intact, 0 = chipped / worn through to aggregate)
  * - G: physically authored roughness — polished longitudinal tire-wear grooves (0.42-0.50) inside the
  *      8 wheel paths vs matte aggregate (~0.76) and dusty shoulders (~0.80); glossy tar-sealed cracks (0.5)
  * - B: cavity / grime (1 = clean, lower = tar snakes, paving seams, repair-patch edges, open pores)
  * Tileable along V so the 12 m UV re-basing of the road ribbon never pops.
+ * Written directly into a Uint8Array DataTexture (zero 2D canvas allocation).
  */
-function createRoadPackedSurfaceMap(): THREE.CanvasTexture {
+function createRoadPackedSurfaceMap(): THREE.Texture {
   const W = 512;
   const H = 1024;
-  const [canvas, ctx] = makeSmoothCanvas(W, H);
-  const img = ctx.createImageData(W, H);
-  const d = img.data;
+  const d = new Uint8Array(W * H * 4);
   const laneCenters = [0.125, 0.375, 0.625, 0.875];
 
   // Deterministic tileable repair patches (rectangular sealant overlays)
@@ -274,413 +209,17 @@ function createRoadPackedSurfaceMap(): THREE.CanvasTexture {
       d[idx + 3] = 255;
     }
   }
-  ctx.putImageData(img, 0, 0);
-  return toSmoothPbrTexture(canvas, THREE.ClampToEdgeWrapping, THREE.RepeatWrapping, false, 16);
-}
-
-/**
- * 512x512 realistic weathered coastal highway asphalt PBR set (albedo + roughness + tangent normal map).
- * Coarse mineral aggregate grain, polished darker tire tracks, subtle tar seams, weathered golden-amber
- * double centerlines and crisp white dashed lane markings with asphalt pores peeking through!
- */
-function createRoadTextures(): {
-  roadMap: THREE.CanvasTexture;
-  roadRoughnessMap: THREE.CanvasTexture;
-  roadNormalMap: THREE.CanvasTexture;
-} {
-  const W = 512;
-  const H = 512;
-  const [albedoCanvas, aCtx] = makeSmoothCanvas(W, H);
-  const [roughCanvas, rCtx] = makeSmoothCanvas(W, H);
-
-  const albedoImg = aCtx.createImageData(W, H);
-  const roughImg = rCtx.createImageData(W, H);
-  const aData = albedoImg.data;
-  const rData = roughImg.data;
-  const heightField = new Float32Array(W * H);
-
-  // 4 highway lanes centered at 1/8, 3/8, 5/8, 7/8 across road width
-  const laneCenters = [0.125, 0.375, 0.625, 0.875];
-
-  for (let y = 0; y < H; y++) {
-    const v = y / H;
-    for (let x = 0; x < W; x++) {
-      const u = x / W;
-
-      // Multi-octave asphalt mineral aggregate & weathering
-      const macro = tileFbm(u, v, 5, 3, 17);
-      const med = tileNoise2D(u, v, 24, 24, 41);
-      const gravel = tileNoise2D(u, v, 84, 84, 73);
-      const grit = hash2(x, y, W, H, 139); // sharp single-pixel mineral aggregate sparkle/pores
-      const seamNoise = tileNoise2D(u, v, 8, 16, 223);
-
-      // Subtle longitudinal paving seam & occasional weathered micro-cracks
-      const paveSeam = Math.exp(-Math.pow((u - 0.5) / 0.008, 2)) * 0.25;
-      const crackMask = Math.abs(seamNoise - 0.5) < 0.012 ? 0.24 : 0;
-
-      // Realistic polished rubber tire tracks in each of the 4 lanes
-      let tireWear = 0;
-      for (let i = 0; i < laneCenters.length; i++) {
-        const lc = laneCenters[i];
-        const dL = (u - (lc - 0.046)) / 0.030;
-        const dR = (u - (lc + 0.046)) / 0.030;
-        tireWear += Math.exp(-dL * dL) + Math.exp(-dR * dR);
-      }
-      if (tireWear > 1) tireWear = 1;
-
-      // Sun-baked dusty gravel verge along outer shoulders
-      const edgeDist = Math.min(u, 1 - u);
-      const shoulderShade = edgeDist < 0.065 ? (0.065 - edgeDist) / 0.065 : 0;
-      const dustNoise = tileFbm(u * 2.0 + 0.31, v * 2.0, 14, 3, 199);
-      const dustWear =
-        edgeDist < 0.095
-          ? Math.pow((0.095 - edgeDist) / 0.095, 1.45) * (0.45 + dustNoise * 0.75)
-          : 0;
-
-      // Authentic sun-baked medium-dark neutral asphalt grey (NOT glossy navy-black plastic!)
-      const aggregate = (macro - 0.5) * 18 + (med - 0.5) * 14 + (gravel - 0.5) * 20 + (grit - 0.5) * 24;
-      const wearDark = tireWear * 13 + shoulderShade * 6 + (paveSeam + crackMask) * 26;
-
-      // Subtle pale limestone aggregate flecks scattered in the tarmac
-      const fleck = grit > 0.91 ? 18 : grit < 0.08 ? -14 : 0;
-
-      const baseR = 92 + aggregate + fleck - wearDark;
-      const baseG = 94 + aggregate + fleck - wearDark;
-      const baseB = 98 + aggregate * 0.96 + fleck - wearDark * 0.95;
-
-      // Blend warm sunlit coastal gravel dust into outer shoulder edge
-      const r = clampByte(baseR + dustWear * 56);
-      const g = clampByte(baseG + dustWear * 48);
-      const b = clampByte(baseB + dustWear * 32);
-
-      // Realistic matte asphalt (0.86..0.97) with slightly smoother rubber-polished tire tracks (0.74)
-      const roughNorm = Math.max(
-        0.72,
-        Math.min(
-          0.98,
-          0.91 - tireWear * 0.14 + (gravel - 0.5) * 0.08 + (grit - 0.5) * 0.06 + dustWear * 0.06
-        )
-      );
-      const roughByte = clampByte(roughNorm * 255);
-
-      // Heightfield for crisp tangent-space asphalt normal map
-      heightField[y * W + x] =
-        0.5 +
-        (gravel - 0.5) * 0.36 +
-        (grit - 0.5) * 0.34 +
-        (med - 0.5) * 0.18 -
-        paveSeam * 0.4 -
-        crackMask * 0.55;
-
-      const idx = (y * W + x) * 4;
-      aData[idx] = r;
-      aData[idx + 1] = g;
-      aData[idx + 2] = b;
-      aData[idx + 3] = 255;
-
-      rData[idx] = roughByte;
-      rData[idx + 1] = roughByte;
-      rData[idx + 2] = roughByte;
-      rData[idx + 3] = 255;
-    }
-  }
-
-  aCtx.putImageData(albedoImg, 0, 0);
-  rCtx.putImageData(roughImg, 0, 0);
-
-  // Paint slightly weathered realistic highway thermoplastics (keeps asphalt pores showing through!)
-  const paintWeatheredLine = (
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    color: string,
-    roughVal: number,
-    alpha = 0.88
-  ) => {
-    aCtx.save();
-    aCtx.globalAlpha = alpha;
-    aCtx.fillStyle = color;
-    aCtx.fillRect(x, y, w, h);
-    aCtx.restore();
-    const rv = clampByte(roughVal * 255);
-    rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-    rCtx.fillRect(x, y, w, h);
-  };
-
-  // Crisp weathered white outer shoulder lines
-  paintWeatheredLine(14, 0, 10, H, '#e9e6dc', 0.82, 0.86);
-  paintWeatheredLine(W - 24, 0, 10, H, '#e9e6dc', 0.82, 0.86);
-
-  // Authentic highway amber-gold double centerline
-  paintWeatheredLine(244, 0, 8, H, '#e8b434', 0.80, 0.90);
-  paintWeatheredLine(260, 0, 8, H, '#e8b434', 0.80, 0.90);
-
-  // Crisp slightly worn white lane dashes at 1/4 and 3/4 road width
-  aCtx.save();
-  aCtx.globalAlpha = 0.88;
-  aCtx.fillStyle = '#ece9df';
-  rCtx.fillStyle = 'rgb(206,206,206)';
-  for (let y = 24; y < H; y += 128) {
-    aCtx.beginPath();
-    aCtx.roundRect(124, y, 8, 68, 2);
-    aCtx.roundRect(380, y, 8, 68, 2);
-    aCtx.fill();
-
-    rCtx.beginPath();
-    rCtx.roundRect(124, y, 8, 68, 2);
-    rCtx.roundRect(380, y, 8, 68, 2);
-    rCtx.fill();
-  }
-  aCtx.restore();
-
-  // Subtle asphalt grain erosion back over painted stripes so markings look physically painted onto rough tarmac
-  const postImg = aCtx.getImageData(0, 0, W, H);
-  const pd = postImg.data;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const idx = (y * W + x) * 4;
-      const g = (hash2(x, y, W, H, 777) - 0.5) * 16;
-      pd[idx] = clampByte(pd[idx] + g);
-      pd[idx + 1] = clampByte(pd[idx + 1] + g);
-      pd[idx + 2] = clampByte(pd[idx + 2] + g);
-    }
-  }
-  aCtx.putImageData(postImg, 0, 0);
-
-  // Raised road-stud cat's eyes nestled between the double centerline
-  for (let y = 64; y < H; y += 128) {
-    aCtx.fillStyle = '#f2d98a';
-    aCtx.beginPath();
-    aCtx.roundRect(253, y, 6, 8, 2);
-    aCtx.fill();
-    rCtx.fillStyle = 'rgb(128,128,128)';
-    rCtx.fillRect(253, y, 6, 8);
-  }
-
-  return {
-    roadMap: toSmoothPbrTexture(
-      albedoCanvas,
-      THREE.ClampToEdgeWrapping,
-      THREE.RepeatWrapping,
-      true,
-      16
-    ),
-    // Lane-aligned packed PBR surface map (R paint integrity, G roughness w/ tire-wear grooves, B cavity)
-    roadRoughnessMap: createRoadPackedSurfaceMap(),
-    roadNormalMap: heightFieldToNormalTexture(
-      heightField,
-      W,
-      H,
-      1.65,
-      THREE.ClampToEdgeWrapping,
-      THREE.RepeatWrapping,
-      16
-    ),
-  };
-}
-
-/**
- * 512x512 realistic sunlit coastal grassland PBR texture set (albedo + normal + roughness).
- * Replaces blurry neon-green Play-Doh gradients with crisp tactile grass blades, dry straw, and soil pores.
- */
-function createTerrainTextures(): {
-  terrainMap: THREE.CanvasTexture;
-  terrainNormalMap: THREE.CanvasTexture;
-  terrainRoughnessMap: THREE.CanvasTexture;
-} {
-  const W = 512;
-  const H = 512;
-  const [c, ctx] = makeSmoothCanvas(W, H);
-  const [rc, rCtx] = makeSmoothCanvas(W, H);
-  const img = ctx.createImageData(W, H);
-  const rImg = rCtx.createImageData(W, H);
-  const data = img.data;
-  const rData = rImg.data;
-  const heightField = new Float32Array(W * H);
-
-  for (let y = 0; y < H; y++) {
-    const v = y / H;
-    for (let x = 0; x < W; x++) {
-      const u = x / W;
-
-      const broad = tileFbm(u, v, 4, 3, 211);
-      const clumps = tileFbm(u + 0.14, v * 0.88 + 0.27, 10, 3, 307);
-      const blades = tileNoise2D(u, v, 64, 96, 521);
-      const fine = hash2(x, y, W, H, 419);
-
-      // Earthy soil & dry coastal grass pockets mixed organically into sunlit olive-green grass
-      const soilMask = Math.max(0, Math.min(1, (0.42 - clumps) * 2.4));
-      const dryMask = Math.max(0, Math.min(1, (broad - 0.56) * 2.2));
-
-      const bladeVar = (blades - 0.5) * 34 + (fine - 0.5) * 24;
-      const clumpVar = (clumps - 0.5) * 28;
-
-      // Neutral-natural bright base (tinted cleanly by biome PBR terrain color in WorldRenderer)
-      let r = 174 + clumpVar * 0.9 + bladeVar * 0.85 + dryMask * 26 - soilMask * 16;
-      let g = 192 + clumpVar * 0.85 + bladeVar * 1.0 + dryMask * 12 - soilMask * 34;
-      let b = 148 + clumpVar * 0.55 + bladeVar * 0.65 - dryMask * 14 - soilMask * 30;
-
-      const idx = (y * W + x) * 4;
-      data[idx] = clampByte(r);
-      data[idx + 1] = clampByte(g);
-      data[idx + 2] = clampByte(b);
-      data[idx + 3] = 255;
-
-      const roughByte = clampByte(Math.max(0.86, Math.min(0.99, 0.94 + soilMask * 0.04 - (blades - 0.5) * 0.06)) * 255);
-      rData[idx] = roughByte;
-      rData[idx + 1] = roughByte;
-      rData[idx + 2] = roughByte;
-      rData[idx + 3] = 255;
-
-      heightField[y * W + x] =
-        0.5 + (clumps - 0.5) * 0.28 + (blades - 0.5) * 0.42 + (fine - 0.5) * 0.24 - soilMask * 0.22;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  rCtx.putImageData(rImg, 0, 0);
-
-  // Fine crisp organic grass blade & dry straw strokes (wrapped seamlessly)
-  ctx.lineCap = 'round';
-  for (let i = 0; i < 420; i++) {
-    const cx = hash2(i, 10, 1024, 1024, 1103) * W;
-    const cy = hash2(i, 11, 1024, 1024, 1109) * H;
-    const len = 5 + hash2(i, 12, 1024, 1024, 1117) * 9;
-    const kind = hash2(i, 13, 1024, 1024, 1123);
-    ctx.strokeStyle =
-      kind > 0.68
-        ? 'rgba(222, 214, 152, 0.34)' // sunlit dry coastal grass
-        : kind > 0.32
-          ? 'rgba(130, 166, 98, 0.34)' // natural olive blade
-          : 'rgba(84, 110, 66, 0.32)'; // deep turf shadow blade
-    ctx.lineWidth = 1.25;
-
-    for (let ox = -1; ox <= 1; ox++) {
-      for (let oy = -1; oy <= 1; oy++) {
-        const px = cx + ox * W;
-        const py = cy + oy * H;
-        if (px < -14 || px > W + 14 || py < -14 || py > H + 14) continue;
-        for (let b = -1; b <= 1; b++) {
-          const tipX = px + b * 3.2 + 1.2;
-          const tipY = py - len * (b === 0 ? 1.0 : 0.75);
-          ctx.beginPath();
-          ctx.moveTo(px + b * 1.1, py);
-          ctx.quadraticCurveTo(px + b * 2.0, py - len * 0.55, tipX, tipY);
-          ctx.stroke();
-        }
-      }
-    }
-  }
-
-  return {
-    terrainMap: toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 16),
-    terrainNormalMap: heightFieldToNormalTexture(
-      heightField,
-      W,
-      H,
-      2.2,
-      THREE.RepeatWrapping,
-      THREE.RepeatWrapping,
-      16
-    ),
-    terrainRoughnessMap: toSmoothPbrTexture(rc, THREE.RepeatWrapping, THREE.RepeatWrapping, false, 8),
-  };
-}
-
-/**
- * 256x256 realistic weathered painted concrete racing curb PBR set (albedo + normal + roughness).
- */
-function createCurbTextures(): {
-  curbMap: THREE.CanvasTexture;
-  curbNormalMap: THREE.CanvasTexture;
-  curbRoughnessMap: THREE.CanvasTexture;
-} {
-  const W = 256;
-  const H = 256;
-  const [c, ctx] = makeSmoothCanvas(W, H);
-  const [rc, rCtx] = makeSmoothCanvas(W, H);
-
-  // Top half: weathered racing crimson paint over concrete
-  const redGrad = ctx.createLinearGradient(0, 0, W, 0);
-  redGrad.addColorStop(0, '#962830');
-  redGrad.addColorStop(0.14, '#bd3840');
-  redGrad.addColorStop(0.5, '#c93f47');
-  redGrad.addColorStop(0.86, '#b5343c');
-  redGrad.addColorStop(1, '#85222a');
-  ctx.fillStyle = redGrad;
-  ctx.fillRect(0, 0, W, 128);
-
-  // Bottom half: weathered off-white painted concrete
-  const whiteGrad = ctx.createLinearGradient(0, 0, W, 0);
-  whiteGrad.addColorStop(0, '#b5b1a6');
-  whiteGrad.addColorStop(0.14, '#d8d4c8');
-  whiteGrad.addColorStop(0.5, '#e2dfd4');
-  whiteGrad.addColorStop(0.86, '#d2cec2');
-  whiteGrad.addColorStop(1, '#a9a59a');
-  ctx.fillStyle = whiteGrad;
-  ctx.fillRect(0, 128, W, 128);
-
-  // Concrete block expansion joints
-  const drawJoint = (y: number) => {
-    const g = ctx.createLinearGradient(0, y - 5, 0, y + 5);
-    g.addColorStop(0, 'rgba(28, 30, 34, 0)');
-    g.addColorStop(0.45, 'rgba(28, 30, 34, 0.58)');
-    g.addColorStop(0.62, 'rgba(245, 240, 228, 0.22)');
-    g.addColorStop(1, 'rgba(245, 240, 228, 0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y - 5, W, 10);
-  };
-  drawJoint(128);
-  drawJoint(254);
-
-  const img = ctx.getImageData(0, 0, W, H);
-  const rImg = rCtx.createImageData(W, H);
-  const d = img.data;
-  const rd = rImg.data;
-  const heightField = new Float32Array(W * H);
-
-  for (let y = 0; y < H; y++) {
-    const v = y / H;
-    const jointDip =
-      Math.exp(-Math.pow((y - 128) / 3.2, 2)) +
-      Math.exp(-Math.pow((y < 12 ? y : 256 - y) / 3.2, 2));
-    for (let x = 0; x < W; x++) {
-      const u = x / W;
-      const concrete = (tileFbm(u, v, 14, 3, 601) - 0.5) * 26;
-      const pores = (hash2(x, y, W, H, 617) - 0.5) * 20;
-      // Rubber tire scuffing near inner edge
-      const scuff = u < 0.25 ? (0.25 - u) * 4 * (tileFbm(u, v, 8, 2, 643) > 0.54 ? 26 : 0) : 0;
-      const idx = (y * W + x) * 4;
-      d[idx] = clampByte(d[idx] + concrete + pores - scuff);
-      d[idx + 1] = clampByte(d[idx + 1] + concrete * 0.98 + pores - scuff);
-      d[idx + 2] = clampByte(d[idx + 2] + concrete * 0.95 + pores - scuff);
-
-      const rb = clampByte(Math.max(0.84, Math.min(0.98, 0.92 + (pores / 255) * 0.3)) * 255);
-      rd[idx] = rb;
-      rd[idx + 1] = rb;
-      rd[idx + 2] = rb;
-      rd[idx + 3] = 255;
-
-      heightField[y * W + x] =
-        0.5 + (concrete / 100) * 0.45 + (pores / 100) * 0.35 - jointDip * 0.65;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  rCtx.putImageData(rImg, 0, 0);
-
-  return {
-    curbMap: toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.RepeatWrapping, true, 16),
-    curbNormalMap: heightFieldToNormalTexture(
-      heightField,
-      W,
-      H,
-      2.0,
-      THREE.RepeatWrapping,
-      THREE.RepeatWrapping,
-      16
-    ),
-    curbRoughnessMap: toSmoothPbrTexture(rc, THREE.RepeatWrapping, THREE.RepeatWrapping, false, 8),
-  };
+  const tex = new THREE.DataTexture(d, W, H, THREE.RGBAFormat);
+  tex.flipY = true;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 16;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**
@@ -771,7 +310,7 @@ function drawPainterlyZeldaCloud(
 /**
  * 512x256 radiant Zelda: Breath of the Wild / Hyrule atmospheric sky dome texture for each weather state.
  */
-function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
+function createHqSkyTexture(weather: WeatherId): THREE.Texture {
   const W = 512;
   const H = 256;
   const [c, ctx] = makeSmoothCanvas(W, H);
@@ -1045,7 +584,7 @@ function createHqSkyTexture(weather: WeatherId): THREE.CanvasTexture {
   return toSmoothPbrTexture(c, THREE.RepeatWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
-function createRadialShadowTexture(): THREE.CanvasTexture {
+function createRadialShadowTexture(): THREE.Texture {
   const [c, ctx] = makeSmoothCanvas(128, 128);
   // Deep grounded neutral-charcoal PBR contact occlusion shadow so bikes & cars anchor solidly to asphalt
   const g = ctx.createRadialGradient(64, 64, 5, 64, 64, 60);
@@ -1061,7 +600,7 @@ function createRadialShadowTexture(): THREE.CanvasTexture {
 /**
  * Sheikah-Shrine / Zelda ancient-tech glowing cyan & warm ancient-gold chevron boost pad!
  */
-function createBoostPadTexture(): THREE.CanvasTexture {
+function createBoostPadTexture(): THREE.Texture {
   const [c, ctx] = makeSmoothCanvas(256, 512);
 
   // Dark carved Sheikah stone-slate base
@@ -1137,7 +676,7 @@ function createHqBillboardTexture(
   stripe: string,
   ink: string,
   accentDiamond: string
-): THREE.CanvasTexture {
+): THREE.Texture {
   const [c, ctx] = makeSmoothCanvas(512, 256);
   const grad = ctx.createLinearGradient(0, 0, 512, 256);
   grad.addColorStop(0, bgTop);
@@ -1184,7 +723,7 @@ function createHqBillboardTexture(
   return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
-function createHqLapArchTexture(): THREE.CanvasTexture {
+function createHqLapArchTexture(): THREE.Texture {
   const [c, ctx] = makeSmoothCanvas(1024, 192);
   const bg = ctx.createLinearGradient(0, 0, 1024, 0);
   bg.addColorStop(0, '#132746');
@@ -1219,7 +758,7 @@ function createHqLapArchTexture(): THREE.CanvasTexture {
   return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
-function createHqGasSignTexture(): THREE.CanvasTexture {
+function createHqGasSignTexture(): THREE.Texture {
   const [c, ctx] = makeSmoothCanvas(1024, 220);
   const grad = ctx.createLinearGradient(0, 0, 0, 220);
   grad.addColorStop(0, '#e63946');
@@ -1243,7 +782,7 @@ function createHqGasSignTexture(): THREE.CanvasTexture {
   return toSmoothPbrTexture(c, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, true, 4);
 }
 
-function createHqDinerSignTexture(): THREE.CanvasTexture {
+function createHqDinerSignTexture(): THREE.Texture {
   const [c, ctx] = makeSmoothCanvas(1024, 220);
   const grad = ctx.createLinearGradient(0, 0, 1024, 220);
   grad.addColorStop(0, '#963818');
@@ -1387,15 +926,23 @@ function createHqArchBlockTextures(): HqArchBlockTextures {
   return { grass, stone, wood, brick, road };
 }
 
+function getOrCreateHqSky(weather: WeatherId): THREE.Texture {
+  const existing = _lazyHqSkies[weather];
+  if (existing) return existing;
+  const tex = createHqSkyTexture(weather);
+  _lazyHqSkies[weather] = tex;
+  return tex;
+}
+
 /**
- * Returns the singleton smooth stylized 512x512 Zelda/Hyrule texture atlas for High-Quality mode.
+ * Returns the singleton smooth stylized Zelda/Hyrule texture atlas for High-Quality mode.
+ * Unused procedural road/terrain/curb maps (superseded by real CC0 PBR textures) are omitted,
+ * and legacy sky dome maps are created lazily on demand.
  */
 export function getHqAtlas(): HqTextureAtlas {
   if (_cachedHqAtlas) return _cachedHqAtlas;
 
-  const { roadMap, roadRoughnessMap, roadNormalMap } = createRoadTextures();
-  const { terrainMap, terrainNormalMap, terrainRoughnessMap } = createTerrainTextures();
-  const { curbMap, curbNormalMap, curbRoughnessMap } = createCurbTextures();
+  const roadRoughnessMap = createRoadPackedSurfaceMap();
   const radialShadowMap = createRadialShadowTexture();
   const boostPadMap = createBoostPadTexture();
   const billboardMaps = [
@@ -1441,24 +988,8 @@ export function getHqAtlas(): HqTextureAtlas {
   const dinerSignMap = createHqDinerSignTexture();
   const archBlockMaps = createHqArchBlockTextures();
 
-  const skyTextures: Record<WeatherId, THREE.CanvasTexture> = {
-    clear: createHqSkyTexture('clear'),
-    sunset: createHqSkyTexture('sunset'),
-    storm: createHqSkyTexture('storm'),
-    fog: createHqSkyTexture('fog'),
-    snow: createHqSkyTexture('snow'),
-  };
-
   _cachedHqAtlas = {
-    roadMap,
     roadRoughnessMap,
-    roadNormalMap,
-    terrainMap,
-    terrainNormalMap,
-    terrainRoughnessMap,
-    curbMap,
-    curbNormalMap,
-    curbRoughnessMap,
     radialShadowMap,
     boostPadMap,
     billboardMaps,
@@ -1466,10 +997,7 @@ export function getHqAtlas(): HqTextureAtlas {
     gasSignMap,
     dinerSignMap,
     archBlockMaps,
-    skyTextures,
-    getSky(weather: WeatherId): THREE.CanvasTexture {
-      return skyTextures[weather] ?? skyTextures.clear;
-    },
+    getSky: getOrCreateHqSky,
   };
 
   return _cachedHqAtlas;

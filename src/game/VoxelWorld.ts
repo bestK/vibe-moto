@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { HqAssetBank } from './HqAssets';
+import { canvasToDataTexture } from './CanvasTextureUtils';
 import { getRealPbrBank } from './PbrAssets';
 import { createZeldaToonMaterial } from './ZeldaToon';
 import {
@@ -241,14 +242,13 @@ function createPixelCanvas16(): [HTMLCanvasElement, CanvasRenderingContext2D] {
   return [c, ctx];
 }
 
-function toBlockTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+function toBlockTexture(canvas: HTMLCanvasElement): THREE.Texture {
+  return canvasToDataTexture(canvas, {
+    magFilter: THREE.NearestFilter,
+    minFilter: THREE.NearestFilter,
+    generateMipmaps: false,
+    colorSpace: THREE.SRGBColorSpace,
+  });
 }
 
 function hash2d(x: number, y: number, seed: number): number {

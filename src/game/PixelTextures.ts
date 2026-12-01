@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { t } from '../i18n';
+import { canvasToDataTexture } from './CanvasTextureUtils';
 import { drawRiderAvatarToContext } from './PixelAvatars';
 import type { WeatherId } from './WeatherSystem';
 
@@ -17,45 +18,43 @@ function toCrispTexture(
   repeatX = 1,
   repeatY = 1,
   srgb = true
-): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.wrapS = repeatX > 1 || repeatX === 0 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.wrapT = repeatY > 1 || repeatY === 0 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  if (repeatX > 0 && repeatY > 0) {
-    tex.repeat.set(repeatX, repeatY);
-  }
-  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+): THREE.Texture {
+  return canvasToDataTexture(canvas, {
+    magFilter: THREE.NearestFilter,
+    minFilter: THREE.NearestFilter,
+    generateMipmaps: false,
+    wrapS: repeatX > 1 || repeatX === 0 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping,
+    wrapT: repeatY > 1 || repeatY === 0 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping,
+    repeatX,
+    repeatY,
+    colorSpace: srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace,
+  });
 }
 
 export interface PixelTextureAtlas {
-  road: THREE.CanvasTexture;
-  curb: THREE.CanvasTexture;
-  terrain: THREE.CanvasTexture;
-  sky: THREE.CanvasTexture;
-  getSky(weather: WeatherId): THREE.CanvasTexture;
-  headlightBeam: THREE.CanvasTexture;
-  wheel: THREE.CanvasTexture;
-  boostPad: THREE.CanvasTexture;
-  billboards: THREE.CanvasTexture[];
-  bark: THREE.CanvasTexture;
-  foliagePine: THREE.CanvasTexture;
-  foliagePalm: THREE.CanvasTexture;
-  canyonRock: THREE.CanvasTexture;
-  carWindows: THREE.CanvasTexture;
-  crate: THREE.CanvasTexture;
-  lapArch: THREE.CanvasTexture;
-  hitWords: Record<string, THREE.CanvasTexture>;
+  road: THREE.Texture;
+  curb: THREE.Texture;
+  terrain: THREE.Texture;
+  sky: THREE.Texture;
+  getSky(weather: WeatherId): THREE.Texture;
+  headlightBeam: THREE.Texture;
+  wheel: THREE.Texture;
+  boostPad: THREE.Texture;
+  billboards: THREE.Texture[];
+  bark: THREE.Texture;
+  foliagePine: THREE.Texture;
+  foliagePalm: THREE.Texture;
+  canyonRock: THREE.Texture;
+  carWindows: THREE.Texture;
+  crate: THREE.Texture;
+  lapArch: THREE.Texture;
+  hitWords: Record<string, THREE.Texture>;
 }
 
 let _cachedAtlas: PixelTextureAtlas | null = null;
-const _lazySkies: Partial<Record<WeatherId, THREE.CanvasTexture>> = {};
+const _lazySkies: Partial<Record<WeatherId, THREE.Texture>> = {};
 
-function getOrCreateSky(weather: WeatherId): THREE.CanvasTexture {
+function getOrCreateSky(weather: WeatherId): THREE.Texture {
   const existing = _lazySkies[weather];
   if (existing) return existing;
   const tex = createSkyTexture(weather);
@@ -109,7 +108,7 @@ export function getPixelAtlas(): PixelTextureAtlas {
  * Crisp HD-pixel 4-lane asphalt with subtle dithering, tire wear strips,
  * yellow double centerline, dashed white lane dividers, and edge lines.
  */
-function createRoadTexture(): THREE.CanvasTexture {
+function createRoadTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(128, 128);
   ctx.fillStyle = '#2d3446';
   ctx.fillRect(0, 0, 128, 128);
@@ -162,7 +161,7 @@ function createRoadTexture(): THREE.CanvasTexture {
 /**
  * Red & warm ivory arcade pixel rumble strip curb.
  */
-function createCurbTexture(): THREE.CanvasTexture {
+function createCurbTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(16, 32);
   ctx.fillStyle = '#e8414f';
   ctx.fillRect(0, 0, 16, 16);
@@ -186,7 +185,7 @@ function createCurbTexture(): THREE.CanvasTexture {
  * High-luminance neutral pixel grass/earth texture so biome & weather material tints
  * stay vivid and clean instead of double-darkening into mud.
  */
-function createTerrainTexture(): THREE.CanvasTexture {
+function createTerrainTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(64, 64);
   ctx.fillStyle = '#d4dccb';
   ctx.fillRect(0, 0, 64, 64);
@@ -216,7 +215,7 @@ function createTerrainTexture(): THREE.CanvasTexture {
  * Compact 256x128 HD-pixel weather sky dome generator (75% less VRAM than 512x256,
  * lazily instantiated per weather with smooth 2px stepped atmospheric bands).
  */
-function createSkyTexture(weather: WeatherId): THREE.CanvasTexture {
+function createSkyTexture(weather: WeatherId): THREE.Texture {
   const W = 256;
   const H = 128;
   const [c, ctx] = makePixelCanvas(W, H);
@@ -436,7 +435,7 @@ function createSkyTexture(weather: WeatherId): THREE.CanvasTexture {
  * Soft conical pixel-arcade headlight ground glow texture (narrow at bike nose,
  * fanning forward and fading cleanly to zero at edges — never a harsh rectangle).
  */
-function createHeadlightBeamTexture(): THREE.CanvasTexture {
+function createHeadlightBeamTexture(): THREE.Texture {
   const W = 64;
   const H = 128;
   const [c, ctx] = makePixelCanvas(W, H);
@@ -464,19 +463,18 @@ function createHeadlightBeamTexture(): THREE.CanvasTexture {
     }
   }
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+  return canvasToDataTexture(c, {
+    magFilter: THREE.LinearFilter,
+    minFilter: THREE.LinearFilter,
+    generateMipmaps: false,
+    colorSpace: THREE.SRGBColorSpace,
+  });
 }
 
 /**
  * Crisp pixel tire sidewall & alloy rim spokes.
  */
-function createWheelTexture(): THREE.CanvasTexture {
+function createWheelTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(32, 32);
   ctx.fillStyle = '#181920';
   ctx.fillRect(0, 0, 32, 32);
@@ -514,7 +512,7 @@ function createWheelTexture(): THREE.CanvasTexture {
 /**
  * Neon cyan/yellow chevron speed boost pad.
  */
-function createBoostPadTexture(): THREE.CanvasTexture {
+function createBoostPadTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(32, 64);
   ctx.fillStyle = '#10192b';
   ctx.fillRect(0, 0, 32, 64);
@@ -534,7 +532,7 @@ function createBoostPadTexture(): THREE.CanvasTexture {
   return toCrispTexture(c, 1, 1);
 }
 
-function createBillboardTexture(text: string, fg: string, bg: string, border: string): THREE.CanvasTexture {
+function createBillboardTexture(text: string, fg: string, bg: string, border: string): THREE.Texture {
   const [c, ctx] = makePixelCanvas(96, 48);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 96, 48);
@@ -554,7 +552,7 @@ function createBillboardTexture(text: string, fg: string, bg: string, border: st
   return toCrispTexture(c, 1, 1);
 }
 
-function createBarkTexture(): THREE.CanvasTexture {
+function createBarkTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(16, 16);
   ctx.fillStyle = '#5c3d2e';
   ctx.fillRect(0, 0, 16, 16);
@@ -568,7 +566,7 @@ function createBarkTexture(): THREE.CanvasTexture {
   return toCrispTexture(c, 1, 1);
 }
 
-function createFoliageTexture(dark: string, mid: string, light: string): THREE.CanvasTexture {
+function createFoliageTexture(dark: string, mid: string, light: string): THREE.Texture {
   const [c, ctx] = makePixelCanvas(16, 16);
   ctx.fillStyle = mid;
   ctx.fillRect(0, 0, 16, 16);
@@ -587,7 +585,7 @@ function createFoliageTexture(dark: string, mid: string, light: string): THREE.C
   return toCrispTexture(c, 1, 1);
 }
 
-function createRockTexture(): THREE.CanvasTexture {
+function createRockTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(16, 16);
   ctx.fillStyle = '#c96c4a';
   ctx.fillRect(0, 0, 16, 16);
@@ -600,7 +598,7 @@ function createRockTexture(): THREE.CanvasTexture {
   return toCrispTexture(c, 1, 1);
 }
 
-function createCarWindowTexture(): THREE.CanvasTexture {
+function createCarWindowTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(16, 16);
   ctx.fillStyle = '#1c2838';
   ctx.fillRect(0, 0, 16, 16);
@@ -611,7 +609,7 @@ function createCarWindowTexture(): THREE.CanvasTexture {
   return toCrispTexture(c, 1, 1);
 }
 
-function createComicBurstTexture(label: string, fill: string, stroke: string): THREE.CanvasTexture {
+function createComicBurstTexture(label: string, fill: string, stroke: string): THREE.Texture {
   const [c, ctx] = makePixelCanvas(128, 64);
   ctx.clearRect(0, 0, 128, 64);
 
@@ -658,7 +656,7 @@ function createComicBurstTexture(label: string, fill: string, stroke: string): T
   return toCrispTexture(c, 1, 1);
 }
 
-function createLapArchTexture(): THREE.CanvasTexture {
+function createLapArchTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(192, 32);
   ctx.fillStyle = '#0d101d';
   ctx.fillRect(0, 0, 192, 32);
@@ -705,7 +703,7 @@ function createLapArchTexture(): THREE.CanvasTexture {
   return toCrispTexture(c, 1, 1);
 }
 
-function createMysteryCrateTexture(): THREE.CanvasTexture {
+function createMysteryCrateTexture(): THREE.Texture {
   const [c, ctx] = makePixelCanvas(32, 32);
   ctx.fillStyle = '#18142b';
   ctx.fillRect(0, 0, 32, 32);
@@ -781,7 +779,8 @@ export function drawNameplateCanvas(
   ownerId = '',
   enraged = false
 ): void {
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   ctx.imageSmoothingEnabled = false;
   const w = canvas.width;
   const h = canvas.height;
