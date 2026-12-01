@@ -10917,3 +10917,149 @@ html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-status-badge {
   height: 16px;
   font-size: 9.5px;
 }
+
+/* ============================================================================
+   Radial Wheel Outside-Fan 360-deg Directional Aiming (.vm-radial-wheel-aim-*)
+   ============================================================================ */
+
+@keyframes vm-wheel-aim-dash {
+  from {
+    stroke-dashoffset: 34;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vm-wheel-aim-ring-spin {
+  from {
+    stroke-dashoffset: 22;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vm-wheel-aim-reticle-pulse {
+  0%,
+  100% {
+    stroke-opacity: 0.72;
+  }
+  50% {
+    stroke-opacity: 1;
+  }
+}
+
+.vm-radial-wheel-backdrop.is-aiming {
+  fill: rgba(10, 15, 26, 0.24);
+  stroke: rgba(255, 255, 255, 0.08);
+  transition: fill 110ms ease, stroke 110ms ease;
+}
+
+.vm-radial-wheel-layers.is-aiming {
+  opacity: 0.34;
+  transition: opacity 110ms ease;
+}
+
+.vm-radial-wheel-layers.is-aiming .vm-radial-wheel-sector.is-selected .vm-radial-wheel-sector-bg {
+  fill: rgba(235, 246, 255, 0.26);
+  stroke: var(--vm-wheel-accent, rgba(120, 180, 248, 0.92));
+  stroke-width: 1.8;
+}
+
+.vm-radial-wheel-center.is-aiming .vm-radial-wheel-center-ring {
+  fill: rgba(16, 22, 34, 0.42);
+  stroke: var(--vm-wheel-accent, rgba(120, 180, 248, 0.72));
+  stroke-width: 1.6;
+}
+
+.vm-radial-wheel-aim {
+  pointer-events: none;
+  transition: opacity 95ms ease;
+}
+
+.vm-radial-wheel-aim.is-active {
+  opacity: 1;
+}
+
+.vm-radial-wheel-aim-ring {
+  fill: rgba(16, 24, 38, 0.34);
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 8px var(--vm-wheel-accent, rgba(120, 180, 248, 0.65)));
+  transition: stroke 90ms ease, opacity 90ms ease;
+}
+
+.vm-radial-wheel-aim-ring-outer {
+  fill: none;
+  animation: vm-wheel-aim-ring-spin 1.35s linear infinite;
+}
+
+.vm-radial-wheel-aim-arrow {
+  pointer-events: none;
+}
+
+.vm-radial-wheel-aim-shaft-glow {
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 10px var(--vm-wheel-accent, rgba(120, 180, 248, 0.85)));
+}
+
+.vm-radial-wheel-aim-shaft {
+  stroke-linecap: round;
+  animation: vm-wheel-aim-dash 0.62s linear infinite;
+  filter: drop-shadow(0 0 6px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-aim-chevrons {
+  pointer-events: none;
+}
+
+.vm-radial-wheel-aim-chevron {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 4px var(--vm-wheel-accent, rgba(120, 180, 248, 0.85)));
+}
+
+.vm-radial-wheel-aim-head {
+  filter: drop-shadow(0 0 7px var(--vm-wheel-accent, rgba(120, 180, 248, 0.95)));
+}
+
+.vm-radial-wheel-aim-reticle-ring {
+  animation: vm-wheel-aim-reticle-pulse 0.9s ease-in-out infinite;
+  filter: drop-shadow(0 0 6px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-aim-reticle-dot {
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.9));
+}
+
+.vm-radial-wheel-status.is-aiming {
+  background: rgba(14, 22, 36, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 0 0 1.25px var(--vm-wheel-accent, rgba(120, 180, 248, 0.72)),
+    0 0 18px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 38%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.48);
+}
+
+.vm-radial-wheel-aim-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 26%, rgba(255, 255, 255, 0.14));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 55%, rgba(255, 255, 255, 0.25));
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-aim-tag {
+  height: 16px;
+  padding: 0 6px;
+  font-size: 9.5px;
+}

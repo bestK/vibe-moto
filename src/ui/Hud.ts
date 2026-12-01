@@ -39,6 +39,9 @@ import {
 } from './PixelIcons';
 import {
   RadialWheelOverlay,
+  type RadialWheelAim,
+  type RadialWheelCloseInfo,
+  type RadialWheelHoverMeta,
   type RadialWheelItem,
   type RadialWheelLayer,
   type RadialWheelSelection,
@@ -144,7 +147,12 @@ export interface HudCallbacks {
   onDrawerToggle?(open: boolean): void;
   onTogglePerf?(): boolean;
   onToggleSkillMode?(): void;
-  onCastAbility?(id: AbilityId): void;
+  onCastAbility?(id: AbilityId, aim?: RadialWheelAim | null): void;
+  onSkillWheelAimChange?(id: AbilityId, aim: RadialWheelAim | null): void;
+  onWheelOpen?(): void;
+  onWheelTick?(layer: number, isLayerSwitch: boolean): void;
+  onWheelConfirm?(): void;
+  onWheelClose?(cancelled: boolean): void;
   getAbilityCooldown?(id: AbilityId): { remaining: number; total: number } | null;
   onReplayTutorial?(): void;
 }
@@ -5430,7 +5438,18 @@ export class Hud {
       defaultSlots: [2, 0], // Default block 3 (WOOD planks)
       allowSelectDisabled: true,
       getLayers: () => this.buildMaterialWheelLayers(),
+      onOpen: () => {
+        this.callbacks.onWheelOpen?.();
+      },
+      onHoverChange: (sel: RadialWheelSelection | null, meta?: RadialWheelHoverMeta) => {
+        if (!sel) return;
+        this.callbacks.onWheelTick?.(sel.layer, Boolean(meta?.isLayerSwitch));
+      },
+      onClose: (info?: RadialWheelCloseInfo) => {
+        this.callbacks.onWheelClose?.(Boolean(info?.cancelled));
+      },
       onSelect: (sel: RadialWheelSelection) => {
+        this.callbacks.onWheelConfirm?.();
         const parsed = Number(sel.item.id);
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) return;
         const blockId = parsed as BlockType;
@@ -5460,10 +5479,29 @@ export class Hud {
       defaultLayer: 0,
       defaultSlots: [0, 0],
       allowSelectDisabled: true,
+      enableDirectionalAim: true,
       getLayers: () => this.buildSkillWheelLayers(),
-      onSelect: (sel: RadialWheelSelection) => {
+      onOpen: () => {
+        this.callbacks.onWheelOpen?.();
+      },
+      onHoverChange: (sel: RadialWheelSelection | null, meta?: RadialWheelHoverMeta) => {
+        if (!sel) return;
+        this.callbacks.onWheelTick?.(
+          sel.layer,
+          Boolean(meta?.isLayerSwitch || meta?.enteringAim)
+        );
+      },
+      onAimChange: (sel: RadialWheelSelection, aim: RadialWheelAim | null) => {
         const abilityId = sel.item.id as AbilityId;
-        this.callbacks.onCastAbility?.(abilityId);
+        this.callbacks.onSkillWheelAimChange?.(abilityId, aim);
+      },
+      onClose: (info?: RadialWheelCloseInfo) => {
+        this.callbacks.onWheelClose?.(Boolean(info?.cancelled));
+      },
+      onSelect: (sel: RadialWheelSelection, aim?: RadialWheelAim | null) => {
+        this.callbacks.onWheelConfirm?.();
+        const abilityId = sel.item.id as AbilityId;
+        this.callbacks.onCastAbility?.(abilityId, aim ?? null);
       },
     });
 

@@ -320,6 +320,10 @@ export class RetroAudio {
   private lastWandCollapseVoiceMs = -1e9;
   private lastWandSlowIdx = -1;
   private lastWandCollapseIdx = -1;
+  private lastWheelOpenMs = -1e9;
+  private lastWheelTickMs = -1e9;
+  private lastWheelConfirmMs = -1e9;
+  private lastWheelCloseMs = -1e9;
   private footstepParity = 1;
 
   private muted = false;
@@ -3798,5 +3802,286 @@ export class RetroAudio {
     g.connect(this.sfxBus);
     osc.start(now);
     osc.stop(now + 0.05);
+  }
+
+  /**
+   * Smooth airy rising glass-whoosh + soft crystalline pop (~0.14s) when a radial wheel expands.
+   */
+  playWheelOpen(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    if (perfNow - this.lastWheelOpenMs < 45) return;
+    this.lastWheelOpenMs = perfNow;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const noiseBuf = this.pinkNoiseBuffer ?? this.noiseBuffer;
+
+    // 1. Airy rising glass-whoosh filtered noise (~0.135s)
+    if (noiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuf;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(640, now);
+      bp.frequency.exponentialRampToValueAtTime(2480, now + 0.125);
+      bp.Q.value = 1.65;
+
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.06, now + 0.032);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.138);
+
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.sfxBus);
+      src.start(now, Math.random() * 1.3, 0.145);
+    }
+
+    // 2. Soft crystalline pop (fundamental sine rising smoothly)
+    const body = ctx.createOscillator();
+    const bodyGain = ctx.createGain();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(520, now);
+    body.frequency.exponentialRampToValueAtTime(880, now + 0.095);
+    bodyGain.gain.setValueAtTime(0.0001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.092, now + 0.012);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.138);
+    body.connect(bodyGain);
+    bodyGain.connect(this.sfxBus);
+    body.start(now);
+    body.stop(now + 0.145);
+
+    // 3. Delicate crystalline upper shimmer (5th/octave overtone)
+    const shimmer = ctx.createOscillator();
+    const shimmerGain = ctx.createGain();
+    shimmer.type = 'sine';
+    shimmer.frequency.setValueAtTime(1320, now + 0.01);
+    shimmer.frequency.exponentialRampToValueAtTime(1760, now + 0.105);
+    shimmerGain.gain.setValueAtTime(0.0001, now + 0.01);
+    shimmerGain.gain.linearRampToValueAtTime(0.036, now + 0.022);
+    shimmerGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.132);
+    shimmer.connect(shimmerGain);
+    shimmerGain.connect(this.sfxBus);
+    shimmer.start(now + 0.01);
+    shimmer.stop(now + 0.14);
+  }
+
+  /**
+   * Crisp delicate tactile detent click (~0.035s) when gliding across radial slots
+   * (slightly higher pitch on L2 vs L1), or distinct soft dual-tone notch shift (~0.075s)
+   * when switching between concentric layers.
+   */
+  playWheelTick(layer = 0, isLayerSwitch = false): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    const cooldown = isLayerSwitch ? 30 : 20;
+    if (perfNow - this.lastWheelTickMs < cooldown) return;
+    this.lastWheelTickMs = perfNow;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const layerIdx = Math.max(0, Math.floor(layer));
+
+    if (isLayerSwitch) {
+      // Distinct soft dual-tone notch shift (~0.075s)
+      const ascending = layerIdx > 0;
+      const f1Start = ascending ? 620 : 860;
+      const f1End = ascending ? 540 : 720;
+      const f2Start = ascending ? 960 : 650;
+      const f2End = ascending ? 1140 : 540;
+
+      // First notch detent
+      const osc1 = ctx.createOscillator();
+      const g1 = ctx.createGain();
+      osc1.type = 'triangle';
+      osc1.frequency.setValueAtTime(f1Start, now);
+      osc1.frequency.exponentialRampToValueAtTime(f1End, now + 0.028);
+      g1.gain.setValueAtTime(0.0001, now);
+      g1.gain.linearRampToValueAtTime(0.075, now + 0.004);
+      g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+      osc1.connect(g1);
+      g1.connect(this.sfxBus);
+      osc1.start(now);
+      osc1.stop(now + 0.036);
+
+      // Second settled ring tone
+      const t2 = now + 0.024;
+      const osc2 = ctx.createOscillator();
+      const g2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(f2Start, t2);
+      osc2.frequency.exponentialRampToValueAtTime(f2End, t2 + 0.046);
+      g2.gain.setValueAtTime(0.0001, t2);
+      g2.gain.linearRampToValueAtTime(0.095, t2 + 0.005);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.052);
+      osc2.connect(g2);
+      g2.connect(this.sfxBus);
+      osc2.start(t2);
+      osc2.stop(t2 + 0.056);
+
+      // Subtle tactile air tick on the layer step
+      if (this.noiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'bandpass';
+        hp.frequency.setValueAtTime(ascending ? 2600 : 1950, t2);
+        hp.Q.value = 2.0;
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, t2);
+        ng.gain.linearRampToValueAtTime(0.03, t2 + 0.003);
+        ng.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.022);
+        src.connect(hp);
+        hp.connect(ng);
+        ng.connect(this.sfxBus);
+        src.start(t2, Math.random() * 1.4, 0.026);
+      }
+      return;
+    }
+
+    // Standard single-slot tactile detent click (~0.035s), higher pitch on L2+ vs L1
+    const jitter = 1 + (Math.random() * 2 - 1) * 0.018;
+    const baseHz = (layerIdx >= 1 ? 1140 : 880) * jitter;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseHz, now);
+    osc.frequency.exponentialRampToValueAtTime(baseHz * 0.72, now + 0.03);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.0025);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+    osc.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.038);
+
+    // Micro crisp transient click
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(layerIdx >= 1 ? 3800 : 3200, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.026, now + 0.002);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.014);
+      src.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.sfxBus);
+      src.start(now, Math.random() * 1.4, 0.018);
+    }
+  }
+
+  /**
+   * Clean bright confirmation chime/lock (~0.14s) when releasing on a valid radial slot.
+   */
+  playWheelConfirm(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    if (perfNow - this.lastWheelConfirmMs < 45) return;
+    this.lastWheelConfirmMs = perfNow;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Crisp tactile lock click-pop
+    const lock = ctx.createOscillator();
+    const lockGain = ctx.createGain();
+    lock.type = 'triangle';
+    lock.frequency.setValueAtTime(780, now);
+    lock.frequency.exponentialRampToValueAtTime(1180, now + 0.042);
+    lockGain.gain.setValueAtTime(0.0001, now);
+    lockGain.gain.linearRampToValueAtTime(0.082, now + 0.004);
+    lockGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
+    lock.connect(lockGain);
+    lockGain.connect(this.sfxBus);
+    lock.start(now);
+    lock.stop(now + 0.058);
+
+    // 2. Clean bright crystalline chime (C6 + G6 perfect fifth)
+    const tChime = now + 0.02;
+    const chime1 = ctx.createOscillator();
+    const cg1 = ctx.createGain();
+    chime1.type = 'sine';
+    chime1.frequency.setValueAtTime(1046.5, tChime);
+    chime1.frequency.exponentialRampToValueAtTime(1062, tChime + 0.11);
+    cg1.gain.setValueAtTime(0.0001, tChime);
+    cg1.gain.linearRampToValueAtTime(0.095, tChime + 0.006);
+    cg1.gain.exponentialRampToValueAtTime(0.0001, tChime + 0.12);
+    chime1.connect(cg1);
+    cg1.connect(this.sfxBus);
+    chime1.start(tChime);
+    chime1.stop(tChime + 0.125);
+
+    const chime2 = ctx.createOscillator();
+    const cg2 = ctx.createGain();
+    chime2.type = 'sine';
+    chime2.frequency.setValueAtTime(1568, tChime + 0.008);
+    cg2.gain.setValueAtTime(0.0001, tChime + 0.008);
+    cg2.gain.linearRampToValueAtTime(0.048, tChime + 0.015);
+    cg2.gain.exponentialRampToValueAtTime(0.0001, tChime + 0.118);
+    chime2.connect(cg2);
+    cg2.connect(this.sfxBus);
+    chime2.start(tChime + 0.008);
+    chime2.stop(tChime + 0.124);
+  }
+
+  /**
+   * Soft downward muted glass tuck/whoosh (~0.11s) when cancelling at center or dismissing wheel.
+   */
+  playWheelClose(cancelled = false): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    if (perfNow - this.lastWheelCloseMs < 45) return;
+    this.lastWheelCloseMs = perfNow;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const noiseBuf = this.pinkNoiseBuffer ?? this.noiseBuffer;
+
+    // 1. Soft downward filtered glass tuck whoosh
+    if (noiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuf;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(cancelled ? 1480 : 1720, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + 0.102);
+      bp.Q.value = 1.4;
+
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(cancelled ? 0.044 : 0.036, now + 0.014);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.108);
+
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.sfxBus);
+      src.start(now, Math.random() * 1.3, 0.114);
+    }
+
+    // 2. Muted downward glass settle tone
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(cancelled ? 540 : 620, now);
+    osc.frequency.exponentialRampToValueAtTime(cancelled ? 270 : 340, now + 0.1);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1400, now);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(cancelled ? 0.068 : 0.056, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.108);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.114);
   }
 }

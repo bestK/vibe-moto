@@ -1,9 +1,14 @@
 import { deliveryName, getLang, type Lang } from '../i18n';
+import { ARCADE_CITY_CONFIG } from './ArcadeCityLandmark';
 import {
   LANE_CENTERS,
   MAX_LATERAL,
   ROAD_HALF_WIDTH,
   RoadFrame,
+  WorldAbsPos,
+  openWorldGroundY,
+  roadForwardYaw,
+  roadToWorldAbs,
   roadX,
   roadY,
   sampleRoadFrame,
@@ -12,6 +17,7 @@ import {
 } from './RoadMath';
 import { AVATAR_COUNT } from './PixelAvatars';
 import {
+  BotPersonality,
   RiderRenderState,
   TrafficCar,
   WAND_COLLAPSE_DURATION,
@@ -25,8 +31,10 @@ import {
 } from './types';
 import {
   BLOCK_SPEC_BY_ID,
+  BlockType,
   VoxelVehicleImpact,
   VoxelWorld,
+  groundPlaceGy,
   wrapGridZ,
 } from './VoxelWorld';
 
@@ -35,9 +43,50 @@ export interface CrateHint {
   x: number;
 }
 
+export type BotAiMode = 'racing' | 'free-roam' | 'on-foot';
+
+export interface AiOpenWorldContext {
+  voxels?: VoxelWorld;
+  onBotPlaceBlock?: (
+    botId: string,
+    botName: string,
+    gx: number,
+    gy: number,
+    gz: number,
+    block: BlockType
+  ) => void;
+  onBotBreakBlock?: (
+    botId: string,
+    botName: string,
+    gx: number,
+    gy: number,
+    gz: number
+  ) => void;
+  onBotActionQuip?: (
+    botId: string,
+    botName: string,
+    personality: BotPersonality,
+    textZh: string,
+    textEn: string
+  ) => void;
+}
+
+export interface BotSummary {
+  id: string;
+  name: string;
+  personality: BotPersonality;
+  aiMode: BotAiMode;
+  freeRoam: boolean;
+  onFoot: boolean;
+  blocksBuilt: number;
+  wx: number;
+  ws: number;
+}
+
 interface BotProfile {
   id: string;
   name: string;
+  personality: BotPersonality;
   colorIdx: number;
   avatarIdx: number;
   weapon: WeaponType;
@@ -48,6 +97,36 @@ interface BotProfile {
   aggression: number;
   deliveryRole?: 'meituan' | 'eleme' | null;
 }
+
+interface BlueprintBlockOffset {
+  dx: number;
+  dy: number;
+  dz: number;
+  block: BlockType;
+}
+
+interface PlannedBlock {
+  gx: number;
+  gy: number;
+  gz: number;
+  block: BlockType;
+}
+
+interface PlacedBlockRef {
+  gx: number;
+  gy: number;
+  gz: number;
+}
+
+interface GlobalPlacedBlockRef {
+  botId: string;
+  gx: number;
+  gy: number;
+  gz: number;
+}
+
+type RoamSubMode = 'to-site' | 'flee' | 'chase' | 'return-road';
+type FootSubMode = 'building' | 'roaming' | 'returning-to-bike';
 
 interface BotAgent {
   profile: BotProfile;
@@ -68,52 +147,83 @@ interface BotAgent {
   wandCollapseElapsed: number;
   wandHitStacks: number;
   wandStackDecayTimer: number;
+  // Open-world & personality state machine
+  aiMode: BotAiMode;
+  roamSubMode: RoamSubMode;
+  footSubMode: FootSubMode;
+  modeCooldown: number;
+  roamTimer: number;
+  roamTargetWx: number;
+  roamTargetWs: number;
+  footTimer: number;
+  footMaxDuration: number;
+  buildTimer: number;
+  buildQueue: PlannedBlock[];
+  buildQueueIdx: number;
+  buildAnchorWx: number;
+  buildAnchorWs: number;
+  buildFinishedPause: number;
+  blocksBuilt: number;
+  placedBlocks: PlacedBlockRef[];
+  provokedTimer: number;
+  spookedTimer: number;
+  footWalkTargetWx: number;
+  footWalkTargetWs: number;
+  footWanderTimer: number;
+  footBreakCooldown: number;
+  quipCooldown: number;
+  manualBuildLockTimer: number;
 }
 
 // 3 pack bots (yield as real players join) + 2 permanent Chinese delivery riders (always cruising!)
+// Personalities distributed so all 4 ('violent', 'timid', 'builder', 'kind') are ALWAYS present!
 const BOT_PROFILES: readonly BotProfile[] = [
   {
     id: 'bot-viper',
     name: 'BOT_VIPER',
+    personality: 'violent',
     colorIdx: 0,
     avatarIdx: 1,
-    weapon: 0,
+    weapon: 1,
     baseOffsetS: 8,
     prefLane: 1,
     waveFreq: 0.34,
     wavePhase: 0.0,
-    aggression: 0.78,
-    deliveryRole: null,
-  },
-  {
-    id: 'bot-spike',
-    name: 'BOT_SPIKE',
-    colorIdx: 2,
-    avatarIdx: 4,
-    weapon: 1,
-    baseOffsetS: 20,
-    prefLane: 2,
-    waveFreq: 0.27,
-    wavePhase: 2.1,
-    aggression: 0.85,
+    aggression: 0.92,
     deliveryRole: null,
   },
   {
     id: 'bot-axel',
     name: 'BOT_AXEL',
+    personality: 'timid',
     colorIdx: 4,
     avatarIdx: 8 % AVATAR_COUNT,
-    weapon: 2,
+    weapon: 0,
     baseOffsetS: -5,
     prefLane: 0,
     waveFreq: 0.31,
     wavePhase: 4.3,
-    aggression: 0.68,
+    aggression: 0.15,
+    deliveryRole: null,
+  },
+  {
+    id: 'bot-spike',
+    name: 'BOT_SPIKE',
+    personality: 'builder',
+    colorIdx: 2,
+    avatarIdx: 4,
+    weapon: 2,
+    baseOffsetS: 20,
+    prefLane: 2,
+    waveFreq: 0.27,
+    wavePhase: 2.1,
+    aggression: 0.38,
     deliveryRole: null,
   },
   {
     id: 'bot-meituan',
     name: '美团·小哥',
+    personality: 'kind',
     colorIdx: 3,
     avatarIdx: 0,
     weapon: 0,
@@ -121,12 +231,13 @@ const BOT_PROFILES: readonly BotProfile[] = [
     prefLane: 3,
     waveFreq: 0.22,
     wavePhase: 1.2,
-    aggression: 0.25,
+    aggression: 0.18,
     deliveryRole: 'meituan',
   },
   {
     id: 'bot-eleme',
     name: '饿了么·骑士',
+    personality: 'builder',
     colorIdx: 5,
     avatarIdx: 2,
     weapon: 0,
@@ -134,7 +245,7 @@ const BOT_PROFILES: readonly BotProfile[] = [
     prefLane: 0,
     waveFreq: 0.25,
     wavePhase: 3.7,
-    aggression: 0.25,
+    aggression: 0.22,
     deliveryRole: 'eleme',
   },
 ] as const;
@@ -148,13 +259,222 @@ const BOT_MAX_HELD_ITEMS = 2;
 const WHEEL_RADIUS = 0.35;
 const BOT_CRASH_DURATION = 2.1;
 
+// Open-world building guardrails & performance caps
+const HIGHWAY_BLOCK_CLEARANCE = 14.5;
+const HIGHWAY_PARK_CLEARANCE = 16.0;
+const MAX_BLOCKS_PER_BOT = 24;
+const MAX_TOTAL_BOT_BLOCKS = 250;
+const ROADSIDE_LANDMARK_STOPS = [420, 900, 1620, 2100] as const;
+
+// Curated multi-block voxel blueprints per personality (ordered bottom-up!)
+const BLUEPRINT_KIND_PAVILION: readonly BlueprintBlockOffset[] = [
+  // Floor & corner pillars
+  { dx: -1, dy: 0, dz: -1, block: 5 },
+  { dx: 1, dy: 0, dz: -1, block: 5 },
+  { dx: -1, dy: 0, dz: 1, block: 5 },
+  { dx: 1, dy: 0, dz: 1, block: 5 },
+  { dx: 0, dy: 0, dz: -1, block: 3 },
+  { dx: -1, dy: 0, dz: 0, block: 3 },
+  { dx: 1, dy: 0, dz: 0, block: 3 },
+  // Second tier pillars & glass windows
+  { dx: -1, dy: 1, dz: -1, block: 5 },
+  { dx: 1, dy: 1, dz: -1, block: 5 },
+  { dx: -1, dy: 1, dz: 1, block: 5 },
+  { dx: 1, dy: 1, dz: 1, block: 5 },
+  { dx: 0, dy: 1, dz: -1, block: 7 },
+  { dx: -1, dy: 1, dz: 0, block: 7 },
+  // Leaf canopy roof + glowing lantern crown
+  { dx: -1, dy: 2, dz: 0, block: 6 },
+  { dx: 1, dy: 2, dz: 0, block: 6 },
+  { dx: 0, dy: 2, dz: -1, block: 6 },
+  { dx: 0, dy: 2, dz: 1, block: 6 },
+  { dx: 0, dy: 2, dz: 0, block: 6 },
+  { dx: 0, dy: 3, dz: 0, block: 8 },
+];
+
+const BLUEPRINT_KIND_LANTERN_ARCH: readonly BlueprintBlockOffset[] = [
+  { dx: -2, dy: 0, dz: 0, block: 5 },
+  { dx: 2, dy: 0, dz: 0, block: 5 },
+  { dx: -2, dy: 0, dz: 1, block: 6 },
+  { dx: 2, dy: 0, dz: 1, block: 6 },
+  { dx: -2, dy: 1, dz: 0, block: 5 },
+  { dx: 2, dy: 1, dz: 0, block: 5 },
+  { dx: -1, dy: 1, dz: 0, block: 7 },
+  { dx: 1, dy: 1, dz: 0, block: 7 },
+  { dx: -2, dy: 2, dz: 0, block: 3 },
+  { dx: -1, dy: 2, dz: 0, block: 3 },
+  { dx: 0, dy: 2, dz: 0, block: 3 },
+  { dx: 1, dy: 2, dz: 0, block: 3 },
+  { dx: 2, dy: 2, dz: 0, block: 3 },
+  { dx: -1, dy: 3, dz: 0, block: 8 },
+  { dx: 1, dy: 3, dz: 0, block: 8 },
+  { dx: 0, dy: 3, dz: 0, block: 6 },
+];
+
+const BLUEPRINT_BUILDER_WATCHTOWER: readonly BlueprintBlockOffset[] = [
+  // Cobblestone foundation (doorway open at dx:0, dz:1)
+  { dx: -1, dy: 0, dz: -1, block: 2 },
+  { dx: 0, dy: 0, dz: -1, block: 2 },
+  { dx: 1, dy: 0, dz: -1, block: 2 },
+  { dx: -1, dy: 0, dz: 0, block: 2 },
+  { dx: 1, dy: 0, dz: 0, block: 2 },
+  { dx: -1, dy: 0, dz: 1, block: 2 },
+  { dx: 1, dy: 0, dz: 1, block: 2 },
+  // Brick walls & glass lookout slits
+  { dx: -1, dy: 1, dz: -1, block: 4 },
+  { dx: 1, dy: 1, dz: -1, block: 4 },
+  { dx: -1, dy: 1, dz: 1, block: 4 },
+  { dx: 1, dy: 1, dz: 1, block: 4 },
+  { dx: 0, dy: 1, dz: -1, block: 7 },
+  { dx: -1, dy: 1, dz: 0, block: 7 },
+  { dx: 1, dy: 1, dz: 0, block: 7 },
+  // Wooden lookout parapet + beacon lamp
+  { dx: -1, dy: 2, dz: -1, block: 3 },
+  { dx: 1, dy: 2, dz: -1, block: 3 },
+  { dx: -1, dy: 2, dz: 1, block: 3 },
+  { dx: 1, dy: 2, dz: 1, block: 3 },
+  { dx: 0, dy: 2, dz: 0, block: 3 },
+  { dx: 0, dy: 3, dz: 0, block: 8 },
+];
+
+const BLUEPRINT_BUILDER_BRICK_GATE: readonly BlueprintBlockOffset[] = [
+  { dx: -2, dy: 0, dz: 0, block: 2 },
+  { dx: -2, dy: 0, dz: 1, block: 2 },
+  { dx: 2, dy: 0, dz: 0, block: 2 },
+  { dx: 2, dy: 0, dz: 1, block: 2 },
+  { dx: -2, dy: 1, dz: 0, block: 4 },
+  { dx: -2, dy: 1, dz: 1, block: 4 },
+  { dx: 2, dy: 1, dz: 0, block: 4 },
+  { dx: 2, dy: 1, dz: 1, block: 4 },
+  { dx: -2, dy: 2, dz: 0, block: 4 },
+  { dx: -1, dy: 2, dz: 0, block: 4 },
+  { dx: 0, dy: 2, dz: 0, block: 4 },
+  { dx: 1, dy: 2, dz: 0, block: 4 },
+  { dx: 2, dy: 2, dz: 0, block: 4 },
+  { dx: -1, dy: 2, dz: 1, block: 3 },
+  { dx: 0, dy: 2, dz: 1, block: 3 },
+  { dx: 1, dy: 2, dz: 1, block: 3 },
+  { dx: -2, dy: 3, dz: 0, block: 8 },
+  { dx: 2, dy: 3, dz: 0, block: 8 },
+];
+
+const BLUEPRINT_TIMID_BUNKER: readonly BlueprintBlockOffset[] = [
+  // U-shaped protective bunker around hiding spot
+  { dx: -1, dy: 0, dz: -1, block: 2 },
+  { dx: 0, dy: 0, dz: -1, block: 2 },
+  { dx: 1, dy: 0, dz: -1, block: 2 },
+  { dx: -1, dy: 0, dz: 0, block: 2 },
+  { dx: 1, dy: 0, dz: 0, block: 2 },
+  { dx: -1, dy: 0, dz: 1, block: 2 },
+  { dx: 1, dy: 0, dz: 1, block: 2 },
+  { dx: -1, dy: 1, dz: -1, block: 3 },
+  { dx: 0, dy: 1, dz: -1, block: 3 },
+  { dx: 1, dy: 1, dz: -1, block: 3 },
+  { dx: -1, dy: 1, dz: 0, block: 3 },
+  { dx: 1, dy: 1, dz: 0, block: 3 },
+  { dx: -1, dy: 2, dz: -1, block: 6 },
+  { dx: 1, dy: 2, dz: -1, block: 6 },
+];
+
+const BLUEPRINT_VIOLENT_BARRICADE: readonly BlueprintBlockOffset[] = [
+  { dx: -2, dy: 0, dz: 0, block: 2 },
+  { dx: -1, dy: 0, dz: 0, block: 2 },
+  { dx: 0, dy: 0, dz: 0, block: 2 },
+  { dx: 1, dy: 0, dz: 0, block: 2 },
+  { dx: 2, dy: 0, dz: 0, block: 2 },
+  { dx: -2, dy: 1, dz: 0, block: 4 },
+  { dx: -1, dy: 1, dz: 0, block: 2 },
+  { dx: 0, dy: 1, dz: 0, block: 4 },
+  { dx: 1, dy: 1, dz: 0, block: 2 },
+  { dx: 2, dy: 1, dz: 0, block: 4 },
+  { dx: -2, dy: 2, dz: 0, block: 4 },
+  { dx: 2, dy: 2, dz: 0, block: 4 },
+  { dx: 0, dy: 2, dz: 0, block: 8 },
+];
+
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+function shortestAngleDelta(target: number, current: number): number {
+  let d = (target - current) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  else if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function isSafeBuildCell(gx: number, gz: number): boolean {
+  const cx = gx + 0.5;
+  const cs = wrapTrackS(gz + 0.5);
+  // HARD GUARDRAIL: never place blocks on the highway asphalt or shoulder!
+  if (Math.abs(cx - roadX(cs)) < HIGHWAY_BLOCK_CLEARANCE) return false;
+  // Keep clear of Victoria Arcade landmark footprint
+  const acDx = Math.abs(cx - ARCADE_CITY_CONFIG.worldX);
+  const acDs = Math.abs(signedTrackDelta(cs, ARCADE_CITY_CONFIG.worldS));
+  if (
+    acDx < ARCADE_CITY_CONFIG.colliderHalfW + 8.5 &&
+    acDs < ARCADE_CITY_CONFIG.colliderHalfD + 8.5
+  ) {
+    return false;
+  }
+  // Keep clear of roadside gas stations & diners
+  for (let i = 0; i < ROADSIDE_LANDMARK_STOPS.length; i++) {
+    const stopS = ROADSIDE_LANDMARK_STOPS[i];
+    if (
+      Math.abs(signedTrackDelta(cs, stopS)) < 24 &&
+      Math.abs(cx - roadX(cs)) < 34
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSafeParkingSpot(wx: number, ws: number): boolean {
+  const wws = wrapTrackS(ws);
+  const absLat = Math.abs(wx - roadX(wws));
+  if (absLat < HIGHWAY_PARK_CLEARANCE || absLat > 42.0) return false;
+  const acDx = Math.abs(wx - ARCADE_CITY_CONFIG.worldX);
+  const acDs = Math.abs(signedTrackDelta(wws, ARCADE_CITY_CONFIG.worldS));
+  if (
+    acDx < ARCADE_CITY_CONFIG.colliderHalfW + 10.5 &&
+    acDs < ARCADE_CITY_CONFIG.colliderHalfD + 10.5
+  ) {
+    return false;
+  }
+  for (let i = 0; i < ROADSIDE_LANDMARK_STOPS.length; i++) {
+    const stopS = ROADSIDE_LANDMARK_STOPS[i];
+    if (
+      Math.abs(signedTrackDelta(wws, stopS)) < 26 &&
+      Math.abs(wx - roadX(wws)) < 35
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getBlueprintForPersonality(
+  personality: BotPersonality,
+  variantSeed: number
+): readonly BlueprintBlockOffset[] {
+  const alt = (Math.floor(Math.abs(variantSeed)) & 1) === 1;
+  switch (personality) {
+    case 'kind':
+      return alt ? BLUEPRINT_KIND_LANTERN_ARCH : BLUEPRINT_KIND_PAVILION;
+    case 'builder':
+      return alt ? BLUEPRINT_BUILDER_BRICK_GATE : BLUEPRINT_BUILDER_WATCHTOWER;
+    case 'timid':
+      return BLUEPRINT_TIMID_BUNKER;
+    case 'violent':
+      return BLUEPRINT_VIOLENT_BARRICADE;
+  }
 }
 
 export class AiRivals {
   private readonly bots: BotAgent[] = [];
   private readonly activeList: RiderRenderState[] = [];
+  private readonly globalBotBlocks: GlobalPlacedBlockRef[] = [];
   private readonly _frame: RoadFrame = {
     x: 0,
     y: 0,
@@ -172,14 +492,29 @@ export class AiRivals {
     tangentLen: 1,
     bank: 0,
   };
+  private readonly _absTmp: WorldAbsPos = { wx: 0, wy: 0, ws: 0 };
+  private readonly _playerAbs: WorldAbsPos = { wx: 0, wy: 0, ws: 0 };
   private time = 0;
   private lastLang: Lang = getLang();
-  private onDeliveryEnrageCb: ((riderName: string, role: 'meituan' | 'eleme') => void) | null = null;
+  private onDeliveryEnrageCb:
+    | ((riderName: string, role: 'meituan' | 'eleme') => void)
+    | null = null;
+  private lastVoxels: VoxelWorld | undefined = undefined;
+  private lastOpenWorldCtx: AiOpenWorldContext | undefined = undefined;
+  private lastLocalS = 20;
 
   constructor() {
     for (let i = 0; i < BOT_PROFILES.length; i++) {
       const p = BOT_PROFILES[i];
       const maxHp = p.deliveryRole ? DELIVERY_BOT_MAX_HP : NORMAL_BOT_MAX_HP;
+      const initialModeCooldown =
+        p.personality === 'builder'
+          ? 5.0 + i * 1.4
+          : p.personality === 'kind'
+            ? 8.5 + i * 1.2
+            : p.personality === 'timid'
+              ? 10.5
+              : 11.5;
       this.bots.push({
         profile: p,
         active: false,
@@ -198,11 +533,37 @@ export class AiRivals {
         wandCollapseElapsed: 0,
         wandHitStacks: 0,
         wandStackDecayTimer: 0,
+        aiMode: 'racing',
+        roamSubMode: 'to-site',
+        footSubMode: 'building',
+        modeCooldown: initialModeCooldown,
+        roamTimer: 0,
+        roamTargetWx: 0,
+        roamTargetWs: 0,
+        footTimer: 0,
+        footMaxDuration: 18,
+        buildTimer: 0.8,
+        buildQueue: [],
+        buildQueueIdx: 0,
+        buildAnchorWx: 0,
+        buildAnchorWs: 0,
+        buildFinishedPause: 0,
+        blocksBuilt: 0,
+        placedBlocks: [],
+        provokedTimer: 0,
+        spookedTimer: 0,
+        footWalkTargetWx: 0,
+        footWalkTargetWs: 0,
+        footWanderTimer: 0,
+        footBreakCooldown: 0,
+        quipCooldown: 2.0 + i * 1.5,
+        manualBuildLockTimer: 0,
         state: {
           id: p.id,
           name: p.deliveryRole ? deliveryName(p.deliveryRole) : p.name,
           isLocal: false,
           isBot: true,
+          personality: p.personality,
           colorIdx: p.colorIdx,
           avatarIdx: ((p.avatarIdx % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT,
           s: 20 + p.baseOffsetS,
@@ -221,7 +582,7 @@ export class AiRivals {
           crashed: false,
           crashTimer: 0,
           braking: false,
-          invulnTimer: 0,
+          invulnTimer: 1.0,
           wheelAngle: 0,
           kos: 0,
           heldItem: null,
@@ -234,6 +595,26 @@ export class AiRivals {
           deliveryRole: p.deliveryRole ?? null,
           enraged: false,
           enragedTargetId: null,
+          freeRoam: false,
+          heading: 0,
+          onFoot: false,
+          worldX: undefined,
+          worldY: undefined,
+          worldS: undefined,
+          worldVx: 0,
+          worldVy: 0,
+          worldVs: 0,
+          footWx: undefined,
+          footWy: undefined,
+          footWs: undefined,
+          footVx: 0,
+          footVy: 0,
+          footVs: 0,
+          footGrounded: true,
+          footYaw: 0,
+          footWalkPhase: 0,
+          footBlock: 3,
+          footSwing: 0,
           wandSlow: 0,
           wandCollapse: 0,
           wandCollapseElapsed: 0,
@@ -274,6 +655,154 @@ export class AiRivals {
     return false;
   }
 
+  /**
+   * Returns a live diagnostic snapshot of every active bot (or all bots before first tick),
+   * including personality, AI mode, open-world coordinates, and block count built.
+   */
+  getBotSummary(): BotSummary[] {
+    const anyActive = this.bots.some((b) => b.active);
+    const out: BotSummary[] = [];
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      if (anyActive && !b.active) continue;
+      const pos = this.getBotWorldPos(b);
+      out.push({
+        id: b.state.id,
+        name: b.state.name,
+        personality: b.profile.personality,
+        aiMode: b.aiMode,
+        freeRoam: Boolean(b.state.freeRoam),
+        onFoot: Boolean(b.state.onFoot),
+        blocksBuilt: b.blocksBuilt,
+        wx: Number(pos.wx.toFixed(2)),
+        ws: Number(wrapTrackS(pos.ws).toFixed(2)),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Immediately brings 1-2 AI bots into the nearby off-road open world beside the player:
+   * - Bot 1 (preferring 'builder' or 'kind') parks its bike cleanly, dismounts on-foot,
+   *   and immediately begins constructing a real multi-block voxel structure right nearby!
+   * - Bot 2 smoothly rides off-road toward an adjacent meadow site to park & build!
+   */
+  forceBotBuildNearPlayer(
+    playerWx: number,
+    playerWs: number,
+    voxels?: VoxelWorld
+  ): BotSummary[] {
+    const activeVoxels = voxels ?? this.lastVoxels ?? this.lastOpenWorldCtx?.voxels;
+    if (voxels) this.lastVoxels = voxels;
+    const pWs = wrapTrackS(playerWs);
+    const playerLat = playerWx - roadX(pWs);
+    const prefSide: -1 | 1 =
+      Math.abs(playerLat) >= 8 ? (playerLat >= 0 ? 1 : -1) : 1;
+
+    // Prioritize builder first, then kind, then any remaining active/available bot
+    const priorityOrder: BotPersonality[] = ['builder', 'kind', 'timid', 'violent'];
+    const chosen: BotAgent[] = [];
+    for (const pers of priorityOrder) {
+      for (let i = 0; i < this.bots.length; i++) {
+        const b = this.bots[i];
+        if (b.profile.personality === pers && !chosen.includes(b)) {
+          chosen.push(b);
+          break;
+        }
+      }
+      if (chosen.length >= 2) break;
+    }
+
+    const result: BotSummary[] = [];
+    for (let k = 0; k < chosen.length; k++) {
+      const bot = chosen[k];
+      bot.active = true;
+      bot.state.crashed = false;
+      bot.state.crashTimer = 0;
+      bot.state.hp = bot.profile.deliveryRole ? DELIVERY_BOT_MAX_HP : NORMAL_BOT_MAX_HP;
+      this.clearBotWandEffects(bot);
+      bot.manualBuildLockTimer = 32.0;
+
+      const baseForward = k === 0 ? 13.0 : 25.0;
+      const desiredAbsLat =
+        Math.abs(playerLat) >= 16
+          ? clamp(Math.abs(playerLat) + (k === 0 ? 5.5 : 10.0), 18.0, 36.0)
+          : k === 0
+            ? 20.5
+            : 26.5;
+
+      const spot = this.findSafeSpotNear(pWs + baseForward, prefSide, desiredAbsLat, bot.state.id);
+      const parkWx = spot.wx;
+      const parkWs = spot.ws;
+      const parkWy = openWorldGroundY(parkWx, parkWs);
+      const parkHeading = roadForwardYaw(parkWs) + (prefSide > 0 ? -0.45 : 0.45);
+
+      if (k === 0) {
+        // Put Bot 1 directly on-foot beside its parked motorcycle, actively building!
+        bot.state.freeRoam = true;
+        bot.state.worldX = parkWx;
+        bot.state.worldY = parkWy;
+        bot.state.worldS = parkWs;
+        bot.state.heading = parkHeading;
+        bot.state.speed = 0;
+        bot.state.vx = 0;
+        bot.state.lean = 0;
+        bot.state.braking = false;
+        bot.state.nitroActive = false;
+        bot.state.s = this.lastLocalS + signedTrackDelta(parkWs, this.lastLocalS);
+        bot.state.x = clamp(parkWx - roadX(parkWs), -180, 180);
+        bot.state.y = 0;
+
+        this.enterOnFootMode(bot, activeVoxels, this.lastOpenWorldCtx, true);
+        // Place 2 initial foundation blocks immediately if voxels are available so structure is visible right away
+        if (activeVoxels) {
+          this.tryPlaceNextBlueprintBlock(bot, activeVoxels, this.lastOpenWorldCtx);
+          this.tryPlaceNextBlueprintBlock(bot, activeVoxels, this.lastOpenWorldCtx);
+        }
+        bot.buildTimer = 0.45;
+      } else {
+        // Put Bot 2 in open-world free-roam driving right up to its nearby build site!
+        const startWs = wrapTrackS(parkWs - 14.0);
+        const startLat = prefSide * clamp(desiredAbsLat - 7.0, 14.5, 34.0);
+        const startWx = roadX(startWs) + startLat;
+        const startWy = openWorldGroundY(startWx, startWs);
+        const dx = parkWx - startWx;
+        const ds = signedTrackDelta(parkWs, startWs);
+
+        bot.aiMode = 'free-roam';
+        bot.roamSubMode = 'to-site';
+        bot.roamTimer = 0;
+        bot.roamTargetWx = parkWx;
+        bot.roamTargetWs = parkWs;
+        bot.state.freeRoam = true;
+        bot.state.onFoot = false;
+        bot.state.worldX = startWx;
+        bot.state.worldY = startWy;
+        bot.state.worldS = startWs;
+        bot.state.heading = Math.atan2(-dx, ds);
+        bot.state.speed = 14.5;
+        bot.state.s = this.lastLocalS + signedTrackDelta(startWs, this.lastLocalS);
+        bot.state.x = clamp(startWx - roadX(startWs), -180, 180);
+        bot.state.y = 0;
+      }
+
+      const pos = this.getBotWorldPos(bot);
+      result.push({
+        id: bot.state.id,
+        name: bot.state.name,
+        personality: bot.profile.personality,
+        aiMode: bot.aiMode,
+        freeRoam: Boolean(bot.state.freeRoam),
+        onFoot: Boolean(bot.state.onFoot),
+        blocksBuilt: bot.blocksBuilt,
+        wx: Number(pos.wx.toFixed(2)),
+        ws: Number(wrapTrackS(pos.ws).toFixed(2)),
+      });
+    }
+
+    return result;
+  }
+
   update(
     dt: number,
     local: RiderRenderState,
@@ -282,11 +811,20 @@ export class AiRivals {
     onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
     crates?: readonly CrateHint[],
     voxels?: VoxelWorld,
-    onVoxelImpact?: (ev: VoxelVehicleImpact) => void
+    onVoxelImpact?: (ev: VoxelVehicleImpact) => void,
+    openWorldCtx?: AiOpenWorldContext
   ): RiderRenderState[] {
     const step = dt > 0.05 ? 0.05 : dt < 0.0001 ? 0.0001 : dt;
     this.time += step;
     this.activeList.length = 0;
+    this.lastLocalS = local.s;
+
+    const activeVoxels = openWorldCtx?.voxels ?? voxels;
+    if (activeVoxels) this.lastVoxels = activeVoxels;
+    if (openWorldCtx) this.lastOpenWorldCtx = openWorldCtx;
+
+    // Cache local player world-space position for open-world interactions
+    this.resolvePlayerWorldPos(local, this._playerAbs);
 
     // Keep delivery rider names live-synced with UI language toggle
     const curLang = getLang();
@@ -305,36 +843,119 @@ export class AiRivals {
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
       const isDelivery = Boolean(bot.profile.deliveryRole);
-      if (!isDelivery && i >= targetBotCount) {
+      if (!isDelivery && i >= targetBotCount && bot.manualBuildLockTimer <= 0) {
         bot.active = false;
         continue;
       }
 
-      const maxRoamDist = isDelivery && !bot.state.enraged ? 380 : 165;
+      const botPos = this.getBotWorldPos(bot);
+      const maxRoamDist =
+        bot.manualBuildLockTimer > 0
+          ? 340
+          : bot.aiMode !== 'racing'
+            ? 280
+            : isDelivery && !bot.state.enraged
+              ? 380
+              : 165;
+      const distS = Math.abs(signedTrackDelta(botPos.ws, this._playerAbs.ws));
+      const distX = Math.abs(botPos.wx - this._playerAbs.wx);
+
       if (
         !bot.active ||
         (!isDelivery &&
           bot.wandCollapseTimer <= 0 &&
-          Math.abs(signedTrackDelta(bot.state.s, local.s)) > maxRoamDist)
+          (distS > maxRoamDist || (bot.aiMode !== 'racing' && distX > 240)))
       ) {
         this.spawnBotNear(bot, local);
         bot.active = true;
       }
 
-      this.updateBot(bot, step, local, traffic, onBotHitPlayer, crates, voxels, onVoxelImpact);
+      this.updateBot(
+        bot,
+        step,
+        local,
+        traffic,
+        onBotHitPlayer,
+        crates,
+        activeVoxels,
+        onVoxelImpact,
+        openWorldCtx
+      );
       this.activeList.push(bot.state);
     }
 
     return this.activeList;
   }
 
+  private resolvePlayerWorldPos(local: RiderRenderState, out: WorldAbsPos): void {
+    if (
+      local.onFoot &&
+      local.footWx !== undefined &&
+      local.footWs !== undefined &&
+      Number.isFinite(local.footWx) &&
+      Number.isFinite(local.footWs)
+    ) {
+      out.wx = local.footWx;
+      out.ws = local.footWs;
+      out.wy = local.footWy ?? openWorldGroundY(local.footWx, local.footWs);
+      return;
+    }
+    if (
+      local.freeRoam &&
+      local.worldX !== undefined &&
+      local.worldS !== undefined &&
+      Number.isFinite(local.worldX) &&
+      Number.isFinite(local.worldS)
+    ) {
+      out.wx = local.worldX;
+      out.ws = local.worldS;
+      out.wy = local.worldY ?? openWorldGroundY(local.worldX, local.worldS);
+      return;
+    }
+    roadToWorldAbs(local.s, local.x, local.y, out);
+  }
+
+  private getBotWorldPos(bot: BotAgent): WorldAbsPos {
+    const st = bot.state;
+    if (
+      st.onFoot &&
+      st.footWx !== undefined &&
+      st.footWs !== undefined &&
+      Number.isFinite(st.footWx) &&
+      Number.isFinite(st.footWs)
+    ) {
+      this._absTmp.wx = st.footWx;
+      this._absTmp.wy = st.footWy ?? openWorldGroundY(st.footWx, st.footWs);
+      this._absTmp.ws = st.footWs;
+      return this._absTmp;
+    }
+    if (
+      st.freeRoam &&
+      st.worldX !== undefined &&
+      st.worldS !== undefined &&
+      Number.isFinite(st.worldX) &&
+      Number.isFinite(st.worldS)
+    ) {
+      this._absTmp.wx = st.worldX;
+      this._absTmp.wy = st.worldY ?? openWorldGroundY(st.worldX, st.worldS);
+      this._absTmp.ws = st.worldS;
+      return this._absTmp;
+    }
+    return roadToWorldAbs(st.s, st.x, st.y, this._absTmp);
+  }
+
   private syncBotWandState(bot: BotAgent): void {
     const st = bot.state;
-    st.wandSlow = bot.wandSlowTimer > 0 ? clamp(bot.wandSlowTimer / WAND_SLOW_DURATION, 0, 1) : 0;
+    st.wandSlow =
+      bot.wandSlowTimer > 0 ? clamp(bot.wandSlowTimer / WAND_SLOW_DURATION, 0, 1) : 0;
     st.wandCollapse =
-      bot.wandCollapseTimer > 0 ? clamp(bot.wandCollapseTimer / WAND_COLLAPSE_DURATION, 0, 1) : 0;
+      bot.wandCollapseTimer > 0
+        ? clamp(bot.wandCollapseTimer / WAND_COLLAPSE_DURATION, 0, 1)
+        : 0;
     st.wandCollapseElapsed =
-      bot.wandCollapseTimer > 0 ? clamp(bot.wandCollapseElapsed, 0, WAND_COLLAPSE_DURATION) : 0;
+      bot.wandCollapseTimer > 0
+        ? clamp(bot.wandCollapseElapsed, 0, WAND_COLLAPSE_DURATION)
+        : 0;
     st.wandHitStacks = bot.wandHitStacks;
   }
 
@@ -375,12 +996,20 @@ export class AiRivals {
         };
       }
 
+      // Personality reactions to being poked with the AV wand
+      if (bot.profile.personality === 'timid') {
+        bot.spookedTimer = Math.max(bot.spookedTimer, 11.0);
+      } else if (bot.profile.personality === 'kind') {
+        bot.provokedTimer = Math.max(bot.provokedTimer, 6.0);
+      }
+
       // AV wand deals 0 HP damage and NEVER triggers crash/KO!
       bot.wandHitStacks = Math.min(WAND_STACK_THRESHOLD, bot.wandHitStacks + 1);
       bot.wandStackDecayTimer = WAND_STACK_WINDOW;
       st.vx = clamp(st.vx + knockX * 0.4, -14, 14);
       st.attackSide = 0;
       st.attackPhase = 0;
+      st.footSwing = 0;
       bot.attackTimer = 0;
       bot.attackCooldown = Math.max(bot.attackCooldown, 0.55);
 
@@ -391,6 +1020,8 @@ export class AiRivals {
         bot.wandCollapseTimer = WAND_COLLAPSE_DURATION;
         bot.wandCollapseElapsed = 0;
         st.nitroActive = false;
+        st.footVx = 0;
+        st.footVs = 0;
         this.syncBotWandState(bot);
         return {
           applied: true,
@@ -402,6 +1033,10 @@ export class AiRivals {
 
       bot.wandSlowTimer = WAND_SLOW_DURATION;
       st.speed = Math.max(4.0, st.speed * 0.72);
+      if (st.onFoot) {
+        st.footVx = (st.footVx ?? 0) * 0.45;
+        st.footVs = (st.footVs ?? 0) * 0.45;
+      }
       this.syncBotWandState(bot);
       return {
         applied: true,
@@ -428,6 +1063,11 @@ export class AiRivals {
       if (bot.profile.deliveryRole) {
         this.triggerDeliveryRage(botId);
       }
+      if (bot.profile.personality === 'kind' || bot.profile.personality === 'builder') {
+        bot.provokedTimer = Math.max(bot.provokedTimer, 8.5);
+      } else if (bot.profile.personality === 'timid') {
+        bot.spookedTimer = Math.max(bot.spookedTimer, 11.0);
+      }
 
       if (dmg > 0) {
         st.hp = Math.max(0, st.hp - dmg);
@@ -445,6 +1085,9 @@ export class AiRivals {
         st.nitroActive = false;
         st.braking = false;
         st.spinOutTimer = 0;
+        st.onFoot = false;
+        st.freeRoam = false;
+        bot.aiMode = 'racing';
         this.clearBotWandEffects(bot);
         if (st.enraged) {
           bot.enragedKoCount++;
@@ -470,6 +1113,11 @@ export class AiRivals {
       if (bot.profile.deliveryRole) {
         this.triggerDeliveryRage(botId);
       }
+      if (bot.profile.personality === 'timid') {
+        bot.spookedTimer = Math.max(bot.spookedTimer, 10.0);
+      } else if (bot.profile.personality === 'kind') {
+        bot.provokedTimer = Math.max(bot.provokedTimer, 8.0);
+      }
       st.spinOutTimer = Math.max(st.spinOutTimer, duration);
       st.speed = Math.max(10, st.speed * 0.62);
       st.hp = Math.max(0, st.hp - dmg);
@@ -477,6 +1125,9 @@ export class AiRivals {
         st.crashed = true;
         st.crashTimer = 0;
         st.spinOutTimer = 0;
+        st.onFoot = false;
+        st.freeRoam = false;
+        bot.aiMode = 'racing';
         if (st.enraged) {
           bot.enragedKoCount++;
           if (bot.enragedKoCount >= 1) {
@@ -506,6 +1157,17 @@ export class AiRivals {
     }
   }
 
+  private emitQuip(
+    bot: BotAgent,
+    ctx: AiOpenWorldContext | undefined,
+    textZh: string,
+    textEn: string
+  ): void {
+    if (!ctx?.onBotActionQuip || bot.quipCooldown > 0) return;
+    bot.quipCooldown = 14.0 + Math.random() * 8.0;
+    ctx.onBotActionQuip(bot.state.id, bot.state.name, bot.profile.personality, textZh, textEn);
+  }
+
   private spawnBotNear(bot: BotAgent, local: RiderRenderState): void {
     const p = bot.profile;
     const st = bot.state;
@@ -531,13 +1193,356 @@ export class AiRivals {
     st.nitroActive = false;
     st.braking = false;
     st.invulnTimer = 1.0;
+    st.freeRoam = false;
+    st.onFoot = false;
+    st.weapon = p.weapon;
+    st.heading = roadForwardYaw(desiredS);
+    st.worldX = undefined;
+    st.worldY = undefined;
+    st.worldS = undefined;
+    st.footWx = undefined;
+    st.footWy = undefined;
+    st.footWs = undefined;
+    st.footVx = 0;
+    st.footVy = 0;
+    st.footVs = 0;
+    st.footSwing = 0;
 
+    bot.aiMode = 'racing';
+    bot.roamSubMode = 'to-site';
+    bot.footSubMode = 'building';
+    bot.buildQueue.length = 0;
+    bot.buildQueueIdx = 0;
+    bot.modeCooldown =
+      p.personality === 'builder'
+        ? 5.5 + Math.random() * 4.5
+        : p.personality === 'kind'
+          ? 8.5 + Math.random() * 5.5
+          : 11.0 + Math.random() * 6.0;
     bot.targetX = laneX;
     bot.attackTimer = 0;
     bot.attackCooldown = 2.0;
     bot.didHitThisSwing = false;
     bot.duelTimer = 0;
+    bot.provokedTimer = 0;
+    bot.spookedTimer = 0;
     this.clearBotWandEffects(bot);
+  }
+
+  private findSafeSpotNear(
+    baseS: number,
+    prefSide: -1 | 1,
+    prefAbsLat: number,
+    excludeBotId: string
+  ): { wx: number; ws: number } {
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const side: -1 | 1 = attempt % 2 === 0 ? prefSide : prefSide === 1 ? -1 : 1;
+      const ws = wrapTrackS(baseS + Math.floor(attempt / 2) * 14);
+      const absLat = clamp(prefAbsLat + ((attempt * 5) % 13) - 3, 17.5, 38.0);
+      const wx = roadX(ws) + side * absLat;
+      if (!isSafeParkingSpot(wx, ws)) continue;
+
+      // Avoid crowding another bot's build site
+      let crowded = false;
+      for (let j = 0; j < this.bots.length; j++) {
+        const other = this.bots[j];
+        if (!other.active || other.state.id === excludeBotId || other.aiMode === 'racing') continue;
+        const oPos = this.getBotWorldPos(other);
+        const d = Math.hypot(wx - oPos.wx, signedTrackDelta(ws, oPos.ws));
+        if (d < 9.5) {
+          crowded = true;
+          break;
+        }
+      }
+      if (!crowded) {
+        return { wx, ws };
+      }
+    }
+    const fallbackS = wrapTrackS(baseS + 32);
+    return { wx: roadX(fallbackS) + prefSide * 22.0, ws: fallbackS };
+  }
+
+  private enterFreeRoamMode(
+    bot: BotAgent,
+    subMode: RoamSubMode,
+    targetWx: number,
+    targetWs: number,
+    ctx: AiOpenWorldContext | undefined
+  ): void {
+    const st = bot.state;
+    if (!st.freeRoam || st.worldX === undefined || st.worldS === undefined) {
+      roadToWorldAbs(st.s, st.x, st.y, this._absTmp);
+      st.worldX = this._absTmp.wx;
+      st.worldS = wrapTrackS(this._absTmp.ws);
+      st.worldY = openWorldGroundY(st.worldX, st.worldS);
+      st.heading = roadForwardYaw(st.s);
+    }
+    st.freeRoam = true;
+    st.onFoot = false;
+    bot.aiMode = 'free-roam';
+    bot.roamSubMode = subMode;
+    bot.roamTimer = 0;
+    bot.roamTargetWx = targetWx;
+    bot.roamTargetWs = wrapTrackS(targetWs);
+
+    if (subMode === 'to-site') {
+      if (bot.profile.personality === 'builder') {
+        this.emitQuip(
+          bot,
+          ctx,
+          '发现一块绝佳平地，基建狂魔开工！',
+          'Prime flat ground spotted — time to build!'
+        );
+      } else if (bot.profile.personality === 'kind') {
+        this.emitQuip(
+          bot,
+          ctx,
+          '去路边盖座暖灯小木屋歇歇脚~',
+          'Pulling off to build a cozy lantern hut~'
+        );
+      } else if (bot.profile.personality === 'violent') {
+        this.emitQuip(
+          bot,
+          ctx,
+          '去野外立个尖刺路障！',
+          'Heading off-road to raise a spiky barricade!'
+        );
+      }
+    } else if (subMode === 'flee') {
+      this.emitQuip(
+        bot,
+        ctx,
+        '别过来啊！我先躲到路边砌墙！',
+        'Stay back! Walling up a bunker off-road!'
+      );
+    } else if (subMode === 'chase') {
+      this.emitQuip(
+        bot,
+        ctx,
+        '别想跑！荒野里照样收拾你！',
+        'No running! Hunting you off-road too!'
+      );
+    }
+  }
+
+  private enterOnFootMode(
+    bot: BotAgent,
+    voxels: VoxelWorld | undefined,
+    ctx: AiOpenWorldContext | undefined,
+    forceImmediate = false
+  ): void {
+    const st = bot.state;
+    const parkWx = st.worldX ?? roadX(st.s) + 20;
+    const parkWs = wrapTrackS(st.worldS ?? st.s);
+    const parkWy = openWorldGroundY(parkWx, parkWs);
+    const heading = st.heading ?? roadForwardYaw(parkWs);
+
+    st.freeRoam = true;
+    st.onFoot = true;
+    st.worldX = parkWx;
+    st.worldY = parkWy;
+    st.worldS = parkWs;
+    st.heading = heading;
+    st.speed = 0;
+    st.vx = 0;
+    st.lean = 0;
+    st.braking = false;
+    st.nitroActive = false;
+    st.attackSide = 0;
+    st.attackPhase = 0;
+
+    // Dismount cleanly to the side of the parked motorcycle (~1.9m lateral)
+    const sideSign = parkWx >= roadX(parkWs) ? 1 : -1;
+    const footWx = parkWx + sideSign * 1.9;
+    const footWs = wrapTrackS(parkWs + 0.4);
+    const footWy = openWorldGroundY(footWx, footWs);
+
+    st.footWx = footWx;
+    st.footWy = footWy;
+    st.footWs = footWs;
+    st.footVx = 0;
+    st.footVy = 0;
+    st.footVs = 0;
+    st.footGrounded = true;
+    st.footYaw = Math.atan2(-sideSign, 0.3);
+    st.footWalkPhase = 0;
+    st.footSwing = 0;
+
+    bot.aiMode = 'on-foot';
+    bot.footSubMode = 'building';
+    bot.footTimer = 0;
+    bot.footMaxDuration =
+      bot.profile.personality === 'builder'
+        ? 24.0
+        : bot.profile.personality === 'kind'
+          ? 22.0
+          : bot.profile.personality === 'timid'
+            ? 17.0
+            : 18.0;
+    bot.buildFinishedPause = 0;
+    bot.footBreakCooldown = 1.2;
+    bot.buildTimer = forceImmediate ? 0.35 : 0.75;
+
+    // Anchor curated blueprint ~4.0m further away from the road & bike (never overlapping parked bike or asphalt!)
+    const buildDirX = sideSign;
+    const anchorGx = Math.floor(parkWx + buildDirX * 4.2);
+    const anchorGz = wrapGridZ(Math.floor(parkWs + 1.5));
+    bot.buildAnchorWx = anchorGx + 0.5;
+    bot.buildAnchorWs = wrapTrackS(anchorGz + 0.5);
+
+    const bp = getBlueprintForPersonality(
+      bot.profile.personality,
+      this.time * 13 + bot.blocksBuilt
+    );
+    const baseGy = groundPlaceGy(bot.buildAnchorWx, bot.buildAnchorWs);
+    bot.buildQueue.length = 0;
+    bot.buildQueueIdx = 0;
+
+    for (let k = 0; k < bp.length; k++) {
+      const part = bp[k];
+      const gx = anchorGx + part.dx;
+      const gz = wrapGridZ(anchorGz + part.dz);
+      const gy = baseGy + part.dy;
+      if (!isSafeBuildCell(gx, gz)) continue;
+      // Keep clear of parked bike footprint
+      const distBike = Math.hypot(
+        gx + 0.5 - parkWx,
+        signedTrackDelta(gz + 0.5, parkWs)
+      );
+      if (distBike < 2.2) continue;
+      bot.buildQueue.push({ gx, gy, gz, block: part.block });
+    }
+
+    if (bot.buildQueue.length > 0) {
+      st.footBlock = bot.buildQueue[0].block;
+      st.weapon = 0;
+    } else {
+      st.footBlock = 3;
+      st.weapon = bot.profile.weapon;
+      bot.footSubMode = 'roaming';
+    }
+
+    bot.footWalkTargetWx = footWx;
+    bot.footWalkTargetWs = footWs;
+    bot.footWanderTimer = 0.5;
+
+    if (!voxels && bot.buildQueue.length === 0) {
+      bot.footSubMode = 'roaming';
+    }
+    if (forceImmediate && bot.profile.personality === 'builder') {
+      this.emitQuip(
+        bot,
+        ctx,
+        '下车施工！马上给你搭一座瞭望塔！',
+        'Dismounting to construct a watchtower right here!'
+      );
+    }
+  }
+
+  private recycleBotBlockIfNeeded(bot: BotAgent, voxels: VoxelWorld): void {
+    // Enforce per-bot block cap (max 24)
+    while (bot.placedBlocks.length >= MAX_BLOCKS_PER_BOT) {
+      const oldest = bot.placedBlocks.shift()!;
+      const entry = voxels.getBlockEntry(oldest.gx, oldest.gy, oldest.gz);
+      if (entry && entry.ownerId === bot.state.id) {
+        voxels.removeBlock(oldest.gx, oldest.gy, oldest.gz, false);
+      }
+      const gIdx = this.globalBotBlocks.findIndex(
+        (b) =>
+          b.botId === bot.state.id &&
+          b.gx === oldest.gx &&
+          b.gy === oldest.gy &&
+          b.gz === oldest.gz
+      );
+      if (gIdx >= 0) this.globalBotBlocks.splice(gIdx, 1);
+    }
+
+    // Enforce global bot block cap (max 250)
+    while (this.globalBotBlocks.length >= MAX_TOTAL_BOT_BLOCKS) {
+      const oldest = this.globalBotBlocks.shift()!;
+      const entry = voxels.getBlockEntry(oldest.gx, oldest.gy, oldest.gz);
+      if (entry && entry.ownerId === oldest.botId) {
+        voxels.removeBlock(oldest.gx, oldest.gy, oldest.gz, false);
+      }
+      const ownerBot = this.bots.find((b) => b.state.id === oldest.botId);
+      if (ownerBot) {
+        const bIdx = ownerBot.placedBlocks.findIndex(
+          (p) => p.gx === oldest.gx && p.gy === oldest.gy && p.gz === oldest.gz
+        );
+        if (bIdx >= 0) ownerBot.placedBlocks.splice(bIdx, 1);
+      }
+    }
+  }
+
+  private tryPlaceNextBlueprintBlock(
+    bot: BotAgent,
+    voxels: VoxelWorld,
+    ctx: AiOpenWorldContext | undefined
+  ): boolean {
+    const st = bot.state;
+    while (bot.buildQueueIdx < bot.buildQueue.length) {
+      const item = bot.buildQueue[bot.buildQueueIdx];
+      bot.buildQueueIdx++;
+
+      // Double-check highway safety guardrail
+      if (!isSafeBuildCell(item.gx, item.gz)) continue;
+
+      // Skip if cell is already occupied by a player-built block
+      const existing = voxels.getBlockEntry(item.gx, item.gy, item.gz);
+      if (existing && existing.ownerId !== st.id) continue;
+
+      // Don't place directly on top of the bot's own feet!
+      if (st.footWx !== undefined && st.footWs !== undefined && st.footWy !== undefined) {
+        const dxSelf = Math.abs(st.footWx - (item.gx + 0.5));
+        const dsSelf = Math.abs(signedTrackDelta(st.footWs, item.gz + 0.5));
+        const dySelf = item.gy - Math.floor(st.footWy);
+        if (dxSelf < 0.72 && dsSelf < 0.72 && dySelf >= 0 && dySelf <= 1) {
+          // Step slightly back first and place on next beat
+          bot.buildQueueIdx--;
+          return false;
+        }
+      }
+
+      this.recycleBotBlockIfNeeded(bot, voxels);
+      const placed = voxels.setBlock(
+        item.gx,
+        item.gy,
+        item.gz,
+        item.block,
+        false,
+        st.id,
+        st.name
+      );
+      st.footBlock = item.block;
+      st.footSwing = 0.26;
+      if (st.footWx !== undefined && st.footWs !== undefined) {
+        st.footYaw = Math.atan2(
+          -(item.gx + 0.5 - st.footWx),
+          signedTrackDelta(item.gz + 0.5, st.footWs)
+        );
+      }
+
+      if (placed) {
+        bot.blocksBuilt++;
+        bot.placedBlocks.push({ gx: item.gx, gy: item.gy, gz: item.gz });
+        this.globalBotBlocks.push({
+          botId: st.id,
+          gx: item.gx,
+          gy: item.gy,
+          gz: item.gz,
+        });
+        ctx?.onBotPlaceBlock?.(
+          st.id,
+          st.name,
+          item.gx,
+          item.gy,
+          item.gz,
+          item.block
+        );
+      }
+      return true;
+    }
+    return false;
   }
 
   private updateBot(
@@ -548,21 +1553,16 @@ export class AiRivals {
     onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
     crates?: readonly CrateHint[],
     voxels?: VoxelWorld,
-    onVoxelImpact?: (ev: VoxelVehicleImpact) => void
+    onVoxelImpact?: (ev: VoxelVehicleImpact) => void,
+    openWorldCtx?: AiOpenWorldContext
   ): void {
     const st = bot.state;
     const p = bot.profile;
     const hasVoxels = Boolean(voxels && voxels.getBlockCount() > 0);
 
-    if (bot.voxelHitCooldown > 0) {
-      bot.voxelHitCooldown = Math.max(0, bot.voxelHitCooldown - dt);
-    }
-    if (st.invulnTimer > 0) {
-      st.invulnTimer = Math.max(0, st.invulnTimer - dt);
-    }
-    if (st.magnetTimer > 0) {
-      st.magnetTimer = Math.max(0, st.magnetTimer - dt);
-    }
+    if (bot.voxelHitCooldown > 0) bot.voxelHitCooldown = Math.max(0, bot.voxelHitCooldown - dt);
+    if (st.invulnTimer > 0) st.invulnTimer = Math.max(0, st.invulnTimer - dt);
+    if (st.magnetTimer > 0) st.magnetTimer = Math.max(0, st.magnetTimer - dt);
     if (st.turboShieldTimer > 0) {
       st.turboShieldTimer = Math.max(0, st.turboShieldTimer - dt);
       st.spinOutTimer = 0;
@@ -571,8 +1571,13 @@ export class AiRivals {
       st.spinOutTimer = Math.max(0, st.spinOutTimer - dt);
       st.speed = Math.max(10, st.speed - 14.0 * dt);
     }
-    if (bot.attackCooldown > 0) {
-      bot.attackCooldown = Math.max(0, bot.attackCooldown - dt);
+    if (bot.attackCooldown > 0) bot.attackCooldown = Math.max(0, bot.attackCooldown - dt);
+    if (bot.provokedTimer > 0) bot.provokedTimer = Math.max(0, bot.provokedTimer - dt);
+    if (bot.spookedTimer > 0) bot.spookedTimer = Math.max(0, bot.spookedTimer - dt);
+    if (bot.quipCooldown > 0) bot.quipCooldown = Math.max(0, bot.quipCooldown - dt);
+    if (bot.modeCooldown > 0) bot.modeCooldown = Math.max(0, bot.modeCooldown - dt);
+    if (bot.manualBuildLockTimer > 0) {
+      bot.manualBuildLockTimer = Math.max(0, bot.manualBuildLockTimer - dt);
     }
 
     if (bot.rageTimer > 0) {
@@ -584,6 +1589,7 @@ export class AiRivals {
     }
 
     // Step AV wand slow/collapse timers & sync render state
+    const wasWandImpaired = bot.wandCollapseTimer > 0 || bot.wandSlowTimer > 0;
     if (bot.wandCollapseTimer > 0) {
       bot.wandCollapseTimer = Math.max(0, bot.wandCollapseTimer - dt);
       bot.wandCollapseElapsed = Math.min(WAND_COLLAPSE_DURATION, bot.wandCollapseElapsed + dt);
@@ -602,7 +1608,618 @@ export class AiRivals {
         }
       }
     }
+    const isWandImpaired = bot.wandCollapseTimer > 0 || bot.wandSlowTimer > 0;
+    if (wasWandImpaired && !isWandImpaired && p.personality === 'timid') {
+      // Timid bots immediately panic and flee once AV wand slow/collapse wears off!
+      bot.spookedTimer = Math.max(bot.spookedTimer, 10.0);
+    }
     this.syncBotWandState(bot);
+
+    // Dispatch to open-world state machine when off-highway or on-foot
+    if (bot.aiMode === 'on-foot') {
+      this.updateBotOnFoot(bot, dt, local, onBotHitPlayer, voxels, openWorldCtx);
+      return;
+    }
+    if (bot.aiMode === 'free-roam') {
+      this.updateBotFreeRoam(bot, dt, local, voxels, openWorldCtx);
+      return;
+    }
+
+    // Standard Highway Racing Mode (with personality behaviors & transition triggers)
+    this.updateBotRacing(
+      bot,
+      dt,
+      local,
+      traffic,
+      onBotHitPlayer,
+      crates,
+      voxels,
+      hasVoxels,
+      onVoxelImpact,
+      openWorldCtx
+    );
+  }
+
+  private updateBotFreeRoam(
+    bot: BotAgent,
+    dt: number,
+    local: RiderRenderState,
+    voxels: VoxelWorld | undefined,
+    ctx: AiOpenWorldContext | undefined
+  ): void {
+    const st = bot.state;
+    const p = bot.profile;
+
+    if (st.worldX === undefined || st.worldS === undefined) {
+      this.enterFreeRoamMode(bot, 'return-road', roadX(st.s), st.s + 24, ctx);
+    }
+    let wx = st.worldX!;
+    let ws = wrapTrackS(st.worldS!);
+    let heading = st.heading ?? roadForwardYaw(ws);
+
+    // AV wand 3.0s limp collapse while riding off-road: smoothly brake to 0 & stay collapsed!
+    if (bot.wandCollapseTimer > 0) {
+      st.nitroActive = false;
+      st.attackSide = 0;
+      st.attackPhase = 0;
+      bot.attackTimer = 0;
+      st.braking = st.speed > 0.5;
+      st.speed = Math.max(0, st.speed - 32.0 * dt);
+      st.lean *= Math.exp(-6.0 * dt);
+      const fwdX = -Math.sin(heading);
+      const fwdS = Math.cos(heading);
+      wx += fwdX * st.speed * dt;
+      ws = wrapTrackS(ws + fwdS * st.speed * dt);
+      st.worldX = wx;
+      st.worldS = ws;
+      st.worldY = openWorldGroundY(wx, ws);
+      st.heading = heading;
+      st.wheelAngle = (st.wheelAngle + (st.speed / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+      st.s = local.s + signedTrackDelta(ws, local.s);
+      st.x = clamp(wx - roadX(ws), -180, 180);
+      return;
+    }
+
+    bot.roamTimer += dt;
+
+    // Update dynamic target based on sub-mode
+    if (bot.roamSubMode === 'chase') {
+      const playerDist = Math.hypot(
+        this._playerAbs.wx - wx,
+        signedTrackDelta(this._playerAbs.ws, ws)
+      );
+      bot.roamTargetWx = this._playerAbs.wx;
+      bot.roamTargetWs = wrapTrackS(this._playerAbs.ws);
+
+      const playerOffRoad = Math.abs(this._playerAbs.wx - roadX(this._playerAbs.ws)) >= 14.5;
+      if (playerOffRoad && playerDist < 7.8 && Math.abs(wx - roadX(ws)) >= 15.5) {
+        this.enterOnFootMode(bot, voxels, ctx);
+        return;
+      }
+      if (!playerOffRoad || playerDist > 92 || bot.roamTimer > 13.0) {
+        const spot = this.findSafeSpotNear(ws + 16, wx >= roadX(ws) ? 1 : -1, 22.0, st.id);
+        bot.roamSubMode = 'to-site';
+        bot.roamTargetWx = spot.wx;
+        bot.roamTargetWs = spot.ws;
+        bot.roamTimer = 0;
+      }
+    } else if (bot.roamSubMode === 'return-road') {
+      const mergeS = wrapTrackS(ws + 26.0);
+      bot.roamTargetWs = mergeS;
+      bot.roamTargetWx = roadX(mergeS) + LANE_CENTERS[p.prefLane];
+    }
+
+    const dx = bot.roamTargetWx - wx;
+    const ds = signedTrackDelta(bot.roamTargetWs, ws);
+    const dist = Math.hypot(dx, ds);
+
+    // Arrival transitions
+    if (bot.roamSubMode === 'to-site' || bot.roamSubMode === 'flee') {
+      if (dist < 2.8 && Math.abs(wx - roadX(ws)) >= 15.0) {
+        this.enterOnFootMode(bot, voxels, ctx);
+        return;
+      }
+      if (bot.roamTimer > 15.0) {
+        if (Math.abs(wx - roadX(ws)) >= 15.5) {
+          this.enterOnFootMode(bot, voxels, ctx);
+          return;
+        }
+        bot.roamSubMode = 'return-road';
+        bot.roamTimer = 0;
+      }
+    } else if (bot.roamSubMode === 'return-road') {
+      const latFromRoad = wx - roadX(ws);
+      const roadYaw = roadForwardYaw(ws);
+      const yawErr = Math.abs(shortestAngleDelta(roadYaw, heading));
+      if (
+        (Math.abs(latFromRoad) < ROAD_HALF_WIDTH - 1.1 && yawErr < 0.55) ||
+        bot.roamTimer > 11.0
+      ) {
+        // Cleanly merge back onto highway racing mode!
+        bot.aiMode = 'racing';
+        st.freeRoam = false;
+        st.onFoot = false;
+        st.s = local.s + signedTrackDelta(ws, local.s);
+        st.x = clamp(latFromRoad, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
+        st.y = 0;
+        st.speed = clamp(st.speed, 18, 38);
+        st.vx = 0;
+        st.lean = 0;
+        bot.modeCooldown =
+          p.personality === 'builder'
+            ? 10.0 + Math.random() * 6.0
+            : p.personality === 'kind'
+              ? 13.0 + Math.random() * 7.0
+              : 15.0 + Math.random() * 8.0;
+        return;
+      }
+    }
+
+    // Smooth off-road steering & speed control
+    const desiredHeading = Math.atan2(-dx, ds);
+    const dHeading = shortestAngleDelta(desiredHeading, heading);
+    const maxTurnRate = 2.9;
+    const turnStep = clamp(dHeading, -maxTurnRate * dt, maxTurnRate * dt);
+    heading += turnStep;
+
+    let desiredSpeed =
+      bot.roamSubMode === 'flee'
+        ? 25.0
+        : bot.roamSubMode === 'chase'
+          ? 23.0
+          : bot.roamSubMode === 'return-road'
+            ? 24.0
+            : dist < 10.0
+              ? clamp(dist * 1.9, 4.5, 16.0)
+              : 18.5;
+
+    if (Math.abs(dHeading) > 0.9) {
+      desiredSpeed *= 0.62;
+    }
+    if (bot.wandSlowTimer > 0 && st.turboShieldTimer <= 0) {
+      desiredSpeed *= WAND_SLOW_SPEED_MULT;
+    }
+
+    const speedDiff = desiredSpeed - st.speed;
+    st.speed = Math.max(
+      2.5,
+      st.speed + clamp(speedDiff * 2.8, -24.0, 20.0) * dt
+    );
+    st.braking = speedDiff < -5.5;
+    st.nitroActive = bot.wandSlowTimer <= 0 && bot.roamSubMode === 'flee' && dist > 10.0;
+
+    const fwdX = -Math.sin(heading);
+    const fwdS = Math.cos(heading);
+    const nextWx = wx + fwdX * st.speed * dt;
+    const nextWs = wrapTrackS(ws + fwdS * st.speed * dt);
+
+    // Softly deflect around Arcade City solid building footprint
+    const acDx = nextWx - ARCADE_CITY_CONFIG.worldX;
+    const acDs = signedTrackDelta(nextWs, ARCADE_CITY_CONFIG.worldS);
+    const padW = ARCADE_CITY_CONFIG.colliderHalfW + 2.5;
+    const padD = ARCADE_CITY_CONFIG.colliderHalfD + 2.5;
+    if (Math.abs(acDx) < padW && Math.abs(acDs) < padD) {
+      const pushX = acDx >= 0 ? 1 : -1;
+      wx = ARCADE_CITY_CONFIG.worldX + pushX * (padW + 0.3);
+      ws = nextWs;
+    } else {
+      wx = nextWx;
+      ws = nextWs;
+    }
+
+    const targetLean = clamp(-dHeading * 0.42, -0.45, 0.45);
+    st.lean += (targetLean - st.lean) * Math.min(1, dt * 8.0);
+    st.wheelAngle = (st.wheelAngle + (st.speed / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+
+    st.worldX = wx;
+    st.worldS = ws;
+    st.worldY = openWorldGroundY(wx, ws);
+    st.worldVx = fwdX * st.speed;
+    st.worldVy = 0;
+    st.worldVs = fwdS * st.speed;
+    st.heading = heading;
+
+    // Keep legacy highway coords synced for minimap/radar/combat checks
+    st.s = local.s + signedTrackDelta(ws, local.s);
+    st.x = clamp(wx - roadX(ws), -180, 180);
+    st.y = 0;
+  }
+
+  private updateBotOnFoot(
+    bot: BotAgent,
+    dt: number,
+    local: RiderRenderState,
+    onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
+    voxels: VoxelWorld | undefined,
+    ctx: AiOpenWorldContext | undefined
+  ): void {
+    const st = bot.state;
+    const p = bot.profile;
+
+    if (st.footWx === undefined || st.footWs === undefined) {
+      this.enterOnFootMode(bot, voxels, ctx);
+    }
+
+    let footWx = st.footWx!;
+    let footWs = wrapTrackS(st.footWs!);
+    let footYaw = st.footYaw ?? 0;
+
+    // Decay arm swing & melee attack animation
+    if (st.footSwing && st.footSwing > 0) {
+      st.footSwing = Math.max(0, st.footSwing - dt);
+    }
+    if (st.attackSide !== 0) {
+      const spec = WEAPONS[st.weapon];
+      bot.attackTimer += dt;
+      st.attackPhase = Math.min(1, bot.attackTimer / spec.duration);
+      if (bot.attackTimer >= spec.duration) {
+        st.attackSide = 0;
+        st.attackPhase = 0;
+        bot.attackTimer = 0;
+      }
+    }
+
+    // AV wand 3.0s limp collapse while on-foot: freeze movement & building cleanly on ground!
+    if (bot.wandCollapseTimer > 0) {
+      st.footVx = 0;
+      st.footVy = 0;
+      st.footVs = 0;
+      st.footSwing = 0;
+      st.attackSide = 0;
+      st.attackPhase = 0;
+      st.footGrounded = true;
+      st.footWy = openWorldGroundY(footWx, footWs);
+      return;
+    }
+
+    bot.footTimer += dt;
+    if (bot.footBreakCooldown > 0) {
+      bot.footBreakCooldown = Math.max(0, bot.footBreakCooldown - dt);
+    }
+
+    const slowMul = bot.wandSlowTimer > 0 ? WAND_SLOW_SPEED_MULT : 1.0;
+    const parkWx = st.worldX ?? footWx;
+    const parkWs = wrapTrackS(st.worldS ?? footWs);
+    const playerDx = this._playerAbs.wx - footWx;
+    const playerDs = signedTrackDelta(this._playerAbs.ws, footWs);
+    const playerDist = Math.hypot(playerDx, playerDs);
+    const localSwinging =
+      local.attackSide !== 0 || (local.footSwing !== undefined && local.footSwing > 0);
+
+    // Timid spook check while on foot
+    if (p.personality === 'timid' && (playerDist < 5.8 || (localSwinging && playerDist < 9.5))) {
+      bot.spookedTimer = Math.max(bot.spookedTimer, 7.0);
+    }
+
+    // Check whether it is time to walk back to parked bike & remount
+    if (bot.footSubMode !== 'returning-to-bike') {
+      const finishedBuild =
+        bot.buildQueueIdx >= bot.buildQueue.length && bot.buildFinishedPause >= 2.6;
+      const timedOut = bot.footTimer >= bot.footMaxDuration && bot.manualBuildLockTimer <= 0;
+      const timidBolts =
+        p.personality === 'timid' &&
+        bot.spookedTimer > 0 &&
+        bot.buildQueueIdx >= Math.min(6, bot.buildQueue.length) &&
+        playerDist < 5.5;
+      const violentTargetFar =
+        p.personality === 'violent' &&
+        bot.footTimer > 8.0 &&
+        playerDist > 26.0 &&
+        bot.buildQueueIdx >= bot.buildQueue.length;
+
+      if (finishedBuild || timedOut || timidBolts || violentTargetFar) {
+        bot.footSubMode = 'returning-to-bike';
+      }
+    }
+
+    let walkTargetWx = footWx;
+    let walkTargetWs = footWs;
+    let desiredWalkSpeed = 3.8;
+    let lookOverrideYaw: number | null = null;
+
+    if (bot.footSubMode === 'returning-to-bike') {
+      walkTargetWx = parkWx;
+      walkTargetWs = parkWs;
+      desiredWalkSpeed = p.personality === 'timid' && bot.spookedTimer > 0 ? 5.2 : 4.2;
+      const distBike = Math.hypot(parkWx - footWx, signedTrackDelta(parkWs, footWs));
+      if (distBike < 1.95 || bot.footTimer > bot.footMaxDuration + 10.0) {
+        // Remount motorcycle cleanly!
+        st.onFoot = false;
+        st.weapon = p.weapon;
+        st.footVx = 0;
+        st.footVs = 0;
+        st.footSwing = 0;
+        bot.aiMode = 'free-roam';
+        bot.roamTimer = 0;
+        if (p.personality === 'timid' && bot.spookedTimer > 0) {
+          const fleeSide: -1 | 1 = parkWx >= roadX(parkWs) ? 1 : -1;
+          const fleeSpot = this.findSafeSpotNear(parkWs + 48, fleeSide, 28.0, st.id);
+          bot.roamSubMode = 'flee';
+          bot.roamTargetWx = fleeSpot.wx;
+          bot.roamTargetWs = fleeSpot.ws;
+        } else if (
+          (p.personality === 'builder' || p.personality === 'kind') &&
+          Math.random() < 0.32
+        ) {
+          const nextSide: -1 | 1 = parkWx >= roadX(parkWs) ? 1 : -1;
+          const nextSpot = this.findSafeSpotNear(parkWs + 42, nextSide, 24.0, st.id);
+          bot.roamSubMode = 'to-site';
+          bot.roamTargetWx = nextSpot.wx;
+          bot.roamTargetWs = nextSpot.ws;
+        } else {
+          bot.roamSubMode = 'return-road';
+          bot.roamTargetWs = wrapTrackS(parkWs + 26);
+          bot.roamTargetWx = roadX(bot.roamTargetWs) + LANE_CENTERS[p.prefLane];
+        }
+        return;
+      }
+    } else if (
+      p.personality === 'violent' &&
+      !local.crashed &&
+      playerDist < 17.5 &&
+      Math.abs(this._playerAbs.wx - roadX(this._playerAbs.ws)) >= 12.5
+    ) {
+      // Violent bot hunts & brawls nearby off-road players on foot!
+      st.weapon = p.weapon;
+      walkTargetWx = this._playerAbs.wx;
+      walkTargetWs = wrapTrackS(this._playerAbs.ws);
+      desiredWalkSpeed = 4.9;
+      lookOverrideYaw = Math.atan2(-playerDx, playerDs);
+      if (playerDist < 2.65 && bot.attackCooldown <= 0 && local.invulnTimer <= 0) {
+        st.attackSide = 2;
+        st.attackPhase = 0;
+        bot.attackTimer = 0;
+        st.footSwing = 0.26;
+        bot.attackCooldown = 1.35;
+        const knockDir = playerDx >= 0 ? 1 : -1;
+        onBotHitPlayer(10, knockDir * 5.5, st.name);
+      }
+    } else if (bot.footSubMode === 'building' && voxels) {
+      // Hold build block visibly in hand while actively constructing (weapon 0 shows held voxel block!)
+      st.weapon = bot.buildQueueIdx < bot.buildQueue.length ? 0 : p.weapon;
+      // Walk around build site and place blueprint blocks one by one!
+      if (bot.buildQueueIdx < bot.buildQueue.length) {
+        const nextItem = bot.buildQueue[bot.buildQueueIdx];
+        st.footBlock = nextItem.block;
+        const bx = nextItem.gx + 0.5;
+        const bs = wrapTrackS(nextItem.gz + 0.5);
+        const dxB = bx - footWx;
+        const dsB = signedTrackDelta(bs, footWs);
+        const distB = Math.hypot(dxB, dsB);
+
+        if (distB > 2.75) {
+          // Walk toward comfortable building distance (~2.0m away from block)
+          const inv = 1 / Math.max(0.01, distB);
+          walkTargetWx = bx - dxB * inv * 1.95;
+          walkTargetWs = wrapTrackS(bs - dsB * inv * 1.95);
+          desiredWalkSpeed = p.personality === 'timid' ? 4.4 : 3.9;
+        } else if (distB < 1.15) {
+          // Step slightly outward so bot never stands inside its own wall
+          const inv = 1 / Math.max(0.01, distB);
+          walkTargetWx = bx - dxB * inv * 1.85;
+          walkTargetWs = wrapTrackS(bs - dsB * inv * 1.85);
+          desiredWalkSpeed = 3.2;
+        } else {
+          // Pause smoothly in place, face the block, and place when buildTimer ticks!
+          walkTargetWx = footWx;
+          walkTargetWs = footWs;
+          lookOverrideYaw = Math.atan2(-dxB, dsB);
+        }
+
+        bot.buildTimer -= dt * slowMul;
+        if (distB <= 3.35 && bot.buildTimer <= 0) {
+          const placed = this.tryPlaceNextBlueprintBlock(bot, voxels, ctx);
+          const baseInterval =
+            p.personality === 'timid'
+              ? 0.68
+              : p.personality === 'builder'
+                ? 0.72
+                : 0.82;
+          bot.buildTimer = baseInterval + Math.random() * 0.28;
+          if (!placed) {
+            // Nudged to step aside; retry shortly
+            bot.buildTimer = 0.25;
+          } else if (bot.buildQueueIdx >= bot.buildQueue.length) {
+            if (p.personality === 'kind') {
+              this.emitQuip(
+                bot,
+                ctx,
+                '花园小亭盖好啦，路过的朋友欢迎来坐！',
+                'Garden pavilion done — travelers welcome!'
+              );
+            } else if (p.personality === 'builder') {
+              this.emitQuip(
+                bot,
+                ctx,
+                '瞭望塔竣工！这施工速度怎么样？',
+                'Watchtower complete! How is that build speed?'
+              );
+            } else if (p.personality === 'timid') {
+              this.emitQuip(
+                bot,
+                ctx,
+                '掩体筑好，躲在里面安全多了…',
+                'Safety bunker up... much safer in here.'
+              );
+            } else if (p.personality === 'violent') {
+              this.emitQuip(
+                bot,
+                ctx,
+                '路障立好了，谁敢来拆试试！',
+                'Barricade up — dare anyone to mess with it!'
+              );
+            }
+          }
+        }
+      } else {
+        // Finished blueprint: admire/patrol briefly (or violent bot smashes a nearby block!)
+        bot.buildFinishedPause += dt;
+        bot.footWanderTimer -= dt;
+        if (bot.footWanderTimer <= 0) {
+          bot.footWanderTimer = 1.6 + Math.random() * 1.2;
+          const ang = this.time * 1.7 + bot.profile.colorIdx;
+          bot.footWalkTargetWx = bot.buildAnchorWx + Math.cos(ang) * 3.2;
+          bot.footWalkTargetWs = wrapTrackS(bot.buildAnchorWs + Math.sin(ang) * 3.2);
+        }
+        walkTargetWx = bot.footWalkTargetWx;
+        walkTargetWs = bot.footWalkTargetWs;
+        desiredWalkSpeed = 2.6;
+
+        // Violent bot occasionally smashes a nearby non-owned or spare off-road voxel!
+        if (p.personality === 'violent' && bot.footBreakCooldown <= 0) {
+          this.tryViolentSmashNearbyBlock(bot, voxels, ctx);
+          bot.footBreakCooldown = 2.4;
+        }
+      }
+    } else {
+      // Roaming gently around parked bike
+      bot.buildFinishedPause += dt;
+      bot.footWanderTimer -= dt;
+      if (bot.footWanderTimer <= 0) {
+        bot.footWanderTimer = 1.8 + Math.random() * 1.4;
+        const ang = Math.random() * Math.PI * 2;
+        bot.footWalkTargetWx = parkWx + Math.cos(ang) * 3.5;
+        bot.footWalkTargetWs = wrapTrackS(parkWs + Math.sin(ang) * 3.5);
+      }
+      walkTargetWx = bot.footWalkTargetWx;
+      walkTargetWs = bot.footWalkTargetWs;
+      desiredWalkSpeed = 3.0;
+    }
+
+    // Integrate smooth on-foot movement
+    const dxW = walkTargetWx - footWx;
+    const dsW = signedTrackDelta(walkTargetWs, footWs);
+    const distW = Math.hypot(dxW, dsW);
+    const maxSpeed = desiredWalkSpeed * slowMul;
+    let targetVx = 0;
+    let targetVs = 0;
+    if (distW > 0.22) {
+      const moveSpd = Math.min(maxSpeed, distW * 3.6);
+      targetVx = (dxW / distW) * moveSpd;
+      targetVs = (dsW / distW) * moveSpd;
+    }
+
+    const curVx = st.footVx ?? 0;
+    const curVs = st.footVs ?? 0;
+    const blend = 1 - Math.exp(-12.0 * dt);
+    const nextVx = curVx + (targetVx - curVx) * blend;
+    const nextVs = curVs + (targetVs - curVs) * blend;
+
+    footWx += nextVx * dt;
+    footWs = wrapTrackS(footWs + nextVs * dt);
+
+    // Keep on-foot bot from walking onto the highway asphalt
+    const latRoad = footWx - roadX(footWs);
+    if (Math.abs(latRoad) < HIGHWAY_BLOCK_CLEARANCE - 0.5) {
+      footWx = roadX(footWs) + (latRoad >= 0 ? 1 : -1) * (HIGHWAY_BLOCK_CLEARANCE - 0.5);
+    }
+
+    // Lightweight voxel collision pushout so bots never clip inside newly placed walls!
+    let footWy = openWorldGroundY(footWx, footWs);
+    if (voxels && voxels.getBlockCount() > 0) {
+      const gx = Math.floor(footWx);
+      const gz = wrapGridZ(Math.floor(footWs));
+      const baseGy = Math.floor(footWy + 0.15);
+      if (voxels.hasBlock(gx, baseGy, gz)) {
+        // Push gently out of occupied cell toward nearest edge
+        const fx = footWx - gx;
+        const fs = footWs - Math.floor(footWs);
+        const dLeft = fx;
+        const dRight = 1 - fx;
+        const dBack = fs;
+        const dFront = 1 - fs;
+        const minEdge = Math.min(dLeft, dRight, dBack, dFront);
+        if (minEdge === dLeft) footWx = gx - 0.35;
+        else if (minEdge === dRight) footWx = gx + 1.35;
+        else if (minEdge === dBack) footWs = wrapTrackS(Math.floor(footWs) - 0.35);
+        else footWs = wrapTrackS(Math.floor(footWs) + 1.35);
+        footWy = openWorldGroundY(footWx, footWs);
+      }
+    }
+
+    const actualSpeed = Math.hypot(nextVx, nextVs);
+    const targetYaw =
+      lookOverrideYaw !== null && actualSpeed < 1.2
+        ? lookOverrideYaw
+        : actualSpeed > 0.35
+          ? Math.atan2(-nextVx, nextVs)
+          : footYaw;
+    footYaw += shortestAngleDelta(targetYaw, footYaw) * (1 - Math.exp(-11.0 * dt));
+
+    st.footWx = footWx;
+    st.footWy = footWy;
+    st.footWs = footWs;
+    st.footVx = nextVx;
+    st.footVy = 0;
+    st.footVs = nextVs;
+    st.footGrounded = true;
+    st.footYaw = footYaw;
+    st.footWalkPhase = ((st.footWalkPhase ?? 0) + actualSpeed * dt * 2.15) % (Math.PI * 200);
+
+    // Sync legacy road coords so minimap/radar/combat stays accurate
+    st.s = local.s + signedTrackDelta(footWs, local.s);
+    st.x = clamp(footWx - roadX(footWs), -180, 180);
+    st.y = 0;
+  }
+
+  private tryViolentSmashNearbyBlock(
+    bot: BotAgent,
+    voxels: VoxelWorld,
+    ctx: AiOpenWorldContext | undefined
+  ): void {
+    const st = bot.state;
+    if (st.footWx === undefined || st.footWs === undefined || st.footWy === undefined) return;
+    const baseGx = Math.floor(st.footWx);
+    const baseGz = Math.floor(st.footWs);
+    const baseGy = Math.floor(st.footWy);
+
+    for (let dx = -3; dx <= 3; dx++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        for (let dy = 0; dy <= 2; dy++) {
+          const gx = baseGx + dx;
+          const gy = baseGy + dy;
+          const gz = wrapGridZ(baseGz + dz);
+          const entry = voxels.getBlockEntry(gx, gy, gz);
+          if (!entry) continue;
+          // Only smash off-road blocks (and avoid smashing road ramps)
+          if (entry.type === 9) continue;
+          if (!isSafeBuildCell(gx, gz)) continue;
+          // Prefer smashing other blocks rather than its own freshly placed foundation
+          if (entry.ownerId === st.id && bot.placedBlocks.length < 6) continue;
+          voxels.removeBlock(gx, gy, gz, false);
+          st.footSwing = 0.26;
+          st.footYaw = Math.atan2(
+            -(gx + 0.5 - st.footWx),
+            signedTrackDelta(gz + 0.5, st.footWs)
+          );
+          ctx?.onBotBreakBlock?.(st.id, st.name, gx, gy, gz);
+          this.emitQuip(
+            bot,
+            ctx,
+            '看我一棒砸碎这破砖！',
+            'Smashing blocks to bits!'
+          );
+          return;
+        }
+      }
+    }
+  }
+
+  private updateBotRacing(
+    bot: BotAgent,
+    dt: number,
+    local: RiderRenderState,
+    traffic: TrafficCar[],
+    onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
+    crates: readonly CrateHint[] | undefined,
+    voxels: VoxelWorld | undefined,
+    hasVoxels: boolean,
+    onVoxelImpact: ((ev: VoxelVehicleImpact) => void) | undefined,
+    openWorldCtx: AiOpenWorldContext | undefined
+  ): void {
+    const st = bot.state;
+    const p = bot.profile;
+    const pers = p.personality;
 
     sampleRoadFrame(st.s, this._frame);
 
@@ -628,7 +2245,6 @@ export class AiRivals {
         st.vx = 0;
         st.lean = 0;
         st.x = clamp(st.x, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
-        // Rubber-band recover gently behind player
         if (signedTrackDelta(st.s, local.s) < -34) {
           st.s = Math.max(0, local.s - 22);
         }
@@ -665,40 +2281,118 @@ export class AiRivals {
     const isDelivery = Boolean(p.deliveryRole);
     const isEnraged = Boolean(st.enraged);
 
-    // Periodic duel engagement (enraged delivery riders chase player; normal bots duel more calmly)
+    // Distance & threat sensing relative to local player
+    const dsToPlayer = signedTrackDelta(local.s, st.s);
+    const absDsPlayer = Math.abs(dsToPlayer);
+    const dxToPlayer = local.x - st.x;
+    const distToPlayer = Math.hypot(dxToPlayer, dsToPlayer);
+    const localSwinging =
+      local.attackSide !== 0 || (local.footSwing !== undefined && local.footSwing > 0);
+    const playerOffRoad =
+      Boolean(local.freeRoam || local.onFoot) &&
+      Math.abs(this._playerAbs.wx - roadX(this._playerAbs.ws)) >= 14.5;
+
+    // Timid bot gets spooked if player approaches within ~9m or swings nearby!
+    if (pers === 'timid' && !local.crashed) {
+      if (distToPlayer < 9.2 || (localSwinging && distToPlayer < 14.5)) {
+        bot.spookedTimer = Math.max(bot.spookedTimer, 6.5);
+      }
+    }
+
+    // Decide whether to leave the highway for Open-World Free-Roam / Exploration / Building!
+    if (!isEnraged && bot.wandSlowTimer <= 0 && bot.modeCooldown <= 0) {
+      const nearPlayerWindow = absDsPlayer < 95.0;
+      if (pers === 'timid' && bot.spookedTimer > 0 && nearPlayerWindow) {
+        const fleeSide: -1 | 1 = st.x >= local.x ? 1 : -1;
+        const spot = this.findSafeSpotNear(st.s + 30, fleeSide, 26.0, st.id);
+        this.enterFreeRoamMode(bot, 'flee', spot.wx, spot.ws, openWorldCtx);
+        return;
+      }
+      if (pers === 'violent' && playerOffRoad && absDsPlayer < 65.0) {
+        this.enterFreeRoamMode(
+          bot,
+          'chase',
+          this._playerAbs.wx,
+          this._playerAbs.ws,
+          openWorldCtx
+        );
+        return;
+      }
+      if (nearPlayerWindow && voxels) {
+        // Check probability weighted by personality (builder & kind pull off frequently!)
+        const chance =
+          pers === 'builder'
+            ? 0.65
+            : pers === 'kind'
+              ? 0.45
+              : pers === 'violent'
+                ? 0.30
+                : 0.25;
+        if (Math.random() < chance) {
+          const side: -1 | 1 = st.x >= 0 ? 1 : -1;
+          const absLat = pers === 'builder' ? 21.0 : pers === 'kind' ? 23.0 : 25.0;
+          const spot = this.findSafeSpotNear(st.s + 26, side, absLat, st.id);
+          this.enterFreeRoamMode(bot, 'to-site', spot.wx, spot.ws, openWorldCtx);
+          return;
+        }
+        bot.modeCooldown = pers === 'builder' ? 6.0 : 9.0;
+      } else {
+        bot.modeCooldown = 3.0;
+      }
+    }
+
+    // Periodic duel engagement modulated by personality!
     bot.duelTimer -= dt;
-    if (bot.duelTimer <= -4.5) {
-      bot.duelTimer = 2.4 + p.aggression * 1.8;
+    const duelRest = pers === 'violent' ? -2.0 : -5.5;
+    if (bot.duelTimer <= duelRest) {
+      bot.duelTimer =
+        pers === 'violent'
+          ? 4.2 + p.aggression * 2.2
+          : pers === 'builder'
+            ? 1.5
+            : 0;
       bot.duelSide = st.x >= local.x ? 1 : -1;
     }
     const inDuel = isEnraged
       ? !local.crashed
-      : !isDelivery && bot.duelTimer > 0 && !local.crashed && local.speed > 18;
+      : pers === 'violent'
+        ? bot.duelTimer > 0 && !local.crashed && local.speed > 10
+        : pers === 'kind'
+          ? bot.provokedTimer > 0 && !local.crashed
+          : pers === 'timid'
+            ? false
+            : !isDelivery && bot.duelTimer > 0 && bot.provokedTimer > 0 && !local.crashed;
 
     // Gentle arcade rubber-banding (bots stay nearby for brawls, never slingshot past player!)
     const wave = Math.sin(this.time * p.waveFreq + p.wavePhase) * 14.0;
-    const desiredOffset = isEnraged ? 0.3 : inDuel ? 0.5 : p.baseOffsetS + wave;
+    const timidFleeOffset = pers === 'timid' && bot.spookedTimer > 0 ? 28.0 : 0;
+    const desiredOffset = isEnraged
+      ? 0.3
+      : inDuel
+        ? 0.5
+        : p.baseOffsetS + wave + timidFleeOffset;
     const errS = signedTrackDelta(local.s + desiredOffset, st.s);
 
     let desiredSpeed: number;
     if (st.turboShieldTimer > 0) {
       desiredSpeed = 58.0;
     } else if (isEnraged) {
-      // Dramatic but escapable surge (56..58.5 m/s so player can escape with Nitro or Wheelie Boost!)
       desiredSpeed = clamp(local.speed * 0.96 + errS * 0.72, 42.0, 58.5);
+    } else if (pers === 'timid' && bot.spookedTimer > 0) {
+      // Timid panic speed burst away from player!
+      desiredSpeed = clamp(local.speed + 10.0, 38.0, 50.0);
     } else if (isDelivery) {
-      // Chill Chinese delivery rider cruising 34..40 m/s minding their order
       const calmBase = 37.0 + Math.sin(this.time * 0.4 + p.wavePhase) * 2.8;
       desiredSpeed = clamp(calmBase + clamp(errS * 0.05, -2.5, 3.0), 34.0, 40.5);
     } else if (local.speed < 6) {
-      // Let regular bots cruise calmly past if player stops, then wait gently ahead
       desiredSpeed = errS < -45 ? 12.0 : 20.0;
     } else {
-      // Friendly arcade cruising 33..41 m/s with gentle catch-up capped at 47 m/s
-      const cruiseBase = 37.0 + Math.sin(this.time * 0.42 + p.wavePhase) * 3.8;
+      const cruiseBase =
+        (pers === 'violent' ? 39.5 : 37.0) +
+        Math.sin(this.time * 0.42 + p.wavePhase) * 3.8;
       const catchup = errS > 0 ? Math.min(8.5, errS * 0.25) : Math.max(-8.0, errS * 0.22);
       const pacedBase = Math.min(local.speed * 0.88 + 6.5, cruiseBase);
-      desiredSpeed = clamp(pacedBase + catchup, 18.0, 47.0);
+      desiredSpeed = clamp(pacedBase + catchup, 18.0, pers === 'violent' ? 49.0 : 47.0);
     }
 
     if (bot.wandSlowTimer > 0 && st.turboShieldTimer <= 0) {
@@ -719,16 +2413,24 @@ export class AiRivals {
       bot.wandSlowTimer <= 0 &&
       (st.turboShieldTimer > 0 ||
         isEnraged ||
+        (pers === 'timid' && bot.spookedTimer > 0 && distToPlayer < 16.0) ||
         (errS > 48.0 && local.speed > 40.0 && st.speed > 42.0));
 
-    // Lane selection & traffic/voxel weaving (plus gentle bias toward road '?' crates!)
+    // Lane selection & traffic/voxel weaving
     bot.laneTimer -= dt;
     if (bot.laneTimer <= 0) {
-      bot.laneTimer = isEnraged ? 0.1 : 0.16;
-      bot.targetX = this.chooseBestLateralX(bot, local, traffic, inDuel, crates, hasVoxels ? voxels : undefined);
+      bot.laneTimer = isEnraged || pers === 'timid' ? 0.1 : 0.16;
+      bot.targetX = this.chooseBestLateralX(
+        bot,
+        local,
+        traffic,
+        inDuel,
+        crates,
+        hasVoxels ? voxels : undefined
+      );
     }
 
-    // Check immediate traffic evasion override (cyclic across 2400m seam, respecting long cargo trucks!)
+    // Immediate traffic evasion override
     for (let i = 0; i < traffic.length; i++) {
       const car = traffic[i];
       const isTruck = car.type === 4;
@@ -752,24 +2454,27 @@ export class AiRivals {
 
     // PD lateral steering controller
     const latErr = bot.targetX - st.x;
-    const maxLatV = isEnraged ? 11.5 : 8.5;
+    const maxLatV = isEnraged || (pers === 'timid' && bot.spookedTimer > 0) ? 11.5 : 8.5;
     const desiredVx = clamp(latErr * (isEnraged ? 5.6 : 4.4), -maxLatV, maxLatV);
     st.vx += (desiredVx - st.vx) * Math.min(1, dt * (isEnraged ? 9.5 : 7.5));
 
-    // Avoid overlapping local player's body
-    if (!local.crashed && Math.abs(signedTrackDelta(st.s, local.s)) < 2.2) {
+    // Polite separation from local player (kind & timid keep extra room; violent crowds aggressively!)
+    const minSep = pers === 'kind' ? 2.1 : pers === 'timid' ? 2.8 : 1.1;
+    if (!local.crashed && Math.abs(signedTrackDelta(st.s, local.s)) < 2.6) {
       const dxPlayer = st.x - local.x;
       const absDx = Math.abs(dxPlayer);
-      if (absDx < 1.1) {
+      if (absDx < minSep) {
         const push = dxPlayer >= 0 ? 1 : -1;
-        st.vx += push * 16.0 * dt;
+        st.vx += push * (pers === 'timid' ? 22.0 : 16.0) * dt;
       }
     }
 
-    // Avoid overlapping other active bots
+    // Avoid overlapping other active highway bots
     for (let i = 0; i < this.bots.length; i++) {
       const other = this.bots[i];
-      if (other === bot || !other.active || other.state.crashed) continue;
+      if (other === bot || !other.active || other.state.crashed || other.aiMode !== 'racing') {
+        continue;
+      }
       if (Math.abs(signedTrackDelta(st.s, other.state.s)) < 2.4) {
         const dxBot = st.x - other.state.x;
         if (Math.abs(dxBot) < 1.35) {
@@ -813,10 +2518,15 @@ export class AiRivals {
       }
     }
 
-    // Melee attacks when riding side-by-side with player
-    // Calm delivery riders NEVER start fights; enraged delivery riders swing every 0.95s with 18 dmg;
-    // regular bots swing leisurely every 1.85..2.6s with gentle 10..13 dmg!
-    const canAttack = !isDelivery || isEnraged;
+    // Personality-governed melee attacks when riding side-by-side with player:
+    // - violent: hunts and swings eagerly!
+    // - kind: NEVER attacks unprovoked; only gently defends if recently hit (provokedTimer > 0) or enraged!
+    // - timid: NEVER attacks!
+    // - builder: only defends if provoked or enraged!
+    const canAttack =
+      isEnraged ||
+      pers === 'violent' ||
+      ((pers === 'kind' || pers === 'builder') && bot.provokedTimer > 0);
     const spec = WEAPONS[st.weapon];
     const effectiveReach = isEnraged ? 2.85 : spec.reach;
     if (
@@ -829,8 +2539,9 @@ export class AiRivals {
       const dsPlayer = Math.abs(signedTrackDelta(st.s, local.s));
       const dxPlayer = local.x - st.x;
       const absDx = Math.abs(dxPlayer);
-      if (dsPlayer < (isEnraged ? 3.1 : 2.5) && absDx >= 0.7 && absDx <= effectiveReach - 0.05) {
-        if (!isEnraged && Math.random() > 0.52) {
+      if (dsPlayer < (isEnraged ? 3.1 : 2.6) && absDx >= 0.7 && absDx <= effectiveReach - 0.05) {
+        const swingChance = isEnraged ? 1.0 : pers === 'violent' ? 0.78 : 0.42;
+        if (Math.random() > swingChance) {
           bot.attackCooldown = 0.55;
         } else {
           st.attackSide = dxPlayer < 0 ? 1 : 2;
@@ -839,7 +2550,9 @@ export class AiRivals {
           bot.didHitThisSwing = false;
           bot.attackCooldown = isEnraged
             ? 0.95
-            : 1.85 + (1.0 - p.aggression) * 0.65 + Math.random() * 0.55;
+            : pers === 'violent'
+              ? 1.35 + Math.random() * 0.45
+              : 2.1 + Math.random() * 0.6;
         }
       }
     }
@@ -861,7 +2574,15 @@ export class AiRivals {
         ) {
           bot.didHitThisSwing = true;
           const knockDir = side === 1 ? -1 : 1;
-          const dmg = isEnraged ? 18 : st.weapon === 1 ? 13 : st.weapon === 2 ? 12 : 10;
+          const dmg = isEnraged
+            ? 18
+            : pers === 'kind'
+              ? 7
+              : st.weapon === 1
+                ? 13
+                : st.weapon === 2
+                  ? 12
+                  : 10;
           const knockX = knockDir * (isEnraged ? 11.0 : spec.knockback * 0.45);
           onBotHitPlayer(dmg, knockX, st.name);
         }
@@ -884,18 +2605,30 @@ export class AiRivals {
     voxels?: VoxelWorld
   ): number {
     const st = bot.state;
+    const pers = bot.profile.personality;
     let idealX: number = LANE_CENTERS[bot.profile.prefLane];
     const wantsCrate = (st.heldItems?.length ?? 0) < BOT_MAX_HELD_ITEMS;
+    const nearPlayerS = Math.abs(signedTrackDelta(st.s, local.s));
 
-    if (inDuel && Math.abs(signedTrackDelta(st.s, local.s)) < 14.0) {
+    if (pers === 'timid' && (bot.spookedTimer > 0 || nearPlayerS < 10.0)) {
+      // Timid swerves WIDE away from the player!
+      const awaySign = st.x >= local.x ? 1 : -1;
+      idealX = clamp(local.x + awaySign * 5.8, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
+    } else if (pers === 'kind' && !bot.state.enraged && bot.provokedTimer <= 0 && nearPlayerS < 8.0) {
+      // Kind politely yields space so it doesn't crowd the player
+      if (Math.abs(idealX - local.x) < 2.6) {
+        const yieldSign = local.x >= 0 ? -1 : 1;
+        idealX = clamp(local.x + yieldSign * 3.4, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
+      }
+    } else if (inDuel && nearPlayerS < 16.0) {
       idealX = clamp(
-        local.x + bot.duelSide * 1.95,
+        local.x + bot.duelSide * (pers === 'violent' ? 1.75 : 2.05),
         -ROAD_HALF_WIDTH + 1.2,
         ROAD_HALF_WIDTH - 1.2
       );
     }
 
-    // Score each lane center plus ideal duel X for traffic clearance, placed roadblocks & nearby '?' crates
+    // Score each lane center plus ideal X for traffic clearance, placed roadblocks & nearby '?' crates
     let bestX = idealX;
     let bestScore = -1e9;
 
@@ -927,7 +2660,7 @@ export class AiRivals {
         }
       }
 
-      // Avoid tough placed voxel walls ahead in this lane (while still letting bikes shatter glass/leaves)
+      // Avoid tough placed voxel walls ahead in this lane
       if (voxels) {
         for (let dist = 2.0; dist <= 22.0; dist += 2.0) {
           const probeS = wrapTrackS(st.s + dist);
@@ -1064,7 +2797,6 @@ export class AiRivals {
               }
             }
 
-            // Block survived — record closest blocking voxel to clamp cleanly outside
             survivedAny = true;
             const wasBeforeS = prevWs + 0.85 <= gs + 0.08;
             const isFront = wasBeforeS || ovS <= ovX;
@@ -1107,7 +2839,11 @@ export class AiRivals {
           } else {
             st.speed = 0;
             st.vx = clamp(pushDir * 7.5, -14, 14);
-            bot.targetX = clamp(st.x + pushDir * 3.0, -ROAD_HALF_WIDTH + 1.1, ROAD_HALF_WIDTH - 1.1);
+            bot.targetX = clamp(
+              st.x + pushDir * 3.0,
+              -ROAD_HALF_WIDTH + 1.1,
+              ROAD_HALF_WIDTH - 1.1
+            );
           }
         } else {
           const targetWx = pushDir < 0 ? hitGx - 0.56 : hitGx + 1.56;

@@ -2,6 +2,8 @@ import type { PixelIconId } from '../ui/PixelIcons';
 
 export type WeaponType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7; // 0: Fist, 1: Bat, 2: Chain, 3: Folding Stool, 4: Frying Pan, 5: Scallion, 6: Delivery Box, 7: Magic Wand (AV棒)
 
+export type BotPersonality = 'kind' | 'violent' | 'timid' | 'builder';
+
 export type ItemType =
   | 'rpg'
   | 'airstrike'
@@ -208,6 +210,7 @@ export interface RiderRenderState {
   wandCollapse?: number; // 0..1 (> 0 while collapsed on ground; 0 when normal)
   wandCollapseElapsed?: number; // 0..3.0s elapsed into 3.0s limp collapse
   wandHitStacks?: number; // 0..5 consecutive AV wand hit stack count
+  personality?: BotPersonality;
 }
 
 export interface VoxelNetEvent {

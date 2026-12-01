@@ -54,8 +54,10 @@ import { ItemVisuals } from './ItemSystem';
 import { OnFootState } from './OnFootController';
 import { PlayerCharacterVisual } from './PlayerCharacterVisual';
 import type { ResourceNode } from './ResourceNodes';
+import { getLang } from '../i18n';
 import {
   BIKE_PALETTES,
+  type BotPersonality,
   FallenCargo,
   IntruderSiteVisual,
   NamedBuildingVisual,
@@ -385,6 +387,25 @@ const HQ_NIGHT_ATMO: HqAtmoPreset = {
   rimColor: new THREE.Color('#60a5fa'),
   rimIntensity: 0.22,
   fogBiomeBlend: 0.82,
+};
+
+const BOT_PERSONALITY_TAGS_ZH: Record<BotPersonality, string> = {
+  kind: '善良',
+  violent: '暴力',
+  timid: '胆小',
+  builder: '基建',
+};
+const BOT_PERSONALITY_TAGS_EN: Record<BotPersonality, string> = {
+  kind: 'KIND',
+  violent: 'WILD',
+  timid: 'SHY',
+  builder: 'BLD',
+};
+const BOT_PERSONALITY_ACCENTS: Record<BotPersonality, string> = {
+  kind: '#46d97c',
+  violent: '#ff3b5c',
+  timid: '#38e2d4',
+  builder: '#ffbe3b',
 };
 
 const MAX_CAM_ROLL_RAD = THREE.MathUtils.degToRad(2.2);
@@ -5872,16 +5893,21 @@ export class WorldRenderer {
         this.bikeMap.set(r.id, vis);
       }
 
-      const bikeS = r.freeRoam && r.worldS !== undefined ? r.worldS : r.s;
+      const useWorldBikePos =
+        (r.freeRoam === true || r.onFoot === true) &&
+        r.worldX !== undefined &&
+        r.worldY !== undefined &&
+        r.worldS !== undefined;
+      const bikeS = useWorldBikePos ? r.worldS! : r.s;
       const bikeDs = signedTrackDelta(bikeS, originS);
-      const bikeDx = r.freeRoam && r.worldX !== undefined ? Math.abs(r.worldX - originX) : 0;
+      const bikeDx = useWorldBikePos ? Math.abs(r.worldX! - originX) : 0;
       if (bikeDs < -140 || bikeDs > 320 || bikeDx > 320) {
         vis.root.visible = false;
       } else {
         vis.root.visible = true;
         vis.setDistanceLod(Math.hypot(bikeDs, bikeDx));
-        if (r.freeRoam && r.worldX !== undefined && r.worldY !== undefined && r.worldS !== undefined) {
-          worldAbsToLocal(r.worldX, r.worldY, r.worldS, originS, originX, originY, pos);
+        if (useWorldBikePos) {
+          worldAbsToLocal(r.worldX!, r.worldY!, r.worldS!, originS, originX, originY, pos);
           vis.root.position.copy(pos);
           this._euler.set(0, r.heading ?? 0, 0);
           vis.root.quaternion.setFromEuler(this._euler);
@@ -5894,10 +5920,9 @@ export class WorldRenderer {
         vis.updateVisuals(r, timeSec);
       }
 
-      // Remote on-foot walking character visual + floating nameplate
+      // Remote player & AI bot on-foot walking/building character visual + floating nameplate
       if (
         !r.isLocal &&
-        !r.isBot &&
         r.onFoot === true &&
         r.footWx !== undefined &&
         r.footWy !== undefined &&
@@ -5969,7 +5994,7 @@ export class WorldRenderer {
           charVis.root.visible = false;
         } else {
           charVis.root.visible = true;
-          charVis.setAvatar(r.avatarIdx, getPeerCustomSkin(r.id));
+          charVis.setAvatar(r.avatarIdx, r.isBot ? null : getPeerCustomSkin(r.id));
           const rawBlock = r.footBlock !== undefined ? Math.trunc(r.footBlock) : 3;
           const blockId = (rawBlock >= 1 && rawBlock <= 10 ? rawBlock : 3) as BlockType;
           charVis.setHeldBlock(blockId);
@@ -5981,10 +6006,14 @@ export class WorldRenderer {
               ? r.footGrounded
               : Math.abs(anim.smoothVy) < 0.75 &&
                 (remoteClearance < 0.16 || Math.abs(instVy) < 0.25);
+          const footSwingTimer = Math.max(
+            r.footSwing ?? 0,
+            r.attackSide !== 0 && r.attackPhase > 0 ? (1 - r.attackPhase) * 0.24 : 0
+          );
           charVis.updateAnimation(
             r.footWalkPhase ?? 0,
             anim.smoothSpeed,
-            r.footSwing ?? 0,
+            footSwingTimer,
             timeSec,
             false,
             remoteGrounded,
@@ -5997,7 +6026,18 @@ export class WorldRenderer {
           worldAbsToLocal(r.footWx, r.footWy, r.footWs, originS, originX, originY, pos);
           charVis.root.position.copy(pos);
           charVis.root.rotation.set(0, r.footYaw ?? 0, 0);
-          charVis.setNameplate(r.name, false, r.avatarIdx, r.id, r.hp);
+          let plateName = r.name;
+          let plateAccent: string | undefined = undefined;
+          if (r.isBot && r.personality) {
+            const tag =
+              getLang() === 'en'
+                ? BOT_PERSONALITY_TAGS_EN[r.personality]
+                : BOT_PERSONALITY_TAGS_ZH[r.personality];
+            const shortName = r.name.replace(/^BOT_/, '').slice(0, 8);
+            plateName = `${shortName}·${tag}`;
+            plateAccent = BOT_PERSONALITY_ACCENTS[r.personality];
+          }
+          charVis.setNameplate(plateName, false, r.avatarIdx, r.id, r.hp, plateAccent);
         }
       }
     }

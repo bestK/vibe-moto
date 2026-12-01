@@ -3,7 +3,7 @@ import './ui/vfxCombatStyles.css';
 import './ui/onboardingGuide.css';
 import * as THREE from 'three';
 import { RetroAudio } from './audio/RetroAudio';
-import { AiRivals } from './game/AiRivals';
+import { AiRivals, type AiOpenWorldContext, type BotSummary } from './game/AiRivals';
 import { AnimalCallbacks, AnimalSpecies, AnimalSystem, CrossingAnimal } from './game/AnimalSystem';
 import { ItemCallbacks, ItemSystem, getRiderWorldPos } from './game/ItemSystem';
 import {
@@ -100,7 +100,7 @@ import { getBootLoader } from './ui/BootLoader';
 import { ArcadeCityModal } from './ui/ArcadeCityModal';
 import { AvatarStudioModal } from './ui/AvatarStudioModal';
 import { BlueprintSelectionInfo, EconomyModal, EconomyTab } from './ui/EconomyModal';
-import { Hud, TouchInputPatch } from './ui/Hud';
+import { type BroadcastAccent, Hud, TouchInputPatch } from './ui/Hud';
 import {
   HudCombatState,
   HudDrawerState,
@@ -123,6 +123,7 @@ import {
 } from './ui/WorldMapModal';
 import { DamageNumbers } from './ui/DamageNumbers';
 import { OnboardingGuide, type OnboardingTelemetry } from './ui/OnboardingGuide';
+import type { RadialWheelAim } from './ui/RadialWheelOverlay';
 import { VfxCombatHud } from './ui/VfxCombatHud';
 import { AbilitySystem } from './vfx/abilities/AbilitySystem';
 import { ABILITY_BY_ID, ABILITY_SPECS } from './vfx/abilities/AbilitySpecs';
@@ -2479,10 +2480,42 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     );
     syncHudState();
   },
-  onCastAbility(id: AbilityId) {
+  onCastAbility(id: AbilityId, aim?: RadialWheelAim | null) {
     audio.unlock();
+    radialSkillAimState = null;
     if (isUiBlockingGameplay() || !abilitySystem || !vfxHud) return;
-    vfxHud.castAbility(id);
+    abilitySystem.selectAbility(id);
+    vfxHud.setSelectedAbility(id);
+    castLocalAbility(id, aim ? { aim } : undefined);
+  },
+  onSkillWheelAimChange(id: AbilityId, aim: RadialWheelAim | null) {
+    if (!aim || isUiBlockingGameplay()) {
+      radialSkillAimState = null;
+      return;
+    }
+    if (!radialSkillAimState || radialSkillAimState.abilityId !== id) {
+      radialAimRevealTimer = 0;
+    }
+    radialSkillAimState = { abilityId: id, aim };
+  },
+  onWheelOpen() {
+    audio.unlock();
+    audio.playWheelOpen();
+  },
+  onWheelTick(layer: number, isLayerSwitch: boolean) {
+    audio.unlock();
+    audio.playWheelTick(layer, isLayerSwitch);
+  },
+  onWheelConfirm() {
+    audio.unlock();
+    audio.playWheelConfirm();
+  },
+  onWheelClose(cancelled: boolean) {
+    audio.unlock();
+    audio.playWheelClose(cancelled);
+    if (cancelled) {
+      radialSkillAimState = null;
+    }
   },
   getAbilityCooldown(id: AbilityId) {
     if (!abilitySystem) return null;
@@ -3595,6 +3628,80 @@ ai.setOnDeliveryEnrage((riderName, role) => {
   hud.showToast(t('rageHunt', { name: riderName }), 'red', 'flame');
 });
 
+const BOT_BLOCK_EFFECT_RANGE_M = 35;
+const BOT_BLOCK_SFX_COOLDOWN_MS = 120;
+const BOT_QUIP_COOLDOWN_MS = 14_000;
+let lastBotBlockSfxMs = 0;
+let lastBotQuipMs = 0;
+
+function getDistToLocalPlayer(wx: number, ws: number): number {
+  const pose = onFoot.state.active
+    ? { wx: onFoot.state.wx, ws: onFoot.state.ws }
+    : player.getWorldPose();
+  const dx = wx - pose.wx;
+  const ds = signedTrackDelta(ws, pose.ws);
+  return Math.hypot(dx, ds);
+}
+
+const aiOpenWorldCtx: AiOpenWorldContext = {
+  voxels,
+  onBotPlaceBlock(_botId, _botName, gx, gy, gz, block) {
+    const blockWx = gx + 0.5;
+    const blockS = wrapTrackS(gz + 0.5);
+    if (getDistToLocalPlayer(blockWx, blockS) > BOT_BLOCK_EFFECT_RANGE_M) return;
+
+    const spec = BLOCK_SPEC_BY_ID[block];
+    const blockLat = blockWx - roadX(blockS);
+    const blockRelY = Math.max(0.2, gy + 0.5 - openWorldGroundY(blockWx, blockS));
+    world.spawnParticles(
+      blockS,
+      blockLat,
+      blockRelY,
+      4,
+      spec?.particleHex ?? 0xc4b59d,
+      2.5,
+      0.11,
+      0.25,
+      10,
+      0
+    );
+    const nowMs = performance.now();
+    if (nowMs - lastBotBlockSfxMs >= BOT_BLOCK_SFX_COOLDOWN_MS) {
+      lastBotBlockSfxMs = nowMs;
+      audio.playBlockPlace();
+    }
+  },
+  onBotBreakBlock(_botId, _botName, gx, gy, gz) {
+    const blockWx = gx + 0.5;
+    const blockS = wrapTrackS(gz + 0.5);
+    if (getDistToLocalPlayer(blockWx, blockS) > BOT_BLOCK_EFFECT_RANGE_M) return;
+
+    const blockLat = blockWx - roadX(blockS);
+    const blockRelY = Math.max(0.2, gy + 0.5 - openWorldGroundY(blockWx, blockS));
+    world.spawnParticles(blockS, blockLat, blockRelY, 7, 0xc4b59d, 3.8, 0.14, 0.34, 14, 0);
+    const nowMs = performance.now();
+    if (nowMs - lastBotBlockSfxMs >= BOT_BLOCK_SFX_COOLDOWN_MS) {
+      lastBotBlockSfxMs = nowMs;
+      audio.playBlockBreak();
+    }
+  },
+  onBotActionQuip(_botId, _botName, personality, textZh, textEn) {
+    const nowMs = performance.now();
+    if (nowMs - lastBotQuipMs < BOT_QUIP_COOLDOWN_MS) return;
+    lastBotQuipMs = nowMs;
+    const accent: BroadcastAccent =
+      personality === 'kind'
+        ? 'green'
+        : personality === 'violent'
+          ? 'red'
+          : personality === 'timid'
+            ? 'cyan'
+            : 'gold';
+    const icon: PixelIconId = personality === 'violent' ? 'warning' : 'cube';
+    hud.pushBroadcast(getLang() === 'zh' ? textZh : textEn, accent, icon);
+  },
+};
+
 const animalCallbacks: AnimalCallbacks = {
   onWarn(text: string, species: AnimalSpecies) {
     audio.playAnimalSound(species);
@@ -3669,6 +3776,9 @@ let skillModeEnabled = false;
 let mouseNdcX = Number.NaN;
 let mouseNdcY = Number.NaN;
 let aimRevealTimer = 0;
+let radialSkillAimState: { abilityId: AbilityId; aim: RadialWheelAim } | null = null;
+let radialAimRevealTimer = 0;
+const _aimCamFwdTmp = new THREE.Vector3();
 let lastRelicHudSyncSec = 0;
 let lastVfxStatsSyncSec = 0;
 
@@ -3840,6 +3950,58 @@ relicManager = new RelicLastStandManager(
   damageNumbers
 );
 
+function getRadialAimBaseYaw(): number {
+  const pose = getLocalPoseForVfx();
+  // On-foot selfie camera (mode 2) looks back toward the player; fall back to player facing yaw.
+  if (onFoot.state.active && onFoot.state.cameraMode === 2) {
+    return pose.yaw;
+  }
+  world.getVfxCamera().getWorldDirection(_aimCamFwdTmp);
+  const horizLen = Math.hypot(_aimCamFwdTmp.x, _aimCamFwdTmp.z);
+  if (horizLen > 0.05) {
+    // In VFX space: fwd = (-sin(yaw), 0, -cos(yaw)) => yaw = atan2(-fwdX, -fwdZ)
+    return Math.atan2(-_aimCamFwdTmp.x, -_aimCamFwdTmp.z);
+  }
+  return pose.yaw;
+}
+
+function getRadialAimTargetVfx(
+  id: AbilityId,
+  aim: RadialWheelAim
+): {
+  origin: THREE.Vector3;
+  target: THREE.Vector3;
+  aimYaw: number;
+} {
+  const spec = ABILITY_BY_ID[id];
+  const pose = getLocalPoseForVfx();
+  const origin = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp).clone();
+  origin.y = world.getVfxGroundY(origin.x, origin.z) + 1.05;
+
+  // RadialWheelAim.angleRad: 0 = UP/forward, +PI/2 = RIGHT, -PI/2 = LEFT, +-PI = DOWN.
+  // Three.js / RoadMath yaw: +yaw turns LEFT (-X), -yaw turns RIGHT (+X) => aimYaw = baseYaw - angleRad.
+  const baseYaw = getRadialAimBaseYaw();
+  const aimYaw = baseYaw - aim.angleRad;
+  const dirX = -Math.sin(aimYaw);
+  const dirZ = -Math.cos(aimYaw);
+
+  const power = Math.max(0.15, Math.min(1, aim.power));
+  const minDist = Math.min(spec.range * 0.3, 6.5);
+  const maxDist = spec.aimMode === 'line' ? spec.range * 0.96 : spec.range * 0.92;
+  const dist =
+    spec.aimMode === 'line'
+      ? Math.max(minDist, spec.range * (0.55 + 0.41 * power))
+      : minDist + (maxDist - minDist) * power;
+
+  const target = new THREE.Vector3(
+    origin.x + dirX * dist,
+    origin.y,
+    origin.z + dirZ * dist
+  );
+  target.y = world.getVfxGroundY(target.x, target.z);
+  return { origin, target, aimYaw };
+}
+
 function getAimTargetVfx(id: AbilityId, forceAheadDist?: number): {
   origin: THREE.Vector3;
   target: THREE.Vector3;
@@ -3897,7 +4059,12 @@ function cycleSelectedAbility(delta: number): void {
 
 function castLocalAbility(
   id: AbilityId,
-  opts?: { forceAheadDist?: number; resetCooldown?: boolean; ignoreNitroCost?: boolean }
+  opts?: {
+    forceAheadDist?: number;
+    aim?: RadialWheelAim | null;
+    resetCooldown?: boolean;
+    ignoreNitroCost?: boolean;
+  }
 ): boolean {
   audio.unlock();
   if (opts?.resetCooldown) {
@@ -3926,7 +4093,9 @@ function castLocalAbility(
     return false;
   }
 
-  const { origin, target } = getAimTargetVfx(id, opts?.forceAheadDist);
+  const { origin, target } = opts?.aim
+    ? getRadialAimTargetVfx(id, opts.aim)
+    : getAimTargetVfx(id, opts?.forceAheadDist);
   const castParams = abilitySystem.castLocal(
     id,
     origin,
@@ -5347,6 +5516,9 @@ const perfSnapshot: PerfSnapshot = {
       positionBotNearLocal: (offsetS?: number, offsetX?: number) => string | null;
       playWandSlowVoice: (stack?: number) => void;
       playWandCollapseVoice: () => void;
+      forceBotBuildNearPlayer: () => BotSummary[];
+      getBotStates: () => BotSummary[];
+      getVoxelCount: () => number;
     };
   }
 ).__vmDebug = {
@@ -5476,6 +5648,18 @@ const perfSnapshot: PerfSnapshot = {
   playWandCollapseVoice() {
     audio.unlock();
     audio.playWandCollapseVoice();
+  },
+  forceBotBuildNearPlayer() {
+    const pose = onFoot.state.active
+      ? { wx: onFoot.state.wx, ws: onFoot.state.ws }
+      : player.getWorldPose();
+    return ai.forceBotBuildNearPlayer(pose.wx, pose.ws, voxels);
+  },
+  getBotStates() {
+    return ai.getBotSummary();
+  },
+  getVoxelCount() {
+    return voxels.getBlockCount();
   },
 };
 
@@ -6075,7 +6259,8 @@ function frame(nowPerfMs: number): void {
       handleBotHitPlayer,
       items.visuals.crates,
       voxels,
-      handleVehicleVoxelImpact
+      handleVehicleVoxelImpact,
+      aiOpenWorldCtx
     );
 
     combatTargets.length = 0;
@@ -6415,7 +6600,26 @@ function frame(nowPerfMs: number): void {
   );
 
   const armedAbilityId = abilitySystem.getArmedAbility();
-  if (armedAbilityId && !isUiBlockingGameplay()) {
+  if (radialSkillAimState && !isUiBlockingGameplay()) {
+    radialAimRevealTimer += dt;
+    const spec = ABILITY_BY_ID[radialSkillAimState.abilityId];
+    const mods = relicManager.getModifiers();
+    const { origin: aimOrigin, target: aimTarget } = getRadialAimTargetVfx(
+      radialSkillAimState.abilityId,
+      radialSkillAimState.aim
+    );
+    world.updateAimPreview(
+      spec.aimMode,
+      aimOrigin,
+      aimTarget,
+      spec.radius * mods.radiusMul,
+      spec.range,
+      spec.accentHex,
+      timeSec,
+      Math.min(1, radialAimRevealTimer / 0.16),
+      abilitySystem.canCast(radialSkillAimState.abilityId)
+    );
+  } else if (armedAbilityId && !isUiBlockingGameplay()) {
     aimRevealTimer += dt;
     const spec = ABILITY_BY_ID[armedAbilityId];
     const mods = relicManager.getModifiers();
