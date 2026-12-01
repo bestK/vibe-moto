@@ -2,7 +2,29 @@ import type { AnimalSpecies } from '../game/AnimalSystem';
 import type { ItemType, WeaponType } from '../game/types';
 import type { WeatherId } from '../game/WeatherSystem';
 
-export type PixelIconId =
+export type TacticalIconId =
+  | 'ctl_jump'
+  | 'ctl_sprint'
+  | 'ctl_break'
+  | 'ctl_place'
+  | 'ctl_interact'
+  | 'ctl_dismount'
+  | 'ctl_mount'
+  | 'ctl_return_track'
+  | 'ctl_nitro'
+  | 'ctl_brake'
+  | 'ctl_wheelie'
+  | 'ctl_attack'
+  | 'ctl_aim'
+  | 'ctl_cam_eye'
+  | 'ctl_item_use'
+  | 'ctl_stash'
+  | 'ctl_weapon_swap'
+  | 'ctl_skill_cast'
+  | 'ctl_build_mode'
+  | 'ctl_clear';
+
+type LegacyPixelIconId =
   | 'edit'
   | 'soundOn'
   | 'soundOff'
@@ -77,12 +99,160 @@ export type PixelIconId =
   | 'avatarStudio'
   | 'camera';
 
+export type PixelIconId = LegacyPixelIconId | TacticalIconId;
+
+/**
+ * Clean 24x24 PUBG-inspired tactical geometric SVG icons (`shape-rendering="geometricPrecision"`).
+ * Designed with `currentColor` for high contrast at 18px-28px on dark translucent slate-navy glass.
+ */
+const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
+  // Leaping human silhouette arcing over ground line (Jump)
+  ctl_jump:
+    '<circle cx="13.8" cy="4.6" r="2.1" fill="currentColor"/>' +
+    '<path d="M12.6 7.8L10.2 13" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
+    '<path d="M12.4 8.8l4.1-1.2 2.2-2.2M11.8 9.2l-3.6-.6-2 2.1" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M10.4 13l4.9-.5 1.8 3.9M10.2 13l-3.4 2.7-2.4 1.6" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M4 20.5h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.62"/>',
+
+  // Forward-leaning runner + speed streaks (Sprint / Joystick Sprint-Lock)
+  ctl_sprint:
+    '<circle cx="15.8" cy="4.9" r="2.1" fill="currentColor"/>' +
+    '<path d="M14.2 7.8L10.6 13.4" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
+    '<path d="M13.6 9l3.6 1.5 2.4-1.2M12.8 9.2l-3.6-.5-1.8 2.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M10.8 13.4l4.5 1.4 1.2 4.7M10.5 13.4l-2.9 3.4-2.8 2.4" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M2.5 8h4.5M2 12h3.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.72"/>',
+
+  // Bold pickaxe + impact shatter sparks (Break / Primary Mine-Strike)
+  ctl_break:
+    '<path d="M14.2 9.8L4.6 19.4" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/>' +
+    '<path d="M6.8 4.4C11.7 2.8 16.4 4.3 18.8 8.2c1.6 2.5 2 5.4 1 8.5-2-2.5-4-4.9-6-6.5-2.2-1.8-4.4-3.4-7-5.8Z" fill="currentColor"/>' +
+    '<path d="M15.4 8.6l1.7-1.7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+    '<path d="M18.6 18.4l2.2 1.2M16.2 19.6l.8 2M20.6 15.2l1.8.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.8"/>',
+
+  // Isometric voxel cube with crisp + badge (Place Block)
+  ctl_place:
+    '<polygon points="9.8,3 16.4,6.7 9.8,10.4 3.2,6.7" fill="currentColor" fill-opacity="0.88" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>' +
+    '<polygon points="3.2,6.7 9.8,10.4 9.8,17.8 3.2,14.1" fill="currentColor" fill-opacity="0.42" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>' +
+    '<path d="M16.4 6.7v4.7M9.8 17.8l2.7-1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M17.5 13.5v7M14 17h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+
+  // Open hand / finger activating target ring (PUBG Interact)
+  ctl_interact:
+    '<path d="M6.5 8a4.5 4.5 0 0 1 9 0" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" opacity="0.75"/>' +
+    '<circle cx="11" cy="5.6" r="1.1" fill="currentColor" opacity="0.65"/>' +
+    '<path d="M9.5 15V8.6a1.5 1.5 0 0 1 3 0v4.5m0-1.1a1.4 1.4 0 0 1 2.8 0v1.5m0-.8a1.4 1.4 0 0 1 2.8 0v2.8c0 3.3-2.1 5.6-5.3 5.6h-1.4c-2.1 0-3.8-1-5-2.7l-1.9-2.9a1.4 1.4 0 0 1 2.3-1.6l2.7 2.2" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="currentColor" fill-opacity="0.22"/>',
+
+  // Motorcycle silhouette + outward exit arrow (Exit Bike)
+  ctl_dismount:
+    '<circle cx="6.2" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
+    '<circle cx="17.8" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
+    '<path d="M9.6 14.3l3.9-1.5 2.4 1.6-1.6 3.2h-3.8l-.9-3.3Z" fill="currentColor"/>' +
+    '<path d="M6.2 18h4.6l2.4-4.2h3.1l1.5 4.2M15.2 11.8h2.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M10.4 9.6l6.2-6.1M12.2 3.5h4.4v4.4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+
+  // Motorcycle silhouette + inward mount arrow (Enter / Summon Bike)
+  ctl_mount:
+    '<circle cx="6.2" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
+    '<circle cx="17.8" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
+    '<path d="M9.6 14.3l3.9-1.5 2.4 1.6-1.6 3.2h-3.8l-.9-3.3Z" fill="currentColor"/>' +
+    '<path d="M6.2 18h4.6l2.4-4.2h3.1l1.5 4.2M15.2 11.8h2.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M12 2.6v7.4M8.8 7.1L12 10.3l3.2-3.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+
+  // Highway road lane + sharp U-turn arrow (Return to Track)
+  ctl_return_track:
+    '<path d="M3 20.5L6.2 4.5M12.4 20.5l-1.5-7.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity="0.72"/>' +
+    '<path d="M7.6 19.2v-2.4M8.1 14v-2.2M8.6 9V7.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.75"/>' +
+    '<path d="M19.2 19.5v-9a4.2 4.2 0 0 0-8.4 0v1.6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M8.1 9.6l2.7 2.8 2.8-2.6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+
+  // Twin-chevron + hollow-core turbo thruster flame (Nitro Boost)
+  ctl_nitro:
+    '<path d="M6.5 9.2L12 3.8l5.5 5.4" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M7.6 13.6L12 9.2l4.4 4.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.78"/>' +
+    '<path d="M12 12.2c2.8 2.2 4.5 4.3 4.5 6.4a4.5 4.5 0 0 1-9 0c0-2.1 1.7-4.2 4.5-6.4Zm0 3.7c-1.1.9-1.8 1.9-1.8 2.8a1.8 1.8 0 0 0 3.6 0c0-.9-.7-1.9-1.8-2.8Z" fill="currentColor" fill-rule="evenodd"/>',
+
+  // Brake disc + dual caliper pads + stop bar (Brake / Handbrake)
+  ctl_brake:
+    '<circle cx="12" cy="10.5" r="5.8" stroke="currentColor" stroke-width="2.1"/>' +
+    '<circle cx="12" cy="10.5" r="1.8" fill="currentColor"/>' +
+    '<path d="M4.2 6.2a8.9 8.9 0 0 0 0 8.6M19.8 6.2a8.9 8.9 0 0 1 0 8.6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>' +
+    '<path d="M5 20h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>',
+
+  // Tilted front-wheel-up bike + upward lift arc (Wheelie / Stunt)
+  ctl_wheelie:
+    '<circle cx="6.5" cy="18" r="2.6" stroke="currentColor" stroke-width="2"/>' +
+    '<circle cx="17.8" cy="11" r="2.4" stroke="currentColor" stroke-width="2"/>' +
+    '<path d="M6.5 18l5-3.2 2.2-4.8 4.1 1M8.2 13.4l3.8-2.4M12.6 7.6l2.5-1.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M3 21h9.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.55"/>' +
+    '<path d="M15.4 20.5a6.5 6.5 0 0 0 4.6-4.7M17.8 16.8l2.2-1.2.8 2.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>',
+
+  // Tactical melee strike sweep + impact burst (Primary Riding Attack)
+  ctl_attack:
+    '<path d="M3.5 19.2C5.2 11.4 10.8 5.6 19.2 3.8c-5.4 3.4-9.2 8.2-11.2 14.8l-4.5.6Z" fill="currentColor"/>' +
+    '<path d="M4.2 12.5C6.2 8.6 9.2 5.8 13 4.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.6"/>' +
+    '<path d="M16.2 10.6l1.2 3 3 1.2-3 1.2-1.2 3-1.2-3-3-1.2 3-1.2 1.2-3Z" fill="currentColor"/>',
+
+  // ADS scope crosshair circle + 4 inner ticks (Aim / Scope)
+  ctl_aim:
+    '<circle cx="12" cy="12" r="7.4" stroke="currentColor" stroke-width="2"/>' +
+    '<path d="M12 2.2v4.3M12 17.5v4.3M2.2 12h4.3M17.5 12h4.3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+    '<circle cx="12" cy="12" r="1.6" fill="currentColor"/>',
+
+  // PUBG free-look eye with orbital switch arrows (Camera FPP/TPP)
+  ctl_cam_eye:
+    '<path d="M3.2 12c2.1-3.8 5.2-5.6 8.8-5.6s6.7 1.8 8.8 5.6c-2.1 3.8-5.2 5.6-8.8 5.6S5.3 15.8 3.2 12Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+    '<circle cx="12" cy="12" r="2.7" fill="currentColor"/>' +
+    '<path d="M6.5 4.2a9.6 9.6 0 0 1 11.3.2M16 2.6l2.2 2-2.6 1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>' +
+    '<path d="M17.5 19.8a9.6 9.6 0 0 1-11.3-.2M8 21.4l-2.2-2 2.6-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>',
+
+  // Tactical gadget/supply crate trigger icon (Use Item fallback)
+  ctl_item_use:
+    '<path d="M8.5 7.5V5.6a1.8 1.8 0 0 1 1.8-1.8h3.4a1.8 1.8 0 0 1 1.8 1.8v1.9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+    '<rect x="3.5" y="7.5" width="17" height="12.5" rx="2.4" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.16"/>' +
+    '<path d="M3.5 12h17" stroke="currentColor" stroke-width="1.8"/>' +
+    '<path d="M7.2 12v8M16.8 12v8" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>' +
+    '<rect x="10" y="10.2" width="4" height="3.6" rx="0.8" fill="currentColor"/>',
+
+  // Tactical backpack with inward down-arrow (Stash to Bag)
+  ctl_stash:
+    '<path d="M8.5 6.5V5a2.5 2.5 0 0 1 2.5-2.5h2A2.5 2.5 0 0 1 15.5 5v1.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>' +
+    '<path d="M5.2 10.5a4 4 0 0 1 4-4h5.6a4 4 0 0 1 4 4v8.2a2.2 2.2 0 0 1-2.2 2.2H7.4a2.2 2.2 0 0 1-2.2-2.2v-8.2Z" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.16"/>' +
+    '<path d="M3.2 13v4M20.8 13v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.65"/>' +
+    '<path d="M12 9.5v7.2M9.2 14.2L12 17l2.8-2.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>',
+
+  // Opposing cycle arrows with melee blade core (Switch Weapon)
+  ctl_weapon_swap:
+    '<path d="M5.2 9.2A7.8 7.8 0 0 1 18.4 6.8M18.8 3.6l.2 3.6-3.6-.3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M18.8 14.8a7.8 7.8 0 0 1-13.2 2.4M5.2 20.4l-.2-3.6 3.6.3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M8.5 15.5l7.2-7.2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+    '<path d="M9.6 12.2l2.2 2.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>',
+
+  // Tactical lightning-burst reticle (Skill Cast / Skill Tray)
+  ctl_skill_cast:
+    '<path d="M3.5 8V5.5a2 2 0 0 1 2-2H8M16 3.5h2.5a2 2 0 0 1 2 2V8M20.5 16v2.5a2 2 0 0 1-2 2H16M8 20.5H5.5a2 2 0 0 1-2-2V16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity="0.72"/>' +
+    '<path d="M13.2 5.2L7.8 12.6h4l-1 6.2 5.4-7.4h-4l1-6.2Z" fill="currentColor"/>',
+
+  // Isometric voxel cube + tactical wrench silhouette (Build/Skill Mode Toggle)
+  ctl_build_mode:
+    '<polygon points="7.5,7.2 12.5,10 7.5,12.8 2.5,10" fill="currentColor" fill-opacity="0.88" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>' +
+    '<polygon points="2.5,10 7.5,12.8 7.5,18.4 2.5,15.6" fill="currentColor" fill-opacity="0.45" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>' +
+    '<polygon points="12.5,10 7.5,12.8 7.5,18.4 12.5,15.6" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>' +
+    '<path d="M15.8 4.2v2.8h4V4.2a3.3 3.3 0 1 1-4 0Z" fill="currentColor"/>' +
+    '<path d="M17.8 10v9.6" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/>',
+
+  // Trash bin with clear-X silhouette (Clear Built Blocks)
+  ctl_clear:
+    '<path d="M4.5 7h15M9 7V5a1.2 1.2 0 0 1 1.2-1.2h3.6A1.2 1.2 0 0 1 15 5v2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M6.2 7l1 12.2a2 2 0 0 0 2 1.8h5.6a2 2 0 0 0 2-1.8L17.8 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="currentColor" fill-opacity="0.14"/>' +
+    '<path d="M9.8 11.4l4.4 4.4M14.2 11.4l-4.4 4.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+};
+
 /**
  * Handcrafted 16x16 pixel-art SVG primitives (`shape-rendering="crispEdges"`).
  * Utility/HUD icons inherit `currentColor`; arcade items, animals & alerts use
  * high-contrast retro pixel palettes so they read crisply on dark HUD surfaces.
  */
-const ICON_BODIES: Readonly<Record<PixelIconId, string>> = {
+const ICON_BODIES: Readonly<Record<LegacyPixelIconId, string>> = {
   // --- Utility & HUD icons (currentColor) ---
   edit:
     '<g fill="currentColor">' +
@@ -846,7 +1016,8 @@ export const WEATHER_ICON_MAP: Readonly<Record<WeatherId, PixelIconId>> = {
 const svgCache = new Map<string, string>();
 
 /**
- * Returns a crisp 16x16 inline pixel-art SVG icon string (cached per id+className).
+ * Returns a crisp inline SVG icon string (cached per id+className).
+ * Tactical `ctl_*` icons render at 24x24 geometric precision; legacy icons render at 16x16 crisp pixel-art.
  */
 export function getPixelIconSvg(id: PixelIconId, className?: string): string {
   const extra = className ? ` ${className.trim()}` : '';
@@ -854,11 +1025,14 @@ export function getPixelIconSvg(id: PixelIconId, className?: string): string {
   const cached = svgCache.get(key);
   if (cached) return cached;
 
-  const body = ICON_BODIES[id] ?? '';
-  const svg =
-    `<svg class="vm-px-icon${extra}" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">` +
-    body +
-    '</svg>';
+  const tacticalBody = (TACTICAL_ICON_BODIES as Partial<Record<PixelIconId, string>>)[id];
+  const svg = tacticalBody
+    ? `<svg class="vm-px-icon vm-tactical-icon${extra}" viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" aria-hidden="true">` +
+      tacticalBody +
+      '</svg>'
+    : `<svg class="vm-px-icon${extra}" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">` +
+      ((ICON_BODIES as Partial<Record<PixelIconId, string>>)[id] ?? '') +
+      '</svg>';
   svgCache.set(key, svg);
   return svg;
 }

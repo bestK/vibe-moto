@@ -112,6 +112,7 @@ import {
   PointerMode,
 } from './ui/LayoutManager';
 import { MinimapHud, MinimapRivalDot } from './ui/MinimapHud';
+import { PlayersModal } from './ui/PlayersModal';
 import { ANIMAL_ICON_MAP, WEAPON_ICON_MAP, WEATHER_ICON_MAP, type PixelIconId } from './ui/PixelIcons';
 import { WebSshModal } from './ui/WebSshModal';
 import {
@@ -353,6 +354,7 @@ let webSshModal!: WebSshModal;
 let aiBuilderModal!: AiBuilderModal;
 let economyModal!: EconomyModal;
 let worldMapModal!: WorldMapModal;
+let playersModal!: PlayersModal;
 let arcadeCityModal!: ArcadeCityModal;
 let onboardingGuide!: OnboardingGuide;
 const ARCADE_CITY_LOC = getArcadeCityLocation();
@@ -597,6 +599,8 @@ function computeHudState(): {
     modal = 'server';
   } else if (worldMapModal?.isOpen()) {
     modal = 'map';
+  } else if (playersModal?.isOpen()) {
+    modal = 'players';
   } else if (economyModal?.isOpen()) {
     modal = 'economy';
   } else if (avatarStudioModal?.isOpen()) {
@@ -627,7 +631,8 @@ function syncHudState(): void {
   }
 }
 
-layoutManager.subscribe(() => {
+layoutManager.subscribe((state) => {
+  touchModeActive = state.pointer === 'coarse';
   syncHudState();
 });
 
@@ -640,6 +645,7 @@ function isUiBlockingGameplay(): boolean {
     Boolean(aiBuilderModal?.isOpen()) ||
     Boolean(economyModal?.isOpen()) ||
     Boolean(worldMapModal?.isOpen()) ||
+    Boolean(playersModal?.isOpen()) ||
     Boolean(avatarStudioModal?.isOpen()) ||
     Boolean(arcadeCityModal?.isOpen()) ||
     Boolean(vfxHud?.isModalOpen())
@@ -767,12 +773,28 @@ function toggleDismount(): void {
     const bikePose = player.parkForDismount();
     onFoot.dismountFromBike(bikePose.wx, bikePose.wy, bikePose.ws, bikePose.yaw, voxels);
     hud.setOnFootCameraMode(onFoot.state.cameraMode);
+    touchState.left = false;
+    touchState.right = false;
+    touchState.brake = false;
+    touchState.nitro = false;
+    touchState.wheelie = false;
+    touchState.analogSteer = null;
     footTouchState.forward = 0;
     footTouchState.strafe = 0;
     footTouchState.jump = false;
     footTouchState.sprint = false;
+    dragLookPointerId = null;
+    dragLookButton = -1;
     audio.playDismount(true);
-    hud.showToast(t('dismountToast'), 'cyan', 'cube');
+    const isZh = getLang() === 'zh';
+    const dismountMsg = touchModeActive
+      ? isZh
+        ? '已下车建造'
+        : 'ON FOOT'
+      : isZh
+        ? '已下车建造 · F上车'
+        : 'ON FOOT · LMB BREAK / RMB PLACE · F MOUNT';
+    hud.showToast(dismountMsg, 'cyan', 'cube');
   } else {
     exitPointerLockSafe();
     const far = onFoot.state.distToBike > 6.0;
@@ -781,9 +803,16 @@ function toggleDismount(): void {
       onFoot.mountBike();
     }
     player.remountAt(pose.wx, pose.wy, pose.ws, pose.yaw);
+    footTouchState.forward = 0;
+    footTouchState.strafe = 0;
+    footTouchState.jump = false;
+    footTouchState.sprint = false;
+    dragLookPointerId = null;
+    dragLookButton = -1;
     audio.playDismount(false);
     hud.showToast(far ? t('summonBikeToast') : t('mountToast'), 'gold', 'bike');
   }
+  syncHudState();
 }
 
 function returnToTrack(): void {
@@ -939,7 +968,13 @@ async function handleClaimBuildingIncome(isAuto = false): Promise<number> {
   const summary = getBuildingIncomeSummary();
   if (summary.ratePerMin <= 0 || summary.nextClaimInSec > 0 || summary.pendingCoins <= 0) {
     if (!isAuto && summary.ratePerMin <= 0) {
-      hud.showToast('请先按 G 下车在路边放置 ≥4 块方块或命名建筑', 'cyan', 'home');
+      hud.showToast(
+        touchModeActive
+          ? '请先下车在路边放置 ≥4 块方块或命名建筑'
+          : '请先按 F 下车在路边放置 ≥4 块方块或命名建筑',
+        'cyan',
+        'home'
+      );
     }
     return 0;
   }
@@ -1002,8 +1037,10 @@ function startNavigation(wx: number, ws: number, label: string): void {
   navTarget = { name: cleanName, wx, ws: wrapTrackS(ws) };
   audio.playUiClick();
   hud.showToast(t('navStartedToast', { label: cleanName }), 'cyan', 'map');
-  if (worldMapModal?.isOpen()) {
-    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+  if (worldMapModal?.isOpen() || playersModal?.isOpen()) {
+    const snap = buildWorldMapSnapshot(mqtt.getRemoteRiders());
+    if (worldMapModal?.isOpen()) worldMapModal.updateData(snap);
+    if (playersModal?.isOpen()) playersModal.updateData(snap);
   }
 }
 
@@ -1015,8 +1052,10 @@ function cancelNavigation(silent = false): void {
     audio.playUiClick();
     hud.showToast(t('navCancelledToast'), 'gold', 'map');
   }
-  if (worldMapModal?.isOpen()) {
-    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+  if (worldMapModal?.isOpen() || playersModal?.isOpen()) {
+    const snap = buildWorldMapSnapshot(mqtt.getRemoteRiders());
+    if (worldMapModal?.isOpen()) worldMapModal.updateData(snap);
+    if (playersModal?.isOpen()) playersModal.updateData(snap);
   }
 }
 
@@ -1275,8 +1314,10 @@ async function refreshMapAndIntruders(): Promise<void> {
   namedBuildings = blds;
   syncIntruderVisuals();
   syncNamedBuildingVisuals();
-  if (worldMapModal?.isOpen()) {
-    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+  if (worldMapModal?.isOpen() || playersModal?.isOpen()) {
+    const snap = buildWorldMapSnapshot(mqtt.getRemoteRiders());
+    if (worldMapModal?.isOpen()) worldMapModal.updateData(snap);
+    if (playersModal?.isOpen()) playersModal.updateData(snap);
   }
 }
 
@@ -1292,6 +1333,7 @@ async function teleportPlayerTo(
     if (!res.ok) {
       hud.showToast(res.error || t('teleportNoCard'), 'red', 'teleport');
       worldMapModal.close();
+      playersModal?.close();
       economyModal.open('shop');
       return;
     }
@@ -1308,6 +1350,7 @@ async function teleportPlayerTo(
     player.teleportToWorld(wx, ws, voxels, headingRad);
   }
   worldMapModal.close();
+  playersModal?.close();
   audio.playTeleport();
   const s = onFoot.state.active ? onFoot.state.ws : player.state.s;
   const lat = wx - roadX(s);
@@ -1557,6 +1600,7 @@ function handleContextInteract(): boolean {
 
   // 2. Open WebSSH Computer Terminal if aiming at a placed Computer Block (type 10)
   if (onFoot.state.active && onFoot.state.aimHit?.hitType === 'block' && onFoot.state.aimHit.blockType === 10) {
+    exitPointerLockSafe();
     webSshModal.open();
     return true;
   }
@@ -1566,6 +1610,7 @@ function handleContextInteract(): boolean {
     ? { wx: onFoot.state.wx, ws: onFoot.state.ws }
     : player.getWorldPose();
   if (isNearArcadeCity(pose.wx, pose.ws)) {
+    exitPointerLockSafe();
     audio.playUiClick();
     arcadeCityModal.open();
     return true;
@@ -1976,8 +2021,10 @@ function applyLocalPlayerName(rawName: string, showToast = false): void {
     });
     void serverClient?.pushGuestProfileToCloud();
   }
-  if (worldMapModal?.isOpen()) {
-    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+  if (worldMapModal?.isOpen() || playersModal?.isOpen()) {
+    const snap = buildWorldMapSnapshot(mqtt.getRemoteRiders());
+    if (worldMapModal?.isOpen()) worldMapModal.updateData(snap);
+    if (playersModal?.isOpen()) playersModal.updateData(snap);
   }
   if (showToast) {
     hud?.showToast(
@@ -2181,10 +2228,12 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   },
   onBreakBlock() {
     audio.unlock();
+    if (isUiBlockingGameplay()) return;
     breakAimedBlock();
   },
   onPlaceBlock() {
     audio.unlock();
+    if (isUiBlockingGameplay()) return;
     placeAimedBlock();
   },
   onClearBlocks() {
@@ -2316,6 +2365,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     aiBuilderModal.open(economyState.inventory);
   },
   onInteract() {
+    if (isUiBlockingGameplay()) return;
     handleContextInteract();
   },
   onStashItem() {
@@ -2324,6 +2374,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   onOpenWorldMap() {
     audio.unlock();
     audio.playUiClick();
+    playersModal?.close();
     worldMapModal.open(intruderRecords.length > 0 ? 'intruders' : 'markers');
     worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
     void refreshMapAndIntruders();
@@ -2331,8 +2382,8 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   onOpenPlayers() {
     audio.unlock();
     audio.playUiClick();
-    worldMapModal.open('players');
-    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+    worldMapModal?.close();
+    playersModal.open(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
     void refreshMapAndIntruders();
   },
   onOpenAvatarStudio() {
@@ -2365,7 +2416,7 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     hud.showToast(
       skillModeEnabled
         ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
-        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · F 仍可快捷施法)',
+        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
       skillModeEnabled ? 'cyan' : 'gold'
     );
     syncHudState();
@@ -2407,6 +2458,7 @@ minimapHud = new MinimapHud(hudContainer, {
   onOpenWorldMap() {
     audio.unlock();
     audio.playUiClick();
+    playersModal?.close();
     worldMapModal.open(intruderRecords.length > 0 ? 'intruders' : 'markers');
     worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
     void refreshMapAndIntruders();
@@ -2605,19 +2657,66 @@ worldMapModal = new WorldMapModal(hudContainer, {
     arcadeCityModal.open();
   },
   onCopyRoomLink() {
-    const roomSlug = mqtt.displayRoom;
-    const baseUrl = `${window.location.origin}${window.location.pathname}`;
-    let shareUrl = baseUrl;
-    if (roomSlug !== 'global') {
-      const params = new URLSearchParams();
-      params.set('room', roomSlug);
-      if (mqtt.isRoomLocked && mqtt.roomPassword) {
-        params.set('pwd', mqtt.roomPassword);
-      }
-      shareUrl = `${baseUrl}?${params.toString()}`;
+    copyCurrentRoomInviteLink();
+  },
+  onOpenRoomLobby() {
+    audio.unlock();
+    audio.playUiClick();
+    hud.openHomeModal();
+  },
+  onNameChange(name: string) {
+    applyLocalPlayerName(name, true);
+  },
+});
+
+function copyCurrentRoomInviteLink(): void {
+  const roomSlug = mqtt.displayRoom;
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  let shareUrl = baseUrl;
+  if (roomSlug !== 'global') {
+    const params = new URLSearchParams();
+    params.set('room', roomSlug);
+    if (mqtt.isRoomLocked && mqtt.roomPassword) {
+      params.set('pwd', mqtt.roomPassword);
     }
-    copyTextToClipboard(shareUrl);
-    hud.showToast(t('linkCopied'), 'gold', 'copy');
+    shareUrl = `${baseUrl}?${params.toString()}`;
+  }
+  copyTextToClipboard(shareUrl);
+  hud.showToast(t('linkCopied'), 'gold', 'copy');
+}
+
+playersModal = new PlayersModal(hudContainer, {
+  onToggle(open) {
+    if (open) {
+      hud.closeDrawer();
+      exitPointerLockSafe();
+      clearHeldInputs();
+    }
+    syncHudState();
+  },
+  onToast(msg, accent) {
+    hud.showToast(msg, accent ?? 'cyan', 'user');
+  },
+  async onTeleportTo(wx, ws, label, exact) {
+    if (!exact && isNearArcadeCity(wx, ws)) {
+      await teleportToArcadeEntrance();
+      return;
+    }
+    await teleportPlayerTo(wx, ws, label, false);
+  },
+  onNavigateTo(wx, ws, label) {
+    startNavigation(wx, ws, label);
+  },
+  onLocateOnMap(wx, ws) {
+    audio.unlock();
+    audio.playUiClick();
+    worldMapModal.open('markers');
+    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+    worldMapModal.focusOn(wx, ws);
+    void refreshMapAndIntruders();
+  },
+  onCopyRoomLink() {
+    copyCurrentRoomInviteLink();
   },
   onOpenRoomLobby() {
     audio.unlock();
@@ -2855,7 +2954,13 @@ economyModal = new EconomyModal(hudContainer, serverClient, {
     };
     blueprints.setActivePreview(converted);
     economyModal.close();
-    hud.showToast(`蓝图预览已开启，走到目标位置按 E 或点重建`, 'cyan', 'blueprint');
+    hud.showToast(
+      touchModeActive
+        ? '蓝图预览已开启，走到目标位置点击交互重建'
+        : '蓝图预览已开启，走到目标位置按 F 或点重建',
+      'cyan',
+      'blueprint'
+    );
   },
   onRebuildBlueprint(bp) {
     economyModal.close();
@@ -3285,7 +3390,15 @@ const playerCallbacks: PlayerCallbacks = {
     hud.showToast(t('wipeout'), 'red', 'warning');
   },
   onLeaveTrack() {
-    hud.showToast(t('freeRoamEnter'), 'cyan', 'cube');
+    const isZh = getLang() === 'zh';
+    const msg = touchModeActive
+      ? isZh
+        ? '离开赛道 · 开放世界!'
+        : 'OPEN WORLD!'
+      : isZh
+        ? '离开赛道 · 开放世界! 按 F 下车建造'
+        : 'OPEN WORLD! PRESS F TO DISMOUNT & BUILD';
+    hud.showToast(msg, 'cyan', 'cube');
   },
   onReturnTrack() {
     hud.showToast(t('backToTrackToast'), 'gold', 'road');
@@ -3973,7 +4086,7 @@ vfxHud = new VfxCombatHud({
   },
   onToggleSkillMode() {
     if (!onFoot.state.active) {
-      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F / 中键快捷施法', 'cyan');
+      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan');
       return;
     }
     skillModeEnabled = !skillModeEnabled;
@@ -3982,7 +4095,7 @@ vfxHud = new VfxCombatHud({
     hud.showToast(
       skillModeEnabled
         ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
-        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · F 仍可快捷施法)',
+        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
       skillModeEnabled ? 'cyan' : 'gold'
     );
   },
@@ -4347,7 +4460,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   // Toggle On-Foot Skill vs Build Hotbar (KeyZ) — Riding always has 1-9/0 dedicated to the 10 skills!
   if (e.code === 'KeyZ') {
     if (!onFoot.state.active) {
-      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 F / 中键快捷施法', 'cyan');
+      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan');
       return;
     }
     skillModeEnabled = !skillModeEnabled;
@@ -4356,7 +4469,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     hud.showToast(
       skillModeEnabled
         ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
-        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · F 仍可快捷施法)',
+        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
       skillModeEnabled ? 'cyan' : 'gold'
     );
     return;
@@ -4368,8 +4481,8 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     return;
   }
 
-  // Quick-cast currently selected GLSL skill (KeyF — zero conflict across riding & on-foot!)
-  if (e.code === 'KeyF') {
+  // Quick-cast currently selected GLSL skill (KeyG — moved from F so F is PUBG PC Interact / Mount-Dismount)
+  if (e.code === 'KeyG') {
     castLocalAbility(abilitySystem.getSelectedAbility());
     return;
   }
@@ -4402,15 +4515,21 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   }
 
   switch (e.code) {
-    case 'KeyG':
-      toggleDismount();
+    case 'KeyF': {
+      // PUBG PC iconic F: Context Interact first, otherwise Enter / Exit Bike
+      if (!handleContextInteract()) {
+        toggleDismount();
+      }
       return;
+    }
     case 'KeyH':
       if (player.state.freeRoam || onFoot.state.active) {
         returnToTrack();
       }
       return;
+    case 'KeyV':
     case 'KeyC': {
+      // PUBG PC iconic V (with C secondary alias): FPP/TPP Camera Switch
       const mode = cycleCamera();
       if (!onFoot.state.active) {
         const labels = [t('camChase'), t('camLow'), t('camHood')];
@@ -4428,17 +4547,20 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
       hud.showToast(scale === 2 ? t('pixelMode') : t('hdMode'), 'gold');
       return;
     }
-    case 'KeyV': {
+    case 'KeyU': {
+      // Weather cycle (moved from V -> U so V is PUBG PC Camera Switch)
       audio.unlock();
       triggerLocalWeatherChange();
       return;
     }
     case 'KeyB': {
+      exitPointerLockSafe();
       audio.unlock();
       economyModal.open('shop');
       return;
     }
     case 'KeyN': {
+      exitPointerLockSafe();
       audio.unlock();
       worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
       worldMapModal.open(intruderRecords.length > 0 ? 'intruders' : 'markers');
@@ -4536,6 +4658,11 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
   if (e.target !== canvas || isUiBlockingGameplay()) return;
   audio.unlock();
 
+  if (e.pointerType !== 'touch') {
+    if (e.button === 0) pressedKeys.add('Mouse0');
+    else if (e.button === 2) pressedKeys.add('Mouse2');
+  }
+
   // Track pointer NDC for ground targeting
   const rect = canvas.getBoundingClientRect();
   if (rect.width > 0 && rect.height > 0) {
@@ -4559,7 +4686,7 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     }
   }
 
-  // On-Foot Minecraft-style look + build/break controls
+  // On-Foot PUBG PC mouse-look / build / melee + PUBG Mobile right-canvas drag-look
   if (onFoot.state.active) {
     if (e.pointerType === 'touch') {
       touchModeActive = true;
@@ -4617,7 +4744,12 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
       dragLookDownMs = performance.now();
       dragLookButton = 0;
       try {
-        canvas.requestPointerLock?.();
+        const lockReq = canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+        if (lockReq && typeof lockReq.catch === 'function') {
+          lockReq.catch(() => {
+            // Fallback to drag-to-look
+          });
+        }
       } catch {
         // Fallback to drag-to-look
       }
@@ -4641,9 +4773,10 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     return;
   }
 
+  // Desktop Riding: PUBG PC LMB = smart primary melee, RMB = right melee, MMB = quick-cast GLSL skill
   if (e.button === 0) {
-    player.triggerAttack(1, combatTargets);
-    hud.flashTapAttack('left');
+    player.triggerAttack(0, combatTargets);
+    hud.flashTapAttack(player.state.attackSide === 1 ? 'left' : 'right');
   } else if (e.button === 2) {
     player.triggerAttack(2, combatTargets);
     hud.flashTapAttack('right');
@@ -4681,6 +4814,14 @@ window.addEventListener('pointermove', (e: PointerEvent) => {
 });
 
 function endDragLook(e: PointerEvent): void {
+  if (e.pointerType !== 'touch') {
+    if (e.button === 0) pressedKeys.delete('Mouse0');
+    else if (e.button === 2) pressedKeys.delete('Mouse2');
+    else if (e.type === 'pointercancel') {
+      pressedKeys.delete('Mouse0');
+      pressedKeys.delete('Mouse2');
+    }
+  }
   if (dragLookPointerId === null || e.pointerId !== dragLookPointerId) return;
   const wasQuickLeftTap =
     onFoot.state.active &&
@@ -4698,6 +4839,10 @@ function endDragLook(e: PointerEvent): void {
 
 window.addEventListener('pointerup', endDragLook);
 window.addEventListener('pointercancel', endDragLook);
+document.addEventListener('pointerlockchange', () => {
+  dragLookPointerId = null;
+  dragLookButton = -1;
+});
 
 window.addEventListener(
   'wheel',
@@ -5745,12 +5890,14 @@ function frame(nowPerfMs: number): void {
       }
     }
 
-    // Live WorldMapModal & HUD Minimap refresh
-    if (worldMapModal.isOpen()) {
+    // Live WorldMapModal, PlayersModal & HUD Minimap refresh
+    if (worldMapModal.isOpen() || playersModal.isOpen()) {
       mapUiRefreshAccum += dt;
       if (mapUiRefreshAccum >= 0.16) {
         mapUiRefreshAccum = 0;
-        worldMapModal.updateData(buildWorldMapSnapshot(remoteRiders));
+        const snap = buildWorldMapSnapshot(remoteRiders);
+        if (worldMapModal.isOpen()) worldMapModal.updateData(snap);
+        if (playersModal.isOpen()) playersModal.updateData(snap);
       }
       mapNetRefreshAccum += dt;
       if (mapNetRefreshAccum >= 4.0) {

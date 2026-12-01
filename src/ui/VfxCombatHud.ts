@@ -1,4 +1,5 @@
 import { ABILITY_GLYPHS, ABILITY_SPECS } from '../vfx/abilities/AbilitySpecs';
+import { getPixelIconSvg } from './PixelIcons';
 import type {
   AbilityId,
   QualityLevel,
@@ -80,12 +81,11 @@ export class VfxCombatHud {
   private readonly skillBar: HTMLDivElement;
   private readonly slots = new Map<AbilityId, SlotDomRefs>();
   private readonly trayToggleBtn: HTMLButtonElement;
-  private readonly trayToggleLabel: HTMLElement;
   private readonly relicToggleBtn: HTMLButtonElement;
   private readonly relicToggleFull: HTMLElement;
   private readonly relicToggleShort: HTMLElement;
   private readonly skillModeBtn: HTMLButtonElement;
-  private readonly skillModeLabel: HTMLElement;
+  private readonly skillModeIcon: HTMLElement;
   private readonly quickCastBtn: HTMLButtonElement;
   private readonly perfBtn: HTMLButtonElement;
   private readonly perfText: HTMLElement;
@@ -174,12 +174,11 @@ export class VfxCombatHud {
     this.skillDock = this.q<HTMLDivElement>('[data-vfx-skill-dock]');
     this.skillBar = this.q<HTMLDivElement>('[data-vfx-skill-bar]');
     this.trayToggleBtn = this.q<HTMLButtonElement>('[data-vfx-tray-toggle]');
-    this.trayToggleLabel = this.q<HTMLElement>('[data-vfx-tray-label]');
     this.relicToggleBtn = this.q<HTMLButtonElement>('[data-vfx-relic-toggle]');
     this.relicToggleFull = this.q<HTMLElement>('[data-vfx-relic-full]');
     this.relicToggleShort = this.q<HTMLElement>('[data-vfx-relic-short]');
     this.skillModeBtn = this.q<HTMLButtonElement>('[data-vfx-skill-mode]');
-    this.skillModeLabel = this.q<HTMLElement>('[data-vfx-skill-mode-label]');
+    this.skillModeIcon = this.q<HTMLElement>('[data-vfx-skill-mode-icon]');
     this.quickCastBtn = this.q<HTMLButtonElement>('[data-vfx-quick-cast]');
     this.perfBtn = this.q<HTMLButtonElement>('[data-vfx-perf-btn]');
     this.perfText = this.q<HTMLElement>('[data-vfx-perf-text]');
@@ -320,10 +319,10 @@ export class VfxCombatHud {
             data-vfx-tray-toggle
             data-hud-action="toggle-skill-tray"
             aria-expanded="false"
+            aria-label="展开/收起技能栏"
             title="展开/收起 10 技能栏"
           >
-            <span class="vfx-pill-icon" aria-hidden="true">⚡</span>
-            <span class="vfx-pill-label" data-vfx-tray-label>技能</span>
+            <span class="vfx-pill-icon" aria-hidden="true">${getPixelIconSvg('ctl_skill_cast', 'vm-icon-sm')}</span>
           </button>
           <button
             type="button"
@@ -340,18 +339,22 @@ export class VfxCombatHud {
             class="vfx-pill-btn vfx-pill-btn--mode"
             data-vfx-skill-mode
             data-hud-action="toggle-skill-mode"
+            aria-label="切换技能/建造快捷键 (Z)"
             title="徒步时按 Z 切换 1-9/0 为技能栏或建造栏（骑车时 1-9/0 始终直接释放技能）"
           >
-            <kbd>Z</kbd> <span data-vfx-skill-mode-label>1-0 技能就绪</span>
+            <span class="vfx-pill-icon" data-vfx-skill-mode-icon aria-hidden="true">${getPixelIconSvg('ctl_skill_cast', 'vm-icon-sm')}</span>
+            <kbd>Z</kbd>
           </button>
           <button
             type="button"
             class="vfx-pill-btn vfx-pill-btn--quick"
             data-vfx-quick-cast
             data-hud-action="quick-cast"
-            title="按 F 或鼠标中键朝准星/光标瞬间施放当前技能 · 滚轮可快速切换技能"
+            aria-label="快捷施放当前技能 (G)"
+            title="按 G 或鼠标中键朝准星/光标瞬间施放当前技能 · 滚轮可快速切换技能"
           >
-            <kbd>F</kbd> <span class="vfx-label-full">快捷施放</span><span class="vfx-label-short">施放</span>
+            <span class="vfx-pill-icon" aria-hidden="true">${getPixelIconSvg('ctl_skill_cast', 'vm-icon-sm')}</span>
+            <kbd>G</kbd>
           </button>
           <button
             type="button"
@@ -568,7 +571,9 @@ export class VfxCombatHud {
     this.skillDock.classList.toggle('is-collapsed', !this.expanded);
     this.trayToggleBtn.setAttribute('aria-expanded', String(this.expanded));
     this.trayToggleBtn.classList.toggle('is-active', this.expanded);
-    this.trayToggleLabel.textContent = this.expanded ? '收起' : '技能';
+    const trayHint = this.expanded ? '收起技能栏' : '展开技能栏';
+    this.trayToggleBtn.title = trayHint;
+    this.trayToggleBtn.setAttribute('aria-label', trayHint);
   }
 
   private syncPerfDom(): void {
@@ -683,13 +688,17 @@ export class VfxCombatHud {
     const keysActive = !this.onFootElevated || this.skillModeEnabled;
     this.skillBar.classList.toggle('is-keys-inactive', !keysActive);
     this.skillModeBtn.classList.toggle('is-on', keysActive);
-    if (!this.onFootElevated) {
-      this.skillModeLabel.textContent = '1-0 技能就绪';
-    } else {
-      this.skillModeLabel.textContent = this.skillModeEnabled
-        ? '1-0: 技能中'
-        : '1-0: 建造中';
-    }
+    const modeLabel = !this.onFootElevated
+      ? '1-0 技能就绪 (Z)'
+      : this.skillModeEnabled
+        ? '1-0: 技能模式 · 按 Z 切建造'
+        : '1-0: 建造模式 · 按 Z 切技能';
+    this.skillModeIcon.innerHTML = getPixelIconSvg(
+      keysActive ? 'ctl_skill_cast' : 'ctl_build_mode',
+      'vm-icon-sm'
+    );
+    this.skillModeBtn.title = modeLabel;
+    this.skillModeBtn.setAttribute('aria-label', modeLabel);
   }
 
   public setAbilityCooldown(

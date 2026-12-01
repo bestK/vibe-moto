@@ -736,6 +736,10 @@ export class WorldMapModal {
     this.updatePanelLiveText();
   }
 
+  focusOn(wx: number, ws: number): void {
+    this.focusPoint(wx, ws, true);
+  }
+
   dispose(): void {
     window.removeEventListener('keydown', this.onWindowKeyDown, true);
     window.removeEventListener('pointerup', this.onPanelPointerEnd, true);

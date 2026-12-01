@@ -224,7 +224,6 @@ interface ItemSlotRefs {
   btn: HTMLButtonElement;
   keyEl: HTMLSpanElement | null;
   iconEl: HTMLSpanElement;
-  nameEl: HTMLSpanElement | null;
   ttlEl: HTMLSpanElement;
   barEl: HTMLSpanElement;
   visible: boolean;
@@ -278,7 +277,8 @@ const KEY_S = ['KeyS', 's', 'S', 'ArrowDown'] as const;
 const KEY_D = ['KeyD', 'd', 'D', 'ArrowRight'] as const;
 const KEY_J = ['KeyJ', 'j', 'J'] as const;
 const KEY_K = ['KeyK', 'k', 'K'] as const;
-const KEY_F = ['KeyF', 'f', 'F'] as const;
+const KEY_F = ['KeyF', 'f', 'F', 'KeyE', 'e', 'E'] as const;
+const KEY_V = ['KeyV', 'v', 'V', 'KeyC', 'c', 'C'] as const;
 const KEY_R = ['KeyR', 'r', 'R'] as const;
 const KEY_SPC = ['Space', ' '] as const;
 const KEY_SHF = ['ShiftLeft', 'ShiftRight', 'Shift'] as const;
@@ -299,11 +299,14 @@ export class Hud {
   private readonly nameTextEl: HTMLSpanElement;
   private readonly nameInputEl: HTMLInputElement;
   private readonly netBadgeEl: HTMLButtonElement;
+  private readonly netLabelEl: HTMLSpanElement;
   private readonly netCountEl: HTMLSpanElement;
+  private readonly playersBtnEl: HTMLButtonElement;
+  private readonly playersLabelEl: HTMLSpanElement;
+  private readonly playersBadgeEl: HTMLSpanElement;
   private readonly muteBtnEl: HTMLButtonElement;
   private readonly pxBtnEl: HTMLButtonElement;
   private readonly camBtnEl: HTMLButtonElement;
-  private readonly camLabelEl: HTMLSpanElement;
   private readonly camPips: HTMLSpanElement[] = [];
   private readonly weatherBtnEl: HTMLButtonElement;
   private readonly weatherIconEl: HTMLSpanElement;
@@ -321,9 +324,7 @@ export class Hud {
   private readonly regroupBtnEl: HTMLButtonElement;
   private readonly dismountBtnEl: HTMLButtonElement;
   private readonly dismountIconEl: HTMLSpanElement;
-  private readonly dismountLabelEl: HTMLSpanElement;
   private readonly returnTrackBtnEl: HTMLButtonElement;
-  private readonly returnTrackLabelEl: HTMLSpanElement;
   private readonly serverBtnEl: HTMLButtonElement;
   private readonly serverDotEl: HTMLSpanElement;
   private readonly serverBtnLabelEl: HTMLSpanElement;
@@ -400,39 +401,39 @@ export class Hud {
   private readonly buildBlockLabelEl: HTMLDivElement;
   private readonly footWeaponBtnEl: HTMLButtonElement;
   private readonly footWeaponIconEl: HTMLSpanElement;
-  private readonly footWeaponLabelEl: HTMLSpanElement;
   private readonly footItemBtnEl: HTMLButtonElement;
   private readonly footItemKeyEl: HTMLSpanElement;
   private readonly footItemIconEl: HTMLSpanElement;
-  private readonly footItemLabelEl: HTMLSpanElement;
   private readonly hotbarWeaponBtnEl: HTMLButtonElement;
   private readonly hotbarWeaponIconEl: HTMLSpanElement;
-  private readonly hotbarWeaponLabelEl: HTMLSpanElement;
   private readonly hotbarItemBtnEl: HTMLButtonElement;
   private readonly hotbarItemIconEl: HTMLSpanElement;
-  private readonly hotbarItemLabelEl: HTMLSpanElement;
   private lastFootItemType: ItemType | null | undefined = undefined;
-  private readonly buildHintEl: HTMLDivElement;
   private readonly hotbarSlotEls: HTMLButtonElement[] = [];
   private readonly hotbarSlotById = new Map<
     number,
     { btn: HTMLButtonElement; qtyEl: HTMLSpanElement; lastQty: number | null }
   >();
   private readonly hotbarClearBtnEl: HTMLButtonElement;
-  private readonly footTouchActionsEl: HTMLDivElement;
-  private readonly footPlaceLabelEl: HTMLSpanElement;
-  private readonly footBreakLabelEl: HTMLSpanElement;
-  private readonly footJumpLabelEl: HTMLSpanElement;
-  private readonly footCamBtnEl: HTMLButtonElement;
-  private readonly footCamLabelEl: HTMLSpanElement;
-  private readonly footCamModeEl: HTMLSpanElement;
-  private readonly footInteractBtnEl: HTMLButtonElement;
-  private readonly footInteractLabelEl: HTMLSpanElement;
   private readonly interactPillEl: HTMLButtonElement;
   private readonly interactIconEl: HTMLSpanElement;
-  private readonly interactLabelEl: HTMLSpanElement;
   private readonly bagStashBtnEl: HTMLButtonElement;
-  private readonly bagStashLabelEl: HTMLSpanElement;
+  // PUBG Mobile touch control refs
+  private joySprintBadgeEl: HTMLSpanElement | null = null;
+  private joyNitro = false;
+  private joyBrake = false;
+  private btnNitro = false;
+  private btnBrake = false;
+  private pubgRideItemBtnEl: HTMLButtonElement | null = null;
+  private pubgRideItemIconEl: HTMLSpanElement | null = null;
+  private pubgRideItemBadgeEl: HTMLSpanElement | null = null;
+  private pubgRideDismountBtnEl: HTMLButtonElement | null = null;
+  private pubgRideCamBtnEl: HTMLButtonElement | null = null;
+  private pubgFootInteractBtnEl: HTMLButtonElement | null = null;
+  private pubgFootInteractIconEl: HTMLSpanElement | null = null;
+  private pubgFootMountBtnEl: HTMLButtonElement | null = null;
+  private pubgFootCamBtnEl: HTMLButtonElement | null = null;
+  private readonly pubgFootCamPips: HTMLSpanElement[] = [];
   private isOnFoot = false;
   private isFreeRoam = false;
   private trackInfoHidden = false;
@@ -487,9 +488,6 @@ export class Hud {
   private readonly homeRecentChipsEl: HTMLDivElement;
   private readonly tapFlashLeftEl: HTMLDivElement;
   private readonly tapFlashRightEl: HTMLDivElement;
-  private rightJoyItemEl: HTMLSpanElement | null = null;
-  private rightJoyItemIconEl: HTMLSpanElement | null = null;
-  private rightJoyItemCountEl: HTMLSpanElement | null = null;
   private readonly feedLines: FeedLineRefs[] = [];
   private readonly feedEntries: FeedEntry[] = [];
   private nextFeedId = 1;
@@ -550,17 +548,13 @@ export class Hud {
   private readonly itemTrayEl: HTMLDivElement;
   private readonly itemSlots: ItemSlotRefs[] = [];
   private readonly weaponChips: HTMLButtonElement[] = [];
-  private readonly weaponLabelEls: HTMLSpanElement[] = [];
   private unlockedWeapons: WeaponType[] = [0, 1, 2];
-  private readonly weaponTabLabelEl: HTMLSpanElement;
   private readonly weaponCycleBtnEl: HTMLButtonElement;
   private readonly weaponCycleIconEl: HTMLSpanElement;
-  private readonly weaponCycleLabelEl: HTMLSpanElement;
 
-  // Bottom-left keycaps
+  // Bottom-left PUBG PC keycaps strip
   private readonly keycapsEl: HTMLDivElement;
-  private keycapsHintEl!: HTMLDivElement;
-  private readonly keyEls: HTMLSpanElement[] = [];
+  private readonly keyBindings: Array<{ el: HTMLElement; bit: number }> = [];
 
   // Internal state & dirty-check caches
   private currentName: string;
@@ -854,7 +848,7 @@ export class Hud {
 
     this.riderPillEl.append(this.avatarBtnEl, this.nameplateEl, this.avatarPopoverEl);
 
-    // Connection & count badge (clickable to open live Players & Room Roster)
+    // Connection & count badge (clickable to open standalone Online Players modal)
     this.netBadgeEl = document.createElement('button');
     this.netBadgeEl.type = 'button';
     this.netBadgeEl.className = 'vm-slab vm-net-badge';
@@ -866,11 +860,19 @@ export class Hud {
     const netDot = document.createElement('span');
     netDot.className = 'vm-net-dot';
 
+    const netIcon = document.createElement('span');
+    netIcon.className = 'vm-net-icon';
+    netIcon.innerHTML = getPixelIconSvg('user', 'vm-icon-xs');
+
+    this.netLabelEl = document.createElement('span');
+    this.netLabelEl.className = 'vm-net-label';
+    this.netLabelEl.textContent = getLang() === 'zh' ? '玩家' : 'PLAYERS';
+
     this.netCountEl = document.createElement('span');
     this.netCountEl.className = 'vm-net-count';
     this.netCountEl.textContent = '1';
 
-    this.netBadgeEl.append(netDot, this.netCountEl);
+    this.netBadgeEl.append(netDot, netIcon, this.netLabelEl, this.netCountEl);
     this.netBadgeEl.addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
       if (this.editingName) {
@@ -882,6 +884,29 @@ export class Hud {
       this.setDrawerOpen(false);
       this.callbacks.onOpenPlayers?.();
       this.netBadgeEl.blur();
+    });
+
+    // Dedicated Online Players button in Utility Drawer ("世界与功能")
+    this.playersBtnEl = document.createElement('button');
+    this.playersBtnEl.type = 'button';
+    this.playersBtnEl.className = 'vm-btn vm-btn-players vm-drawer-item';
+    this.playersBtnEl.dataset.hudAction = 'open-players-drawer';
+    this.playersBtnEl.title = t('onlinePlayersTitle', { count: 1 });
+    this.playersBtnEl.setAttribute('aria-label', 'Online players');
+    const playersIcon = document.createElement('span');
+    playersIcon.className = 'vm-btn-icon';
+    playersIcon.innerHTML = getPixelIconSvg('user', 'vm-icon-sm');
+    this.playersLabelEl = document.createElement('span');
+    this.playersLabelEl.className = 'vm-drawer-label';
+    this.playersLabelEl.textContent = getLang() === 'zh' ? '在线玩家' : 'PLAYERS';
+    this.playersBadgeEl = document.createElement('span');
+    this.playersBadgeEl.className = 'vm-drawer-badge vm-players-drawer-badge';
+    this.playersBadgeEl.textContent = '1';
+    this.playersBtnEl.append(playersIcon, this.playersLabelEl, this.playersBadgeEl);
+    this.playersBtnEl.addEventListener('click', () => {
+      this.setDrawerOpen(false);
+      this.callbacks.onOpenPlayers?.();
+      this.playersBtnEl.blur();
     });
 
     // Compact action buttons
@@ -935,10 +960,11 @@ export class Hud {
     this.camBtnEl.type = 'button';
     this.camBtnEl.className = 'vm-btn vm-btn-cam';
     this.camBtnEl.dataset.hudAction = 'cycle-camera';
-    this.camBtnEl.title = 'Camera';
-    this.camLabelEl = document.createElement('span');
-    this.camLabelEl.className = 'vm-cam-label';
-    this.camLabelEl.textContent = 'CAM';
+    this.camBtnEl.title = 'Camera (V)';
+    this.camBtnEl.setAttribute('aria-label', 'Switch camera (V)');
+    const camIcon = document.createElement('span');
+    camIcon.className = 'vm-btn-icon';
+    camIcon.innerHTML = getPixelIconSvg('ctl_cam_eye', 'vm-icon-sm');
     const camPipsWrap = document.createElement('span');
     camPipsWrap.className = 'vm-cam-pips';
     for (let i = 0; i < 3; i++) {
@@ -947,7 +973,10 @@ export class Hud {
       this.camPips.push(pip);
       camPipsWrap.appendChild(pip);
     }
-    this.camBtnEl.append(this.camLabelEl, camPipsWrap);
+    const camKey = document.createElement('span');
+    camKey.className = 'vm-btn-key-tag';
+    camKey.textContent = 'V';
+    this.camBtnEl.append(camIcon, camPipsWrap, camKey);
     this.camBtnEl.addEventListener('click', () => {
       const nextMode = this.callbacks.onCycleCamera();
       if (this.isOnFoot) {
@@ -1024,17 +1053,15 @@ export class Hud {
     this.dismountBtnEl.type = 'button';
     this.dismountBtnEl.className = 'vm-btn vm-btn-dismount';
     this.dismountBtnEl.dataset.hudAction = 'dismount-toggle';
-    this.dismountBtnEl.title = `${t('dismountBtn')} (G)`;
+    this.dismountBtnEl.title = `${t('dismountBtn')} (F)`;
+    this.dismountBtnEl.setAttribute('aria-label', t('dismountBtn'));
     this.dismountIconEl = document.createElement('span');
     this.dismountIconEl.className = 'vm-btn-icon';
-    this.dismountIconEl.innerHTML = getPixelIconSvg('walk', 'vm-icon-sm');
-    this.dismountLabelEl = document.createElement('span');
-    this.dismountLabelEl.className = 'vm-dismount-label';
-    this.dismountLabelEl.textContent = t('dismountBtn');
+    this.dismountIconEl.innerHTML = getPixelIconSvg('ctl_dismount', 'vm-icon-sm');
     const dismountKey = document.createElement('span');
     dismountKey.className = 'vm-btn-key-tag';
-    dismountKey.textContent = 'G';
-    this.dismountBtnEl.append(this.dismountIconEl, this.dismountLabelEl, dismountKey);
+    dismountKey.textContent = 'F';
+    this.dismountBtnEl.append(this.dismountIconEl, dismountKey);
     this.dismountBtnEl.addEventListener('click', () => {
       this.setDrawerOpen(false);
       this.callbacks.onToggleDismount?.();
@@ -1046,16 +1073,14 @@ export class Hud {
     this.returnTrackBtnEl.className = 'vm-btn vm-btn-track is-hidden';
     this.returnTrackBtnEl.dataset.hudAction = 'return-track';
     this.returnTrackBtnEl.title = `${t('backToTrackBtn')} (H)`;
+    this.returnTrackBtnEl.setAttribute('aria-label', t('backToTrackBtn'));
     const trackIcon = document.createElement('span');
     trackIcon.className = 'vm-btn-icon';
-    trackIcon.innerHTML = getPixelIconSvg('road', 'vm-icon-sm');
-    this.returnTrackLabelEl = document.createElement('span');
-    this.returnTrackLabelEl.className = 'vm-track-label';
-    this.returnTrackLabelEl.textContent = t('backToTrackBtn');
+    trackIcon.innerHTML = getPixelIconSvg('ctl_return_track', 'vm-icon-sm');
     const trackKey = document.createElement('span');
     trackKey.className = 'vm-btn-key-tag';
     trackKey.textContent = 'H';
-    this.returnTrackBtnEl.append(trackIcon, this.returnTrackLabelEl, trackKey);
+    this.returnTrackBtnEl.append(trackIcon, trackKey);
     this.returnTrackBtnEl.addEventListener('click', () => {
       this.setDrawerOpen(false);
       this.callbacks.onReturnToTrack?.();
@@ -1378,6 +1403,7 @@ export class Hud {
     launchGrid.className = 'vm-drawer-grid';
     launchGrid.append(
       this.arcadeBtnEl,
+      this.playersBtnEl,
       this.homeBtnEl,
       this.mapBtnEl,
       this.shopBtnEl,
@@ -1867,6 +1893,7 @@ export class Hud {
       btn.className = i === 0 ? 'vm-item-slot' : 'vm-item-slot is-hidden';
       btn.disabled = true;
       btn.title = i === 0 ? 'Use Item (R)' : `Use Slot ${i + 1}`;
+      btn.setAttribute('aria-label', i === 0 ? 'Use item (R)' : `Use item slot ${i + 1}`);
 
       let keyEl: HTMLSpanElement | null = null;
       if (i === 0) {
@@ -1878,16 +1905,8 @@ export class Hud {
 
       const iconEl = document.createElement('span');
       iconEl.className = 'vm-item-icon';
-      iconEl.textContent = '-';
+      iconEl.innerHTML = getPixelIconSvg('ctl_item_use', 'vm-icon-sm');
       btn.appendChild(iconEl);
-
-      let nameEl: HTMLSpanElement | null = null;
-      if (i === 0) {
-        nameEl = document.createElement('span');
-        nameEl.className = 'vm-item-name';
-        nameEl.textContent = '--';
-        btn.appendChild(nameEl);
-      }
 
       const ttlEl = document.createElement('span');
       ttlEl.className = 'vm-item-ttl is-hidden';
@@ -1909,7 +1928,6 @@ export class Hud {
         btn,
         keyEl,
         iconEl,
-        nameEl,
         ttlEl,
         barEl,
         visible: i === 0,
@@ -1927,17 +1945,14 @@ export class Hud {
     this.bagStashBtnEl.type = 'button';
     this.bagStashBtnEl.className = 'vm-bag-stash-btn is-hidden';
     this.bagStashBtnEl.title = t('stashItemTitle');
-    this.bagStashBtnEl.setAttribute('aria-label', 'Stash item into bag');
+    this.bagStashBtnEl.setAttribute('aria-label', 'Stash item into bag (T)');
     const stashIcon = document.createElement('span');
     stashIcon.className = 'vm-btn-icon';
-    stashIcon.innerHTML = getPixelIconSvg('bag', 'vm-icon-sm');
-    this.bagStashLabelEl = document.createElement('span');
-    this.bagStashLabelEl.className = 'vm-bag-stash-label';
-    this.bagStashLabelEl.textContent = t('stashItemBtn');
+    stashIcon.innerHTML = getPixelIconSvg('ctl_stash', 'vm-icon-sm');
     const stashKey = document.createElement('span');
     stashKey.className = 'vm-btn-key-tag';
     stashKey.textContent = 'T';
-    this.bagStashBtnEl.append(stashIcon, this.bagStashLabelEl, stashKey);
+    this.bagStashBtnEl.append(stashIcon, stashKey);
     this.bagStashBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.bagStashBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1955,13 +1970,13 @@ export class Hud {
     weaponTabBtn.className = 'vm-weapons-tab-btn';
     weaponTabBtn.title = '按 Tab 循环切换近战武器';
     weaponTabBtn.setAttribute('aria-label', 'Switch melee weapon (Tab)');
+    const weaponTabIcon = document.createElement('span');
+    weaponTabIcon.className = 'vm-btn-icon';
+    weaponTabIcon.innerHTML = getPixelIconSvg('ctl_weapon_swap', 'vm-icon-sm');
     const tabKey = document.createElement('kbd');
     tabKey.className = 'vm-weapons-tab-key';
     tabKey.textContent = 'TAB';
-    this.weaponTabLabelEl = document.createElement('span');
-    this.weaponTabLabelEl.className = 'vm-weapons-tab-text';
-    this.weaponTabLabelEl.textContent = t('weaponSwapTag');
-    weaponTabBtn.append(tabKey, this.weaponTabLabelEl);
+    weaponTabBtn.append(weaponTabIcon, tabKey);
     weaponTabBtn.addEventListener('click', () => {
       const next = this.getNextUnlockedWeapon();
       this.callbacks.onSelectWeapon(next);
@@ -1979,17 +1994,13 @@ export class Hud {
         (i === 0 ? 'vm-weapon-chip is-active' : 'vm-weapon-chip') +
         (unlocked ? '' : ' is-hidden');
       chip.title = `${weaponName(spec.id)} · 按 Tab 切武器或点击选择`;
+      chip.setAttribute('aria-label', weaponName(spec.id));
 
       const icon = document.createElement('span');
       icon.className = 'vm-weapon-icon';
       icon.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[spec.id], 'vm-icon-sm');
 
-      const label = document.createElement('span');
-      label.className = 'vm-weapon-label';
-      label.textContent = weaponName(spec.id);
-      this.weaponLabelEls.push(label);
-
-      chip.append(icon, label);
+      chip.append(icon);
       chip.addEventListener('click', () => {
         this.callbacks.onSelectWeapon(spec.id);
         this.applyWeaponHighlight(spec.id, false);
@@ -2006,14 +2017,11 @@ export class Hud {
     this.weaponCycleBtnEl.className = 'vm-weapon-cycle-btn';
     this.weaponCycleBtnEl.dataset.hudAction = 'cycle-weapon';
     this.weaponCycleBtnEl.setAttribute('aria-label', 'Switch melee weapon');
-    this.weaponCycleBtnEl.title = '切换近战武器 (TAB)';
+    this.weaponCycleBtnEl.title = `${weaponName(WEAPONS[0].id)} (TAB)`;
     this.weaponCycleIconEl = document.createElement('span');
     this.weaponCycleIconEl.className = 'vm-weapon-icon';
     this.weaponCycleIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
-    this.weaponCycleLabelEl = document.createElement('span');
-    this.weaponCycleLabelEl.className = 'vm-weapon-cycle-label';
-    this.weaponCycleLabelEl.textContent = weaponName(WEAPONS[0].id);
-    this.weaponCycleBtnEl.append(this.weaponCycleIconEl, this.weaponCycleLabelEl);
+    this.weaponCycleBtnEl.append(this.weaponCycleIconEl);
     this.weaponCycleBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.weaponCycleBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2348,14 +2356,14 @@ export class Hud {
     this.interactPillEl.className = 'vm-slab vm-interact-pill is-hidden';
     this.interactPillEl.dataset.hudPanel = 'interact-pill';
     this.interactPillEl.setAttribute('aria-live', 'polite');
+    this.interactPillEl.setAttribute('aria-label', t('interactBtn'));
     this.interactIconEl = document.createElement('span');
     this.interactIconEl.className = 'vm-btn-icon';
+    this.interactIconEl.innerHTML = getPixelIconSvg('ctl_interact', 'vm-icon-sm');
     const interactKeyEl = document.createElement('span');
     interactKeyEl.className = 'vm-interact-key';
-    interactKeyEl.textContent = 'E';
-    this.interactLabelEl = document.createElement('span');
-    this.interactLabelEl.className = 'vm-interact-label';
-    this.interactPillEl.append(this.interactIconEl, interactKeyEl, this.interactLabelEl);
+    interactKeyEl.textContent = 'F';
+    this.interactPillEl.append(this.interactIconEl, interactKeyEl);
     this.interactPillEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.interactPillEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2367,13 +2375,20 @@ export class Hud {
     this.buildDockEl.className = 'vm-build-dock is-hidden';
     this.buildDockEl.dataset.hudPanel = 'build-dock';
 
-    // Compact [Z 切建造] pill shown ONLY when on-foot skill mode owns Bottom-Center (.is-skill-focus)
+    // Compact icon + [Z] pill shown ONLY when on-foot skill mode owns Bottom-Center (.is-skill-focus)
     this.buildSwitchBtnEl = document.createElement('button');
     this.buildSwitchBtnEl.type = 'button';
     this.buildSwitchBtnEl.className = 'vm-slab vm-build-switch-pill';
     this.buildSwitchBtnEl.dataset.hudAction = 'switch-to-build';
-    this.buildSwitchBtnEl.textContent = getLang() === 'zh' ? '[Z] 切建造' : '[Z] Build';
     this.buildSwitchBtnEl.title = getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';
+    this.buildSwitchBtnEl.setAttribute('aria-label', 'Switch to Build Hotbar (Z)');
+    const buildSwitchIcon = document.createElement('span');
+    buildSwitchIcon.className = 'vm-btn-icon';
+    buildSwitchIcon.innerHTML = getPixelIconSvg('ctl_build_mode', 'vm-icon-sm');
+    const buildSwitchKey = document.createElement('span');
+    buildSwitchKey.className = 'vm-btn-key-tag';
+    buildSwitchKey.textContent = 'Z';
+    this.buildSwitchBtnEl.append(buildSwitchIcon, buildSwitchKey);
     this.buildSwitchBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.buildSwitchBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2389,23 +2404,20 @@ export class Hud {
     this.buildBlockLabelEl.textContent =
       getLang() === 'zh' ? BLOCK_SPEC_BY_ID[3].zhName : BLOCK_SPEC_BY_ID[3].enName;
 
-    // On-foot melee weapon switcher pill (shares exact riding weapon selection: FIST / BAT / CHAIN)
+    // On-foot melee weapon switcher pill (icon + desktop TAB keycap)
     this.footWeaponBtnEl = document.createElement('button');
     this.footWeaponBtnEl.type = 'button';
     this.footWeaponBtnEl.className = 'vm-slab vm-foot-weapon-pill';
     this.footWeaponBtnEl.dataset.hudAction = 'foot-cycle-weapon';
-    this.footWeaponBtnEl.title = '切换近战武器 (TAB)';
-    this.footWeaponBtnEl.setAttribute('aria-label', 'Switch melee weapon on foot');
+    this.footWeaponBtnEl.title = `${weaponName(WEAPONS[0].id)} (TAB)`;
+    this.footWeaponBtnEl.setAttribute('aria-label', 'Switch melee weapon on foot (TAB)');
     const fwKey = document.createElement('span');
     fwKey.className = 'vm-weapon-key';
     fwKey.textContent = 'TAB';
     this.footWeaponIconEl = document.createElement('span');
     this.footWeaponIconEl.className = 'vm-weapon-icon';
     this.footWeaponIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
-    this.footWeaponLabelEl = document.createElement('span');
-    this.footWeaponLabelEl.className = 'vm-foot-weapon-label';
-    this.footWeaponLabelEl.textContent = weaponName(WEAPONS[0].id);
-    this.footWeaponBtnEl.append(fwKey, this.footWeaponIconEl, this.footWeaponLabelEl);
+    this.footWeaponBtnEl.append(fwKey, this.footWeaponIconEl);
     this.footWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.footWeaponBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2415,21 +2427,19 @@ export class Hud {
       this.footWeaponBtnEl.blur();
     });
 
-    // On-foot held highway item pill (hidden when empty; press R / click to fire on foot)
+    // On-foot held highway item pill (hidden when empty; icon + desktop R keycap)
     this.footItemBtnEl = document.createElement('button');
     this.footItemBtnEl.type = 'button';
     this.footItemBtnEl.className = 'vm-slab vm-foot-item-pill is-hidden';
     this.footItemBtnEl.dataset.hudAction = 'foot-use-item';
     this.footItemBtnEl.title = '使用道具 (R)';
-    this.footItemBtnEl.setAttribute('aria-label', 'Use held item on foot');
+    this.footItemBtnEl.setAttribute('aria-label', 'Use held item on foot (R)');
     this.footItemKeyEl = document.createElement('span');
     this.footItemKeyEl.className = 'vm-weapon-key';
     this.footItemKeyEl.textContent = 'R';
     this.footItemIconEl = document.createElement('span');
     this.footItemIconEl.className = 'vm-weapon-icon';
-    this.footItemLabelEl = document.createElement('span');
-    this.footItemLabelEl.className = 'vm-foot-item-label';
-    this.footItemBtnEl.append(this.footItemKeyEl, this.footItemIconEl, this.footItemLabelEl);
+    this.footItemBtnEl.append(this.footItemKeyEl, this.footItemIconEl);
     this.footItemBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.footItemBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2447,20 +2457,17 @@ export class Hud {
     const hotbar = document.createElement('div');
     hotbar.className = 'vm-hotbar';
 
-    // Compact inline weapon toggle inside hotbar for mobile tiers (zero extra dock height)
+    // Compact inline weapon toggle inside hotbar for mobile tiers (icon-only)
     this.hotbarWeaponBtnEl = document.createElement('button');
     this.hotbarWeaponBtnEl.type = 'button';
     this.hotbarWeaponBtnEl.className = 'vm-hotbar-slot vm-hotbar-weapon';
     this.hotbarWeaponBtnEl.dataset.hudAction = 'hotbar-cycle-weapon';
-    this.hotbarWeaponBtnEl.title = '切换近战武器 (TAB)';
+    this.hotbarWeaponBtnEl.title = `${weaponName(WEAPONS[0].id)} (TAB)`;
     this.hotbarWeaponBtnEl.setAttribute('aria-label', 'Switch melee weapon');
     this.hotbarWeaponIconEl = document.createElement('span');
     this.hotbarWeaponIconEl.className = 'vm-weapon-icon';
     this.hotbarWeaponIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
-    this.hotbarWeaponLabelEl = document.createElement('span');
-    this.hotbarWeaponLabelEl.className = 'vm-hotbar-weapon-label';
-    this.hotbarWeaponLabelEl.textContent = weaponName(WEAPONS[0].id);
-    this.hotbarWeaponBtnEl.append(this.hotbarWeaponIconEl, this.hotbarWeaponLabelEl);
+    this.hotbarWeaponBtnEl.append(this.hotbarWeaponIconEl);
     this.hotbarWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.hotbarWeaponBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2471,7 +2478,7 @@ export class Hud {
     });
     hotbar.appendChild(this.hotbarWeaponBtnEl);
 
-    // Compact inline held-item trigger inside hotbar for mobile tiers (hidden when empty)
+    // Compact inline held-item trigger inside hotbar for mobile tiers (icon-only, hidden when empty)
     this.hotbarItemBtnEl = document.createElement('button');
     this.hotbarItemBtnEl.type = 'button';
     this.hotbarItemBtnEl.className = 'vm-hotbar-slot vm-hotbar-item is-hidden';
@@ -2480,9 +2487,7 @@ export class Hud {
     this.hotbarItemBtnEl.setAttribute('aria-label', 'Use held item');
     this.hotbarItemIconEl = document.createElement('span');
     this.hotbarItemIconEl.className = 'vm-weapon-icon';
-    this.hotbarItemLabelEl = document.createElement('span');
-    this.hotbarItemLabelEl.className = 'vm-hotbar-weapon-label';
-    this.hotbarItemBtnEl.append(this.hotbarItemIconEl, this.hotbarItemLabelEl);
+    this.hotbarItemBtnEl.append(this.hotbarItemIconEl);
     this.hotbarItemBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.hotbarItemBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2527,8 +2532,9 @@ export class Hud {
     this.hotbarClearBtnEl = document.createElement('button');
     this.hotbarClearBtnEl.type = 'button';
     this.hotbarClearBtnEl.className = 'vm-hotbar-slot vm-hotbar-clear';
-    this.hotbarClearBtnEl.textContent = t('clearBuildBtn');
+    this.hotbarClearBtnEl.innerHTML = getPixelIconSvg('ctl_clear', 'vm-icon-sm');
     this.hotbarClearBtnEl.title = t('clearBuildTitle');
+    this.hotbarClearBtnEl.setAttribute('aria-label', t('clearBuildTitle'));
     this.hotbarClearBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.hotbarClearBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2555,116 +2561,10 @@ export class Hud {
     });
     hotbar.appendChild(this.hotbarClearBtnEl);
 
-    this.buildHintEl = document.createElement('div');
-    this.buildHintEl.className = 'vm-build-hint';
-    this.buildHintEl.textContent = t('buildHint');
-
     this.buildDockEl.append(
       buildHeader,
-      hotbar,
-      this.buildHintEl
+      hotbar
     );
-
-    // Mobile On-Foot Action Buttons (Interact + Jump / Break + Place)
-    this.footTouchActionsEl = document.createElement('div');
-    this.footTouchActionsEl.className = 'vm-foot-touch-actions';
-    this.footTouchActionsEl.dataset.hudPanel = 'foot-actions';
-
-    const footTopRow = document.createElement('div');
-    footTopRow.className = 'vm-foot-touch-row';
-
-    this.footInteractBtnEl = document.createElement('button');
-    this.footInteractBtnEl.type = 'button';
-    this.footInteractBtnEl.className = 'vm-foot-act-btn vm-foot-act-interact is-hidden';
-    const footInteractIcon = document.createElement('span');
-    footInteractIcon.className = 'vm-btn-icon';
-    footInteractIcon.innerHTML = getPixelIconSvg('harvest', 'vm-icon-sm');
-    this.footInteractLabelEl = document.createElement('span');
-    this.footInteractLabelEl.textContent = t('interactBtn');
-    this.footInteractBtnEl.append(footInteractIcon, this.footInteractLabelEl);
-    this.footInteractBtnEl.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.callbacks.onInteract?.();
-    });
-
-    this.footCamBtnEl = document.createElement('button');
-    this.footCamBtnEl.type = 'button';
-    this.footCamBtnEl.className = 'vm-foot-act-btn vm-foot-cam-btn';
-    this.footCamBtnEl.title = t('camFpOnFoot');
-    this.footCamBtnEl.dataset.camMode = '0';
-    this.footCamBtnEl.setAttribute('aria-label', 'Switch on-foot camera');
-    const footCamIcon = document.createElement('span');
-    footCamIcon.className = 'vm-btn-icon';
-    footCamIcon.innerHTML = getPixelIconSvg('camera', 'vm-icon-sm');
-    this.footCamLabelEl = document.createElement('span');
-    this.footCamLabelEl.className = 'vm-foot-cam-label';
-    this.footCamLabelEl.textContent = t('footCamBtn');
-    this.footCamModeEl = document.createElement('span');
-    this.footCamModeEl.className = 'vm-foot-cam-mode';
-    this.footCamModeEl.textContent = '1P';
-    this.footCamBtnEl.append(footCamIcon, this.footCamLabelEl, this.footCamModeEl);
-    this.footCamBtnEl.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const nextMode = this.callbacks.onCycleCamera();
-      if (typeof nextMode === 'number' && Number.isFinite(nextMode)) {
-        this.setOnFootCameraMode((((Math.floor(nextMode) % 3) + 3) % 3) as 0 | 1 | 2);
-      }
-    });
-
-    const footJumpBtn = document.createElement('button');
-    footJumpBtn.type = 'button';
-    footJumpBtn.className = 'vm-foot-act-btn vm-foot-act-jump';
-    this.footJumpLabelEl = document.createElement('span');
-    this.footJumpLabelEl.textContent = t('jumpBtn');
-    footJumpBtn.appendChild(this.footJumpLabelEl);
-    footJumpBtn.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.callbacks.onFootTouchInput?.({ jump: true });
-    });
-    const endJump = (e: PointerEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.callbacks.onFootTouchInput?.({ jump: false });
-    };
-    footJumpBtn.addEventListener('pointerup', endJump);
-    footJumpBtn.addEventListener('pointercancel', endJump);
-
-    footTopRow.append(this.footInteractBtnEl, this.footCamBtnEl, footJumpBtn);
-
-    const footActionRow = document.createElement('div');
-    footActionRow.className = 'vm-foot-touch-row';
-
-    const footBreakBtn = document.createElement('button');
-    footBreakBtn.type = 'button';
-    footBreakBtn.className = 'vm-foot-act-btn vm-foot-act-break';
-    footBreakBtn.innerHTML = getPixelIconSvg('pickaxe', 'vm-icon-sm');
-    this.footBreakLabelEl = document.createElement('span');
-    this.footBreakLabelEl.textContent = t('breakBtn');
-    footBreakBtn.appendChild(this.footBreakLabelEl);
-    footBreakBtn.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.callbacks.onBreakBlock?.();
-    });
-
-    const footPlaceBtn = document.createElement('button');
-    footPlaceBtn.type = 'button';
-    footPlaceBtn.className = 'vm-foot-act-btn vm-foot-act-place';
-    footPlaceBtn.innerHTML = getPixelIconSvg('cube', 'vm-icon-sm');
-    this.footPlaceLabelEl = document.createElement('span');
-    this.footPlaceLabelEl.textContent = t('placeBtn');
-    footPlaceBtn.appendChild(this.footPlaceLabelEl);
-    footPlaceBtn.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.callbacks.onPlaceBlock?.();
-    });
-
-    footActionRow.append(footBreakBtn, footPlaceBtn);
-    this.footTouchActionsEl.append(footTopRow, footActionRow);
 
     // -----------------------------------------------------------------------
     // 7. SERVER CONFIG & GAME ACCOUNT MODAL (Go + Minecraft Protocol Server)
@@ -2912,7 +2812,6 @@ export class Hud {
       this.crosshairEl,
       this.interactPillEl,
       this.buildDockEl,
-      this.footTouchActionsEl,
       this.homeOverlayEl,
       this.serverOverlayEl
     );
@@ -3000,6 +2899,8 @@ export class Hud {
       this.onlineCount = safeCount;
       this.netCountEl.textContent = String(safeCount);
       this.netBadgeEl.title = t('onlinePlayersTitle', { count: safeCount });
+      this.playersBadgeEl.textContent = String(safeCount);
+      this.playersBtnEl.title = t('onlinePlayersTitle', { count: safeCount });
     }
     this.syncRegroupState(status === 'online' && safeCount > 1);
   }
@@ -3477,12 +3378,27 @@ export class Hud {
       this.crosshairEl.classList.toggle('is-hidden', !onFoot);
       this.buildDockEl.classList.toggle('is-hidden', !onFoot);
       this.dismountBtnEl.classList.toggle('is-active', onFoot);
-      this.dismountIconEl.innerHTML = getPixelIconSvg(onFoot ? 'bike' : 'walk', 'vm-icon-sm');
-      this.dismountLabelEl.textContent = onFoot
+      this.dismountIconEl.innerHTML = getPixelIconSvg(
+        onFoot ? 'ctl_mount' : 'ctl_dismount',
+        'vm-icon-sm'
+      );
+      const dismountText = onFoot
         ? bikeFar
           ? t('summonBikeBtn')
           : t('mountBtn')
         : t('dismountBtn');
+      this.dismountBtnEl.title = `${dismountText} (F)`;
+      this.dismountBtnEl.setAttribute('aria-label', dismountText);
+      if (this.pubgFootMountBtnEl) {
+        this.pubgFootMountBtnEl.title = dismountText;
+        this.pubgFootMountBtnEl.setAttribute('aria-label', dismountText);
+      }
+      if (this.joySprintBadgeEl) {
+        this.joySprintBadgeEl.innerHTML = getPixelIconSvg(
+          onFoot ? 'ctl_sprint' : 'ctl_nitro',
+          'vm-icon-xs'
+        );
+      }
       this.syncCameraIndicator();
     }
 
@@ -3575,15 +3491,22 @@ export class Hud {
 
     if (!clean) {
       this.interactPillEl.classList.add('is-hidden');
-      this.footInteractBtnEl.classList.add('is-hidden');
+      this.pubgFootInteractBtnEl?.classList.add('is-hidden');
       return;
     }
 
-    const resolvedIcon: PixelIconId = icon ?? 'harvest';
+    const resolvedIcon: PixelIconId = icon ?? 'ctl_interact';
     this.interactIconEl.innerHTML = getPixelIconSvg(resolvedIcon, 'vm-icon-sm');
-    this.interactLabelEl.textContent = clean;
+    this.interactPillEl.title = `${clean} (F)`;
+    this.interactPillEl.setAttribute('aria-label', clean);
     this.interactPillEl.classList.remove('is-hidden');
-    this.footInteractBtnEl.classList.remove('is-hidden');
+
+    if (this.pubgFootInteractBtnEl && this.pubgFootInteractIconEl) {
+      this.pubgFootInteractIconEl.innerHTML = getPixelIconSvg(resolvedIcon, 'vm-pubg-icon');
+      this.pubgFootInteractBtnEl.title = clean;
+      this.pubgFootInteractBtnEl.setAttribute('aria-label', clean);
+      this.pubgFootInteractBtnEl.classList.remove('is-hidden');
+    }
   }
 
   setIntruderBadge(count: number): void {
@@ -3682,13 +3605,19 @@ export class Hud {
         : this.onFootCamMode === 1
           ? t('camTpRearOnFoot')
           : t('camTpFrontOnFoot');
-    this.footCamModeEl.textContent = shortLabel;
-    this.footCamBtnEl.dataset.camMode = String(this.onFootCamMode);
-    this.footCamBtnEl.title = footTitle;
+
+    if (this.pubgFootCamBtnEl) {
+      this.pubgFootCamBtnEl.dataset.camMode = String(this.onFootCamMode);
+      this.pubgFootCamBtnEl.title = footTitle;
+      this.pubgFootCamBtnEl.setAttribute('aria-label', footTitle);
+    }
+    for (let i = 0; i < this.pubgFootCamPips.length; i++) {
+      this.pubgFootCamPips[i].classList.toggle('is-on', i === this.onFootCamMode);
+    }
 
     if (this.isOnFoot) {
-      this.camLabelEl.textContent = shortLabel;
-      this.camBtnEl.title = footTitle;
+      this.camBtnEl.title = `${footTitle} (V)`;
+      this.camBtnEl.setAttribute('aria-label', `${footTitle} (V)`);
       this.camBtnEl.classList.add('is-on-foot-cam');
       this.drawerCamLabelEl.textContent = shortLabel;
       this.drawerCamBtnEl.title = footTitle;
@@ -3696,11 +3625,11 @@ export class Hud {
         this.camPips[i].classList.toggle('is-on', i === this.onFootCamMode);
       }
     } else {
-      this.camLabelEl.textContent = 'CAM';
-      this.camBtnEl.title = 'Camera';
+      this.camBtnEl.title = 'Camera (V)';
+      this.camBtnEl.setAttribute('aria-label', 'Switch camera (V)');
       this.camBtnEl.classList.remove('is-on-foot-cam');
       this.drawerCamLabelEl.textContent = `CAM ${this.cameraMode + 1}`;
-      this.drawerCamBtnEl.title = 'Camera';
+      this.drawerCamBtnEl.title = 'Camera (V)';
       for (let i = 0; i < this.camPips.length; i++) {
         this.camPips[i].classList.toggle('is-on', i === this.cameraMode);
       }
@@ -3964,8 +3893,8 @@ export class Hud {
     this.perfToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏性能监控' : 'Toggle Perf Overlay';
     this.tutorialLabelEl.textContent = t('tutorialBtn');
     this.tutorialBtnEl.title = t('tutorialBtnTitle');
-    this.buildSwitchBtnEl.textContent = getLang() === 'zh' ? '[Z] 切建造' : '[Z] Build';
     this.buildSwitchBtnEl.title = getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';
+    this.buildSwitchBtnEl.setAttribute('aria-label', this.buildSwitchBtnEl.title);
     this.homeHostBadgeEl.textContent = t('hostBadge');
     this.homeRenameBtnEl.title = t('renameRoom');
     this.homeRenameInputEl.placeholder = t('roomTitlePlaceholder');
@@ -3986,18 +3915,23 @@ export class Hud {
     this.sniperEscBtnEl.textContent = t('escCancel');
 
     for (let i = 0; i < WEAPONS.length; i++) {
-      this.weaponLabelEls[i].textContent = weaponName(WEAPONS[i].id);
+      const wName = weaponName(WEAPONS[i].id);
+      this.weaponChips[i].title = `${wName} (TAB)`;
+      this.weaponChips[i].setAttribute('aria-label', wName);
     }
-    this.weaponTabLabelEl.textContent = t('weaponSwapTag');
-    this.weaponCycleLabelEl.textContent = weaponName(this.lastWeapon);
-    this.footWeaponLabelEl.textContent = weaponName(this.lastWeapon);
-    this.hotbarWeaponLabelEl.textContent = weaponName(this.lastWeapon);
+    const activeWeaponName = weaponName(this.lastWeapon);
+    this.weaponCycleBtnEl.title = `${activeWeaponName} (TAB)`;
+    this.weaponCycleBtnEl.setAttribute('aria-label', activeWeaponName);
+    this.footWeaponBtnEl.title = `${activeWeaponName} (TAB)`;
+    this.footWeaponBtnEl.setAttribute('aria-label', activeWeaponName);
+    this.hotbarWeaponBtnEl.title = `${activeWeaponName} (TAB)`;
+    this.hotbarWeaponBtnEl.setAttribute('aria-label', activeWeaponName);
     if (this.lastFootItemType) {
       const label = itemName(this.lastFootItemType);
       this.footItemBtnEl.title = `${label} (R)`;
-      this.footItemLabelEl.textContent = label;
+      this.footItemBtnEl.setAttribute('aria-label', label);
       this.hotbarItemBtnEl.title = `${label} (R)`;
-      this.hotbarItemLabelEl.textContent = label;
+      this.hotbarItemBtnEl.setAttribute('aria-label', label);
     }
 
     for (let i = 0; i < this.itemSlots.length; i++) {
@@ -4005,7 +3939,7 @@ export class Hud {
       if (ref.lastType) {
         const label = itemName(ref.lastType);
         ref.btn.title = label;
-        if (ref.nameEl) ref.nameEl.textContent = label;
+        ref.btn.setAttribute('aria-label', label);
       }
     }
 
@@ -4049,12 +3983,23 @@ export class Hud {
     }
 
     // Open-world & build UI locale refresh
-    this.dismountLabelEl.textContent = this.isOnFoot
+    const dismountText = this.isOnFoot
       ? this.lastBikeFar
         ? t('summonBikeBtn')
         : t('mountBtn')
       : t('dismountBtn');
-    this.returnTrackLabelEl.textContent = t('backToTrackBtn');
+    this.dismountBtnEl.title = `${dismountText} (F)`;
+    this.dismountBtnEl.setAttribute('aria-label', dismountText);
+    if (this.pubgRideDismountBtnEl) {
+      this.pubgRideDismountBtnEl.title = t('dismountBtn');
+      this.pubgRideDismountBtnEl.setAttribute('aria-label', t('dismountBtn'));
+    }
+    if (this.pubgFootMountBtnEl) {
+      this.pubgFootMountBtnEl.title = dismountText;
+      this.pubgFootMountBtnEl.setAttribute('aria-label', dismountText);
+    }
+    this.returnTrackBtnEl.title = `${t('backToTrackBtn')} (H)`;
+    this.returnTrackBtnEl.setAttribute('aria-label', t('backToTrackBtn'));
     this.coinPillEl.title = t('shopBtnTitle');
     this.shieldPillEl.title = t('shieldTitle');
     this.shopBtnEl.title = t('shopBtnTitle');
@@ -4070,19 +4015,13 @@ export class Hud {
     this.arcadeLabelEl.textContent = t('arcadeBtn');
     this.arcadeSubEl.textContent = t('arcadeSub');
     this.netBadgeEl.title = t('onlinePlayersTitle', { count: this.onlineCount });
+    this.netLabelEl.textContent = getLang() === 'zh' ? '玩家' : 'PLAYERS';
+    this.playersLabelEl.textContent = getLang() === 'zh' ? '在线玩家' : 'PLAYERS';
+    this.playersBtnEl.title = t('onlinePlayersTitle', { count: this.onlineCount });
     this.bagStashBtnEl.title = t('stashItemTitle');
-    this.bagStashLabelEl.textContent = t('stashItemBtn');
-    this.buildHintEl.textContent = t('buildHint');
-    if (this.keycapsHintEl) {
-      this.keycapsHintEl.textContent = t('rideHint');
-    }
-    this.hotbarClearBtnEl.textContent = t('clearBuildBtn');
+    this.bagStashBtnEl.setAttribute('aria-label', t('stashItemTitle'));
     this.hotbarClearBtnEl.title = t('clearBuildTitle');
-    this.footBreakLabelEl.textContent = t('breakBtn');
-    this.footPlaceLabelEl.textContent = t('placeBtn');
-    this.footJumpLabelEl.textContent = t('jumpBtn');
-    this.footCamLabelEl.textContent = t('footCamBtn');
-    this.footInteractLabelEl.textContent = t('interactBtn');
+    this.hotbarClearBtnEl.setAttribute('aria-label', t('clearBuildTitle'));
     this.navCloseBtnEl.title = t('cancel');
     this.navCloseBtnEl.setAttribute('aria-label', t('cancel'));
     if (this.navVisible && this.lastNavTargetName) {
@@ -4746,46 +4685,81 @@ export class Hud {
     wrap.className = 'vm-keycaps';
     wrap.dataset.hudPanel = 'keycaps';
 
-    const hint = document.createElement('div');
-    hint.className = 'vm-keycaps-hint';
-    hint.textContent = t('rideHint');
-    this.keycapsHintEl = hint;
-
     const row = document.createElement('div');
     row.className = 'vm-keycaps-row';
 
-    const makeKey = (label: string, extraClass = '', accent = ''): HTMLSpanElement => {
+    const makeKey = (label: string, bit: number, extraClass = '', accent = ''): HTMLSpanElement => {
       const el = document.createElement('span');
       el.className = extraClass ? `vm-key ${extraClass}` : 'vm-key';
       if (accent) el.dataset.accent = accent;
       el.textContent = label;
-      this.keyEls.push(el);
+      if (bit !== 0) {
+        this.keyBindings.push({ el, bit });
+      }
       return el;
+    };
+
+    const makePcPill = (
+      iconId: PixelIconId,
+      keyLabel: string,
+      bit: number,
+      accent = '',
+      wide = false
+    ): HTMLSpanElement => {
+      const pill = document.createElement('span');
+      pill.className = 'vm-pc-pill';
+      if (accent) pill.dataset.accent = accent;
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'vm-pc-pill-icon';
+      iconWrap.innerHTML = getPixelIconSvg(iconId, 'vm-icon-xs');
+
+      const keyEl = document.createElement('span');
+      keyEl.className = wide ? 'vm-key vm-key-wide' : 'vm-key';
+      if (accent) keyEl.dataset.accent = accent;
+      keyEl.textContent = keyLabel;
+
+      pill.append(iconWrap, keyEl);
+      if (bit !== 0) {
+        this.keyBindings.push({ el: pill, bit });
+        this.keyBindings.push({ el: keyEl, bit });
+      }
+      return pill;
     };
 
     const wasd = document.createElement('div');
     wasd.className = 'vm-key-wasd';
     wasd.append(
-      makeKey('W', 'vm-key-w'),
-      makeKey('A', 'vm-key-a'),
-      makeKey('S', 'vm-key-s'),
-      makeKey('D', 'vm-key-d')
+      makeKey('W', 1, 'vm-key-w'),
+      makeKey('A', 2, 'vm-key-a'),
+      makeKey('S', 4, 'vm-key-s'),
+      makeKey('D', 8, 'vm-key-d')
     );
 
-    const combat = document.createElement('div');
-    combat.className = 'vm-key-group';
-    combat.append(makeKey('J', '', 'red'), makeKey('K', '', 'red'));
+    const rideGroup = document.createElement('div');
+    rideGroup.className = 'vm-pc-group vm-pc-group--ride';
+    rideGroup.append(
+      makePcPill('ctl_nitro', 'SHF', 512, 'cyan', true),
+      makePcPill('ctl_wheelie', 'SPC', 256, '', true),
+      makePcPill('ctl_attack', 'LMB', 16, 'red', true),
+      makePcPill('ctl_dismount', 'F', 64, 'gold'),
+      makePcPill('ctl_cam_eye', 'V', 1024, 'cyan'),
+      makePcPill('ctl_item_use', 'R', 128, 'gold')
+    );
 
-    const skills = document.createElement('div');
-    skills.className = 'vm-key-group';
-    skills.append(makeKey('F', '', 'cyan'), makeKey('R', '', 'gold'));
+    const footGroup = document.createElement('div');
+    footGroup.className = 'vm-pc-group vm-pc-group--foot';
+    footGroup.append(
+      makePcPill('ctl_sprint', 'SHF', 512, 'cyan', true),
+      makePcPill('ctl_jump', 'SPC', 256, '', true),
+      makePcPill('ctl_break', 'LMB', 16, 'red', true),
+      makePcPill('ctl_place', 'RMB', 32, 'gold', true),
+      makePcPill('ctl_interact', 'F', 64, 'gold'),
+      makePcPill('ctl_cam_eye', 'V', 1024, 'cyan')
+    );
 
-    const mods = document.createElement('div');
-    mods.className = 'vm-key-group';
-    mods.append(makeKey('SPC', 'vm-key-wide'), makeKey('SHF', 'vm-key-wide', 'cyan'));
-
-    row.append(wasd, combat, skills, mods);
-    wrap.append(hint, row);
+    row.append(wasd, rideGroup, footGroup);
+    wrap.append(row);
     return wrap;
   }
 
@@ -4794,41 +4768,37 @@ export class Hud {
     layer.className = 'vm-touch-layer';
 
     // -----------------------------------------------------------------------
-    // LEFT VIRTUAL JOYSTICK: Proportional Analog Steer + Nitro (Up) + Brake (Down)
+    // A. PUBG MOBILE LEFT-THUMB FLOATING ANALOG VIRTUAL JOYSTICK
     // -----------------------------------------------------------------------
+    const joyZone = document.createElement('div');
+    joyZone.className = 'vm-joy-zone';
+    joyZone.dataset.hudPanel = 'joy-left';
+
     const leftStick = document.createElement('div');
     leftStick.className = 'vm-joy vm-joy-left';
-    leftStick.dataset.hudPanel = 'joy-left';
-    leftStick.setAttribute('aria-label', 'Drive joystick');
+    leftStick.setAttribute('aria-label', 'Move joystick');
 
-    const lUp = document.createElement('span');
-    lUp.className = 'vm-joy-dir vm-joy-dir-up vm-joy-dir-nitro';
-    lUp.innerHTML = getPixelIconSvg('bolt', 'vm-joy-icon');
+    const sprintBadge = document.createElement('span');
+    sprintBadge.className = 'vm-joy-sprint-badge';
+    sprintBadge.setAttribute('aria-hidden', 'true');
+    sprintBadge.innerHTML = getPixelIconSvg(this.isOnFoot ? 'ctl_sprint' : 'ctl_nitro', 'vm-icon-xs');
+    this.joySprintBadgeEl = sprintBadge;
 
-    const lDown = document.createElement('span');
-    lDown.className = 'vm-joy-dir vm-joy-dir-down vm-joy-dir-brake';
-    lDown.innerHTML = getPixelIconSvg('brake', 'vm-joy-icon');
-
-    const lLeft = document.createElement('span');
-    lLeft.className = 'vm-joy-dir vm-joy-dir-left vm-joy-dir-steer';
-    lLeft.innerHTML = getPixelIconSvg('arrowLeft', 'vm-joy-icon');
-
-    const lRight = document.createElement('span');
-    lRight.className = 'vm-joy-dir vm-joy-dir-right vm-joy-dir-steer';
-    lRight.innerHTML = getPixelIconSvg('arrowRight', 'vm-joy-icon');
+    const ticks = document.createElement('span');
+    ticks.className = 'vm-joy-ticks';
+    ticks.setAttribute('aria-hidden', 'true');
 
     const leftKnob = document.createElement('span');
     leftKnob.className = 'vm-joy-knob vm-joy-knob-left';
 
-    leftStick.append(lUp, lDown, lLeft, lRight, leftKnob);
+    leftStick.append(sprintBadge, ticks, leftKnob);
+    joyZone.appendChild(leftStick);
 
     let leftPid: number | null = null;
     let leftCx = 0;
     let leftCy = 0;
-    let leftMaxR = 34;
-    let lastLeftNitro = false;
-    let lastLeftBrake = false;
-    let lastLeftDir = 0;
+    let leftMaxR = 38;
+    let lastSprintLock = false;
 
     const updateLeftStick = (clientX: number, clientY: number): void => {
       const rawDx = clientX - leftCx;
@@ -4842,6 +4812,29 @@ export class Hud {
 
       const nx = leftMaxR > 0 ? dx / leftMaxR : 0;
       const ny = leftMaxR > 0 ? dy / leftMaxR : 0;
+      const distRatio = Math.min(1, Math.hypot(nx, ny));
+
+      const sprintLock = ny < -0.78;
+      if (sprintLock !== lastSprintLock) {
+        lastSprintLock = sprintLock;
+        leftStick.classList.toggle('is-sprint-lock', sprintLock);
+      }
+
+      if (this.isOnFoot) {
+        let fwd = 0;
+        let strafe = 0;
+        if (distRatio > 0.12) {
+          const mag = Math.min(1, (distRatio - 0.12) / 0.88);
+          fwd = (-ny / distRatio) * mag;
+          strafe = (nx / distRatio) * mag;
+        }
+        this.callbacks.onFootTouchInput?.({
+          forward: fwd,
+          strafe,
+          sprint: distRatio > 0.82 && ny < -0.35,
+        });
+        return;
+      }
 
       const absX = Math.abs(nx);
       let steer = 0;
@@ -4850,80 +4843,72 @@ export class Hud {
         steer = Math.round(steer * 1000) / 1000;
       }
 
-      const nitro = ny < -0.45;
-      const brake = ny > 0.5;
-      const dir = steer < -0.05 ? -1 : steer > 0.05 ? 1 : 0;
-
-      if (nitro !== lastLeftNitro) {
-        lastLeftNitro = nitro;
-        lUp.classList.toggle('is-lit', nitro);
-      }
-      if (brake !== lastLeftBrake) {
-        lastLeftBrake = brake;
-        lDown.classList.toggle('is-lit', brake);
-      }
-      if (dir !== lastLeftDir) {
-        lastLeftDir = dir;
-        lLeft.classList.toggle('is-lit', dir < 0);
-        lRight.classList.toggle('is-lit', dir > 0);
-      }
-
-      if (this.isOnFoot) {
-        const fwd = Math.abs(ny) > 0.14 ? -ny : 0;
-        const strafe = Math.abs(nx) > 0.14 ? nx : 0;
-        this.callbacks.onFootTouchInput?.({
-          forward: fwd,
-          strafe,
-          sprint: Math.hypot(nx, ny) > 0.85,
-        });
-        return;
-      }
-
-      this.callbacks.onTouchInput?.({ analogSteer: steer, nitro, brake });
+      this.joyNitro = ny < -0.82;
+      this.joyBrake = ny > 0.78;
+      this.callbacks.onTouchInput?.({
+        analogSteer: steer,
+        nitro: this.joyNitro || this.btnNitro,
+        brake: this.joyBrake || this.btnBrake,
+      });
     };
 
     const resetLeftStick = (): void => {
       leftPid = null;
-      leftStick.classList.remove('is-active');
+      lastSprintLock = false;
+      this.joyNitro = false;
+      this.joyBrake = false;
+      leftStick.classList.remove('is-active', 'is-sprint-lock');
+      leftStick.style.transform = '';
       leftKnob.style.transform = 'translate3d(0, 0, 0)';
-      if (lastLeftNitro) {
-        lastLeftNitro = false;
-        lUp.classList.remove('is-lit');
-      }
-      if (lastLeftBrake) {
-        lastLeftBrake = false;
-        lDown.classList.remove('is-lit');
-      }
-      if (lastLeftDir !== 0) {
-        lastLeftDir = 0;
-        lLeft.classList.remove('is-lit');
-        lRight.classList.remove('is-lit');
-      }
       if (this.isOnFoot) {
         this.callbacks.onFootTouchInput?.({ forward: 0, strafe: 0, sprint: false });
       }
-      this.callbacks.onTouchInput?.({ analogSteer: null, nitro: false, brake: false });
+      this.callbacks.onTouchInput?.({
+        analogSteer: null,
+        nitro: this.btnNitro,
+        brake: this.btnBrake,
+      });
     };
 
-    leftStick.addEventListener('pointerdown', (e: PointerEvent) => {
+    joyZone.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
       e.stopPropagation();
       if (leftPid !== null) return;
       leftPid = e.pointerId;
       try {
-        leftStick.setPointerCapture(e.pointerId);
+        joyZone.setPointerCapture(e.pointerId);
       } catch {
         // Ignore synthetic events
       }
-      const rect = leftStick.getBoundingClientRect();
-      leftCx = rect.left + rect.width * 0.5;
-      leftCy = rect.top + rect.height * 0.5;
-      leftMaxR = Math.max(24, rect.width * 0.34);
+
+      // Measure resting stick position before floating it near the touch point
+      leftStick.style.transform = '';
+      const zoneRect = joyZone.getBoundingClientRect();
+      const stickRect = leftStick.getBoundingClientRect();
+      const stickW = Math.max(88, stickRect.width || 116);
+      const stickH = Math.max(88, stickRect.height || 116);
+      const restCx = stickRect.left + stickW * 0.5;
+      const restCy = stickRect.top + stickH * 0.5;
+
+      const minCx = zoneRect.left + stickW * 0.5;
+      const maxCx = Math.max(minCx, zoneRect.right - stickW * 0.5);
+      const minCy = zoneRect.top + stickH * 0.5;
+      const maxCy = Math.max(minCy, zoneRect.bottom - stickH * 0.5);
+
+      const targetCx = Math.max(minCx, Math.min(maxCx, e.clientX));
+      const targetCy = Math.max(minCy, Math.min(maxCy, e.clientY));
+      const ox = Math.round(targetCx - restCx);
+      const oy = Math.round(targetCy - restCy);
+
+      leftStick.style.transform = `translate3d(${ox}px, ${oy}px, 0)`;
+      leftCx = targetCx;
+      leftCy = targetCy;
+      leftMaxR = Math.max(24, stickW * 0.36);
       leftStick.classList.add('is-active');
       updateLeftStick(e.clientX, e.clientY);
     });
 
-    leftStick.addEventListener('pointermove', (e: PointerEvent) => {
+    joyZone.addEventListener('pointermove', (e: PointerEvent) => {
       if (e.pointerId !== leftPid) return;
       e.preventDefault();
       e.stopPropagation();
@@ -4936,185 +4921,272 @@ export class Hud {
       e.stopPropagation();
       resetLeftStick();
     };
-    leftStick.addEventListener('pointerup', onLeftRelease);
-    leftStick.addEventListener('pointercancel', onLeftRelease);
-    leftStick.addEventListener('lostpointercapture', onLeftRelease);
+    joyZone.addEventListener('pointerup', onLeftRelease);
+    joyZone.addEventListener('pointercancel', onLeftRelease);
+    joyZone.addEventListener('lostpointercapture', onLeftRelease);
 
-    // -----------------------------------------------------------------------
-    // RIGHT VIRTUAL JOYSTICK: Attack L/R + Wheelie (Up) + Item (Down) + Tap Auto
-    // -----------------------------------------------------------------------
-    const rightStick = document.createElement('div');
-    rightStick.className = 'vm-joy vm-joy-right';
-    rightStick.dataset.hudPanel = 'joy-right';
-    rightStick.setAttribute('aria-label', 'Combat and stunt joystick');
+    // Helper for circular PUBG Mobile action buttons (zero text labels)
+    const makePubgBtn = (
+      className: string,
+      action: string,
+      iconId: PixelIconId,
+      ariaLabel: string
+    ): { btn: HTMLButtonElement; iconWrap: HTMLSpanElement } => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = className;
+      btn.dataset.hudAction = action;
+      btn.setAttribute('aria-label', ariaLabel);
+      btn.title = ariaLabel;
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'vm-pubg-icon-wrap';
+      iconWrap.innerHTML = getPixelIconSvg(iconId, 'vm-pubg-icon');
+      btn.appendChild(iconWrap);
+      return { btn, iconWrap };
+    };
 
-    const rUp = document.createElement('span');
-    rUp.className = 'vm-joy-dir vm-joy-dir-up vm-joy-dir-wheelie';
-    rUp.innerHTML = getPixelIconSvg('wheelie', 'vm-joy-icon');
+    const bindTapBtn = (btn: HTMLButtonElement, onTap: () => void): void => {
+      btn.addEventListener('pointerdown', (e: PointerEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.classList.add('is-pressed');
+        onTap();
+      });
+      const clearPress = (e: PointerEvent): void => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.classList.remove('is-pressed');
+      };
+      btn.addEventListener('pointerup', clearPress);
+      btn.addEventListener('pointercancel', clearPress);
+      btn.addEventListener('pointerleave', () => btn.classList.remove('is-pressed'));
+    };
 
-    const rDown = document.createElement('span');
-    rDown.className = 'vm-joy-dir vm-joy-dir-down vm-joy-dir-item';
-    const rDownIcon = document.createElement('span');
-    rDownIcon.textContent = 'R';
-    const rDownCount = document.createElement('span');
-    rDownCount.className = 'vm-joy-item-count is-hidden';
-    rDown.append(rDownIcon, rDownCount);
-    this.rightJoyItemEl = rDown;
-    this.rightJoyItemIconEl = rDownIcon;
-    this.rightJoyItemCountEl = rDownCount;
-
-    const rLeft = document.createElement('span');
-    rLeft.className = 'vm-joy-dir vm-joy-dir-left vm-joy-dir-atk';
-    rLeft.innerHTML = getPixelIconSvg('arrowLeft', 'vm-joy-icon');
-
-    const rRight = document.createElement('span');
-    rRight.className = 'vm-joy-dir vm-joy-dir-right vm-joy-dir-atk';
-    rRight.innerHTML = getPixelIconSvg('arrowRight', 'vm-joy-icon');
-
-    const rightKnob = document.createElement('span');
-    rightKnob.className = 'vm-joy-knob vm-joy-knob-right';
-
-    rightStick.append(rUp, rDown, rLeft, rRight, rightKnob);
-
-    let rightPid: number | null = null;
-    let rightCx = 0;
-    let rightCy = 0;
-    let rightMaxR = 34;
-    let rightDownMs = 0;
-    let rightMaxDist = 0;
-    let rightItemFired = false;
-    let lastRightAtkL = false;
-    let lastRightAtkR = false;
-    let lastRightWheelie = false;
-
-    const updateRightStick = (clientX: number, clientY: number): void => {
-      const rawDx = clientX - rightCx;
-      const rawDy = clientY - rightCy;
-      const dist = Math.hypot(rawDx, rawDy);
-      if (dist > rightMaxDist) rightMaxDist = dist;
-
-      const scale = dist > rightMaxR && dist > 0 ? rightMaxR / dist : 1;
-      const dx = rawDx * scale;
-      const dy = rawDy * scale;
-
-      rightKnob.style.transform = `translate3d(${Math.round(dx)}px, ${Math.round(dy)}px, 0)`;
-
-      const nx = rightMaxR > 0 ? dx / rightMaxR : 0;
-      const ny = rightMaxR > 0 ? dy / rightMaxR : 0;
-      const absX = Math.abs(nx);
-      const absY = Math.abs(ny);
-
-      const atkL = nx < -0.36 && absX >= absY * 0.8;
-      const atkR = nx > 0.36 && absX >= absY * 0.8;
-      const wheelie = ny < -0.38 && absY > absX;
-      const flickDown = ny > 0.46 && absY > absX;
-
-      if (flickDown) {
-        if (!rightItemFired) {
-          rightItemFired = true;
-          rDown.classList.add('is-lit');
-          if (!this.itemSlots[0].btn.disabled) {
-            this.callbacks.onUseItem(0);
-          }
+    const bindHoldBtn = (
+      btn: HTMLButtonElement,
+      onChange: (pressed: boolean) => void
+    ): void => {
+      let activePid: number | null = null;
+      btn.addEventListener('pointerdown', (e: PointerEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activePid !== null) return;
+        activePid = e.pointerId;
+        try {
+          btn.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic events
         }
-      } else if (ny < 0.2 && rightItemFired) {
-        rightItemFired = false;
-        rDown.classList.remove('is-lit');
-      }
-
-      if (atkL !== lastRightAtkL || atkR !== lastRightAtkR || wheelie !== lastRightWheelie) {
-        lastRightAtkL = atkL;
-        lastRightAtkR = atkR;
-        lastRightWheelie = wheelie;
-        rLeft.classList.toggle('is-lit', atkL);
-        rRight.classList.toggle('is-lit', atkR);
-        rUp.classList.toggle('is-lit', wheelie);
-        this.callbacks.onTouchInput?.({
-          attackLeft: atkL,
-          attackRight: atkR,
-          wheelie,
-        });
-      }
+        btn.classList.add('is-pressed');
+        onChange(true);
+      });
+      const release = (e: PointerEvent): void => {
+        if (e.pointerId !== activePid) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activePid = null;
+        btn.classList.remove('is-pressed');
+        onChange(false);
+      };
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
     };
 
-    const resetRightStick = (allowTap: boolean): void => {
-      const elapsed = performance.now() - rightDownMs;
-      const tapSlop = Math.max(11, rightMaxR * 0.32);
-      const isQuickTap = allowTap && elapsed < 220 && rightMaxDist < tapSlop && !rightItemFired;
+    // -----------------------------------------------------------------------
+    // B1. RIGHT-THUMB RADIAL CLUSTER — RIDING MODE
+    // -----------------------------------------------------------------------
+    const rideCluster = document.createElement('div');
+    rideCluster.className = 'vm-pubg-cluster vm-pubg-cluster--ride';
+    rideCluster.dataset.hudPanel = 'pubg-ride';
 
-      rightPid = null;
-      rightItemFired = false;
-      rightStick.classList.remove('is-active');
-      rightKnob.style.transform = 'translate3d(0, 0, 0)';
-      rLeft.classList.remove('is-lit');
-      rRight.classList.remove('is-lit');
-      rUp.classList.remove('is-lit');
-      rDown.classList.remove('is-lit');
-      lastRightAtkL = false;
-      lastRightAtkR = false;
-      lastRightWheelie = false;
+    const rideAttack = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--primary vm-pubg-ride-attack',
+      'pubg-ride-attack',
+      'ctl_attack',
+      'Attack'
+    );
+    bindTapBtn(rideAttack.btn, () => {
+      this.callbacks.onTouchInput?.({ attackAuto: true });
+    });
 
-      if (isQuickTap) {
-        this.callbacks.onTouchInput?.({
-          attackLeft: false,
-          attackRight: false,
-          wheelie: false,
-          attackAuto: true,
-        });
-      } else {
-        this.callbacks.onTouchInput?.({
-          attackLeft: false,
-          attackRight: false,
-          wheelie: false,
-        });
+    const rideNitro = makePubgBtn(
+      'vm-pubg-btn vm-pubg-ride-nitro',
+      'pubg-ride-nitro',
+      'ctl_nitro',
+      'Nitro Boost'
+    );
+    bindHoldBtn(rideNitro.btn, (pressed) => {
+      this.btnNitro = pressed;
+      this.callbacks.onTouchInput?.({ nitro: this.joyNitro || this.btnNitro });
+    });
+
+    const rideBrake = makePubgBtn(
+      'vm-pubg-btn vm-pubg-ride-brake',
+      'pubg-ride-brake',
+      'ctl_brake',
+      'Brake'
+    );
+    bindHoldBtn(rideBrake.btn, (pressed) => {
+      this.btnBrake = pressed;
+      this.callbacks.onTouchInput?.({ brake: this.joyBrake || this.btnBrake });
+    });
+
+    const rideWheelie = makePubgBtn(
+      'vm-pubg-btn vm-pubg-ride-wheelie',
+      'pubg-ride-wheelie',
+      'ctl_wheelie',
+      'Wheelie'
+    );
+    bindHoldBtn(rideWheelie.btn, (pressed) => {
+      this.callbacks.onTouchInput?.({ wheelie: pressed });
+    });
+
+    const rideItem = makePubgBtn(
+      'vm-pubg-btn vm-pubg-ride-item is-empty',
+      'pubg-ride-item',
+      'ctl_item_use',
+      'Use Item'
+    );
+    const rideItemBadge = document.createElement('span');
+    rideItemBadge.className = 'vm-pubg-badge is-hidden';
+    rideItem.btn.appendChild(rideItemBadge);
+    this.pubgRideItemBtnEl = rideItem.btn;
+    this.pubgRideItemIconEl = rideItem.iconWrap;
+    this.pubgRideItemBadgeEl = rideItemBadge;
+    bindTapBtn(rideItem.btn, () => {
+      if (!this.itemSlots[0].btn.disabled) {
+        this.callbacks.onUseItem(0);
       }
-    };
+    });
 
-    rightStick.addEventListener('pointerdown', (e: PointerEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (rightPid !== null) return;
-      rightPid = e.pointerId;
-      rightDownMs = performance.now();
-      rightMaxDist = 0;
-      rightItemFired = false;
-      try {
-        rightStick.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore synthetic events
+    const rideDismount = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--sm vm-pubg-ride-dismount',
+      'pubg-ride-dismount',
+      'ctl_dismount',
+      t('dismountBtn')
+    );
+    this.pubgRideDismountBtnEl = rideDismount.btn;
+    bindTapBtn(rideDismount.btn, () => {
+      this.callbacks.onToggleDismount?.();
+    });
+
+    const rideCam = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--sm vm-pubg-ride-cam',
+      'pubg-ride-cam',
+      'ctl_cam_eye',
+      'Switch Camera'
+    );
+    this.pubgRideCamBtnEl = rideCam.btn;
+    bindTapBtn(rideCam.btn, () => {
+      const nextMode = this.callbacks.onCycleCamera();
+      this.applyCameraMode(nextMode);
+    });
+
+    rideCluster.append(
+      rideAttack.btn,
+      rideNitro.btn,
+      rideBrake.btn,
+      rideWheelie.btn,
+      rideItem.btn,
+      rideDismount.btn,
+      rideCam.btn
+    );
+
+    // -----------------------------------------------------------------------
+    // B2. RIGHT-THUMB RADIAL CLUSTER — ON-FOOT MODE
+    // -----------------------------------------------------------------------
+    const footCluster = document.createElement('div');
+    footCluster.className = 'vm-pubg-cluster vm-pubg-cluster--foot';
+    footCluster.dataset.hudPanel = 'pubg-foot';
+
+    const footBreak = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--primary vm-pubg-foot-break',
+      'pubg-foot-break',
+      'ctl_break',
+      'Break / Attack'
+    );
+    bindTapBtn(footBreak.btn, () => {
+      this.callbacks.onBreakBlock?.();
+    });
+
+    const footJump = makePubgBtn(
+      'vm-pubg-btn vm-pubg-foot-jump',
+      'pubg-foot-jump',
+      'ctl_jump',
+      'Jump'
+    );
+    bindHoldBtn(footJump.btn, (pressed) => {
+      this.callbacks.onFootTouchInput?.({ jump: pressed });
+    });
+
+    const footPlace = makePubgBtn(
+      'vm-pubg-btn vm-pubg-foot-place',
+      'pubg-foot-place',
+      'ctl_place',
+      'Place Block'
+    );
+    bindTapBtn(footPlace.btn, () => {
+      this.callbacks.onPlaceBlock?.();
+    });
+
+    const footInteract = makePubgBtn(
+      'vm-pubg-btn vm-pubg-foot-interact is-hidden',
+      'pubg-foot-interact',
+      'ctl_interact',
+      t('interactBtn')
+    );
+    this.pubgFootInteractBtnEl = footInteract.btn;
+    this.pubgFootInteractIconEl = footInteract.iconWrap;
+    bindTapBtn(footInteract.btn, () => {
+      this.callbacks.onInteract?.();
+    });
+
+    const footMount = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--sm vm-pubg-foot-mount',
+      'pubg-foot-mount',
+      'ctl_mount',
+      t('mountBtn')
+    );
+    this.pubgFootMountBtnEl = footMount.btn;
+    bindTapBtn(footMount.btn, () => {
+      this.callbacks.onToggleDismount?.();
+    });
+
+    const footCam = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--sm vm-pubg-foot-cam',
+      'pubg-foot-cam',
+      'ctl_cam_eye',
+      t('camFpOnFoot')
+    );
+    footCam.btn.dataset.camMode = String(this.onFootCamMode);
+    const footCamPipsWrap = document.createElement('span');
+    footCamPipsWrap.className = 'vm-cam-pips';
+    for (let i = 0; i < 3; i++) {
+      const pip = document.createElement('span');
+      pip.className = i === this.onFootCamMode ? 'vm-cam-pip is-on' : 'vm-cam-pip';
+      this.pubgFootCamPips.push(pip);
+      footCamPipsWrap.appendChild(pip);
+    }
+    footCam.btn.appendChild(footCamPipsWrap);
+    this.pubgFootCamBtnEl = footCam.btn;
+    bindTapBtn(footCam.btn, () => {
+      const nextMode = this.callbacks.onCycleCamera();
+      if (typeof nextMode === 'number' && Number.isFinite(nextMode)) {
+        this.setOnFootCameraMode((((Math.floor(nextMode) % 3) + 3) % 3) as 0 | 1 | 2);
       }
-      const rect = rightStick.getBoundingClientRect();
-      rightCx = rect.left + rect.width * 0.5;
-      rightCy = rect.top + rect.height * 0.5;
-      rightMaxR = Math.max(24, rect.width * 0.34);
-      rightStick.classList.add('is-active');
-      updateRightStick(e.clientX, e.clientY);
     });
 
-    rightStick.addEventListener('pointermove', (e: PointerEvent) => {
-      if (e.pointerId !== rightPid) return;
-      e.preventDefault();
-      e.stopPropagation();
-      updateRightStick(e.clientX, e.clientY);
-    });
+    footCluster.append(
+      footBreak.btn,
+      footJump.btn,
+      footPlace.btn,
+      footInteract.btn,
+      footMount.btn,
+      footCam.btn
+    );
 
-    rightStick.addEventListener('pointerup', (e: PointerEvent) => {
-      if (e.pointerId !== rightPid) return;
-      e.preventDefault();
-      e.stopPropagation();
-      resetRightStick(true);
-    });
-
-    const onRightCancel = (e: PointerEvent): void => {
-      if (e.pointerId !== rightPid) return;
-      e.preventDefault();
-      e.stopPropagation();
-      resetRightStick(false);
-    };
-    rightStick.addEventListener('pointercancel', onRightCancel);
-    rightStick.addEventListener('lostpointercapture', onRightCancel);
-
-    layer.append(leftStick, rightStick);
+    layer.append(joyZone, rideCluster, footCluster);
     return layer;
   }
 
@@ -5134,14 +5206,15 @@ export class Hud {
     if (hasAnyKey(pressed, KEY_R)) mask |= 128;
     if (hasAnyKey(pressed, KEY_SPC)) mask |= 256;
     if (hasAnyKey(pressed, KEY_SHF)) mask |= 512;
+    if (hasAnyKey(pressed, KEY_V)) mask |= 1024;
 
     if (mask !== this.lastKeyMask) {
-      for (let i = 0; i < this.keyEls.length; i++) {
-        const bit = 1 << i;
-        const wasDown = (this.lastKeyMask & bit) !== 0;
-        const isDown = (mask & bit) !== 0;
+      for (let i = 0; i < this.keyBindings.length; i++) {
+        const binding = this.keyBindings[i];
+        const wasDown = (this.lastKeyMask & binding.bit) !== 0;
+        const isDown = (mask & binding.bit) !== 0;
         if (this.lastKeyMask === -1 || wasDown !== isDown) {
-          this.keyEls[i].classList.toggle('is-down', isDown);
+          binding.el.classList.toggle('is-down', isDown);
         }
       }
       this.lastKeyMask = mask;
@@ -5187,13 +5260,13 @@ export class Hud {
         this.footItemBtnEl.style.color = spec.color;
         this.footItemKeyEl.style.backgroundColor = spec.color;
         this.footItemBtnEl.title = `${label} (R)`;
+        this.footItemBtnEl.setAttribute('aria-label', label);
         this.footItemIconEl.innerHTML = iconHtml;
-        this.footItemLabelEl.textContent = label;
         this.hotbarItemBtnEl.style.borderColor = spec.color;
         this.hotbarItemBtnEl.style.color = spec.color;
         this.hotbarItemBtnEl.title = `${label} (R)`;
+        this.hotbarItemBtnEl.setAttribute('aria-label', label);
         this.hotbarItemIconEl.innerHTML = iconHtml;
-        this.hotbarItemLabelEl.textContent = label;
       }
     }
 
@@ -5232,9 +5305,9 @@ export class Hud {
           ref.btn.classList.remove('is-ready');
           ref.btn.style.borderColor = '';
           ref.btn.title = 'Use Item (R)';
+          ref.btn.setAttribute('aria-label', 'Use Item (R)');
           if (ref.keyEl) ref.keyEl.style.backgroundColor = '';
-          ref.iconEl.textContent = '-';
-          if (ref.nameEl) ref.nameEl.textContent = '--';
+          ref.iconEl.innerHTML = getPixelIconSvg('ctl_item_use', 'vm-icon-sm');
         } else {
           const spec = ITEM_BY_ID[itemType];
           const label = itemName(itemType);
@@ -5242,9 +5315,9 @@ export class Hud {
           ref.btn.classList.add('is-ready');
           ref.btn.style.borderColor = spec.color;
           ref.btn.title = label;
+          ref.btn.setAttribute('aria-label', label);
           if (ref.keyEl) ref.keyEl.style.backgroundColor = spec.color;
           ref.iconEl.innerHTML = getPixelIconSvg(ITEM_ICON_MAP[itemType], 'vm-icon-sm');
-          if (ref.nameEl) ref.nameEl.textContent = label;
         }
       }
 
@@ -5279,33 +5352,42 @@ export class Hud {
       }
     }
 
-    // Right joystick bottom item indicator: sync slot 0 pixel SVG & x2/x3/x4 count badge
-    if (this.rightJoyItemEl && this.rightJoyItemIconEl && this.rightJoyItemCountEl) {
+    // PUBG Mobile radial item button: sync slot 0 SVG & numeric x2/x3/x4 badge (zero text)
+    if (this.pubgRideItemBtnEl && this.pubgRideItemIconEl && this.pubgRideItemBadgeEl) {
       const firstType: ItemType | null =
         heldItems && count > 0 ? heldItems[0].type : fallbackItem;
       if (firstType !== this.lastTouchItemType) {
         this.lastTouchItemType = firstType;
         if (!firstType) {
-          this.rightJoyItemEl.classList.remove('is-ready');
-          this.rightJoyItemEl.style.color = '';
-          this.rightJoyItemIconEl.textContent = 'R';
+          this.pubgRideItemBtnEl.classList.add('is-empty');
+          this.pubgRideItemBtnEl.classList.remove('is-ready');
+          this.pubgRideItemBtnEl.style.color = '';
+          this.pubgRideItemBtnEl.style.borderColor = '';
+          this.pubgRideItemBtnEl.title = 'Use Item';
+          this.pubgRideItemBtnEl.setAttribute('aria-label', 'Use Item');
+          this.pubgRideItemIconEl.innerHTML = getPixelIconSvg('ctl_item_use', 'vm-pubg-icon');
         } else {
           const spec = ITEM_BY_ID[firstType];
-          this.rightJoyItemEl.classList.add('is-ready');
-          this.rightJoyItemEl.style.color = spec.color;
-          this.rightJoyItemIconEl.innerHTML = getPixelIconSvg(
+          const label = itemName(firstType);
+          this.pubgRideItemBtnEl.classList.remove('is-empty');
+          this.pubgRideItemBtnEl.classList.add('is-ready');
+          this.pubgRideItemBtnEl.style.color = spec.color;
+          this.pubgRideItemBtnEl.style.borderColor = spec.color;
+          this.pubgRideItemBtnEl.title = label;
+          this.pubgRideItemBtnEl.setAttribute('aria-label', label);
+          this.pubgRideItemIconEl.innerHTML = getPixelIconSvg(
             ITEM_ICON_MAP[firstType],
-            'vm-joy-icon'
+            'vm-pubg-icon'
           );
         }
       }
       if (count !== this.lastTouchItemCount) {
         this.lastTouchItemCount = count;
         if (count > 1) {
-          this.rightJoyItemCountEl.classList.remove('is-hidden');
-          this.rightJoyItemCountEl.textContent = `x${count}`;
+          this.pubgRideItemBadgeEl.classList.remove('is-hidden');
+          this.pubgRideItemBadgeEl.textContent = `x${count}`;
         } else {
-          this.rightJoyItemCountEl.classList.add('is-hidden');
+          this.pubgRideItemBadgeEl.classList.add('is-hidden');
         }
       }
     }
@@ -5510,11 +5592,14 @@ export class Hud {
       const iconHtml = getPixelIconSvg(WEAPON_ICON_MAP[weapon], 'vm-icon-sm');
       const labelText = weaponName(weapon);
       this.weaponCycleIconEl.innerHTML = iconHtml;
-      this.weaponCycleLabelEl.textContent = labelText;
+      this.weaponCycleBtnEl.title = `${labelText} (TAB)`;
+      this.weaponCycleBtnEl.setAttribute('aria-label', labelText);
       this.footWeaponIconEl.innerHTML = iconHtml;
-      this.footWeaponLabelEl.textContent = labelText;
+      this.footWeaponBtnEl.title = `${labelText} (TAB)`;
+      this.footWeaponBtnEl.setAttribute('aria-label', labelText);
       this.hotbarWeaponIconEl.innerHTML = iconHtml;
-      this.hotbarWeaponLabelEl.textContent = labelText;
+      this.hotbarWeaponBtnEl.title = `${labelText} (TAB)`;
+      this.hotbarWeaponBtnEl.setAttribute('aria-label', labelText);
     }
     this.weaponCycleBtnEl.classList.toggle('is-swinging', swinging);
     this.footWeaponBtnEl.classList.toggle('is-swinging', swinging);

@@ -16,6 +16,7 @@ export type HudModalId =
   | 'home'
   | 'server'
   | 'map'
+  | 'players'
   | 'economy'
   | 'avatar'
   | 'ai'
