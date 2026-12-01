@@ -51,7 +51,7 @@ import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
 import { getPeerCustomSkin } from './CustomAvatarSystem';
 import { ItemVisuals } from './ItemSystem';
-import { ON_FOOT_SWING_SEC, type OnFootState } from './OnFootController';
+import { OnFootState } from './OnFootController';
 import { PlayerCharacterVisual } from './PlayerCharacterVisual';
 import type { ResourceNode } from './ResourceNodes';
 import { getLang } from '../i18n';
