@@ -11,14 +11,6 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' fill='%2310131c'/%3E%3Crect x='3' y='2' width='10' height='2' fill='%23ef3e56'/%3E%3Crect x='2' y='4' width='12' height='7' fill='%23ef3e56'/%3E%3Crect x='6' y='2' width='4' height='4' fill='%23ffbe3b'/%3E%3Crect x='4' y='6' width='9' height='4' fill='%2338e2d4'/%3E%3Crect x='5' y='7' width='3' height='1' fill='%23ffffff'/%3E%3Crect x='3' y='11' width='10' height='3' fill='%231c202e'/%3E%3C/svg%3E"
     />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Silkscreen:wght@400;700&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
     <link rel="preload" as="image" href="./boot-bg.webp" fetchpriority="high" />
     <style>
       #vm-boot-loader {
@@ -140,6 +132,19 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      #vm-boot-status.is-error {
+        max-width: 100%;
+        white-space: pre-wrap;
+        word-break: break-word;
+        overflow: visible;
+        text-overflow: clip;
+        text-align: left;
+        line-height: 1.45;
+        font-size: 11px;
+        letter-spacing: 0.01em;
+        user-select: text;
+        -webkit-user-select: text;
+      }
       .vm-boot-bar-track {
         position: relative;
         z-index: 3;
@@ -189,6 +194,14 @@
           margin-top: 0;
           max-width: 68vw;
         }
+        #vm-boot-status.is-error {
+          max-width: 100%;
+        }
+        .vm-boot-telemetry.is-error {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 6px;
+        }
       }
     </style>
   </head>
@@ -232,26 +245,62 @@
         var pctEl = document.getElementById('vm-boot-pct');
         var statusEl = document.getElementById('vm-boot-status');
         var failed = false;
-        function showBootIssue(msg) {
+        var lastErrorReport = '';
+        function showBootIssue(msg, detail) {
           if (window.__VMOTO_BOOT__ && window.__VMOTO_BOOT__.done) return;
+          var fullText = detail ? (msg + '\n' + detail) : msg;
+          lastErrorReport = fullText;
           if (statusEl) {
-            statusEl.textContent = msg;
+            statusEl.textContent = fullText;
             statusEl.style.color = '#ffd166';
+            statusEl.classList.add('is-error');
           }
+          var tel = document.querySelector('.vm-boot-telemetry');
+          if (tel) tel.classList.add('is-error');
           var hud = document.querySelector('.vm-boot-hud');
-          if (hud && !document.getElementById('vm-boot-reload')) {
+          if (hud && !document.getElementById('vm-boot-actions')) {
+            var row = document.createElement('div');
+            row.id = 'vm-boot-actions';
+            row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;';
             var btn = document.createElement('button');
             btn.id = 'vm-boot-reload';
             btn.type = 'button';
             btn.textContent = lang === 'en' ? 'Tap to Reload' : '点此刷新重试';
-            btn.style.cssText = 'margin-top:8px;align-self:flex-start;padding:7px 14px;border:1px solid rgba(255,209,102,0.75);background:rgba(19,22,30,0.86);color:#ffd166;font-size:12px;font-weight:700;cursor:pointer;';
+            btn.style.cssText = 'padding:7px 14px;border:1px solid rgba(255,209,102,0.75);background:rgba(19,22,30,0.86);color:#ffd166;font-size:12px;font-weight:700;cursor:pointer;';
             btn.onclick = function () {
               var u = new URL(location.href);
               u.searchParams.set('_r', String(Date.now()));
               location.replace(u.toString());
             };
-            hud.appendChild(btn);
+            var copyBtn = document.createElement('button');
+            copyBtn.id = 'vm-boot-copy';
+            copyBtn.type = 'button';
+            copyBtn.textContent = lang === 'en' ? 'Copy Error' : '复制报错';
+            copyBtn.style.cssText = 'padding:7px 12px;border:1px solid rgba(255,255,255,0.35);background:rgba(19,22,30,0.86);color:#e5ecff;font-size:12px;font-weight:600;cursor:pointer;';
+            copyBtn.onclick = function () {
+              var payload = lastErrorReport + '\nUA: ' + (navigator.userAgent || '');
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(payload).then(function () {
+                  copyBtn.textContent = lang === 'en' ? 'Copied' : '已复制';
+                }).catch(function () {});
+              }
+            };
+            row.appendChild(btn);
+            row.appendChild(copyBtn);
+            hud.appendChild(row);
           }
+        }
+        function formatErrDetail(filename, lineno, colno, errObj) {
+          var parts = [];
+          if (filename) {
+            var shortFile = String(filename).replace(/^https?:\/\/[^/]+/, '');
+            parts.push(shortFile + ':' + (lineno || 0) + ':' + (colno || 0));
+          }
+          if (errObj && errObj.stack) {
+            var stackLines = String(errObj.stack).split('\n').slice(0, 3).join('\n');
+            parts.push(stackLines);
+          }
+          return parts.join('\n').slice(0, 320);
         }
         function tryAutoBustReload() {
           try {
@@ -277,7 +326,8 @@
           }
           if (ev && ev.message) {
             failed = true;
-            showBootIssue((lang === 'en' ? 'Boot error: ' : '启动异常: ') + String(ev.message).slice(0, 80));
+            var det = formatErrDetail(ev.filename, ev.lineno, ev.colno, ev.error);
+            showBootIssue((lang === 'en' ? 'Boot error: ' : '启动异常: ') + String(ev.message), det);
           }
         }, true);
         window.addEventListener('unhandledrejection', function (ev) {
@@ -288,7 +338,8 @@
             if (tryAutoBustReload()) return;
           }
           if (txt && !failed) {
-            showBootIssue((lang === 'en' ? 'Load error: ' : '加载异常: ') + txt.slice(0, 80));
+            var det = formatErrDetail('', 0, 0, reason);
+            showBootIssue((lang === 'en' ? 'Load error: ' : '加载异常: ') + txt, det);
           }
         });
         window.__VMOTO_BOOT_TIMER__ = window.setInterval(function () {
