@@ -410,7 +410,7 @@ export class AvatarStudioModal {
     this.portraitImgEl.style.width = '112px';
     this.portraitImgEl.style.height = '112px';
     this.portraitImgEl.style.border = '3px solid var(--vm-gold)';
-    this.portraitImgEl.style.background = '#090c14';
+    this.portraitImgEl.style.background = 'var(--vm-bg-deep)';
 
     this.previewMetaEl = document.createElement('div');
     this.previewMetaEl.style.fontSize = '10px';
@@ -1086,7 +1086,7 @@ export class AvatarStudioModal {
       img.style.height = '36px';
       img.style.imageRendering = 'pixelated';
       img.style.border = `2px solid ${active ? 'var(--vm-gold)' : 'var(--vm-steel)'}`;
-      img.style.background = '#090c14';
+      img.style.background = 'var(--vm-bg-deep)';
       img.style.flexShrink = '0';
 
       const meta = document.createElement('div');

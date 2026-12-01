@@ -1301,13 +1301,15 @@ async function teleportPlayerTo(
     onFoot.teleportTo(wx, ws, voxels);
     if (typeof headingRad === 'number' && Number.isFinite(headingRad)) {
       onFoot.state.yaw = headingRad;
+      onFoot.state.facingYaw = headingRad;
     }
+    syncLocalOnFootToPlayerState();
   } else {
     player.teleportToWorld(wx, ws, voxels, headingRad);
   }
   worldMapModal.close();
   audio.playTeleport();
-  const s = player.state.s;
+  const s = onFoot.state.active ? onFoot.state.ws : player.state.s;
   const lat = wx - roadX(s);
   world.spawnParticles(s, lat, 1.0, 22, 0x38e2d4, 7.5, 0.18, 0.5, 6, 0);
   hud.showToast(t('teleportSuccess', { name: label }), 'cyan', 'teleport');
@@ -1956,13 +1958,39 @@ async function joinGameRoom(
   return res;
 }
 
+function applyLocalPlayerName(rawName: string, showToast = false): void {
+  const clean = rawName.trim().slice(0, 14);
+  if (!clean) return;
+  writeStorage(STORAGE_NAME_KEY, clean);
+  player.state.name = clean;
+  hud?.applyExternalName(clean);
+  mqtt.setName(clean);
+  serverClient?.setPlayerName(clean);
+  if (serverClient?.getAccount()) {
+    void serverClient.syncProfile({ displayName: clean });
+  } else {
+    serverClient?.setGuestProfileMeta({
+      displayName: clean,
+      colorIdx,
+      avatarIdx: player.state.avatarIdx,
+    });
+    void serverClient?.pushGuestProfileToCloud();
+  }
+  if (worldMapModal?.isOpen()) {
+    worldMapModal.updateData(buildWorldMapSnapshot(mqtt.getRemoteRiders()));
+  }
+  if (showToast) {
+    hud?.showToast(
+      getLang() === 'zh' ? `昵称已改为「${clean}」` : `Renamed to "${clean}"`,
+      'gold',
+      'edit'
+    );
+  }
+}
+
 hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   onNameChange(name: string) {
-    writeStorage(STORAGE_NAME_KEY, name);
-    player.state.name = name;
-    mqtt.setName(name);
-    serverClient?.setPlayerName(name);
-    void serverClient?.syncProfile({ displayName: name });
+    applyLocalPlayerName(name, true);
   },
   onAvatarChange(avatarIdx: number) {
     const safeIdx = ((Math.trunc(avatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
@@ -2498,8 +2526,8 @@ worldMapModal = new WorldMapModal(hudContainer, {
   onToast(msg, accent) {
     hud.showToast(msg, accent ?? 'cyan', 'map');
   },
-  async onTeleportTo(wx, ws, label, useCard) {
-    if (!useCard && isNearArcadeCity(wx, ws)) {
+  async onTeleportTo(wx, ws, label, useCard, _intruderId, exact) {
+    if (!useCard && !exact && isNearArcadeCity(wx, ws)) {
       await teleportToArcadeEntrance();
       return;
     }
@@ -2595,6 +2623,9 @@ worldMapModal = new WorldMapModal(hudContainer, {
     audio.unlock();
     audio.playUiClick();
     hud.openHomeModal();
+  },
+  onNameChange(name: string) {
+    applyLocalPlayerName(name, true);
   },
 });
 

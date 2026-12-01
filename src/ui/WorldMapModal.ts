@@ -106,7 +106,8 @@ export interface WorldMapModalCallbacks {
     ws: number,
     label: string,
     useCard: boolean,
-    intruderId?: string
+    intruderId?: string,
+    exact?: boolean
   ): void | Promise<void>;
   onNavigateTo?(wx: number, ws: number, label: string): void;
   onCancelNavigation?(): void;
@@ -114,6 +115,7 @@ export interface WorldMapModalCallbacks {
   onOpenArcadeCity?(): void;
   onCopyRoomLink?(): void;
   onOpenRoomLobby?(): void;
+  onNameChange?(name: string): void;
   onAddMarker(
     name: string,
     wx: number,
@@ -176,19 +178,19 @@ function rectsOverlap(a: MapLabelRect, b: MapLabelRect, gap = 2): boolean {
 }
 
 const MARKER_PRESET_COLORS = [
-  '#ffbe3b',
-  '#38e2d4',
-  '#46d97c',
-  '#ff3b5c',
-  '#60b4ff',
-  '#c084fc',
+  '#a4512f',
+  '#2f6e6c',
+  '#4b6b32',
+  '#a63a35',
+  '#3c5f87',
+  '#b87a24',
 ] as const;
 
 const BIOME_LABELS = [
-  { s: 300, zh: '海岸日落', en: 'COAST', bg: 'rgba(255, 140, 43, 0.06)' },
-  { s: 900, zh: '松林高地', en: 'PINES', bg: 'rgba(70, 217, 124, 0.06)' },
-  { s: 1500, zh: '红岩峡谷', en: 'CANYON', bg: 'rgba(255, 59, 92, 0.06)' },
-  { s: 2100, zh: '霓虹夜色', en: 'NEON', bg: 'rgba(96, 180, 255, 0.07)' },
+  { s: 300, zh: '海岸日落', en: 'COAST', bg: 'rgba(217, 164, 65, 0.14)' },
+  { s: 900, zh: '松林高地', en: 'PINES', bg: 'rgba(142, 154, 91, 0.17)' },
+  { s: 1500, zh: '红岩峡谷', en: 'CANYON', bg: 'rgba(185, 96, 63, 0.14)' },
+  { s: 2100, zh: '霓虹夜色', en: 'NEON', bg: 'rgba(95, 134, 180, 0.15)' },
 ] as const;
 
 const MIN_METERS_PER_PX = 0.55;
@@ -231,15 +233,27 @@ export class WorldMapModal {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly tabBtns: Record<WorldMapTab, HTMLButtonElement>;
   private readonly panelBodyEl: HTMLDivElement;
+  private readonly layoutEl: HTMLDivElement;
+  private readonly mobileMapTabBtn: HTMLButtonElement;
+  private readonly mobilePanelTabBtn: HTMLButtonElement;
   private readonly quickSelMarkBtn: HTMLButtonElement;
   private readonly quickSelNavBtn: HTMLButtonElement;
   private readonly quickSelTpBtn: HTMLButtonElement;
 
   private modalOpen = false;
   private activeTab: WorldMapTab = 'markers';
+  private mobileView: 'map' | 'panel' = 'map';
   private snapshot: WorldMapSnapshot = defaultSnapshot();
   private rafId: number | null = null;
   private panelSig = '';
+  private panelPointerActive = false;
+  private panelRenderDeferred = false;
+  private editingLocalName = false;
+  private localNameDraft = '';
+  private playersLocalMetaEl: HTMLDivElement | null = null;
+  private readonly playerMetaEls = new Map<string, HTMLDivElement>();
+  private readonly intruderPosEls = new Map<string, HTMLDivElement>();
+  private relicMetaEl: HTMLDivElement | null = null;
 
   // Map viewport & camera state (CSS pixel coordinates)
   private viewCssW = 440;
@@ -268,6 +282,20 @@ export class WorldMapModal {
       e.preventDefault();
       e.stopPropagation();
       this.close();
+    }
+  };
+
+  private readonly onPanelPointerEnd = (): void => {
+    if (!this.panelPointerActive) return;
+    this.panelPointerActive = false;
+    if (this.panelRenderDeferred && this.modalOpen) {
+      this.panelRenderDeferred = false;
+      window.setTimeout(() => {
+        if (this.modalOpen && !this.panelPointerActive) {
+          this.renderPanel(false);
+          this.updatePanelLiveText();
+        }
+      }, 0);
     }
   };
 
@@ -302,10 +330,7 @@ export class WorldMapModal {
     });
 
     const card = document.createElement('div');
-    card.className = 'vm-slab vm-home-card vm-modal-card--lg';
-    card.style.maxHeight = 'var(--vm-modal-max-h, calc(100dvh - 20px))';
-    card.style.overflowY = 'auto';
-    card.style.overflowX = 'hidden';
+    card.className = 'vm-slab vm-home-card vm-modal-card--lg vm-map-modal-card';
     card.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
     // Header
@@ -360,10 +385,33 @@ export class WorldMapModal {
     statusWrap.append(this.cancelNavBtn, this.tpPillEl, closeBtn);
     head.append(titleWrap, statusWrap);
 
+    // Mobile / small-screen segmented switcher: full-height Map view vs full-height Panel view
+    const mobileSwitch = document.createElement('div');
+    mobileSwitch.className = 'vm-map-mobile-switch';
+    mobileSwitch.setAttribute('role', 'tablist');
+
+    this.mobileMapTabBtn = document.createElement('button');
+    this.mobileMapTabBtn.type = 'button';
+    this.mobileMapTabBtn.className = 'vm-home-btn vm-map-mobile-switch-btn';
+    this.mobileMapTabBtn.dataset.view = 'map';
+    this.mobileMapTabBtn.textContent = '🗺️ 交互地图';
+    this.mobileMapTabBtn.addEventListener('click', () => this.setMobileView('map'));
+
+    this.mobilePanelTabBtn = document.createElement('button');
+    this.mobilePanelTabBtn.type = 'button';
+    this.mobilePanelTabBtn.className = 'vm-home-btn vm-map-mobile-switch-btn';
+    this.mobilePanelTabBtn.dataset.view = 'panel';
+    this.mobilePanelTabBtn.textContent = '👥 操作面板';
+    this.mobilePanelTabBtn.addEventListener('click', () => this.setMobileView('panel'));
+
+    mobileSwitch.append(this.mobileMapTabBtn, this.mobilePanelTabBtn);
+
     // Main split layout: Canvas left + Tabbed panel right (responsive CSS in style.css)
     const layout = document.createElement('div');
     layout.className = 'vm-map-layout';
+    layout.dataset.mobileView = this.mobileView;
     layout.style.minWidth = '0';
+    this.layoutEl = layout;
 
     // Left: Dedicated Toolbar (zero canvas label overlap) + Canvas + Controls
     const mapCol = document.createElement('div');
@@ -380,7 +428,7 @@ export class WorldMapModal {
     this.coordBadgeEl.style.textOverflow = 'ellipsis';
     this.coordBadgeEl.style.whiteSpace = 'nowrap';
     this.coordBadgeEl.style.padding = '4px 7px';
-    this.coordBadgeEl.style.background = 'rgba(9, 12, 20, 0.88)';
+    this.coordBadgeEl.style.background = 'var(--vm-page-hi)';
     this.coordBadgeEl.style.border = '1px solid var(--vm-steel)';
     this.coordBadgeEl.textContent = '点击地图选点 · 拖动平移';
 
@@ -395,7 +443,6 @@ export class WorldMapModal {
       b.style.minHeight = '32px';
       b.style.height = '32px';
       b.style.padding = '0 8px';
-      b.style.background = 'rgba(9, 12, 20, 0.9)';
       b.textContent = label;
       b.title = title;
       b.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
@@ -419,13 +466,11 @@ export class WorldMapModal {
     mapToolbar.append(this.coordBadgeEl, zoomBar);
 
     const canvasWrap = document.createElement('div');
-    canvasWrap.style.position = 'relative';
-    canvasWrap.style.minWidth = '0';
+    canvasWrap.className = 'vm-map-canvas-box';
 
     this.canvasEl = document.createElement('canvas');
     this.canvasEl.className = 'vm-map-canvas';
     this.canvasEl.style.imageRendering = 'auto';
-    this.canvasEl.style.maxHeight = 'min(340px, 40dvh)';
     this.canvasEl.width = 440;
     this.canvasEl.height = 400;
     this.ctx = this.canvasEl.getContext('2d')!;
@@ -593,11 +638,11 @@ export class WorldMapModal {
     legend.style.fontSize = '10px';
     legend.style.color = 'var(--vm-dim)';
     legend.innerHTML =
-      '<span style="color:#ffbe3b">▲ 我</span>' +
-      '<span style="color:#38e2d4">● 玩家</span>' +
-      '<span style="color:#46d97c">◆ 资源点</span>' +
-      '<span style="color:#60b4ff">■ 建筑</span>' +
-      '<span style="color:#ff3b5c">⚠ 入侵追踪</span>';
+      '<span style="color:#a4512f;font-weight:700">▲ 我</span>' +
+      '<span style="color:#2f6e6c;font-weight:700">● 玩家</span>' +
+      '<span style="color:#4b6b32;font-weight:700">◆ 资源点</span>' +
+      '<span style="color:#3c5f87;font-weight:700">■ 建筑</span>' +
+      '<span style="color:#a63a35;font-weight:700">⚠ 入侵追踪</span>';
 
     mapCol.append(mapToolbar, canvasWrap, coordBar, quickBar, legend);
 
@@ -606,21 +651,12 @@ export class WorldMapModal {
     panel.className = 'vm-map-panel';
 
     const tabBar = document.createElement('div');
-    tabBar.className = 'vm-eco-tabs';
-    tabBar.style.display = 'grid';
-    tabBar.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
-    tabBar.style.gap = '4px';
+    tabBar.className = 'vm-eco-tabs vm-map-tabs';
 
     const makeTab = (id: WorldMapTab, label: string): HTMLButtonElement => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'vm-home-btn';
-      btn.style.fontSize = '10px';
-      btn.style.padding = '0 3px';
-      btn.style.minWidth = '0';
-      btn.style.overflow = 'hidden';
-      btn.style.textOverflow = 'ellipsis';
-      btn.style.whiteSpace = 'nowrap';
+      btn.className = 'vm-home-btn vm-map-tab-btn';
       btn.textContent = label;
       btn.addEventListener('click', () => this.switchTab(id));
       tabBar.appendChild(btn);
@@ -636,22 +672,34 @@ export class WorldMapModal {
 
     this.panelBodyEl = document.createElement('div');
     this.panelBodyEl.className = 'vm-map-list';
+    this.panelBodyEl.addEventListener('pointerdown', () => {
+      this.panelPointerActive = true;
+    });
 
     panel.append(tabBar, this.panelBodyEl);
     layout.append(mapCol, panel);
 
-    card.append(head, layout);
+    card.append(head, mobileSwitch, layout);
     this.overlayEl.appendChild(card);
     container.appendChild(this.overlayEl);
 
     window.addEventListener('keydown', this.onWindowKeyDown, true);
+    window.addEventListener('pointerup', this.onPanelPointerEnd, true);
+    window.addEventListener('pointercancel', this.onPanelPointerEnd, true);
   }
 
   open(initialTab?: WorldMapTab): void {
+    const prevOpen = this.modalOpen;
     if (initialTab) {
       this.activeTab = initialTab;
     } else if (!this.modalOpen && this.snapshot.intruders.length > 0) {
       this.activeTab = 'intruders';
+    }
+    this.editingLocalName = false;
+    const defaultView: 'map' | 'panel' =
+      this.activeTab === 'players' || this.activeTab === 'intruders' ? 'panel' : 'map';
+    if (!prevOpen || initialTab) {
+      this.setMobileView(defaultView);
     }
     if (!this.modalOpen) {
       this.modalOpen = true;
@@ -668,6 +716,9 @@ export class WorldMapModal {
   close(): void {
     if (!this.modalOpen) return;
     this.modalOpen = false;
+    this.panelPointerActive = false;
+    this.panelRenderDeferred = false;
+    this.editingLocalName = false;
     this.overlayEl.classList.remove('is-open');
     this.stopLoop();
     this.cb.onToggle?.(false);
@@ -682,16 +733,34 @@ export class WorldMapModal {
     if (!this.modalOpen) return;
     this.updatePillsAndTabs();
     this.renderPanel(false);
+    this.updatePanelLiveText();
   }
 
   dispose(): void {
     window.removeEventListener('keydown', this.onWindowKeyDown, true);
+    window.removeEventListener('pointerup', this.onPanelPointerEnd, true);
+    window.removeEventListener('pointercancel', this.onPanelPointerEnd, true);
     this.stopLoop();
     this.overlayEl.remove();
   }
 
+  private setMobileView(view: 'map' | 'panel'): void {
+    this.mobileView = view;
+    this.layoutEl.dataset.mobileView = view;
+    this.mobileMapTabBtn.classList.toggle('vm-home-btn-primary', view === 'map');
+    this.mobileMapTabBtn.classList.toggle('is-active', view === 'map');
+    this.mobilePanelTabBtn.classList.toggle('vm-home-btn-primary', view === 'panel');
+    this.mobilePanelTabBtn.classList.toggle('is-active', view === 'panel');
+    if (view === 'map' && this.modalOpen) {
+      window.requestAnimationFrame(() => {
+        if (this.modalOpen) this.drawMap(performance.now());
+      });
+    }
+  }
+
   private switchTab(tab: WorldMapTab): void {
     this.activeTab = tab;
+    this.editingLocalName = false;
     this.updatePillsAndTabs();
     this.renderPanel(true);
   }
@@ -711,6 +780,7 @@ export class WorldMapModal {
       this.syncCoordInputs(wx, wrappedWs);
       this.updateCoordBadge();
     }
+    this.setMobileView('map');
   }
 
   private syncCoordInputs(wx: number, ws: number): void {
@@ -764,6 +834,28 @@ export class WorldMapModal {
     this.tabBtns.buildings.textContent = bldCount > 0 ? `建筑 (${bldCount})` : '建筑';
     this.tabBtns.intruders.textContent = intruderCount > 0 ? `入侵 (${intruderCount})` : '入侵';
     this.tabBtns.players.textContent = `玩家 (${playerCount})`;
+
+    const isZh = getLang() === 'zh';
+    this.mobileMapTabBtn.textContent = isZh ? '🗺️ 交互地图' : '🗺️ MAP';
+    if (this.activeTab === 'players') {
+      this.mobilePanelTabBtn.textContent = isZh ? `👥 玩家 (${playerCount})` : `👥 PLAYERS (${playerCount})`;
+    } else if (this.activeTab === 'intruders') {
+      this.mobilePanelTabBtn.textContent =
+        intruderCount > 0
+          ? isZh
+            ? `⚠ 入侵 (${intruderCount})`
+            : `⚠ ALERTS (${intruderCount})`
+          : isZh
+            ? '⚠ 入侵追踪'
+            : '⚠ ALERTS';
+    } else if (this.activeTab === 'buildings') {
+      this.mobilePanelTabBtn.textContent =
+        bldCount > 0 ? (isZh ? `🏠 建筑 (${bldCount})` : `🏠 BUILDS (${bldCount})`) : isZh ? '🏠 建筑' : '🏠 BUILDS';
+    } else {
+      this.mobilePanelTabBtn.textContent = isZh
+        ? `📋 列表 · 玩家 (${playerCount})`
+        : `📋 LIST · PLAYERS (${playerCount})`;
+    }
 
     const keys: WorldMapTab[] = ['markers', 'buildings', 'intruders', 'players'];
     for (const k of keys) {
@@ -949,11 +1041,11 @@ export class WorldMapModal {
       placedRects.push({ x: rx, y: chosenY, w: pillW, h: pillH });
     }
 
-    drawRoundedRectPath(ctx, rx + 0.5, chosenY + 0.5, pillW - 1, pillH - 1, 5);
-    ctx.fillStyle = 'rgba(7, 11, 22, 0.88)';
+    drawRoundedRectPath(ctx, rx + 0.5, chosenY + 0.5, pillW - 1, pillH - 1, 4);
+    ctx.fillStyle = 'rgba(244, 234, 214, 0.95)';
     ctx.fill();
-    ctx.strokeStyle = borderColor || 'rgba(95, 116, 158, 0.72)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = borderColor || 'rgba(125, 90, 64, 0.78)';
+    ctx.lineWidth = 1.1;
     ctx.stroke();
 
     ctx.textAlign = 'left';
@@ -991,8 +1083,8 @@ export class WorldMapModal {
     const pendingLabels: PendingMapLabel[] = [];
     const placedRects: MapLabelRect[] = [];
 
-    // 1. Dark retro map backdrop
-    ctx.fillStyle = '#070b14';
+    // 1. Warm printed parchment cardstock map backdrop
+    ctx.fillStyle = '#efe0c2';
     ctx.fillRect(0, 0, w, h);
 
     // 2. Biome vertical bands along cyclic S
@@ -1009,9 +1101,9 @@ export class WorldMapModal {
       }
     }
 
-    // 3. Coordinate grid lines
+    // 3. Hand-inked coordinate grid lines
     const gridStep = mpp > 3.5 ? 200 : mpp > 1.4 ? 100 : 50;
-    ctx.strokeStyle = 'rgba(51, 65, 94, 0.34)';
+    ctx.strokeStyle = 'rgba(90, 58, 40, 0.16)';
     ctx.lineWidth = 1;
     ctx.beginPath();
 
@@ -1048,25 +1140,25 @@ export class WorldMapModal {
     }
 
     if (roadPts.length > 1) {
-      // Flat buildable meadow shoulder tint
+      // Soft kraft buildable meadow shoulder tint
       ctx.save();
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(56, 226, 212, 0.08)';
+      ctx.strokeStyle = 'rgba(90, 58, 40, 0.08)';
       ctx.lineWidth = Math.max(12, 84 / mpp);
       ctx.beginPath();
       roadPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Asphalt ribbon
-      ctx.strokeStyle = '#33415e';
+      // Printed warm slate-umber road ribbon
+      ctx.strokeStyle = '#7e654e';
       ctx.lineWidth = Math.max(5, 16 / mpp);
       ctx.beginPath();
       roadPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Yellow dashed center divider
-      ctx.strokeStyle = 'rgba(255, 190, 59, 0.72)';
+      // Cream paper dashed center divider
+      ctx.strokeStyle = '#fbf6ea';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([6, 6]);
       ctx.beginPath();
@@ -1075,15 +1167,15 @@ export class WorldMapModal {
       ctx.restore();
     }
 
-    // Biome labels along road (crisp bold 11px with dark outline)
+    // Biome labels along road (umber ink with cream paper halo)
     ctx.save();
     ctx.font = MAP_BIOME_FONT;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(5, 7, 13, 0.92)';
+    ctx.strokeStyle = 'rgba(244, 234, 214, 0.92)';
     ctx.lineWidth = 3;
-    ctx.fillStyle = 'rgba(205, 220, 245, 0.88)';
+    ctx.fillStyle = '#5a3a28';
     for (const b of BIOME_LABELS) {
       const p = this.worldToScreen(roadX(b.s) + 28, b.s);
       if (p.sx > -40 && p.sx < w + 40 && p.sy > 12 && p.sy < h - 12) {
@@ -1098,13 +1190,13 @@ export class WorldMapModal {
     for (const node of this.snapshot.resourceNodes) {
       const p = this.worldToScreen(node.wx, node.ws);
       if (p.sx < -12 || p.sx > w + 12 || p.sy < -12 || p.sy > h + 12) continue;
-      const color = node.color || (node.ready === false ? '#52607a' : '#46d97c');
+      const color = node.color || (node.ready === false ? '#9a8268' : '#4b6b32');
       ctx.save();
       ctx.translate(p.sx, p.sy);
       ctx.rotate(Math.PI / 4);
       ctx.fillStyle = color;
       ctx.fillRect(-3.5, -3.5, 7, 7);
-      ctx.strokeStyle = '#05070d';
+      ctx.strokeStyle = '#5a3a28';
       ctx.lineWidth = 1;
       ctx.strokeRect(-3.5, -3.5, 7, 7);
       ctx.restore();
@@ -1114,9 +1206,9 @@ export class WorldMapModal {
     for (const b of this.snapshot.myBuildingCenters) {
       const p = this.worldToScreen(b.wx, b.ws);
       if (p.sx < -16 || p.sx > w + 16 || p.sy < -16 || p.sy > h + 16) continue;
-      ctx.fillStyle = b.label ? '#ffbe3b' : '#60b4ff';
+      ctx.fillStyle = b.label ? '#c98821' : '#3c5f87';
       ctx.fillRect(p.sx - 5, p.sy - 5, 10, 10);
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = '#fbf6ea';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(p.sx - 5, p.sy - 5, 10, 10);
       if (b.label || b.count) {
@@ -1124,8 +1216,8 @@ export class WorldMapModal {
           text: b.label || `建筑(${b.count})`,
           x: p.sx + 9,
           y: p.sy,
-          textColor: b.label ? '#ffe699' : '#bfe2ff',
-          borderColor: b.label ? '#ffbe3b' : '#60b4ff',
+          textColor: b.label ? '#8a5812' : '#2d4b6e',
+          borderColor: b.label ? '#c98821' : '#3c5f87',
           priority: b.label ? 65 : 30,
         });
       }
@@ -1134,17 +1226,17 @@ export class WorldMapModal {
       for (const nb of this.snapshot.namedBuildings) {
         const p = this.worldToScreen(nb.gx + 0.5, wrapTrackS(nb.gz + 0.5));
         if (p.sx < -24 || p.sx > w + 24 || p.sy < -24 || p.sy > h + 24) continue;
-        ctx.fillStyle = '#ffbe3b';
+        ctx.fillStyle = '#c98821';
         ctx.fillRect(p.sx - 5, p.sy - 5, 10, 10);
-        ctx.strokeStyle = '#05070d';
+        ctx.strokeStyle = '#5a3a28';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(p.sx - 5, p.sy - 5, 10, 10);
         pendingLabels.push({
           text: `🏠 ${nb.name}`,
           x: p.sx + 9,
           y: p.sy,
-          textColor: '#fff0b3',
-          borderColor: '#ffbe3b',
+          textColor: '#5a3a28',
+          borderColor: '#c98821',
           priority: 70,
         });
       }
@@ -1154,7 +1246,7 @@ export class WorldMapModal {
     for (const mk of this.snapshot.markers) {
       const p = this.worldToScreen(mk.wx, mk.ws);
       if (p.sx < -20 || p.sx > w + 20 || p.sy < -20 || p.sy > h + 20) continue;
-      const color = mk.color || '#ffbe3b';
+      const color = mk.color || '#a4512f';
       ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(p.sx, p.sy - 4, 5, 0, Math.PI * 2);
@@ -1165,7 +1257,7 @@ export class WorldMapModal {
       ctx.lineTo(p.sx, p.sy + 5);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = '#05070d';
+      ctx.strokeStyle = '#5a3a28';
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
@@ -1173,7 +1265,7 @@ export class WorldMapModal {
         text: mk.name,
         x: p.sx + 9,
         y: p.sy - 2,
-        textColor: '#f4f7fc',
+        textColor: '#4a2e1f',
         borderColor: color,
         priority: 60,
       });
@@ -1183,26 +1275,26 @@ export class WorldMapModal {
     for (const rp of this.snapshot.remotePlayers) {
       const p = this.worldToScreen(rp.wx, rp.ws);
       if (p.sx < -16 || p.sx > w + 16 || p.sy < -16 || p.sy > h + 16) continue;
-      const color = rp.color || '#38e2d4';
+      const color = '#2f6e6c';
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(p.sx, p.sy, 4.5, 0, Math.PI * 2);
+      ctx.arc(p.sx, p.sy, 5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#05070d';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#fbf6ea';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
 
       pendingLabels.push({
         text: rp.name,
         x: p.sx + 9,
         y: p.sy,
-        textColor: '#9ffaf2',
+        textColor: '#245856',
         borderColor: color,
         priority: 50,
       });
     }
 
-    // 9. Intruders: Flashing red site icon + animated dashed vector to live position
+    // 9. Intruders: Flashing vermilion site icon + animated dashed vector to live position
     const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.009);
     const dashOff = -((nowMs * 0.04) % 16);
     for (const rec of this.snapshot.intruders) {
@@ -1217,10 +1309,10 @@ export class WorldMapModal {
         Number.isFinite(rec.liveWs);
       const lp = hasLive ? this.worldToScreen(rec.liveWx!, rec.liveWs!) : null;
 
-      // Dashed red tracking vector
+      // Dashed vermilion tracking vector
       if (lp) {
         ctx.save();
-        ctx.strokeStyle = `rgba(255, 59, 92, ${0.55 + pulse * 0.45})`;
+        ctx.strokeStyle = `rgba(166, 58, 53, ${0.55 + pulse * 0.45})`;
         ctx.lineWidth = 2;
         ctx.setLineDash([6, 4]);
         ctx.lineDashOffset = dashOff;
@@ -1234,17 +1326,17 @@ export class WorldMapModal {
       // Destroyed site flashing triangle
       if (sp.sx > -20 && sp.sx < w + 20 && sp.sy > -20 && sp.sy < h + 20) {
         ctx.save();
-        ctx.fillStyle = `rgba(255, 59, 92, ${0.55 + pulse * 0.45})`;
+        ctx.fillStyle = `rgba(166, 58, 53, ${0.65 + pulse * 0.35})`;
         ctx.beginPath();
         ctx.moveTo(sp.sx, sp.sy - 8);
         ctx.lineTo(sp.sx + 7, sp.sy + 5);
         ctx.lineTo(sp.sx - 7, sp.sy + 5);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = '#ffffff';
+        ctx.strokeStyle = '#fbf6ea';
         ctx.lineWidth = 1.2;
         ctx.stroke();
-        ctx.fillStyle = '#05070d';
+        ctx.fillStyle = '#fbf6ea';
         ctx.font = 'bold 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -1256,13 +1348,13 @@ export class WorldMapModal {
       if (lp && lp.sx > -24 && lp.sx < w + 24 && lp.sy > -24 && lp.sy < h + 24) {
         ctx.save();
         const r = 7 + pulse * 4;
-        ctx.strokeStyle = rec.online ? '#ff3b5c' : '#ff8c2b';
+        ctx.strokeStyle = rec.online ? '#a63a35' : '#b86526';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(lp.sx, lp.sy, r, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = rec.online ? '#ff3b5c' : '#ff8c2b';
+        ctx.fillStyle = rec.online ? '#a63a35' : '#b86526';
         ctx.beginPath();
         ctx.arc(lp.sx, lp.sy, 4, 0, Math.PI * 2);
         ctx.fill();
@@ -1272,8 +1364,8 @@ export class WorldMapModal {
           text: `⚠ ${rec.intruderName}${rec.online ? '' : '(离线)'}`,
           x: lp.sx + 10,
           y: lp.sy - 2,
-          textColor: '#ff9bb0',
-          borderColor: rec.online ? '#ff3b5c' : '#ff8c2b',
+          textColor: '#8f2924',
+          borderColor: rec.online ? '#a63a35' : '#b86526',
           priority: 90,
           force: true,
         });
@@ -1289,18 +1381,18 @@ export class WorldMapModal {
 
       ctx.save();
       ctx.lineCap = 'round';
-      // Soft cyan glow under route
-      ctx.strokeStyle = 'rgba(56, 226, 212, 0.24)';
+      // Soft teal wash under route
+      ctx.strokeStyle = 'rgba(47, 110, 108, 0.22)';
       ctx.lineWidth = 5;
       ctx.beginPath();
       ctx.moveTo(me.sx, me.sy);
       ctx.lineTo(nt.sx, nt.sy);
       ctx.stroke();
 
-      // Animated dashed cyan-to-gold route line
+      // Animated dashed teal-to-terracotta route line
       const grad = ctx.createLinearGradient(me.sx, me.sy, nt.sx, nt.sy);
-      grad.addColorStop(0, '#38e2d4');
-      grad.addColorStop(1, '#ffbe3b');
+      grad.addColorStop(0, '#2f6e6c');
+      grad.addColorStop(1, '#a4512f');
       ctx.strokeStyle = grad;
       ctx.lineWidth = 2.4;
       ctx.setLineDash([9, 7]);
@@ -1315,19 +1407,19 @@ export class WorldMapModal {
       if (nt.sx > -36 && nt.sx < w + 36 && nt.sy > -36 && nt.sy < h + 36) {
         ctx.save();
         const outerR = 9 + pulse * 6;
-        ctx.strokeStyle = `rgba(255, 190, 59, ${0.45 + pulse * 0.5})`;
+        ctx.strokeStyle = `rgba(164, 81, 47, ${0.45 + pulse * 0.45})`;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(nt.sx, nt.sy, outerR, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.strokeStyle = '#38e2d4';
+        ctx.strokeStyle = '#2f6e6c';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(nt.sx, nt.sy, 5.5, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = '#ffbe3b';
+        ctx.fillStyle = '#a4512f';
         ctx.beginPath();
         ctx.arc(nt.sx, nt.sy, 2.8, 0, Math.PI * 2);
         ctx.fill();
@@ -1337,8 +1429,8 @@ export class WorldMapModal {
           text: `🧭 ${navTarget.name}`,
           x: nt.sx + 12,
           y: nt.sy,
-          textColor: '#ffe699',
-          borderColor: '#38e2d4',
+          textColor: '#4a2e1f',
+          borderColor: '#2f6e6c',
           priority: 100,
           force: true,
         });
@@ -1356,22 +1448,19 @@ export class WorldMapModal {
           : 100;
 
       ctx.save();
-      // Expanding cyan-emerald sanctuary shockwave rings
-      ctx.strokeStyle = `rgba(56, 226, 212, ${(1 - relicPulse) * 0.72})`;
+      ctx.strokeStyle = `rgba(47, 110, 108, ${(1 - relicPulse) * 0.72})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(rp.sx, rp.sy, 8 + relicPulse * 22, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Static sanctuary aura
-      ctx.fillStyle = 'rgba(56, 226, 212, 0.18)';
+      ctx.fillStyle = 'rgba(47, 110, 108, 0.16)';
       ctx.beginPath();
       ctx.arc(rp.sx, rp.sy, 14, 0, Math.PI * 2);
       ctx.fill();
 
-      // Crystal diamond icon
-      ctx.fillStyle = '#4cecff';
-      ctx.strokeStyle = '#ffffff';
+      ctx.fillStyle = '#2f6e6c';
+      ctx.strokeStyle = '#fbf6ea';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(rp.sx, rp.sy - 9);
@@ -1387,8 +1476,8 @@ export class WorldMapModal {
         text: `🏛️ 联机遗迹 W${activeRelic.wave} · ${activeRelic.coopCount}人 (${hpPct}%)`,
         x: rp.sx + 13,
         y: rp.sy - 2,
-        textColor: '#a5f3fc',
-        borderColor: '#38bdf8',
+        textColor: '#245856',
+        borderColor: '#2f6e6c',
         priority: 105,
         force: true,
       });
@@ -1401,24 +1490,23 @@ export class WorldMapModal {
       if (ap.sx > -40 && ap.sx < w + 40 && ap.sy > -40 && ap.sy < h + 40) {
         const arcPulse = (nowMs * 0.0014) % 1;
         ctx.save();
-        ctx.strokeStyle = `rgba(255, 190, 59, ${(1 - arcPulse) * 0.65})`;
+        ctx.strokeStyle = `rgba(184, 101, 38, ${(1 - arcPulse) * 0.65})`;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(ap.sx, ap.sy, 8 + arcPulse * 18, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = 'rgba(56, 226, 212, 0.22)';
+        ctx.fillStyle = 'rgba(217, 164, 65, 0.24)';
         ctx.beginPath();
         ctx.arc(ap.sx, ap.sy, 12, 0, Math.PI * 2);
         ctx.fill();
 
-        // Neon Arcade Star/House emblem
-        ctx.fillStyle = '#ff9f1c';
-        ctx.strokeStyle = '#38e2d4';
-        ctx.lineWidth = 2;
+        ctx.fillStyle = '#d9a441';
+        ctx.strokeStyle = '#5a3a28';
+        ctx.lineWidth = 1.8;
         ctx.fillRect(ap.sx - 6, ap.sy - 6, 12, 12);
         ctx.strokeRect(ap.sx - 6, ap.sy - 6, 12, 12);
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#fbf6ea';
         ctx.fillRect(ap.sx - 2, ap.sy - 2, 4, 4);
         ctx.restore();
 
@@ -1427,20 +1515,20 @@ export class WorldMapModal {
           text: isZh ? arcade.labelZh || '维多利亚娱乐城' : arcade.labelEn || 'Victoria Arcade',
           x: ap.sx + 12,
           y: ap.sy,
-          textColor: '#fde68a',
-          borderColor: '#38e2d4',
+          textColor: '#5a3a28',
+          borderColor: '#c98821',
           priority: 98,
           force: true,
         });
       }
     }
 
-    // 11. Selected Target Crosshair
+    // 11. Selected Target Crosshair (hand-inked terracotta crosshair)
     if (this.selectedWx !== null && this.selectedWs !== null) {
       const sel = this.worldToScreen(this.selectedWx, this.selectedWs);
       ctx.save();
-      ctx.strokeStyle = '#ffbe3b';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#a4512f';
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(sel.sx, sel.sy, 8, 0, Math.PI * 2);
       ctx.moveTo(sel.sx - 12, sel.sy);
@@ -1451,12 +1539,11 @@ export class WorldMapModal {
       ctx.restore();
     }
 
-    // 12. Local Player Heading Arrow
+    // 12. Local Player Heading Arrow (Terracotta pin with cream core outline)
     ctx.save();
     ctx.translate(me.sx, me.sy);
-    // In world space, yaw=0 faces -Z (+ws = UP on map), positive yaw turns left (CCW)
     ctx.rotate(-this.snapshot.playerYaw);
-    ctx.fillStyle = '#ffbe3b';
+    ctx.fillStyle = '#a4512f';
     ctx.beginPath();
     ctx.moveTo(0, -10);
     ctx.lineTo(7, 8);
@@ -1464,8 +1551,8 @@ export class WorldMapModal {
     ctx.lineTo(-7, 8);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#fbf6ea';
+    ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.restore();
 
@@ -1492,7 +1579,7 @@ export class WorldMapModal {
   private computePanelSignature(): string {
     const r = this.snapshot.activeRelic;
     const relicSig = r
-      ? `${r.runId}:${r.wave}:${Math.round(r.relicHp / 10)}:${r.coopCount}:${r.isLocalJoined ? 1 : 0}`
+      ? `${r.runId}:${r.wave}:${r.coopCount}:${r.isLocalJoined ? 1 : 0}`
       : 'none';
     const arc = this.snapshot.arcadeCity;
     const arcSig = arc ? `${Math.round(arc.wx)},${Math.round(arc.ws)}:${getLang()}` : 'none';
@@ -1515,26 +1602,22 @@ export class WorldMapModal {
       return (
         `i|${this.snapshot.teleportCards}|` +
         this.snapshot.intruders
-          .map(
-            (r) =>
-              `${r.id}:${r.buildingName ?? ''}:${r.online ? 1 : 0}:${Math.round(r.liveWx ?? 0)},${Math.round(r.liveWs ?? 0)}`
-          )
+          .map((rec) => {
+            const hasLive =
+              typeof rec.liveWx === 'number' &&
+              Number.isFinite(rec.liveWx) &&
+              typeof rec.liveWs === 'number' &&
+              Number.isFinite(rec.liveWs);
+            return `${rec.id}:${rec.buildingName ?? ''}:${rec.online ? 1 : 0}:${hasLive ? 1 : 0}`;
+          })
           .join(';')
       );
     }
-    const bots = this.snapshot.trackBots ?? [];
     return (
-      `p|${getLang()}|${this.snapshot.roomCode ?? 'global'}|${this.snapshot.connStatus ?? ''}|` +
-      `${this.snapshot.localName ?? ''}:${Math.round((this.snapshot.localSpeedKmh ?? 0) / 5)}:${this.snapshot.localOnFoot ? 1 : 0}|` +
+      `p|${getLang()}|${this.snapshot.roomCode ?? 'global'}|${this.snapshot.roomTitle ?? ''}|${this.snapshot.connStatus ?? ''}|` +
+      `${this.snapshot.localName ?? ''}:${this.snapshot.localOnFoot ? 1 : 0}:${this.snapshot.localAvatarIdx ?? 0}:${this.editingLocalName ? 1 : 0}|` +
       this.snapshot.remotePlayers
-        .map(
-          (p) =>
-            `${p.id}:${p.name}:${Math.round(p.wx / 4)},${Math.round(p.ws / 4)}:${p.onFoot ? 1 : 0}:${Math.round((p.speedKmh ?? 0) / 8)}`
-        )
-        .join(';') +
-      '|b|' +
-      bots
-        .map((b) => `${b.id}:${b.name}:${Math.round((b.distM ?? 0) / 10)}`)
+        .map((p) => `${p.id}:${p.name}:${p.onFoot ? 1 : 0}:${p.avatarIdx ?? 0}:${p.color ?? ''}`)
         .join(';')
     );
   }
@@ -1542,7 +1625,17 @@ export class WorldMapModal {
   private renderPanel(force: boolean): void {
     const sig = this.computePanelSignature();
     if (!force && sig === this.panelSig) return;
+    if (!force && (this.panelPointerActive || this.editingLocalName)) {
+      this.panelRenderDeferred = true;
+      return;
+    }
+    this.panelRenderDeferred = false;
     this.panelSig = sig;
+    const prevScroll = this.panelBodyEl.scrollTop;
+    this.playersLocalMetaEl = null;
+    this.playerMetaEls.clear();
+    this.intruderPosEls.clear();
+    this.relicMetaEl = null;
     this.panelBodyEl.textContent = '';
 
     if (this.activeTab === 'markers') {
@@ -1554,6 +1647,81 @@ export class WorldMapModal {
     } else {
       this.renderPlayersTab();
     }
+    if (!force) {
+      this.panelBodyEl.scrollTop = prevScroll;
+    }
+  }
+
+  private formatPlayerMeta(p: WorldMapRemotePlayer): string {
+    const spdPart = typeof p.speedKmh === 'number' ? `${Math.max(0, Math.round(p.speedKmh))} km/h · ` : '';
+    const distPart = typeof p.distM === 'number' ? `${Math.round(p.distM)}m · ` : '';
+    return `${spdPart}${distPart}(${Math.round(p.wx)}, ${Math.round(wrapTrackS(p.ws))})`;
+  }
+
+  private updatePanelLiveText(): void {
+    if (this.activeTab === 'players') {
+      if (this.playersLocalMetaEl) {
+        const mySpd = Math.max(0, Math.round(this.snapshot.localSpeedKmh ?? 0));
+        this.playersLocalMetaEl.textContent = `${mySpd} km/h · X:${Math.round(this.snapshot.playerWx)} Z:${Math.round(wrapTrackS(this.snapshot.playerWs))}`;
+      }
+      for (const p of this.snapshot.remotePlayers) {
+        const el = this.playerMetaEls.get(`live:${p.id}`);
+        if (el) el.textContent = this.formatPlayerMeta(p);
+      }
+      return;
+    }
+
+    if (this.activeTab === 'intruders') {
+      for (const rec of this.snapshot.intruders) {
+        const el = this.intruderPosEls.get(rec.id);
+        if (!el) continue;
+        const hasLive =
+          typeof rec.liveWx === 'number' &&
+          Number.isFinite(rec.liveWx) &&
+          typeof rec.liveWs === 'number' &&
+          Number.isFinite(rec.liveWs);
+        const targetWx = hasLive ? rec.liveWx! : rec.gx + 0.5;
+        const targetWs = hasLive ? wrapTrackS(rec.liveWs!) : wrapTrackS(rec.gz + 0.5);
+        el.textContent = hasLive
+          ? `当前实时位置：X ${Math.round(targetWx)}, Z ${Math.round(targetWs)}`
+          : `最后记录位置：建筑现场 (${Math.round(targetWx)}, ${Math.round(targetWs)})`;
+      }
+      return;
+    }
+
+    if (this.activeTab === 'markers' && this.relicMetaEl && this.snapshot.activeRelic) {
+      const r = this.snapshot.activeRelic;
+      const hpPct =
+        r.relicMaxHp > 0
+          ? Math.max(0, Math.min(100, Math.round((r.relicHp / r.relicMaxHp) * 100)))
+          : 100;
+      this.relicMetaEl.textContent = `房主: ${r.hostName} · 水晶血量 ${hpPct}% · (${Math.round(r.wx)}, ${Math.round(r.ws)})`;
+    }
+  }
+
+  private resolveLivePlayer(
+    id: string,
+    fallback: WorldMapRemotePlayer
+  ): WorldMapRemotePlayer {
+    return this.snapshot.remotePlayers.find((item) => item.id === id) ?? fallback;
+  }
+
+  private resolveIntruderTarget(
+    recId: string,
+    fallbackWx: number,
+    fallbackWs: number
+  ): { wx: number; ws: number } {
+    const rec = this.snapshot.intruders.find((r) => r.id === recId);
+    if (!rec) return { wx: fallbackWx, ws: fallbackWs };
+    const hasLive =
+      typeof rec.liveWx === 'number' &&
+      Number.isFinite(rec.liveWx) &&
+      typeof rec.liveWs === 'number' &&
+      Number.isFinite(rec.liveWs);
+    return {
+      wx: hasLive ? rec.liveWx! : rec.gx + 0.5,
+      ws: hasLive ? wrapTrackS(rec.liveWs!) : wrapTrackS(rec.gz + 0.5),
+    };
   }
 
   private renderBuildingsTab(): void {
@@ -1712,7 +1880,7 @@ export class WorldMapModal {
       top.style.display = 'flex';
       top.style.justifyContent = 'space-between';
       top.style.fontSize = '10px';
-      top.innerHTML = `<span style="color:#bfe2ff;font-weight:700">未命名建筑 (${c.count ?? 1}块)</span><span style="color:var(--vm-dim)">(${Math.round(c.wx)}, ${Math.round(c.ws)})</span>`;
+      top.innerHTML = `<span style="color:var(--vm-sky);font-weight:700">未命名建筑 (${c.count ?? 1}块)</span><span style="color:var(--vm-dim)">(${Math.round(c.wx)}, ${Math.round(c.ws)})</span>`;
 
       const row = document.createElement('div');
       row.style.display = 'flex';
@@ -1771,28 +1939,32 @@ export class WorldMapModal {
           ? Math.max(0, Math.min(100, Math.round((activeRelic.relicHp / activeRelic.relicMaxHp) * 100)))
           : 100;
       const card = document.createElement('div');
-      card.style.cssText =
-        'padding:8px 9px;border-radius:8px;border:1px solid rgba(56,189,248,0.62);background:linear-gradient(135deg,rgba(10,32,52,0.92),rgba(12,44,48,0.88));margin-bottom:8px;display:flex;flex-direction:column;gap:5px;';
+      card.className = 'vm-eco-card vm-home-lobby vm-map-card';
+      card.style.borderColor = 'var(--vm-cyan)';
+      card.style.background = 'var(--vm-paper), #e8efe9';
+      card.style.marginBottom = '4px';
 
       const title = document.createElement('div');
-      title.style.cssText = 'font-size:11px;font-weight:800;color:#7dd3fc;display:flex;justify-content:space-between;align-items:center;';
+      title.style.cssText = 'font-size:12px;font-weight:800;color:var(--vm-cyan);display:flex;justify-content:space-between;align-items:center;gap:6px;';
       title.textContent = `🏛️ 联机遗迹 · WAVE ${activeRelic.wave}`;
       const badge = document.createElement('span');
-      badge.style.cssText = 'font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(34,197,94,0.24);color:#86efac;border:1px solid rgba(74,222,128,0.5);';
+      badge.className = 'vm-map-badge';
+      badge.style.cssText = 'background:rgba(75,107,50,0.16);color:var(--vm-green);border-color:var(--vm-green);';
       badge.textContent = `${activeRelic.coopCount}人协防`;
       title.appendChild(badge);
 
       const meta = document.createElement('div');
-      meta.style.cssText = 'font-size:10px;color:#cbd5e1;';
+      meta.className = 'vm-map-card-meta';
       meta.textContent = `房主: ${activeRelic.hostName} · 水晶血量 ${hpPct}% · (${Math.round(activeRelic.wx)}, ${Math.round(activeRelic.ws)})`;
+      this.relicMetaEl = meta;
 
       const actions = document.createElement('div');
-      actions.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
+      actions.className = 'vm-map-card-actions';
 
       const locBtn = document.createElement('button');
       locBtn.type = 'button';
-      locBtn.className = 'vm-home-btn vm-home-btn-public';
-      locBtn.style.cssText = 'height:24px;padding:0 8px;font-size:10px;flex:1;';
+      locBtn.className = 'vm-home-recent-chip vm-map-btn';
+      locBtn.style.flex = '1';
       locBtn.textContent = '定位';
       locBtn.addEventListener('click', () => {
         this.focusPoint(activeRelic.wx, activeRelic.ws, true);
@@ -1800,8 +1972,8 @@ export class WorldMapModal {
 
       const navBtn = document.createElement('button');
       navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public';
-      navBtn.style.cssText = 'height:24px;padding:0 8px;font-size:10px;flex:1;';
+      navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
+      navBtn.style.flex = '1';
       navBtn.textContent = '🧭 导航';
       navBtn.addEventListener('click', () => {
         this.cb.onNavigateTo?.(activeRelic.wx, activeRelic.ws, `联机遗迹 W${activeRelic.wave}`);
@@ -1812,8 +1984,8 @@ export class WorldMapModal {
       if (!activeRelic.isLocalJoined && this.cb.onJoinCoopRelic) {
         const joinBtn = document.createElement('button');
         joinBtn.type = 'button';
-        joinBtn.className = 'vm-home-btn vm-home-btn-primary';
-        joinBtn.style.cssText = 'height:24px;padding:0 9px;font-size:10px;flex:1.4;';
+        joinBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn';
+        joinBtn.style.flex = '1.4';
         joinBtn.textContent = '⚡ 免费传送协防';
         joinBtn.addEventListener('click', () => {
           this.cb.onJoinCoopRelic?.();
@@ -1833,33 +2005,36 @@ export class WorldMapModal {
         ? arcade.labelZh || '维多利亚娱乐城'
         : arcade.labelEn || 'Victoria Arcade';
       const card = document.createElement('div');
+      card.className = 'vm-eco-card vm-home-lobby vm-map-card';
       card.dataset.mapLandmark = 'arcade-city';
-      card.style.cssText =
-        'padding:8px 9px;border-radius:8px;border:1px solid rgba(56,226,212,0.68);background:linear-gradient(135deg,rgba(12,26,44,0.94),rgba(42,20,16,0.9));margin-bottom:8px;display:flex;flex-direction:column;gap:5px;';
+      card.style.borderColor = 'var(--vm-ochre)';
+      card.style.background = 'var(--vm-paper), var(--vm-page-hi)';
+      card.style.marginBottom = '4px';
 
       const title = document.createElement('div');
       title.style.cssText =
-        'font-size:11px;font-weight:800;color:#fde68a;display:flex;justify-content:space-between;align-items:center;';
+        'font-size:12px;font-weight:800;color:var(--vm-accent);display:flex;justify-content:space-between;align-items:center;gap:6px;';
       title.textContent = arcadeLabel;
       const badge = document.createElement('span');
+      badge.className = 'vm-map-badge';
       badge.style.cssText =
-        'font-size:9px;padding:1px 6px;border-radius:999px;background:rgba(56,226,212,0.2);color:#7ef2e2;border:1px solid rgba(56,226,212,0.55);';
+        'background:rgba(47,110,108,0.14);color:var(--vm-cyan);border-color:var(--vm-cyan);';
       badge.textContent = isZh ? '6大房间' : '6 ROOMS';
       title.appendChild(badge);
 
       const meta = document.createElement('div');
-      meta.style.cssText = 'font-size:10px;color:#cbd5e1;';
+      meta.className = 'vm-map-card-meta';
       meta.textContent = isZh
         ? `雪球吞噬大作战(3房) · CS 1.6(3房) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`
         : `Snowball Arena(3) · CS 1.6(3) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`;
 
       const actions = document.createElement('div');
-      actions.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
+      actions.className = 'vm-map-card-actions';
 
       const locBtn = document.createElement('button');
       locBtn.type = 'button';
-      locBtn.className = 'vm-home-btn vm-home-btn-public';
-      locBtn.style.cssText = 'height:24px;padding:0 7px;font-size:10px;flex:0.8;';
+      locBtn.className = 'vm-home-recent-chip vm-map-btn';
+      locBtn.style.flex = '0.8';
       locBtn.textContent = isZh ? '定位' : 'LOCATE';
       locBtn.addEventListener('click', () => {
         this.focusPoint(arcade.wx, arcade.ws, true);
@@ -1867,8 +2042,8 @@ export class WorldMapModal {
 
       const navBtn = document.createElement('button');
       navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public';
-      navBtn.style.cssText = 'height:24px;padding:0 7px;font-size:10px;flex:1;';
+      navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
+      navBtn.style.flex = '1';
       navBtn.textContent = isZh ? '导航' : 'NAV';
       navBtn.addEventListener('click', () => {
         this.cb.onNavigateTo?.(
@@ -1880,9 +2055,9 @@ export class WorldMapModal {
 
       const tpBtn = document.createElement('button');
       tpBtn.type = 'button';
-      tpBtn.className = 'vm-home-btn vm-home-btn-primary';
+      tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn';
       tpBtn.dataset.mapAction = 'teleport-arcade';
-      tpBtn.style.cssText = 'height:24px;padding:0 8px;font-size:10px;flex:1.25;';
+      tpBtn.style.flex = '1.25';
       tpBtn.textContent = isZh ? '免费传送门口' : 'FREE TELEPORT';
       tpBtn.addEventListener('click', () => {
         void this.cb.onTeleportTo(
@@ -1898,10 +2073,11 @@ export class WorldMapModal {
       if (this.cb.onOpenArcadeCity) {
         const enterBtn = document.createElement('button');
         enterBtn.type = 'button';
-        enterBtn.className = 'vm-home-btn vm-home-btn-public';
+        enterBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
         enterBtn.dataset.mapAction = 'enter-arcade';
-        enterBtn.style.cssText =
-          'height:24px;padding:0 8px;font-size:10px;flex:1 1 100%;border-color:#ff9f1c;color:#fde68a;';
+        enterBtn.style.flex = '1 1 100%';
+        enterBtn.style.borderColor = 'var(--vm-gold)';
+        enterBtn.style.color = 'var(--vm-gold)';
         enterBtn.textContent = isZh ? '直接进入维多利亚娱乐城大厅' : 'ENTER VICTORIA ARCADE LOBBY';
         enterBtn.addEventListener('click', () => {
           this.close();
@@ -2174,16 +2350,14 @@ export class WorldMapModal {
       const nameEl = document.createElement('span');
       nameEl.style.fontSize = '12px';
       nameEl.style.fontWeight = '700';
-      nameEl.style.color = '#ff7b93';
+      nameEl.style.color = 'var(--vm-crimson)';
       nameEl.textContent = `⚠ ${rec.intruderName}`;
 
       const statusTag = document.createElement('span');
-      statusTag.style.fontSize = '9px';
-      statusTag.style.fontWeight = '700';
-      statusTag.style.padding = '1px 5px';
-      statusTag.style.background = rec.online ? 'rgba(255, 59, 92, 0.22)' : 'rgba(147, 163, 196, 0.16)';
-      statusTag.style.border = `1px solid ${rec.online ? 'var(--vm-crimson)' : 'var(--vm-steel)'}`;
-      statusTag.style.color = rec.online ? '#ff9bb0' : 'var(--vm-dim)';
+      statusTag.className = 'vm-map-badge';
+      statusTag.style.background = rec.online ? 'rgba(166, 58, 53, 0.16)' : 'rgba(122, 89, 66, 0.14)';
+      statusTag.style.borderColor = rec.online ? 'var(--vm-crimson)' : 'var(--vm-steel)';
+      statusTag.style.color = rec.online ? 'var(--vm-crimson)' : 'var(--vm-dim)';
       statusTag.textContent = rec.online ? '在线追踪中' : '离线';
 
       top.append(nameEl, statusTag);
@@ -2201,6 +2375,7 @@ export class WorldMapModal {
       detail2.textContent = hasLive
         ? `当前实时位置：X ${Math.round(targetWx)}, Z ${Math.round(targetWs)}`
         : `最后记录位置：建筑现场 (${Math.round(siteWx)}, ${Math.round(siteWs)})`;
+      this.intruderPosEls.set(rec.id, detail2);
 
       const actions = document.createElement('div');
       actions.style.display = 'flex';
@@ -2221,12 +2396,14 @@ export class WorldMapModal {
           this.cb.onToast?.('传送卡不足，请先在世界商店购买！', 'red');
           return;
         }
+        const live = this.resolveIntruderTarget(rec.id, targetWx, targetWs);
         void this.cb.onTeleportTo(
-          targetWx,
-          targetWs,
+          live.wx,
+          live.ws,
           `追击 ${rec.intruderName}`,
           true,
-          rec.id
+          rec.id,
+          true
         );
         this.close();
       });
@@ -2239,7 +2416,8 @@ export class WorldMapModal {
       navBtn.style.padding = '0 8px';
       navBtn.textContent = '导航';
       navBtn.addEventListener('click', () => {
-        this.cb.onNavigateTo?.(targetWx, targetWs, `追踪 ${rec.intruderName}`);
+        const live = this.resolveIntruderTarget(rec.id, targetWx, targetWs);
+        this.cb.onNavigateTo?.(live.wx, live.ws, `追踪 ${rec.intruderName}`);
         this.close();
       });
 
@@ -2247,7 +2425,10 @@ export class WorldMapModal {
       locBtn.type = 'button';
       locBtn.className = 'vm-home-recent-chip';
       locBtn.textContent = '定位';
-      locBtn.addEventListener('click', () => this.focusPoint(targetWx, targetWs, true));
+      locBtn.addEventListener('click', () => {
+        const live = this.resolveIntruderTarget(rec.id, targetWx, targetWs);
+        this.focusPoint(live.wx, live.ws, true);
+      });
 
       const dismissBtn = document.createElement('button');
       dismissBtn.type = 'button';
@@ -2266,44 +2447,45 @@ export class WorldMapModal {
     }
   }
 
+  private commitLocalNameEdit(): void {
+    const clean = this.localNameDraft.trim().slice(0, 14);
+    this.editingLocalName = false;
+    if (clean.length > 0 && clean !== (this.snapshot.localName ?? '')) {
+      this.snapshot = { ...this.snapshot, localName: clean };
+      this.cb.onNameChange?.(clean);
+    }
+    this.renderPanel(true);
+  }
+
   private renderPlayersTab(): void {
     const isZh = getLang() === 'zh';
     const roomLabel = this.snapshot.roomTitle || this.snapshot.roomCode || 'global';
     const conn = this.snapshot.connStatus ?? 'connecting';
     const onlineHumans = this.snapshot.remotePlayers.length + 1;
-    const bots = this.snapshot.trackBots ?? [];
 
     // 1. Room & Live Multiplayer Status Header
     const roomBar = document.createElement('div');
-    roomBar.className = 'vm-home-lobby';
+    roomBar.className = 'vm-home-lobby vm-map-room-bar';
     roomBar.dataset.mapSection = 'players-room-header';
-    roomBar.style.gap = '6px';
-    roomBar.style.borderColor = conn === 'online' ? 'rgba(70, 217, 124, 0.55)' : 'rgba(255, 190, 59, 0.5)';
+    roomBar.style.borderColor = conn === 'online' ? 'var(--vm-green)' : 'var(--vm-ochre)';
 
     const roomTop = document.createElement('div');
-    roomTop.style.display = 'flex';
-    roomTop.style.alignItems = 'center';
-    roomTop.style.justifyContent = 'space-between';
-    roomTop.style.gap = '6px';
+    roomTop.className = 'vm-map-card-top';
 
     const roomTitleEl = document.createElement('div');
-    roomTitleEl.style.fontSize = '11px';
-    roomTitleEl.style.fontWeight = '700';
-    roomTitleEl.style.color = '#f4f7fc';
+    roomTitleEl.className = 'vm-map-room-title';
     roomTitleEl.textContent = isZh ? `🌐 房间: ${roomLabel}` : `🌐 ROOM: ${roomLabel}`;
 
     const connBadge = document.createElement('span');
-    connBadge.style.fontSize = '9px';
-    connBadge.style.fontWeight = '700';
-    connBadge.style.padding = '2px 6px';
-    connBadge.style.border = `1px solid ${conn === 'online' ? '#46d97c' : conn === 'offline' ? '#ff3b5c' : '#ffbe3b'}`;
-    connBadge.style.color = conn === 'online' ? '#86efac' : conn === 'offline' ? '#ff9bb0' : '#fde68a';
+    connBadge.className = 'vm-map-badge';
+    connBadge.style.borderColor = conn === 'online' ? 'var(--vm-green)' : conn === 'offline' ? 'var(--vm-crimson)' : 'var(--vm-gold)';
+    connBadge.style.color = conn === 'online' ? 'var(--vm-green)' : conn === 'offline' ? 'var(--vm-crimson)' : 'var(--vm-gold)';
     connBadge.style.background =
       conn === 'online'
-        ? 'rgba(70, 217, 124, 0.16)'
+        ? 'rgba(75, 107, 50, 0.16)'
         : conn === 'offline'
-          ? 'rgba(255, 59, 92, 0.16)'
-          : 'rgba(255, 190, 59, 0.14)';
+          ? 'rgba(166, 58, 53, 0.15)'
+          : 'rgba(217, 164, 65, 0.18)';
     connBadge.textContent =
       conn === 'online'
         ? isZh
@@ -2320,16 +2502,13 @@ export class WorldMapModal {
     roomTop.append(roomTitleEl, connBadge);
 
     const roomActions = document.createElement('div');
-    roomActions.style.display = 'flex';
-    roomActions.style.gap = '5px';
+    roomActions.className = 'vm-map-card-actions';
 
     if (this.cb.onCopyRoomLink) {
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'vm-home-btn vm-home-btn-public';
+      copyBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
       copyBtn.dataset.mapAction = 'copy-room-link';
-      copyBtn.style.height = '24px';
-      copyBtn.style.fontSize = '10px';
       copyBtn.style.flex = '1';
       copyBtn.textContent = isZh ? '📋 复制邀请链接' : '📋 INVITE LINK';
       copyBtn.addEventListener('click', () => {
@@ -2341,11 +2520,8 @@ export class WorldMapModal {
     if (this.cb.onOpenRoomLobby) {
       const lobbyBtn = document.createElement('button');
       lobbyBtn.type = 'button';
-      lobbyBtn.className = 'vm-home-recent-chip';
+      lobbyBtn.className = 'vm-home-recent-chip vm-map-btn';
       lobbyBtn.dataset.mapAction = 'open-room-lobby';
-      lobbyBtn.style.height = '24px';
-      lobbyBtn.style.fontSize = '10px';
-      lobbyBtn.style.padding = '0 9px';
       lobbyBtn.textContent = isZh ? '🏠 切换房间' : '🏠 ROOMS';
       lobbyBtn.addEventListener('click', () => {
         this.close();
@@ -2362,47 +2538,34 @@ export class WorldMapModal {
 
     const makeAvatarImg = (id: string | undefined, avatarIdx: number | undefined, borderColor: string): HTMLImageElement => {
       const img = document.createElement('img');
-      img.width = 26;
-      img.height = 26;
+      img.className = 'vm-map-avatar';
+      img.width = 34;
+      img.height = 34;
       img.alt = '';
       img.draggable = false;
-      img.style.width = '26px';
-      img.style.height = '26px';
-      img.style.flexShrink = '0';
-      img.style.border = `2px solid ${borderColor}`;
-      img.style.background = '#090c14';
-      img.style.imageRendering = 'pixelated';
+      img.style.borderColor = borderColor;
       const safeIdx = typeof avatarIdx === 'number' && Number.isFinite(avatarIdx) ? avatarIdx : 0;
       img.src = id ? getRiderAvatarDataUrl(id, safeIdx, 1) : getAvatarDataUrl(safeIdx, 1);
       return img;
     };
 
-    // 2. Local player card
+    // 2. Local player card (with inline rename support!)
     const meCard = document.createElement('div');
-    meCard.className = 'vm-eco-card vm-home-lobby';
+    meCard.className = 'vm-eco-card vm-home-lobby vm-map-card is-local';
     meCard.dataset.playerCard = 'local';
-    meCard.style.borderColor = 'var(--vm-gold)';
-    meCard.style.flexDirection = 'row';
-    meCard.style.alignItems = 'center';
-    meCard.style.justifyContent = 'space-between';
-    meCard.style.gap = '7px';
+
+    const meTop = document.createElement('div');
+    meTop.className = 'vm-map-card-top';
 
     const meLeft = document.createElement('div');
-    meLeft.style.display = 'flex';
-    meLeft.style.alignItems = 'center';
-    meLeft.style.gap = '7px';
-    meLeft.style.minWidth = '0';
+    meLeft.className = 'vm-map-card-left';
 
     const meAvatar = makeAvatarImg(this.snapshot.localId, this.snapshot.localAvatarIdx, '#ffbe3b');
     const meInfo = document.createElement('div');
-    meInfo.style.minWidth = '0';
+    meInfo.className = 'vm-map-card-info';
+
     const meTitle = document.createElement('div');
-    meTitle.style.fontSize = '11px';
-    meTitle.style.fontWeight = '700';
-    meTitle.style.color = 'var(--vm-gold)';
-    meTitle.style.overflow = 'hidden';
-    meTitle.style.textOverflow = 'ellipsis';
-    meTitle.style.whiteSpace = 'nowrap';
+    meTitle.className = 'vm-map-card-title is-local';
     const myName = this.snapshot.localName || (isZh ? '我' : 'ME');
     const myMode = this.snapshot.localOnFoot
       ? isZh
@@ -2412,60 +2575,120 @@ export class WorldMapModal {
         ? '骑行'
         : 'RIDING';
     meTitle.textContent = `★ ${myName} (${isZh ? '我' : 'YOU'} · ${myMode})`;
+
     const meCoord = document.createElement('div');
-    meCoord.style.fontSize = '10px';
-    meCoord.style.color = 'var(--vm-dim)';
+    meCoord.className = 'vm-map-card-meta';
     const mySpd = Math.max(0, Math.round(this.snapshot.localSpeedKmh ?? 0));
     meCoord.textContent = `${mySpd} km/h · X:${Math.round(this.snapshot.playerWx)} Z:${Math.round(wrapTrackS(this.snapshot.playerWs))}`;
+    this.playersLocalMetaEl = meCoord;
+
     meInfo.append(meTitle, meCoord);
     meLeft.append(meAvatar, meInfo);
+    meTop.append(meLeft);
+    meCard.appendChild(meTop);
 
-    const meBtn = document.createElement('button');
-    meBtn.type = 'button';
-    meBtn.className = 'vm-home-recent-chip';
-    meBtn.style.flexShrink = '0';
-    meBtn.textContent = isZh ? '居中' : 'CENTER';
-    meBtn.addEventListener('click', () => this.centerOnPlayer());
+    if (this.editingLocalName && this.cb.onNameChange) {
+      const renameRow = document.createElement('div');
+      renameRow.className = 'vm-map-rename-row';
 
-    meCard.append(meLeft, meBtn);
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.maxLength = 14;
+      nameInput.className = 'vm-home-input vm-map-rename-input';
+      nameInput.placeholder = isZh ? '输入新昵称 (最多14字)' : 'New nickname (max 14)';
+      nameInput.value = this.localNameDraft;
+      nameInput.spellcheck = false;
+      nameInput.autocomplete = 'off';
+      nameInput.addEventListener('input', () => {
+        this.localNameDraft = nameInput.value;
+      });
+      nameInput.addEventListener('keydown', (e: KeyboardEvent) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          this.commitLocalNameEdit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          this.editingLocalName = false;
+          this.renderPanel(true);
+        }
+      });
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn';
+      saveBtn.dataset.mapAction = 'save-name';
+      saveBtn.textContent = isZh ? '保存' : 'SAVE';
+      saveBtn.addEventListener('click', () => this.commitLocalNameEdit());
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-btn';
+      cancelBtn.textContent = isZh ? '取消' : 'CANCEL';
+      cancelBtn.addEventListener('click', () => {
+        this.editingLocalName = false;
+        this.renderPanel(true);
+      });
+
+      renameRow.append(nameInput, saveBtn, cancelBtn);
+      meCard.appendChild(renameRow);
+
+      window.requestAnimationFrame(() => {
+        nameInput.focus();
+        nameInput.select();
+      });
+    } else {
+      const meActions = document.createElement('div');
+      meActions.className = 'vm-map-card-actions';
+
+      if (this.cb.onNameChange) {
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
+        renameBtn.dataset.mapAction = 'edit-name';
+        renameBtn.style.flex = '1';
+        renameBtn.textContent = isZh ? '✏️ 修改名字' : '✏️ RENAME';
+        renameBtn.addEventListener('click', () => {
+          this.localNameDraft = this.snapshot.localName || '';
+          this.editingLocalName = true;
+          this.renderPanel(true);
+        });
+        meActions.appendChild(renameBtn);
+      }
+
+      const meBtn = document.createElement('button');
+      meBtn.type = 'button';
+      meBtn.className = 'vm-home-recent-chip vm-map-btn';
+      meBtn.textContent = isZh ? '🎯 定位自己' : '🎯 CENTER';
+      meBtn.addEventListener('click', () => {
+        this.centerOnPlayer();
+        this.setMobileView('map');
+      });
+      meActions.appendChild(meBtn);
+
+      meCard.appendChild(meActions);
+    }
+
     this.panelBodyEl.appendChild(meCard);
 
-    // 3. Live Online Real Players Section (MQTT + Server merged)
+    // 3. Live Online Real Players Section (human players only — no AI clutter)
     const humanHeading = document.createElement('div');
-    humanHeading.style.cssText =
-      'font-size:10px;font-weight:700;color:#7ef2e2;letter-spacing:0.04em;margin-top:4px;padding-bottom:2px;border-bottom:1px solid rgba(56,226,212,0.3);display:flex;justify-content:space-between;';
+    humanHeading.className = 'vm-map-section-title';
     humanHeading.textContent = isZh
-      ? `👥 在线真人玩家 (${this.snapshot.remotePlayers.length})`
-      : `👥 LIVE ONLINE PLAYERS (${this.snapshot.remotePlayers.length})`;
+      ? `👥 在线玩家 (${this.snapshot.remotePlayers.length})`
+      : `👥 ONLINE PLAYERS (${this.snapshot.remotePlayers.length})`;
     this.panelBodyEl.appendChild(humanHeading);
 
     if (this.snapshot.remotePlayers.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'vm-home-lobby-empty';
-      empty.style.fontSize = '10px';
-      empty.style.padding = '8px';
+      empty.className = 'vm-home-lobby-empty vm-map-empty';
       empty.textContent = isZh
-        ? '当前房间暂无其他真人玩家，复制上方邀请链接发给好友即可实时联机汇合！'
+        ? '当前房间暂无其他玩家，复制上方邀请链接发给好友即可联机汇合！'
         : 'No other live players in this room yet — share the invite link above to ride together!';
       this.panelBodyEl.appendChild(empty);
     } else {
       for (const p of this.snapshot.remotePlayers) {
-        this.panelBodyEl.appendChild(this.buildPlayerRosterCard(p, makeAvatarImg, isZh, false));
-      }
-    }
-
-    // 4. Live Track AI Riders Section (clearly separated from human players)
-    if (bots.length > 0) {
-      const botHeading = document.createElement('div');
-      botHeading.style.cssText =
-        'font-size:10px;font-weight:700;color:#93a3c4;letter-spacing:0.04em;margin-top:6px;padding-bottom:2px;border-bottom:1px solid rgba(95,116,158,0.3);display:flex;justify-content:space-between;';
-      botHeading.textContent = isZh
-        ? `🤖 当前赛道 AI 车手 (${bots.length})`
-        : `🤖 TRACK AI RIDERS (${bots.length})`;
-      this.panelBodyEl.appendChild(botHeading);
-
-      for (const b of bots) {
-        this.panelBodyEl.appendChild(this.buildPlayerRosterCard(b, makeAvatarImg, isZh, true));
+        this.panelBodyEl.appendChild(this.buildPlayerRosterCard(p, makeAvatarImg, isZh));
       }
     }
   }
@@ -2473,130 +2696,76 @@ export class WorldMapModal {
   private buildPlayerRosterCard(
     p: WorldMapRemotePlayer,
     makeAvatarImg: (id: string | undefined, avatarIdx: number | undefined, borderColor: string) => HTMLImageElement,
-    isZh: boolean,
-    isBot: boolean
+    isZh: boolean
   ): HTMLDivElement {
     const card = document.createElement('div');
-    card.className = 'vm-eco-card vm-home-lobby';
-    card.dataset.playerCard = isBot ? 'bot' : 'live';
-    card.style.gap = '5px';
-    if (!isBot) {
-      card.style.borderColor = 'rgba(56, 226, 212, 0.55)';
-    }
+    card.className = 'vm-eco-card vm-home-lobby vm-map-card is-live';
+    card.dataset.playerCard = 'live';
 
     const top = document.createElement('div');
-    top.style.display = 'flex';
-    top.style.alignItems = 'center';
-    top.style.justifyContent = 'space-between';
-    top.style.gap = '7px';
+    top.className = 'vm-map-card-top';
 
     const left = document.createElement('div');
-    left.style.display = 'flex';
-    left.style.alignItems = 'center';
-    left.style.gap = '7px';
-    left.style.minWidth = '0';
+    left.className = 'vm-map-card-left';
 
-    const borderCol = p.color || (isBot ? '#97a6bd' : '#38e2d4');
-    const avatar = makeAvatarImg(isBot ? undefined : p.id, p.avatarIdx, borderCol);
+    const borderCol = p.color || '#38e2d4';
+    const avatar = makeAvatarImg(p.id, p.avatarIdx, borderCol);
 
     const info = document.createElement('div');
-    info.style.minWidth = '0';
+    info.className = 'vm-map-card-info';
 
     const nameRow = document.createElement('div');
-    nameRow.style.display = 'flex';
-    nameRow.style.alignItems = 'center';
-    nameRow.style.gap = '5px';
+    nameRow.className = 'vm-map-card-name-row';
 
     const nameEl = document.createElement('span');
-    nameEl.style.fontSize = '11px';
-    nameEl.style.fontWeight = '700';
-    nameEl.style.color = isBot ? '#cbd5e1' : 'var(--vm-cyan)';
-    nameEl.style.overflow = 'hidden';
-    nameEl.style.textOverflow = 'ellipsis';
-    nameEl.style.whiteSpace = 'nowrap';
+    nameEl.className = 'vm-map-card-title';
     nameEl.textContent = p.name;
 
     const tag = document.createElement('span');
-    tag.style.fontSize = '9px';
-    tag.style.fontWeight = '700';
-    tag.style.padding = '1px 4px';
-    tag.style.flexShrink = '0';
-    if (isBot) {
-      tag.style.background =
-        p.deliveryRole === 'meituan'
-          ? 'rgba(255, 195, 0, 0.18)'
-          : p.deliveryRole === 'eleme'
-            ? 'rgba(0, 168, 255, 0.18)'
-            : 'rgba(148, 163, 184, 0.16)';
-      tag.style.color =
-        p.deliveryRole === 'meituan'
-          ? '#ffd43b'
-          : p.deliveryRole === 'eleme'
-            ? '#60b4ff'
-            : '#94a3b8';
-      tag.textContent =
-        p.deliveryRole === 'meituan'
-          ? isZh
-            ? '美团AI'
-            : 'MT AI'
-          : p.deliveryRole === 'eleme'
-            ? isZh
-              ? '饿了么AI'
-              : 'ELM AI'
-            : 'AI';
-    } else {
-      tag.style.background = 'rgba(56, 226, 212, 0.18)';
-      tag.style.color = '#7ef2e2';
-      tag.textContent = p.onFoot ? (isZh ? '真人·步行' : 'LIVE·FOOT') : isZh ? '真人·在线' : 'LIVE';
-    }
+    tag.className = 'vm-map-tag';
+    tag.textContent = p.onFoot ? (isZh ? '步行' : 'FOOT') : isZh ? '在线' : 'LIVE';
 
     nameRow.append(nameEl, tag);
 
     const meta = document.createElement('div');
-    meta.style.fontSize = '10px';
-    meta.style.color = 'var(--vm-dim)';
-    const spdPart = typeof p.speedKmh === 'number' ? `${Math.max(0, Math.round(p.speedKmh))} km/h · ` : '';
-    const distPart = typeof p.distM === 'number' ? `${Math.round(p.distM)}m · ` : '';
-    meta.textContent = `${spdPart}${distPart}(${Math.round(p.wx)}, ${Math.round(wrapTrackS(p.ws))})`;
+    meta.className = 'vm-map-card-meta';
+    meta.textContent = this.formatPlayerMeta(p);
+    this.playerMetaEls.set(`live:${p.id}`, meta);
 
     info.append(nameRow, meta);
     left.append(avatar, info);
     top.append(left);
 
     const btns = document.createElement('div');
-    btns.style.display = 'flex';
-    btns.style.gap = '4px';
+    btns.className = 'vm-map-card-actions';
 
     const locBtn = document.createElement('button');
     locBtn.type = 'button';
-    locBtn.className = 'vm-home-recent-chip';
-    locBtn.style.height = '24px';
-    locBtn.style.fontSize = '10px';
+    locBtn.className = 'vm-home-recent-chip vm-map-btn';
     locBtn.textContent = isZh ? '定位' : 'LOCATE';
-    locBtn.addEventListener('click', () => this.focusPoint(p.wx, p.ws, true));
+    locBtn.addEventListener('click', () => {
+      const cur = this.resolveLivePlayer(p.id, p);
+      this.focusPoint(cur.wx, cur.ws, true);
+    });
 
     const navBtn = document.createElement('button');
     navBtn.type = 'button';
-    navBtn.className = 'vm-home-btn vm-home-btn-public';
-    navBtn.style.height = '24px';
-    navBtn.style.fontSize = '10px';
-    navBtn.style.padding = '0 7px';
+    navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
     navBtn.textContent = isZh ? '导航' : 'NAV';
     navBtn.addEventListener('click', () => {
-      this.cb.onNavigateTo?.(p.wx, wrapTrackS(p.ws), p.name);
+      const cur = this.resolveLivePlayer(p.id, p);
+      this.cb.onNavigateTo?.(cur.wx, wrapTrackS(cur.ws), cur.name);
       this.close();
     });
 
     const tpBtn = document.createElement('button');
     tpBtn.type = 'button';
-    tpBtn.className = isBot ? 'vm-home-recent-chip' : 'vm-home-btn vm-home-btn-primary';
-    tpBtn.dataset.mapAction = isBot ? 'teleport-bot' : 'teleport-player';
-    tpBtn.style.height = '24px';
-    tpBtn.style.fontSize = '10px';
-    tpBtn.style.flex = '1';
-    tpBtn.textContent = isBot ? (isZh ? '⚡ 传送' : '⚡ TP') : isZh ? '⚡ 传送汇合' : '⚡ TELEPORT';
+    tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn vm-map-btn-tp';
+    tpBtn.dataset.mapAction = 'teleport-player';
+    tpBtn.textContent = isZh ? '⚡ 传送汇合' : '⚡ TELEPORT';
     tpBtn.addEventListener('click', () => {
-      void this.cb.onTeleportTo(p.wx, wrapTrackS(p.ws), p.name, false);
+      const cur = this.resolveLivePlayer(p.id, p);
+      void this.cb.onTeleportTo(cur.wx, wrapTrackS(cur.ws), cur.name, false, undefined, true);
       this.close();
     });
 

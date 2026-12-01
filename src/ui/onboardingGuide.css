@@ -614,9 +614,83 @@ html[data-layout-tier='mobile-landscape'] .vm-guide-next-btn {
 @keyframes vm-guide-spotlight-pulse {
   0%,
   100% {
-    outline-color: var(--vm-gold, #ffbe3b);
+    outline-color: var(--vm-accent, #a4512f);
   }
   50% {
-    outline-color: var(--vm-cyan, #38e2d4);
+    outline-color: var(--vm-cyan, #2f6e6c);
   }
+}
+
+/* ==========================================================================
+ * PAPERCRAFT CARDSTOCK & UMBER INK THEME (xikhar/papercraft)
+ * ========================================================================== */
+.vm-guide-root {
+  color: var(--vm-text, #4a2e1f);
+}
+
+.vm-guide-card {
+  --guide-accent: var(--vm-accent, #a4512f);
+  --guide-accent-soft: rgba(164, 81, 47, 0.14);
+  --guide-accent-glow: rgba(164, 81, 47, 0.28);
+  background: var(--vm-paper, none), var(--vm-page, #efe0c2);
+  border-color: var(--vm-steel-hi, #7d5a40);
+  border-radius: 3px 5px 4px 6px;
+  box-shadow: var(--vm-shadow, 1px 2px 0 #d1b991, 2px 3px 2px rgba(74, 44, 34, 0.38));
+}
+
+.vm-guide-card::before {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--guide-accent) 0 7px,
+    rgba(228, 209, 173, 0.9) 7px 12px
+  );
+}
+
+.vm-guide-card[data-accent='gold'] {
+  --guide-accent: var(--vm-ochre, #d9a441);
+}
+
+.vm-guide-card[data-accent='crimson'] {
+  --guide-accent: var(--vm-crimson, #a63a35);
+}
+
+.vm-guide-card[data-accent='cyan'] {
+  --guide-accent: var(--vm-cyan, #2f6e6c);
+}
+
+.vm-guide-title,
+.vm-guide-desc,
+.vm-guide-progress-text,
+.vm-guide-step-badge {
+  color: var(--vm-text, #4a2e1f);
+  text-shadow: none;
+}
+
+.vm-guide-sub,
+.vm-guide-hint,
+.vm-guide-skip {
+  color: var(--vm-dim, #7a5942);
+}
+
+.vm-guide-badge,
+.vm-guide-progress-track,
+.vm-guide-keycap,
+.vm-guide-btn {
+  background: var(--vm-bg-deep, #e4d1ad);
+  border-color: var(--vm-steel-hi, #7d5a40);
+  color: var(--vm-text, #4a2e1f);
+  box-shadow: var(--vm-shadow-sm, 1px 2px 0 #d1b991);
+}
+
+.vm-guide-btn--primary {
+  background: var(--vm-accent, #a4512f);
+  border-color: #7d391d;
+  color: var(--vm-core, #fbf6ea);
+}
+
+.vm-guide-reward {
+  background: rgba(75, 107, 50, 0.16);
+  border-color: var(--vm-green, #4b6b32);
+  color: var(--vm-green, #4b6b32);
+  text-shadow: none;
 }

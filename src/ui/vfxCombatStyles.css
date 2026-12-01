@@ -1765,3 +1765,100 @@ html[data-layout-tier='mobile-portrait'] .vfx-action-btn {
   min-width: 136px;
   flex: 1 1 136px;
 }
+
+/* ==========================================================================
+ * PAPERCRAFT CARDSTOCK & UMBER INK THEME (xikhar/papercraft)
+ * ========================================================================== */
+.vfx-combat-root {
+  color: var(--vm-text, #4a2e1f);
+}
+
+html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
+.vfx-skill-dock.is-collapsed .vfx-utility-strip,
+.vfx-skill-bar,
+.vfx-relic-hud,
+.vfx-announcement,
+.vfx-coop-invite,
+.vfx-upgrade-card,
+.vfx-gameover-card {
+  background: var(--vm-paper, none), var(--vm-bg-slab, rgba(239, 224, 194, 0.95));
+  border-color: var(--vm-steel-hi, #7d5a40);
+  border-radius: 3px 5px 4px 6px;
+  color: var(--vm-text, #4a2e1f);
+  box-shadow: var(--vm-shadow, 1px 2px 0 #d1b991, 2px 3px 2px rgba(74, 44, 34, 0.38));
+}
+
+.vfx-util-btn,
+.vfx-skill-slot,
+.vfx-action-btn {
+  background: var(--vm-paper, none), var(--vm-page-hi, #f4ead6);
+  border-color: var(--vm-steel-hi, #7d5a40);
+  border-radius: 3px 4px 3px 5px;
+  color: var(--vm-text, #4a2e1f);
+  box-shadow: var(--vm-shadow-sm, 1px 2px 0 #d1b991, 2px 2px 2px rgba(74, 44, 34, 0.3));
+}
+
+.vfx-util-btn:hover,
+.vfx-skill-slot:hover,
+.vfx-action-btn:hover {
+  background: var(--vm-paper, none), #f7efde;
+  border-color: var(--vm-accent, #a4512f);
+  color: var(--vm-accent, #a4512f);
+}
+
+.vfx-util-btn.is-active,
+.vfx-util-btn.is-relic-active,
+.vfx-coop-invite__join,
+.vfx-action-btn--primary {
+  background: var(--vm-accent, #a4512f);
+  border-color: #7d391d;
+  color: var(--vm-core, #fbf6ea);
+}
+
+.vfx-skill-slot {
+  background: var(--vm-paper, none), var(--vm-bg-deep, #e4d1ad);
+}
+
+.vfx-skill-slot.is-armed,
+.vfx-skill-slot.is-ready:hover {
+  background: var(--vm-paper, none), var(--vm-page-hi, #f4ead6);
+  border-color: var(--vm-accent, #a4512f);
+}
+
+.vfx-skill-key {
+  background: var(--vm-text, #4a2e1f);
+  color: var(--vm-core, #fbf6ea);
+}
+
+.vfx-skill-name,
+.vfx-relic-title,
+.vfx-relic-stat,
+.vfx-upgrade-title,
+.vfx-upgrade-desc,
+.vfx-gameover-title,
+.vfx-gameover-stat-val {
+  color: var(--vm-text, #4a2e1f);
+  text-shadow: none;
+}
+
+.vfx-skill-cd-overlay {
+  background: conic-gradient(
+    rgba(74, 44, 34, 0.72) calc(var(--vfx-cd, 0) * 360deg),
+    rgba(228, 209, 173, 0.25) 0
+  );
+}
+
+.vfx-skill-cd-text {
+  color: var(--vm-core, #fbf6ea);
+  text-shadow: 1px 1px 0 var(--vm-ink, #3d2417);
+}
+
+.vfx-relic-bar-track {
+  background: var(--vm-bg-deep, #e4d1ad);
+  border-color: var(--vm-steel-hi, #7d5a40);
+}
+
+.vfx-upgrade-overlay,
+.vfx-gameover-overlay {
+  background: var(--vm-surround, rgba(42, 26, 18, 0.68));
+}

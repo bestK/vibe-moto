@@ -330,13 +330,11 @@ export class WebSshModal {
     this.termOutEl = document.createElement('pre');
     this.termOutEl.className = 'vm-ssh-out';
     this.termOutEl.style.margin = '0';
-    this.termOutEl.style.minHeight = '110px';
-    this.termOutEl.style.maxHeight = 'clamp(110px, 30dvh, 320px)';
     this.termOutEl.style.overflowY = 'auto';
     this.termOutEl.style.padding = '10px';
-    this.termOutEl.style.background = '#050b0a';
-    this.termOutEl.style.border = '2px solid var(--vm-cyan)';
-    this.termOutEl.style.color = '#6cf7c8';
+    this.termOutEl.style.background = '#2a1d15';
+    this.termOutEl.style.border = '2px solid var(--vm-steel-hi)';
+    this.termOutEl.style.color = '#f4deb8';
     this.termOutEl.style.fontFamily = "'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace";
     this.termOutEl.style.fontSize = '12px';
     this.termOutEl.style.lineHeight = '1.42';

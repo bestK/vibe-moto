@@ -2,6 +2,7 @@ import {
   openWorldGroundY,
   roadX,
   signedTrackDelta,
+  wrapTrackS,
 } from './RoadMath';
 import { BlockType, VoxelRaycastHit, VoxelWorld, wrapGridZ } from './VoxelWorld';
 import { StaticObstacle, collectNearbyStaticObstacles } from './WorldObstacles';
@@ -313,16 +314,17 @@ export class OnFootController {
 
   teleportTo(wx: number, ws: number, voxels: VoxelWorld): void {
     if (!Number.isFinite(wx) || !Number.isFinite(ws)) return;
+    const targetWs = wrapTrackS(ws);
     const st = this.state;
-    const groundY = openWorldGroundY(wx, ws);
+    const groundY = openWorldGroundY(wx, targetWs);
     let safeY = Math.max(
       groundY,
-      voxels.getSupportHeight(wx, ws, PLAYER_HALF_W, PLAYER_HALF_W, groundY + 64)
+      voxels.getSupportHeight(wx, targetWs, PLAYER_HALF_W, PLAYER_HALF_W, groundY + 64)
     );
     let guard = 0;
     while (
       guard < 32 &&
-      voxels.overlapsBox(wx, safeY + 0.05, ws, PLAYER_HALF_W, PLAYER_HEIGHT - 0.05, PLAYER_HALF_W)
+      voxels.overlapsBox(wx, safeY + 0.05, targetWs, PLAYER_HALF_W, PLAYER_HEIGHT - 0.05, PLAYER_HALF_W)
     ) {
       safeY += 1.0;
       guard++;
@@ -330,7 +332,7 @@ export class OnFootController {
 
     st.wx = wx;
     st.wy = safeY;
-    st.ws = ws;
+    st.ws = targetWs;
     st.vx = 0;
     st.vy = 0;
     st.vs = 0;
@@ -352,7 +354,7 @@ export class OnFootController {
     const rightX = Math.cos(st.yaw);
     const rightS = Math.sin(st.yaw);
     const bx = wx + rightX * 2.1;
-    const bs = ws + rightS * 2.1;
+    const bs = wrapTrackS(targetWs + rightS * 2.1);
     const bikeGround = openWorldGroundY(bx, bs);
     let by = Math.max(
       bikeGround,

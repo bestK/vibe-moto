@@ -481,6 +481,7 @@ export class Hud {
   private readonly homePublicBtnEl: HTMLButtonElement;
   private readonly homePublicTextEl: HTMLSpanElement;
   private readonly homeResumeBtnEl: HTMLButtonElement;
+  private readonly homeCloseBtnEl: HTMLButtonElement;
   private readonly homeRecentWrapEl: HTMLDivElement;
   private readonly homeRecentLabelEl: HTMLSpanElement;
   private readonly homeRecentChipsEl: HTMLDivElement;
@@ -570,6 +571,7 @@ export class Hud {
   private editingName = false;
   private avatarPopoverOpen = false;
   private avatarPopoverBuilt = false;
+  private avatarNameInputEl: HTMLInputElement | null = null;
   private muted = false;
   private pixelScale = 1;
   private cameraMode = 0;
@@ -2115,7 +2117,22 @@ export class Hud {
       this.homeCopyBtnEl.blur();
     });
 
-    homeStatusWrap.append(this.homeRoomPillEl, this.homeRenameBtnEl, this.homeCopyBtnEl);
+    this.homeCloseBtnEl = document.createElement('button');
+    this.homeCloseBtnEl.type = 'button';
+    this.homeCloseBtnEl.className = 'vm-home-btn vm-home-btn-resume vm-modal-close-btn';
+    this.homeCloseBtnEl.dataset.hudAction = 'close-modal';
+    this.homeCloseBtnEl.setAttribute('aria-label', 'Close');
+    this.homeCloseBtnEl.textContent = '✕';
+    this.homeCloseBtnEl.addEventListener('click', () => {
+      if (!this.homeAuthLocked) this.closeHomeModal();
+    });
+
+    homeStatusWrap.append(
+      this.homeRoomPillEl,
+      this.homeRenameBtnEl,
+      this.homeCopyBtnEl,
+      this.homeCloseBtnEl
+    );
     homeHead.append(homeTitleWrap, homeStatusWrap);
 
     this.homeRenameRowEl = document.createElement('div');
@@ -2680,10 +2697,10 @@ export class Hud {
 
     const srvCloseBtn = document.createElement('button');
     srvCloseBtn.type = 'button';
-    srvCloseBtn.className = 'vm-home-icon-btn';
+    srvCloseBtn.className = 'vm-home-btn vm-home-btn-resume vm-modal-close-btn';
     srvCloseBtn.dataset.hudAction = 'close-modal';
     srvCloseBtn.setAttribute('aria-label', 'Close');
-    srvCloseBtn.textContent = '×';
+    srvCloseBtn.textContent = '✕';
     srvCloseBtn.addEventListener('click', () => this.closeServerModal());
     srvHead.append(srvTitleWrap, srvCloseBtn);
 
@@ -3263,7 +3280,10 @@ export class Hud {
   }
 
   isEditingName(): boolean {
-    return this.editingName;
+    return (
+      this.editingName ||
+      (this.avatarNameInputEl !== null && document.activeElement === this.avatarNameInputEl)
+    );
   }
 
   openHomeModal(prefillRoom?: string, errorMsg?: string, requireAuth = false): void {
@@ -3279,6 +3299,7 @@ export class Hud {
 
     this.homeAuthLocked = requireAuth;
     this.homeResumeBtnEl.classList.toggle('is-hidden', requireAuth);
+    this.homeCloseBtnEl.classList.toggle('is-hidden', requireAuth);
 
     if (typeof prefillRoom === 'string') {
       this.homeRoomInputEl.value = prefillRoom;
@@ -3320,6 +3341,7 @@ export class Hud {
     this.homeAuthLocked = false;
     this.toggleRenameRow(false);
     this.homeResumeBtnEl.classList.remove('is-hidden');
+    this.homeCloseBtnEl.classList.remove('is-hidden');
     this.homeModalOpen = false;
     this.homeOverlayEl.classList.remove('is-open');
     this.homeBtnEl.classList.remove('is-active');
@@ -3394,6 +3416,7 @@ export class Hud {
     this.homeJoinBtnEl.disabled = busy;
     this.homePublicBtnEl.disabled = busy;
     this.homeResumeBtnEl.disabled = busy;
+    this.homeCloseBtnEl.disabled = busy;
     this.homeRenameBtnEl.disabled = busy;
     this.homeRenameInputEl.disabled = busy;
     this.homeRenameSaveBtnEl.disabled = busy;
@@ -3831,6 +3854,9 @@ export class Hud {
     this.currentName = name;
     this.nameTextEl.textContent = name;
     this.nameInputEl.value = name;
+    if (this.avatarNameInputEl && document.activeElement !== this.avatarNameInputEl) {
+      this.avatarNameInputEl.value = name;
+    }
   }
 
   private setAccountMode(mode: 'login' | 'register'): void {
@@ -4383,6 +4409,67 @@ export class Hud {
     if (this.avatarPopoverBuilt) return;
     this.avatarPopoverBuilt = true;
 
+    // Inline nickname edit row (essential on mobile where top-bar nameplate is hidden!)
+    const nameRow = document.createElement('div');
+    nameRow.className = 'vm-avatar-name-row';
+
+    const popNameInput = document.createElement('input');
+    popNameInput.type = 'text';
+    popNameInput.maxLength = 14;
+    popNameInput.className = 'vm-avatar-name-input';
+    popNameInput.spellcheck = false;
+    popNameInput.autocomplete = 'off';
+    popNameInput.placeholder = getLang() === 'zh' ? '输入昵称...' : 'Nickname...';
+    popNameInput.setAttribute('aria-label', 'Rider nickname');
+    popNameInput.value = this.currentName;
+    this.avatarNameInputEl = popNameInput;
+
+    const commitPopoverName = (): void => {
+      const trimmed = popNameInput.value.trim().slice(0, 14);
+      const nextName = trimmed.length > 0 ? trimmed : this.currentName;
+      this.currentName = nextName;
+      this.nameTextEl.textContent = nextName;
+      this.nameInputEl.value = nextName;
+      popNameInput.value = nextName;
+      this.callbacks.onNameChange(nextName);
+      popNameInput.blur();
+      this.setAvatarPopoverOpen(false);
+    };
+
+    popNameInput.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
+    popNameInput.addEventListener('click', (e: MouseEvent) => e.stopPropagation());
+    popNameInput.addEventListener('focus', () => {
+      this.callbacks.onEditingName(true);
+    });
+    popNameInput.addEventListener('blur', () => {
+      this.callbacks.onEditingName(false);
+    });
+    popNameInput.addEventListener('keydown', (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitPopoverName();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        popNameInput.value = this.currentName;
+        popNameInput.blur();
+        this.setAvatarPopoverOpen(false);
+      }
+    });
+    popNameInput.addEventListener('keyup', (e: KeyboardEvent) => e.stopPropagation());
+    popNameInput.addEventListener('keypress', (e: KeyboardEvent) => e.stopPropagation());
+
+    const popSaveBtn = document.createElement('button');
+    popSaveBtn.type = 'button';
+    popSaveBtn.className = 'vm-avatar-name-save';
+    popSaveBtn.textContent = getLang() === 'zh' ? '改名' : 'SAVE';
+    popSaveBtn.addEventListener('click', (e: MouseEvent) => {
+      e.stopPropagation();
+      commitPopoverName();
+    });
+
+    nameRow.append(popNameInput, popSaveBtn);
+
     const grid = document.createElement('div');
     grid.className = 'vm-avatar-grid';
 
@@ -4468,7 +4555,7 @@ export class Hud {
     this.avatarResetBtnEl = resetBtn;
 
     uploadRow.append(uploadBtn, resetBtn, fileInput);
-    this.avatarPopoverEl.append(grid, uploadRow);
+    this.avatarPopoverEl.append(nameRow, grid, uploadRow);
     this.syncCustomResetBtn();
   }
 
@@ -4504,6 +4591,9 @@ export class Hud {
     if (this.avatarPopoverOpen === open) return;
     if (open) {
       this.ensureAvatarPopoverBuilt();
+      if (this.avatarNameInputEl) {
+        this.avatarNameInputEl.value = this.currentName;
+      }
       this.syncCustomResetBtn();
     }
     this.avatarPopoverOpen = open;
