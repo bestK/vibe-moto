@@ -12,7 +12,8 @@ export type PbrSurfaceKind =
   | 'glass'
   | 'asphalt'
   | 'terrain'
-  | 'crystal';
+  | 'crystal'
+  | 'skin';
 
 export interface ZeldaToonMaterialParams {
   color?: THREE.ColorRepresentation;
@@ -74,6 +75,14 @@ export interface ZeldaToonMaterialParams {
    * untextured vertex-colored meshes (boulders, trees, buildings, animals, crates).
    */
   microDetailStrength?: number;
+  /** Optional automotive clearcoat layer (> 0 upgrades to MeshPhysicalMaterial). */
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  /**
+   * Sun-aware crisp rim light (stronger when backlit, only on sun-facing silhouette edges).
+   * Defaults ON for 'skin' & 'fabric' surfaces (characters/clothing), OFF otherwise.
+   */
+  rimLight?: boolean;
 }
 
 export interface ZeldaToonUniforms {
@@ -117,7 +126,41 @@ export const ZELDA_WORLD_UNIFORMS = {
   uZeldaCliffDark: { value: new THREE.Color('#4a4641') },  // Deep coastal granite crevices
   uZeldaMacroSun: { value: new THREE.Color('#9eae54') },   // Natural sunlit Mediterranean coastal olive grass
   uZeldaMacroCool: { value: new THREE.Color('#3d5e37') },  // Deep shaded coastal turf
+  // Shared atmosphere (written every frame by ZeldaSkySystem.update, 1:1 with the sky's sun disc & halo)
+  uZeldaSunDir: { value: new THREE.Vector3(-0.53, 0.6, -0.53).normalize() }, // world-space direction TO the sun
+  uZeldaSunGlow: { value: new THREE.Color('#fff1cf') }, // Mie halo colour used for sun-side aerial in-scattering
+  uZeldaInscatter: { value: 0.26 }, // Strength of sun-side warm fog in-scattering (0 = plain three.js fog)
+  uZeldaRimColor: { value: new THREE.Color('#fff8e6') }, // Character/fabric sunlit rim colour
+  uZeldaRimStrength: { value: 1.0 }, // Global rim multiplier (weather/time-of-day driven)
 };
+
+/**
+ * Drop-in replacement for three.js `#include <fog_fragment>` adding sun-direction-aware aerial
+ * in-scattering (distance haze glows with the sky's Mie halo colour when looking toward the sun).
+ * Requires `uZeldaSunDir`, `uZeldaSunGlow`, `uZeldaInscatter` uniforms and the standard `vViewPosition`
+ * varying (present in every MeshStandard/Physical shader). Exported so other custom shaders can match.
+ */
+export const ZELDA_ATMOS_FOG_PARS_GLSL = /* glsl */ `
+uniform vec3 uZeldaSunDir;
+uniform vec3 uZeldaSunGlow;
+uniform float uZeldaInscatter;
+`;
+
+export const ZELDA_ATMOS_FOG_GLSL = /* glsl */ `
+#ifdef USE_FOG
+	#ifdef FOG_EXP2
+		float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+	#else
+		float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+	#endif
+	if ( fogFactor > 0.002 ) {
+		vec3 zFogDirW = normalize( inverseTransformDirection( -vViewPosition, viewMatrix ) );
+		float zSunFog = pow( max( dot( zFogDirW, uZeldaSunDir ), 0.0 ), 5.0 );
+		vec3 zFogCol = fogColor + uZeldaSunGlow * ( zSunFog * uZeldaInscatter );
+		gl_FragColor.rgb = mix( gl_FragColor.rgb, zFogCol, fogFactor );
+	}
+#endif
+`;
 
 export function updateZeldaWorldUniforms(
   originX: number,
@@ -150,9 +193,6 @@ float zeldaSampleCloudLight( vec2 worldXS, float timeSec, vec2 cloudWind, float 
 }
 `;
 
-// Cached procedural HDR-like PMREM outdoor environment map (sun + clouds + azure sky + coastal ground)
-let _cachedPbrEnv: THREE.Texture | null = null;
-
 function envHash2(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
   return n - Math.floor(n);
@@ -180,21 +220,92 @@ function envFbm(x: number, y: number): number {
   );
 }
 
+/** Procedural IBL presets: bright sunny azure daytime (default) or clean golden-hour. */
+export type OutdoorEnvPreset = 'clear' | 'sunset';
+
+// Cached procedural HDR PMREM outdoor environment maps (one per preset)
+const _cachedPbrEnvs: Partial<Record<OutdoorEnvPreset, THREE.Texture>> = {};
+
+interface EnvPalette {
+  zenith: [number, number, number];
+  mid: [number, number, number];
+  horizon: [number, number, number];
+  horizonSunSide: [number, number, number];
+  horizonBand: number;
+  cloudLit: [number, number, number];
+  cloudShade: [number, number, number];
+  cloudCoverage: number;
+  groundHorizon: [number, number, number];
+  groundNear: [number, number, number];
+  groundFar: [number, number, number];
+  sunCore: [number, number, number];
+  sunCoreGain: number;
+  sunHalo: [number, number, number];
+  sunHaloGain: number;
+}
+
+// Linear-HDR palettes (sun light is ~3 in three units, so sky radiance ~0.3-1.2, sun core ~80)
+const ENV_PALETTES: Readonly<Record<OutdoorEnvPreset, EnvPalette>> = {
+  clear: {
+    zenith: [0.02, 0.17, 0.72],
+    mid: [0.12, 0.46, 0.96],
+    horizon: [0.68, 0.88, 1.04],
+    horizonSunSide: [0.98, 1.0, 1.0],
+    horizonBand: 0.48,
+    cloudLit: [2.15, 2.13, 2.08],
+    cloudShade: [0.58, 0.74, 0.96],
+    cloudCoverage: 0.42,
+    groundHorizon: [0.46, 0.62, 0.68], // hazy far meadow meets the airy horizon
+    groundFar: [0.22, 0.42, 0.12], // sunlit vibrant emerald-lime meadow bounce
+    groundNear: [0.07, 0.1, 0.07], // shaded grass / dark blue-charcoal asphalt
+    sunCore: [1.0, 0.97, 0.9],
+    sunCoreGain: 90,
+    sunHalo: [1.0, 0.95, 0.82],
+    sunHaloGain: 0.9,
+  },
+  sunset: {
+    zenith: [0.07, 0.19, 0.56],
+    mid: [0.42, 0.5, 0.8],
+    horizon: [0.92, 0.78, 0.72],
+    horizonSunSide: [2.3, 1.35, 0.58],
+    horizonBand: 0.62,
+    cloudLit: [2.05, 1.5, 0.92],
+    cloudShade: [0.62, 0.6, 0.78],
+    cloudCoverage: 0.46,
+    groundHorizon: [0.42, 0.34, 0.26],
+    groundFar: [0.2, 0.17, 0.08],
+    groundNear: [0.07, 0.06, 0.05],
+    sunCore: [1.0, 0.8, 0.55],
+    sunCoreGain: 70,
+    sunHalo: [1.0, 0.66, 0.34],
+    sunHaloGain: 1.15,
+  },
+};
+
 /**
- * Generates a realistic HDR Float32 outdoor coastal sky + cumulus clouds + sun hotspot + asphalt/ground
- * equirectangular reflection environment and prefilters it via PMREMGenerator once at startup (<15ms).
- * Gives metallic car paint, tinted automotive glass, chrome exhausts & alloy rims authentic sky/sun reflections!
+ * Generates a high-contrast procedural HDR Float32 equirectangular outdoor sky (3-stop azure gradient,
+ * sun-side horizon band, painterly cumulus, tiny ultra-bright sun core + Mie halo, sunlit ground with a
+ * crisp horizon line) and prefilters it via PMREMGenerator once per preset (<20ms, cached).
+ * Gives clearcoat paint, chrome, glass & tire-polished asphalt crisp sky-blue reflections, a sharp
+ * horizon reflection line along body panels and a clean bright sun specular hotspot.
  */
 export function createOutdoorPbrEnvironment(
   renderer: THREE.WebGLRenderer,
-  sunDir = new THREE.Vector3(-0.55, 0.54, -0.64).normalize()
+  sunDir = new THREE.Vector3(-0.55, 0.54, -0.64).normalize(),
+  preset: OutdoorEnvPreset = 'clear'
 ): THREE.Texture {
-  if (_cachedPbrEnv) return _cachedPbrEnv;
+  const cached = _cachedPbrEnvs[preset];
+  if (cached) return cached;
 
-  const W = 256;
-  const H = 128;
+  const P = ENV_PALETTES[preset];
+  const W = 512;
+  const H = 256;
   const data = new Float32Array(W * H * 4);
   const sDir = sunDir.clone().normalize();
+  const sunXZLen = Math.hypot(sDir.x, sDir.z) || 1;
+  const sunAzX = sDir.x / sunXZLen;
+  const sunAzZ = sDir.z / sunXZLen;
+  const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
   for (let y = 0; y < H; y++) {
     // v = 0 at bottom (-Y), 1 at top (+Y) in DataTexture (flipY = false)
@@ -208,65 +319,76 @@ export function createOutdoorPbrEnvironment(
       const theta = u * Math.PI * 2.0;
       const dirX = -Math.cos(theta) * sinPhi;
       const dirZ = -Math.sin(theta) * sinPhi;
+      const xzLen = Math.hypot(dirX, dirZ) || 1;
+      const az = ((dirX / xzLen) * sunAzX + (dirZ / xzLen) * sunAzZ) * 0.5 + 0.5; // 1 = toward sun
+      const azSun = Math.pow(az, 2.4);
 
       let r = 0;
       let g = 0;
       let b = 0;
 
       if (dirY >= 0) {
-        // Crisp sunlit azure sky gradient (linear HDR values)
-        const tSky = Math.pow(Math.min(1, dirY), 0.58);
-        const horR = 0.88;
-        const horG = 0.94;
-        const horB = 1.05;
-        const zenR = 0.11;
-        const zenG = 0.36;
-        const zenB = 0.88;
-        r = horR + (zenR - horR) * tSky;
-        g = horG + (zenG - horG) * tSky;
-        b = horB + (zenB - horB) * tSky;
+        // 3-stop sky gradient: airy horizon -> cerulean mid -> deep azure zenith
+        const tLow = Math.pow(Math.min(1, dirY / 0.42), 0.62);
+        const tHigh = Math.pow(Math.max(0, Math.min(1, (dirY - 0.14) / 0.86)), 0.85);
+        const hr = lerp(P.horizon[0], P.horizonSunSide[0], azSun);
+        const hg = lerp(P.horizon[1], P.horizonSunSide[1], azSun);
+        const hb = lerp(P.horizon[2], P.horizonSunSide[2], azSun);
+        r = lerp(lerp(hr, P.mid[0], tLow), P.zenith[0], tHigh);
+        g = lerp(lerp(hg, P.mid[1], tLow), P.zenith[1], tHigh);
+        b = lerp(lerp(hb, P.mid[2], tLow), P.zenith[2], tHigh);
 
-        // Crisp bright cumulus cloud bands in upper-mid sky for realistic car window/hood reflections
-        if (dirY > 0.04) {
-          const cx = (dirX / (dirY + 0.28)) * 1.45;
-          const cz = (dirZ / (dirY + 0.28)) * 1.45;
+        // Painterly cumulus band (lit crowns toward the sun, soft blue bellies away from it)
+        if (dirY > 0.035) {
+          const cx = (dirX / (dirY + 0.26)) * 1.35;
+          const cz = (dirZ / (dirY + 0.26)) * 1.35;
           const n = envFbm(cx + 3.1, cz + 1.7);
-          const cloudMask = Math.max(0, Math.min(1, (n - 0.50) / 0.26));
-          const altFade = Math.min(1, (dirY - 0.04) / 0.14) * (1 - Math.max(0, (dirY - 0.72) / 0.28));
-          const cAmt = cloudMask * cloudMask * altFade;
-          // Sunlit warm-white HDR clouds (1.65 linear luminance creates crisp crisp sky reflections on glass!)
-          r = r * (1 - cAmt) + 1.72 * cAmt;
-          g = g * (1 - cAmt) + 1.70 * cAmt;
-          b = b * (1 - cAmt) + 1.66 * cAmt;
+          const thresh = 1.0 - P.cloudCoverage - 0.08;
+          const cloudMask = Math.max(0, Math.min(1, (n - thresh) / 0.16));
+          const altFade = Math.min(1, (dirY - 0.035) / 0.12) * (1 - Math.max(0, (dirY - 0.7) / 0.3));
+          const cAmt = cloudMask * cloudMask * (3 - 2 * cloudMask) * altFade;
+          if (cAmt > 0) {
+            const nUp = envFbm(cx + 3.1 + sunAzX * 0.25, cz + 1.7 + sunAzZ * 0.25);
+            const lit = Math.max(0, Math.min(1, 0.55 + (n - nUp) * 3.0 + (az - 0.5) * 0.5));
+            const cr = lerp(P.cloudShade[0], P.cloudLit[0], lit);
+            const cg = lerp(P.cloudShade[1], P.cloudLit[1], lit);
+            const cb = lerp(P.cloudShade[2], P.cloudLit[2], lit);
+            r = r * (1 - cAmt) + cr * cAmt;
+            g = g * (1 - cAmt) + cg * cAmt;
+            b = b * (1 - cAmt) + cb * cAmt;
+          }
         }
 
-        // Sharp horizon bright atmospheric scattering ribbon (critical for automotive metallic body reflection line!)
-        const horLine = Math.exp(-dirY * 14.0);
-        r += horLine * 0.42;
-        g += horLine * 0.44;
-        b += horLine * 0.40;
+        // Crisp bright horizon scattering ribbon (the signature reflection line on glossy body panels)
+        const horLine = Math.exp(-dirY * 16.0) * P.horizonBand;
+        r += horLine * lerp(P.horizon[0], P.horizonSunSide[0], azSun) * 0.6;
+        g += horLine * lerp(P.horizon[1], P.horizonSunSide[1], azSun) * 0.6;
+        b += horLine * lerp(P.horizon[2], P.horizonSunSide[2], azSun) * 0.6;
       } else {
-        // Ground hemisphere: dark coastal road/hill reflection with sharp horizon transition
-        const tDown = Math.min(1, -dirY * 4.0);
-        // Dark coastal terrain / asphalt bounce (low luminance creates high-contrast automotive reflection horizon!)
-        const horR = 0.42;
-        const horG = 0.46;
-        const horB = 0.42;
-        const gndR = 0.09;
-        const gndG = 0.10;
-        const gndB = 0.11;
-        r = horR + (gndR - horR) * tDown;
-        g = horG + (gndG - horG) * tDown;
-        b = horB + (gndB - horB) * tDown;
+        // Ground hemisphere: hazy horizon -> sunlit meadow -> dark near ground/asphalt (strong contrast
+        // against the bright sky gives paint & chrome a crisp, believable horizon reflection)
+        const down = -dirY;
+        const tHaze = Math.min(1, down / 0.06);
+        const tNear = Math.min(1, Math.max(0, (down - 0.06) / 0.5));
+        r = lerp(lerp(P.groundHorizon[0], P.groundFar[0], tHaze), P.groundNear[0], tNear);
+        g = lerp(lerp(P.groundHorizon[1], P.groundFar[1], tHaze), P.groundNear[1], tNear);
+        b = lerp(lerp(P.groundHorizon[2], P.groundFar[2], tHaze), P.groundNear[2], tNear);
+        // Subtle meadow/road variation so blurry reflections aren't perfectly flat
+        const gn = envNoise2(theta * 6.0, down * 18.0);
+        const gv = 0.88 + gn * 0.24;
+        r *= gv;
+        g *= gv;
+        b *= gv;
       }
 
-      // Radiant HDR sun disk + tight Mie halo so glossy paint & chrome catch authentic specular highlights
+      // Tiny ultra-bright HDR sun core + layered Mie halo (crisp specular hotspot on clearcoat & chrome)
       const sunDot = Math.max(0, dirX * sDir.x + dirY * sDir.y + dirZ * sDir.z);
-      const sunHalo = Math.pow(sunDot, 16.0) * 0.85;
-      const sunCore = Math.pow(sunDot, 220.0) * 7.5;
-      r += sunHalo * 1.15 + sunCore * 1.05;
-      g += sunHalo * 1.02 + sunCore * 0.98;
-      b += sunHalo * 0.78 + sunCore * 0.84;
+      const core = Math.pow(sunDot, 1800.0) * P.sunCoreGain;
+      const halo = (Math.pow(sunDot, 24.0) * 0.75 + Math.pow(sunDot, 5.0) * 0.18) * P.sunHaloGain;
+      const aboveFade = dirY > -0.02 ? 1.0 : Math.max(0, 1.0 + (dirY + 0.02) * 20.0);
+      r += (core * P.sunCore[0] + halo * P.sunHalo[0]) * aboveFade;
+      g += (core * P.sunCore[1] + halo * P.sunHalo[1]) * aboveFade;
+      b += (core * P.sunCore[2] + halo * P.sunHalo[2]) * aboveFade;
 
       const idx = (y * W + x) * 4;
       data[idx] = r;
@@ -289,8 +411,21 @@ export function createOutdoorPbrEnvironment(
   equirect.dispose();
   pmrem.dispose();
 
-  _cachedPbrEnv = envRT.texture;
-  return _cachedPbrEnv;
+  _cachedPbrEnvs[preset] = envRT.texture;
+  return envRT.texture;
+}
+
+/**
+ * Weather-aware IBL accessor (cached): 'sunset' -> golden-hour env, everything else -> sunny azure env.
+ * Intended for `scene.environment` swaps when the weather changes.
+ */
+export function getOutdoorPbrEnvironment(
+  renderer: THREE.WebGLRenderer,
+  weatherOrPreset: string,
+  sunDir?: THREE.Vector3
+): THREE.Texture {
+  const preset: OutdoorEnvPreset = weatherOrPreset === 'sunset' ? 'sunset' : 'clear';
+  return createOutdoorPbrEnvironment(renderer, sunDir, preset);
 }
 
 interface PbrProfile {
@@ -303,26 +438,35 @@ interface PbrProfile {
 const MATTE_ORGANIC_RE =
   /(terrain|grass|stone|rock|boulder|road|curb|wood|bark|plank|leaf|foliage|pine|palm|tire|rubber|dirt|soil|cloth|fabric|skin|pants|boots|fur|bone|club|seat)/i;
 
+const SKIN_NAME_RE = /(skin|(^|[_\s-])face|hand_mat|flesh)/i;
+
 function inferPbrProfile(
   name?: string,
   kind: PbrSurfaceKind = 'auto',
   specHint?: number
 ): PbrProfile {
   if (kind === 'terrain') return { roughness: 0.94, metalness: 0.0, envMapIntensity: 0.28, microDetail: 0 };
-  if (kind === 'asphalt') return { roughness: 0.90, metalness: 0.02, envMapIntensity: 0.48, microDetail: 0 };
-  if (kind === 'rock') return { roughness: 0.90, metalness: 0.02, envMapIntensity: 0.30, microDetail: 0.35 };
-  if (kind === 'foliage') return { roughness: 0.84, metalness: 0.0, envMapIntensity: 0.32, microDetail: 0.22 };
+  if (kind === 'asphalt') return { roughness: 0.88, metalness: 0.02, envMapIntensity: 0.52, microDetail: 0 };
+  if (kind === 'rock') return { roughness: 0.88, metalness: 0.02, envMapIntensity: 0.32, microDetail: 0.35 };
+  if (kind === 'foliage') return { roughness: 0.82, metalness: 0.0, envMapIntensity: 0.32, microDetail: 0.22 };
   if (kind === 'wood') return { roughness: 0.86, metalness: 0.0, envMapIntensity: 0.28, microDetail: 0.26 };
-  if (kind === 'fabric') return { roughness: 0.88, metalness: 0.0, envMapIntensity: 0.28, microDetail: 0.16 };
-  if (kind === 'matte') return { roughness: 0.88, metalness: 0.02, envMapIntensity: 0.32, microDetail: 0.18 };
-  if (kind === 'paint') return { roughness: 0.22, metalness: 0.38, envMapIntensity: 1.38, microDetail: 0 };
-  if (kind === 'metal') return { roughness: 0.20, metalness: 0.88, envMapIntensity: 1.65, microDetail: 0 };
-  if (kind === 'glass') return { roughness: 0.06, metalness: 0.18, envMapIntensity: 2.0, microDetail: 0 };
-  if (kind === 'crystal') return { roughness: 0.14, metalness: 0.25, envMapIntensity: 1.6, microDetail: 0 };
+  if (kind === 'fabric') return { roughness: 0.9, metalness: 0.0, envMapIntensity: 0.26, microDetail: 0.16 };
+  if (kind === 'skin') return { roughness: 0.62, metalness: 0.0, envMapIntensity: 0.34, microDetail: 0 };
+  if (kind === 'matte') return { roughness: 0.86, metalness: 0.02, envMapIntensity: 0.32, microDetail: 0.18 };
+  if (kind === 'paint') return { roughness: 0.2, metalness: 0.38, envMapIntensity: 1.45, microDetail: 0 };
+  if (kind === 'metal') return { roughness: 0.15, metalness: 0.92, envMapIntensity: 1.7, microDetail: 0 };
+  if (kind === 'glass') return { roughness: 0.05, metalness: 0.18, envMapIntensity: 2.1, microDetail: 0 };
+  if (kind === 'crystal') return { roughness: 0.12, metalness: 0.25, envMapIntensity: 1.7, microDetail: 0 };
 
   const n = (name || '').toLowerCase();
-  if (n.includes('chrome') || n.includes('exhaust_tip') || n.includes('steel') || n.includes('metal') || n.includes('titanium') || n.includes('iron')) {
-    return { roughness: 0.20, metalness: 0.90, envMapIntensity: 1.7, microDetail: 0 };
+  if (SKIN_NAME_RE.test(n) && !n.includes('surface')) {
+    return { roughness: 0.62, metalness: 0.0, envMapIntensity: 0.34, microDetail: 0 };
+  }
+  if (n.includes('chrome') || n.includes('exhaust_tip')) {
+    return { roughness: 0.14, metalness: 0.92, envMapIntensity: 1.8, microDetail: 0 };
+  }
+  if (n.includes('steel') || n.includes('metal') || n.includes('titanium') || n.includes('iron')) {
+    return { roughness: 0.2, metalness: 0.9, envMapIntensity: 1.7, microDetail: 0 };
   }
   if (n.includes('gold') || n.includes('brass') || n.includes('crown')) {
     return { roughness: 0.24, metalness: 0.86, envMapIntensity: 1.6, microDetail: 0 };
@@ -340,7 +484,7 @@ function inferPbrProfile(
     return { roughness: 0.42, metalness: 0.24, envMapIntensity: 0.85, microDetail: 0.14 };
   }
   if (n === 'bike_tire' || n.includes('tire') || n.includes('rubber')) {
-    return { roughness: 0.92, metalness: 0.02, envMapIntensity: 0.28, microDetail: 0.22 };
+    return { roughness: 0.86, metalness: 0.0, envMapIntensity: 0.3, microDetail: 0.22 };
   }
   if (n === 'bike_seat' || n.includes('leather')) {
     return { roughness: 0.72, metalness: 0.02, envMapIntensity: 0.4, microDetail: 0.16 };
@@ -474,9 +618,9 @@ const PBR_FRAG_VEHICLE_ROUGHNESS = /* glsl */ `
 	float zVehEmit  = clamp( vVehicleMask.z, 0.0, 1.0 );
 	float zLuma = dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
 	float zIsAlloy = smoothstep( 0.18, 0.42, zLuma ) * ( 1.0 - zVehPaint ) * ( 1.0 - zVehGlass ) * ( 1.0 - zVehEmit );
-	// Default: matte vulcanized rubber tires & black trim (0.92); alloy rims (0.22); glossy clearcoat paint (0.15); mirror glass (0.04)
-	float rTarget = mix( 0.92, 0.22, zIsAlloy );
-	rTarget = mix( rTarget, 0.15, zVehPaint );
+	// Default: matte vulcanized rubber tires & black trim (0.86); polished alloy rims (0.16); glossy lacquer paint (0.16); mirror glass (0.04)
+	float rTarget = mix( 0.86, 0.16, zIsAlloy );
+	rTarget = mix( rTarget, 0.16, zVehPaint );
 	rTarget = mix( rTarget, 0.04, zVehGlass );
 	rTarget = mix( rTarget, 0.14, zVehEmit );
 	roughnessFactor = rTarget;
@@ -492,7 +636,7 @@ const PBR_FRAG_VEHICLE_METALNESS = /* glsl */ `
 	float zLuma = dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
 	float zIsAlloy = smoothstep( 0.18, 0.42, zLuma ) * ( 1.0 - zVehPaint ) * ( 1.0 - zVehGlass ) * ( 1.0 - zVehEmit );
 	// Metallic lacquer paint (0.50), dark reflective automotive glass (0.88 for crisp sky reflections), alloy rims (0.86), rubber (0.02)
-	float mTarget = mix( 0.02, 0.86, zIsAlloy );
+	float mTarget = mix( 0.02, 0.92, zIsAlloy );
 	mTarget = mix( mTarget, 0.50, zVehPaint );
 	mTarget = mix( mTarget, 0.88, zVehGlass );
 	mTarget = mix( mTarget, 0.10, zVehEmit );
@@ -788,6 +932,58 @@ if ( uMicroDetailStrength > 0.005 ) {
 }
 `;
 
+// ---------------------------------------------------------------------------
+// 4. CHARACTER / FABRIC SUN-AWARE RIM + SKIN SUBSURFACE (shared atmosphere uniforms)
+// ---------------------------------------------------------------------------
+const PBR_FRAG_RIM_PARS = /* glsl */ `
+uniform vec3 uZeldaRimColor;
+uniform float uZeldaRimStrength;
+`;
+
+/**
+ * Appended after `#include <lights_fragment_end>`. Crisp sunlit rim (fresnel x sun-facing silhouette x
+ * backlight boost) for characters/clothing. With ZELDA_SKIN defined it also adds a soft warm
+ * subsurface terminator wrap + warm indirect bounce so skin reads natural matte-satin, never plastic.
+ * ZELDA_RIM_GAIN / ZELDA_RIM_POWER are injected as #defines per material.
+ */
+const PBR_FRAG_RIM_LIGHTS_END = /* glsl */ `
+#include <lights_fragment_end>
+{
+	vec3 zSunV = normalize( ( viewMatrix * vec4( uZeldaSunDir, 0.0 ) ).xyz );
+	float zNdV = saturate( dot( normal, geometryViewDir ) );
+	float zNdS = dot( normal, zSunV );
+	float zFres = pow( 1.0 - zNdV, ZELDA_RIM_POWER );
+	float zBack = 0.4 + 0.6 * saturate( dot( -geometryViewDir, zSunV ) * 0.5 + 0.5 );
+	float zFacing = smoothstep( -0.2, 0.55, zNdS );
+	vec3 zRimTint = mix( vec3( 1.0 ), diffuseColor.rgb * 1.6 + 0.2, 0.45 );
+	reflectedLight.directDiffuse += uZeldaRimColor * zRimTint * ( zFres * zBack * zFacing * uZeldaRimStrength * ZELDA_RIM_GAIN );
+	#ifdef ZELDA_SKIN
+		// Subsurface terminator wrap: light bleeding warmly past the shadow line
+		float zWrap = saturate( ( zNdS + 0.5 ) / 1.5 ) - saturate( zNdS );
+		reflectedLight.directDiffuse += diffuseColor.rgb * vec3( 0.62, 0.24, 0.12 ) * ( zWrap * 0.5 * uZeldaRimStrength );
+		// Warm blood-tinted indirect bounce keeps shaded skin alive (no grey/plastic look)
+		reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3( 0.06, 0.022, 0.012 );
+	#endif
+}
+`;
+
+/** Skin roughness window (roughnessMap detail preserved, clamped into a natural matte-satin range). */
+const PBR_FRAG_SKIN_ROUGHNESS = /* glsl */ `
+#include <roughnessmap_fragment>
+roughnessFactor = clamp( roughnessFactor, 0.46, 0.84 );
+`;
+
+/** Vehicle clearcoat masked to painted panels only (tires/glass/trim stay un-lacquered). */
+const PBR_FRAG_VEHICLE_CLEARCOAT_MASK = /* glsl */ `
+#include <lights_physical_fragment>
+#ifdef USE_CLEARCOAT
+	material.clearcoat *= clamp( vVehicleMask.x, 0.0, 1.0 );
+#endif
+`;
+
+const FRAG_FOG_ANCHOR = '#include <fog_fragment>';
+const FRAG_LIGHTS_PHYSICAL_ANCHOR = '#include <lights_physical_fragment>';
+
 /**
  * Creates a physically-based MeshStandardMaterial tailored for Vibe Moto's realistic PBR HQ pipeline:
  * - Authentic metallic/roughness material differentiation (matte asphalt/earth/rubber vs glossy lacquer/chrome/glass)
@@ -799,7 +995,14 @@ if ( uMicroDetailStrength > 0.005 ) {
 export function createZeldaToonMaterial(
   params: ZeldaToonMaterialParams = {}
 ): THREE.MeshStandardMaterial {
-  const inferred = inferPbrProfile(params.name, params.surfaceKind ?? 'auto', params.specularStrength);
+  const nameLc = (params.name || '').toLowerCase();
+  const isSkin =
+    params.surfaceKind === 'skin' ||
+    ((params.surfaceKind === undefined || params.surfaceKind === 'auto' || params.surfaceKind === 'fabric') &&
+      SKIN_NAME_RE.test(nameLc) &&
+      !nameLc.includes('surface'));
+  const resolvedKind: PbrSurfaceKind = isSkin ? 'skin' : params.surfaceKind ?? 'auto';
+  const inferred = inferPbrProfile(params.name, resolvedKind, params.specularStrength);
   const roughness = params.roughness ?? inferred.roughness;
   const metalness = params.metalness ?? inferred.metalness;
   const envMapIntensity = params.envMapIntensity ?? inferred.envMapIntensity;
@@ -818,7 +1021,8 @@ export function createZeldaToonMaterial(
       : !hasMap && !needsWorldHook && !withVehicleShading && !params.transparent
         ? inferred.microDetail
         : 0;
-  const withMicroDetail = microStrength > 0.005 && !needsWorldHook && !withVehicleShading;
+  // Never overlay procedural grain on authored textured skin (keeps full normalMap/albedo detail)
+  const withMicroDetail = microStrength > 0.005 && !needsWorldHook && !withVehicleShading && !(isSkin && hasMap);
 
   const matParams: THREE.MeshStandardMaterialParameters = {
     color: params.color !== undefined ? params.color : 0xffffff,
@@ -847,7 +1051,14 @@ export function createZeldaToonMaterial(
   if (params.polygonOffsetUnits !== undefined) matParams.polygonOffsetUnits = params.polygonOffsetUnits;
   if (params.name !== undefined) matParams.name = params.name;
 
-  const mat = new THREE.MeshStandardMaterial(matParams);
+  const withClearcoat = (params.clearcoat ?? 0) > 0.001;
+  if (withClearcoat) {
+    (matParams as THREE.MeshPhysicalMaterialParameters).clearcoat = params.clearcoat;
+    (matParams as THREE.MeshPhysicalMaterialParameters).clearcoatRoughness = params.clearcoatRoughness ?? 0.1;
+  }
+  const mat: THREE.MeshStandardMaterial = withClearcoat
+    ? new THREE.MeshPhysicalMaterial(matParams as THREE.MeshPhysicalMaterialParameters)
+    : new THREE.MeshStandardMaterial(matParams);
 
   const uniforms: ZeldaToonUniforms = {
     uZeldaSpecStrength: { value: params.specularStrength ?? 0 },
@@ -856,124 +1067,171 @@ export function createZeldaToonMaterial(
   };
   mat.userData.zeldaUniforms = uniforms;
 
-  if (needsWorldHook || withVehicleShading || withMicroDetail) {
-    const cacheKey = withTerrainCliff
-      ? 'pbr-terrain-photo-v2'
-      : withHighwayMarkings
-        ? 'pbr-road-photo-v2'
-        : withCurbMarkings
-          ? 'pbr-curb-photo-v2'
-          : withCloudShadows
-            ? 'pbr-world-cloud-v1'
-            : withVehicleShading
-              ? 'pbr-vehicle-v1'
-              : 'pbr-micro-v1';
+  const withAtmosFog = mat.fog !== false;
+  const withRim = (params.rimLight ?? (isSkin || resolvedKind === 'fabric')) && !params.transparent;
+  const rimGain = isSkin ? 0.34 : 0.22;
+  const rimPower = isSkin ? 3.0 : 2.6;
 
-    mat.customProgramCacheKey = () => cacheKey;
-    mat.onBeforeCompile = (shader) => {
-      if (needsWorldHook) {
-        shader.uniforms.uZeldaWorldOrigin = ZELDA_WORLD_UNIFORMS.uZeldaWorldOrigin;
-        shader.uniforms.uZeldaTime = ZELDA_WORLD_UNIFORMS.uZeldaTime;
-        shader.uniforms.uZeldaCloudShadowStrength = ZELDA_WORLD_UNIFORMS.uZeldaCloudShadowStrength;
-        shader.uniforms.uZeldaCloudWind = ZELDA_WORLD_UNIFORMS.uZeldaCloudWind;
-        shader.uniforms.uZeldaCliffLight = ZELDA_WORLD_UNIFORMS.uZeldaCliffLight;
-        shader.uniforms.uZeldaCliffDark = ZELDA_WORLD_UNIFORMS.uZeldaCliffDark;
-        shader.uniforms.uZeldaMacroSun = ZELDA_WORLD_UNIFORMS.uZeldaMacroSun;
-        shader.uniforms.uZeldaMacroCool = ZELDA_WORLD_UNIFORMS.uZeldaMacroCool;
-        if (withTerrainCliff) {
-          shader.uniforms.uCliffMap = { value: params.cliffMap ?? null };
-          shader.uniforms.uCliffNormalMap = { value: params.cliffNormalMap ?? null };
-          shader.uniforms.uCliffRoughnessMap = { value: params.cliffRoughnessMap ?? null };
-        }
+  const baseKey = withTerrainCliff
+    ? 'pbr-terrain-photo-v2'
+    : withHighwayMarkings
+      ? 'pbr-road-photo-v2'
+      : withCurbMarkings
+        ? 'pbr-curb-photo-v2'
+        : withCloudShadows
+          ? 'pbr-world-cloud-v1'
+          : withVehicleShading
+            ? 'pbr-vehicle-v2'
+            : withMicroDetail
+              ? 'pbr-micro-v1'
+              : 'pbr-base';
+  const cacheKey =
+    `${baseKey}|atmo${withAtmosFog ? 1 : 0}|rim${withRim ? `${rimGain}-${rimPower}` : 0}` +
+    `|skin${isSkin ? 1 : 0}|cc${withClearcoat ? 1 : 0}`;
 
-        if (shader.vertexShader.includes(VERT_COMMON_ANCHOR)) {
-          shader.vertexShader = shader.vertexShader.replace(VERT_COMMON_ANCHOR, PBR_VERT_WORLD_PARS);
-        }
-        if (shader.vertexShader.includes(VERT_WORLDPOS_ANCHOR)) {
-          shader.vertexShader = shader.vertexShader.replace(VERT_WORLDPOS_ANCHOR, PBR_VERT_WORLD_POS);
-        }
-        if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(
-            FRAG_COMMON_ANCHOR,
-            FRAG_COMMON_ANCHOR +
-              '\n' +
-              PBR_FRAG_WORLD_UNIFORMS +
-              (withTerrainCliff ? '\n' + PBR_FRAG_CLIFF_UNIFORMS : '')
-          );
-        }
-        if (withTerrainCliff) {
-          if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
-            shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_TERRAIN_COLOR_INJECT);
-          }
-          if (shader.fragmentShader.includes(FRAG_ROUGHNESS_ANCHOR)) {
-            shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_TERRAIN_ROUGHNESS_INJECT);
-          }
-          if (shader.fragmentShader.includes(FRAG_NORMAL_MAPS_ANCHOR)) {
-            shader.fragmentShader = shader.fragmentShader.replace(FRAG_NORMAL_MAPS_ANCHOR, PBR_TERRAIN_NORMAL_INJECT);
-          }
-        } else if (withHighwayMarkings) {
-          if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
-            shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_ROAD_COLOR_INJECT);
-          }
-          if (shader.fragmentShader.includes(FRAG_ROUGHNESS_ANCHOR)) {
-            shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_ROAD_ROUGHNESS_INJECT);
-          }
-        } else if (withCurbMarkings) {
-          if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
-            shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_CURB_COLOR_INJECT);
-          }
-        }
-        if (withCloudShadows && shader.fragmentShader.includes(FRAG_LIGHTS_END_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(
-            FRAG_LIGHTS_END_ANCHOR,
-            PBR_CLOUD_SHADOW_LIGHTS_END
-          );
-        }
-      } else if (withVehicleShading) {
-        if (shader.vertexShader.includes(VERT_COMMON_ANCHOR)) {
-          shader.vertexShader = shader.vertexShader.replace(VERT_COMMON_ANCHOR, PBR_VERT_VEHICLE_PARS);
-        }
-        if (shader.vertexShader.includes(VERT_COLOR_ANCHOR)) {
-          shader.vertexShader = shader.vertexShader.replace(VERT_COLOR_ANCHOR, PBR_VERT_VEHICLE_COLOR);
-        }
-        if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(
-            FRAG_COMMON_ANCHOR,
-            FRAG_COMMON_ANCHOR + '\n' + PBR_FRAG_VEHICLE_PARS
-          );
-        }
+  const patch = (shader: THREE.WebGLProgramParametersWithUniforms): void => {
+    if (needsWorldHook) {
+      shader.uniforms.uZeldaWorldOrigin = ZELDA_WORLD_UNIFORMS.uZeldaWorldOrigin;
+      shader.uniforms.uZeldaTime = ZELDA_WORLD_UNIFORMS.uZeldaTime;
+      shader.uniforms.uZeldaCloudShadowStrength = ZELDA_WORLD_UNIFORMS.uZeldaCloudShadowStrength;
+      shader.uniforms.uZeldaCloudWind = ZELDA_WORLD_UNIFORMS.uZeldaCloudWind;
+      shader.uniforms.uZeldaCliffLight = ZELDA_WORLD_UNIFORMS.uZeldaCliffLight;
+      shader.uniforms.uZeldaCliffDark = ZELDA_WORLD_UNIFORMS.uZeldaCliffDark;
+      shader.uniforms.uZeldaMacroSun = ZELDA_WORLD_UNIFORMS.uZeldaMacroSun;
+      shader.uniforms.uZeldaMacroCool = ZELDA_WORLD_UNIFORMS.uZeldaMacroCool;
+      if (withTerrainCliff) {
+        shader.uniforms.uCliffMap = { value: params.cliffMap ?? null };
+        shader.uniforms.uCliffNormalMap = { value: params.cliffNormalMap ?? null };
+        shader.uniforms.uCliffRoughnessMap = { value: params.cliffRoughnessMap ?? null };
+      }
+
+      if (shader.vertexShader.includes(VERT_COMMON_ANCHOR)) {
+        shader.vertexShader = shader.vertexShader.replace(VERT_COMMON_ANCHOR, PBR_VERT_WORLD_PARS);
+      }
+      if (shader.vertexShader.includes(VERT_WORLDPOS_ANCHOR)) {
+        shader.vertexShader = shader.vertexShader.replace(VERT_WORLDPOS_ANCHOR, PBR_VERT_WORLD_POS);
+      }
+      if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          FRAG_COMMON_ANCHOR,
+          FRAG_COMMON_ANCHOR +
+            '\n' +
+            PBR_FRAG_WORLD_UNIFORMS +
+            (withTerrainCliff ? '\n' + PBR_FRAG_CLIFF_UNIFORMS : '')
+        );
+      }
+      if (withTerrainCliff) {
         if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_FRAG_VEHICLE_COLOR);
+          shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_TERRAIN_COLOR_INJECT);
         }
         if (shader.fragmentShader.includes(FRAG_ROUGHNESS_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_FRAG_VEHICLE_ROUGHNESS);
+          shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_TERRAIN_ROUGHNESS_INJECT);
         }
-        if (shader.fragmentShader.includes(FRAG_METALNESS_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(FRAG_METALNESS_ANCHOR, PBR_FRAG_VEHICLE_METALNESS);
+        if (shader.fragmentShader.includes(FRAG_NORMAL_MAPS_ANCHOR)) {
+          shader.fragmentShader = shader.fragmentShader.replace(FRAG_NORMAL_MAPS_ANCHOR, PBR_TERRAIN_NORMAL_INJECT);
         }
-        if (shader.fragmentShader.includes(FRAG_EMISSIVE_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(FRAG_EMISSIVE_ANCHOR, PBR_FRAG_VEHICLE_EMISSIVE);
-        }
-      } else if (withMicroDetail) {
-        shader.uniforms.uMicroDetailStrength = uniforms.uMicroDetailStrength;
-        if (shader.vertexShader.includes(VERT_COMMON_ANCHOR)) {
-          shader.vertexShader = shader.vertexShader.replace(VERT_COMMON_ANCHOR, PBR_VERT_MICRO_PARS);
-        }
-        if (shader.vertexShader.includes(VERT_WORLDPOS_ANCHOR)) {
-          shader.vertexShader = shader.vertexShader.replace(VERT_WORLDPOS_ANCHOR, PBR_VERT_MICRO_POS);
-        }
-        if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(FRAG_COMMON_ANCHOR, PBR_FRAG_MICRO_PARS);
-        }
+      } else if (withHighwayMarkings) {
         if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_FRAG_MICRO_COLOR);
+          shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_ROAD_COLOR_INJECT);
         }
         if (shader.fragmentShader.includes(FRAG_ROUGHNESS_ANCHOR)) {
-          shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_FRAG_MICRO_ROUGHNESS);
+          shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_ROAD_ROUGHNESS_INJECT);
+        }
+      } else if (withCurbMarkings) {
+        if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
+          shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_CURB_COLOR_INJECT);
         }
       }
-    };
-  }
+      if (withCloudShadows && shader.fragmentShader.includes(FRAG_LIGHTS_END_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_LIGHTS_END_ANCHOR, PBR_CLOUD_SHADOW_LIGHTS_END);
+      }
+    } else if (withVehicleShading) {
+      if (shader.vertexShader.includes(VERT_COMMON_ANCHOR)) {
+        shader.vertexShader = shader.vertexShader.replace(VERT_COMMON_ANCHOR, PBR_VERT_VEHICLE_PARS);
+      }
+      if (shader.vertexShader.includes(VERT_COLOR_ANCHOR)) {
+        shader.vertexShader = shader.vertexShader.replace(VERT_COLOR_ANCHOR, PBR_VERT_VEHICLE_COLOR);
+      }
+      if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          FRAG_COMMON_ANCHOR,
+          FRAG_COMMON_ANCHOR + '\n' + PBR_FRAG_VEHICLE_PARS
+        );
+      }
+      if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_FRAG_VEHICLE_COLOR);
+      }
+      if (shader.fragmentShader.includes(FRAG_ROUGHNESS_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_FRAG_VEHICLE_ROUGHNESS);
+      }
+      if (shader.fragmentShader.includes(FRAG_METALNESS_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_METALNESS_ANCHOR, PBR_FRAG_VEHICLE_METALNESS);
+      }
+      if (shader.fragmentShader.includes(FRAG_EMISSIVE_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_EMISSIVE_ANCHOR, PBR_FRAG_VEHICLE_EMISSIVE);
+      }
+      if (withClearcoat && shader.fragmentShader.includes(FRAG_LIGHTS_PHYSICAL_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          FRAG_LIGHTS_PHYSICAL_ANCHOR,
+          PBR_FRAG_VEHICLE_CLEARCOAT_MASK
+        );
+      }
+    } else if (withMicroDetail) {
+      shader.uniforms.uMicroDetailStrength = uniforms.uMicroDetailStrength;
+      if (shader.vertexShader.includes(VERT_COMMON_ANCHOR)) {
+        shader.vertexShader = shader.vertexShader.replace(VERT_COMMON_ANCHOR, PBR_VERT_MICRO_PARS);
+      }
+      if (shader.vertexShader.includes(VERT_WORLDPOS_ANCHOR)) {
+        shader.vertexShader = shader.vertexShader.replace(VERT_WORLDPOS_ANCHOR, PBR_VERT_MICRO_POS);
+      }
+      if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_COMMON_ANCHOR, PBR_FRAG_MICRO_PARS);
+      }
+      if (shader.fragmentShader.includes(FRAG_COLOR_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_COLOR_ANCHOR, PBR_FRAG_MICRO_COLOR);
+      }
+      if (shader.fragmentShader.includes(FRAG_ROUGHNESS_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_FRAG_MICRO_ROUGHNESS);
+      }
+    }
+
+    // Skin: keep authored roughnessMap detail but clamp into a natural matte-satin window
+    if (isSkin && shader.fragmentShader.includes(FRAG_ROUGHNESS_ANCHOR)) {
+      shader.fragmentShader = shader.fragmentShader.replace(FRAG_ROUGHNESS_ANCHOR, PBR_FRAG_SKIN_ROUGHNESS);
+    }
+
+    // Shared sun/atmosphere uniforms (aerial in-scatter fog + rim) — appended, never removing anchors
+    const needsSunUniforms = withAtmosFog || withRim;
+    if (needsSunUniforms) {
+      shader.uniforms.uZeldaSunDir = ZELDA_WORLD_UNIFORMS.uZeldaSunDir;
+      shader.uniforms.uZeldaSunGlow = ZELDA_WORLD_UNIFORMS.uZeldaSunGlow;
+      shader.uniforms.uZeldaInscatter = ZELDA_WORLD_UNIFORMS.uZeldaInscatter;
+      let pars = ZELDA_ATMOS_FOG_PARS_GLSL;
+      if (withRim) {
+        shader.uniforms.uZeldaRimColor = ZELDA_WORLD_UNIFORMS.uZeldaRimColor;
+        shader.uniforms.uZeldaRimStrength = ZELDA_WORLD_UNIFORMS.uZeldaRimStrength;
+        pars +=
+          PBR_FRAG_RIM_PARS +
+          `#define ZELDA_RIM_GAIN ${rimGain.toFixed(3)}\n#define ZELDA_RIM_POWER ${rimPower.toFixed(2)}\n` +
+          (isSkin ? '#define ZELDA_SKIN\n' : '');
+      }
+      if (shader.fragmentShader.includes(FRAG_COMMON_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_COMMON_ANCHOR, FRAG_COMMON_ANCHOR + '\n' + pars);
+      }
+      if (withRim && shader.fragmentShader.includes(FRAG_LIGHTS_END_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_LIGHTS_END_ANCHOR, PBR_FRAG_RIM_LIGHTS_END);
+      }
+      if (withAtmosFog && shader.fragmentShader.includes(FRAG_FOG_ANCHOR)) {
+        shader.fragmentShader = shader.fragmentShader.replace(FRAG_FOG_ANCHOR, ZELDA_ATMOS_FOG_GLSL);
+      }
+    }
+  };
+
+  mat.onBeforeCompile = patch;
+  // If another system later chains/replaces onBeforeCompile, fold its source into the key so the
+  // chained variant always gets its own GL program (never a silent cache collision).
+  mat.customProgramCacheKey = () =>
+    mat.onBeforeCompile === patch ? cacheKey : `${cacheKey}|${mat.onBeforeCompile.toString()}`;
 
   return mat;
 }
@@ -1010,16 +1268,41 @@ export function convertMaterialToZeldaToon(
     metalness = typeof std.metalness === 'number' && std.metalness > 0.05 ? std.metalness : inferred.metalness;
   }
 
+  // Textured/named skin (e.g. FanDebiao_Face_SkinMat): natural matte-satin, full normalMap detail,
+  // authored roughnessMap drives micro-variation (clamped in-shader), zero procedural grain overlay.
+  const srcNameLc = (src.name || '').toLowerCase();
+  const isSkin =
+    opts.surfaceKind === 'skin' ||
+    ((opts.surfaceKind === undefined || opts.surfaceKind === 'auto' || opts.surfaceKind === 'fabric') &&
+      SKIN_NAME_RE.test(srcNameLc) &&
+      !srcNameLc.includes('surface'));
+  let envMapIntensity =
+    opts.envMapIntensity ?? (metalness > 0.4 || roughness < 0.3 ? 1.35 : inferred.envMapIntensity);
+  let microDetailStrength = opts.microDetailStrength;
+  let normalScale = std.normalScale ? std.normalScale.clone() : undefined;
+  if (isSkin) {
+    roughness = std.roughnessMap ? 1.0 : 0.62;
+    metalness = 0;
+    envMapIntensity = Math.min(envMapIntensity, 0.4);
+    if (std.map) microDetailStrength = 0;
+    if (std.normalMap) {
+      normalScale = normalScale ?? new THREE.Vector2(1, 1);
+      // Guard against near-zero authored scales that would flatten sculpted facial detail
+      if (Math.abs(normalScale.x) < 0.6) normalScale.x = Math.sign(normalScale.x || 1) * 1.0;
+      if (Math.abs(normalScale.y) < 0.6) normalScale.y = Math.sign(normalScale.y || 1) * 1.0;
+    }
+  }
+
   const mat = createZeldaToonMaterial({
     name: src.name || undefined,
     color: useVC ? 0xffffff : std.color ? std.color.clone() : 0xffffff,
     map: std.map ?? null,
     normalMap: std.normalMap ?? null,
-    normalScale: std.normalScale ? std.normalScale.clone() : undefined,
+    normalScale,
     roughnessMap: std.roughnessMap ?? null,
     roughness,
     metalness,
-    envMapIntensity: opts.envMapIntensity ?? (metalness > 0.4 || roughness < 0.3 ? 1.35 : inferred.envMapIntensity),
+    envMapIntensity,
     vertexColors: useVC,
     transparent: src.transparent,
     opacity: src.opacity,
@@ -1028,8 +1311,8 @@ export function convertMaterialToZeldaToon(
     alphaTest: src.alphaTest,
     emissive: std.emissive ? std.emissive.clone() : 0x000000,
     emissiveIntensity: std.emissiveIntensity ?? 0,
-    surfaceKind: opts.surfaceKind,
-    microDetailStrength: opts.microDetailStrength,
+    surfaceKind: isSkin ? 'skin' : opts.surfaceKind,
+    microDetailStrength,
   });
 
   if (opts.markShared) {

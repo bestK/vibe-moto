@@ -222,7 +222,23 @@ html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-pill-btn,
   font-family: var(--vm-font-ui, 'Silkscreen', monospace);
 }
 
+.vfx-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vfx-pill-icon .vm-px-icon {
+  width: 15px;
+  height: 15px;
+  image-rendering: auto;
+  shape-rendering: geometricPrecision;
+}
+
 .vfx-pill-btn--tray {
+  min-width: 34px;
+  padding: 0 9px;
   border-color: var(--vm-gold, #ffbe3b);
   background: rgba(30, 24, 12, 0.94);
   color: var(--vm-gold, #ffbe3b);
@@ -1251,7 +1267,11 @@ html[data-layout-tier='compact'] .vfx-skill-slot {
   height: 48px;
 }
 
-/* --- Coarse Pointer Touch Target Guarantee (>= 36px) --- */
+/* --- Coarse Pointer Touch Target Guarantee (>= 36px) & Hide Desktop Keycaps --- */
+html[data-pointer='coarse'] .vfx-pill-btn kbd {
+  display: none !important;
+}
+
 html[data-pointer='coarse'] .vfx-relic-exit-btn {
   min-height: 36px;
   min-width: 44px;
@@ -1371,7 +1391,7 @@ html[data-layout-tier='mobile-portrait'] .vfx-skill-slot__name {
 /* --- Tablet Tier (1024x768, 768x1024) --- */
 html[data-layout-tier='tablet'] .vfx-skill-dock {
   bottom: max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px));
-  max-width: calc(100vw - 2 * (var(--vm-joy-size, 112px) + var(--vm-edge-gap, 12px) + 12px));
+  max-width: calc(100vw - 376px);
 }
 
 html[data-layout-tier='tablet'] .vfx-skill-dock.is-collapsed .vfx-utility-strip {
@@ -1390,7 +1410,7 @@ html[data-layout-tier='tablet'][data-mode='on-foot'][data-skill-tray='collapsed'
 html[data-layout-tier='tablet'] .vfx-skill-dock.is-on-foot.is-collapsed {
   left: max(var(--vm-edge-gap, 12px), var(--vm-safe-left, 0px));
   right: auto;
-  bottom: calc(max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px)) + var(--vm-joy-size, 112px) + 8px);
+  bottom: calc(max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px)) + var(--vm-joy-size, 120px) + 46px);
   transform: none;
   max-width: calc(28vw - 16px);
 }
@@ -1417,13 +1437,13 @@ html[data-layout-tier='mobile-landscape'] .vfx-label-short {
 }
 
 html[data-layout-tier='mobile-landscape'] .vfx-skill-dock {
-  bottom: max(var(--vm-edge-gap, 8px), var(--vm-safe-bottom, 0px));
-  max-width: calc(100vw - 2 * (max(var(--vm-joy-size, 90px), 104px) + var(--vm-edge-gap, 8px) + 10px));
+  bottom: max(6px, var(--vm-safe-bottom, 0px));
+  max-width: calc(100vw - 364px);
 }
 
 html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vfx-skill-dock.is-expanded,
 html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-expanded.is-relic-active {
-  max-width: min(360px, calc(100vw - 2 * (max(var(--vm-joy-size, 90px), 104px) + var(--vm-edge-gap, 8px) + 10px)));
+  max-width: min(360px, calc(100vw - 364px));
 }
 
 html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vfx-skill-dock.is-expanded .vfx-utility-strip,
@@ -1459,14 +1479,14 @@ html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-collapsed .vfx-pill
   font-size: 10.5px;
 }
 
-/* On-foot collapsed: tucked cleanly above left joystick (x < 28%W -> 0% center occlusion) */
+/* On-foot collapsed: sits cleanly in bottom gap between left joystick and build hotbar (clears onboarding tutorial!) */
 html[data-layout-tier='mobile-landscape'][data-mode='on-foot'][data-skill-tray='collapsed'] .vfx-skill-dock,
 html[data-layout-tier='mobile-landscape'] .vfx-skill-dock.is-on-foot.is-collapsed {
-  left: max(var(--vm-edge-gap, 8px), var(--vm-safe-left, 0px));
+  left: calc(max(6px, var(--vm-safe-left, 0px)) + var(--vm-joy-size, 102px) + 18px);
   right: auto;
-  bottom: calc(max(var(--vm-edge-gap, 8px), var(--vm-safe-bottom, 0px)) + var(--vm-joy-size, 90px) + 8px);
+  bottom: max(6px, var(--vm-safe-bottom, 0px));
   transform: none;
-  max-width: 140px;
+  max-width: 56px;
 }
 
 /* Ultra-compact 2-row Relic HUD on Mobile Landscape (bottom <= 90px < 26% of 375px) */
@@ -1652,11 +1672,11 @@ html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-on-foot.is-collapsed
   max-width: 148px;
 }
 
-/* Expanded 10-Skill Strip: above joysticks, <= 52px tall -> top >= 499px > 74% of 667px (0% center occlusion!) */
+/* Expanded 10-Skill Strip: above joystick + right PUBG cluster (0px overlap!) */
 html[data-layout-tier='mobile-portrait'] .vfx-skill-dock.is-expanded {
   left: 50%;
   right: auto;
-  bottom: calc(max(10px, var(--vm-safe-bottom, 0px)) + var(--vm-joy-size, 96px) + 8px);
+  bottom: calc(max(10px, var(--vm-safe-bottom, 0px)) + var(--vm-pubg-cluster-h, 146px) + 8px);
   transform: translateX(-50%);
   width: calc(100vw - 20px);
   max-width: calc(100vw - 20px);

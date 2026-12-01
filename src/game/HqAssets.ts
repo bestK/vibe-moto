@@ -215,6 +215,76 @@ export interface HqHumanRig {
   preserveModelColors: boolean;
   weapons: HqWeaponSlots;
   gripMorphMeshes: THREE.Mesh[];
+  /** Soft per-shoe ground contact shadows (root-local, tracked to Foot.L/R while walking; hidden while riding). */
+  shoeShadows?: THREE.Mesh[];
+}
+
+let _hqShoeShadowMat: THREE.MeshBasicMaterial | null = null;
+let _hqShoeShadowGeo: THREE.PlaneGeometry | null = null;
+function createHqShoeShadows(root: THREE.Group): THREE.Mesh[] {
+  if (!_hqShoeShadowMat) {
+    _hqShoeShadowMat = new THREE.MeshBasicMaterial({
+      name: 'hq_shoe_contact_shadow',
+      map: getHqContactShadowTexture(),
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false,
+    });
+  }
+  if (!_hqShoeShadowGeo) {
+    _hqShoeShadowGeo = new THREE.PlaneGeometry(0.2, 0.36);
+    _hqShoeShadowGeo.rotateX(-Math.PI / 2);
+  }
+  const out: THREE.Mesh[] = [];
+  for (let i = 0; i < 2; i++) {
+    const m = new THREE.Mesh(_hqShoeShadowGeo, _hqShoeShadowMat);
+    m.name = i === 0 ? 'hq_shoe_shadow_L' : 'hq_shoe_shadow_R';
+    m.position.set(i === 0 ? 0.11 : -0.11, 0.018, 0);
+    m.renderOrder = 2;
+    m.castShadow = false;
+    m.receiveShadow = false;
+    m.frustumCulled = false;
+    root.add(m);
+    out.push(m);
+  }
+  return out;
+}
+
+const _shoeTmpA = new THREE.Vector3();
+const _shoeTmpB = new THREE.Vector3();
+/** Pins each soft shoe contact shadow under its foot (root-local), shrinking as the foot lifts. */
+function updateHqShoeShadows(rig: HqHumanRig, visible: boolean, airBlend: number): void {
+  const shadows = rig.shoeShadows;
+  if (!shadows || shadows.length < 2) return;
+  const show = visible && airBlend < 0.55;
+  shadows[0].visible = show;
+  shadows[1].visible = show;
+  if (!show) return;
+  rig.root.updateMatrixWorld(true);
+  const sides: readonly ['footl' | 'footr', 'footlend' | 'footrend'][] = [
+    ['footl', 'footlend'],
+    ['footr', 'footrend'],
+  ];
+  for (let i = 0; i < 2; i++) {
+    const foot = rig.bones[sides[i][0]];
+    if (!foot) continue;
+    const toe = rig.bones[sides[i][1]];
+    foot.getWorldPosition(_shoeTmpA);
+    if (toe) {
+      toe.getWorldPosition(_shoeTmpB);
+      _shoeTmpA.lerp(_shoeTmpB, 0.45);
+    }
+    rig.root.worldToLocal(_shoeTmpA);
+    const lift = Math.max(0, _shoeTmpA.y - 0.06);
+    const s = Math.max(0.35, 1 - lift * 2.6) * (1 - airBlend);
+    const sh = shadows[i];
+    sh.position.set(_shoeTmpA.x, 0.018, _shoeTmpA.z);
+    sh.scale.set(s, 1, s);
+  }
 }
 
 export interface HqJumpAnimState {
@@ -500,6 +570,13 @@ function extractInstancedSpec(
     vehicleShading: Boolean(profile.vehicleKind),
   });
 
+  if (profile.vehicleKind) {
+    // Glossy masked automotive clearcoat + punchier HDR head/tail-lights for traffic
+    const upgraded = upgradeVehicleMaterialToClearcoat(material);
+    material.dispose();
+    return { geometry: merged, material: upgraded };
+  }
+
   return { geometry: merged, material };
 }
 
@@ -637,6 +714,316 @@ function extractUvGeometry(root: THREE.Group): THREE.BufferGeometry {
   return out ?? new THREE.BoxGeometry(1, 1, 1);
 }
 
+// ---------------------------------------------------------------------------
+// AAA hero-vehicle material helpers (automotive clearcoat, metallic flake,
+// treaded rubber, soft contact shadow & glow textures)
+// ---------------------------------------------------------------------------
+
+/** Generates a smooth power-of-two RGBA radial falloff texture (no DOM canvas needed). */
+function buildRadialFalloffTexture(
+  size: number,
+  rgb: readonly [number, number, number],
+  falloff: (d: number) => number
+): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = ((x + 0.5) / size) * 2 - 1;
+      const v = ((y + 0.5) / size) * 2 - 1;
+      const d = Math.min(1, Math.sqrt(u * u + v * v));
+      const a = Math.max(0, Math.min(1, falloff(d)));
+      const i = (y * size + x) * 4;
+      data[i] = rgb[0];
+      data[i + 1] = rgb[1];
+      data[i + 2] = rgb[2];
+      data[i + 3] = Math.round(a * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+let _hqContactShadowTex: THREE.DataTexture | null = null;
+/**
+ * Soft dark contact-shadow blob (dense umbra core, long feathered penumbra) used to ground
+ * tires, shoes and traffic undercarriages onto the asphalt.
+ */
+export function getHqContactShadowTexture(): THREE.Texture {
+  if (!_hqContactShadowTex) {
+    _hqContactShadowTex = buildRadialFalloffTexture(64, [6, 7, 10], (d) => {
+      const umbra = 1 - THREE.MathUtils.smoothstep(d, 0.0, 0.55);
+      const penumbra = Math.pow(1 - THREE.MathUtils.smoothstep(d, 0.12, 1.0), 1.6);
+      return umbra * 0.55 + penumbra * 0.6;
+    });
+  }
+  return _hqContactShadowTex;
+}
+
+let _hqRadialGlowTex: THREE.DataTexture | null = null;
+/** Soft additive white radial glow (headlight pools, exhaust heat bloom, nitro sparks). */
+export function getHqRadialGlowTexture(): THREE.Texture {
+  if (!_hqRadialGlowTex) {
+    _hqRadialGlowTex = buildRadialFalloffTexture(64, [255, 255, 255], (d) => {
+      const core = Math.pow(1 - THREE.MathUtils.smoothstep(d, 0.0, 0.35), 2.0);
+      const halo = Math.pow(1 - d, 2.4);
+      return core * 0.6 + halo * 0.7;
+    });
+  }
+  return _hqRadialGlowTex;
+}
+
+let _hqVehicleShadowTex: THREE.DataTexture | null = null;
+let _hqVehicleShadowMat: THREE.MeshBasicMaterial | null = null;
+const _hqVehicleShadowGeos = new Map<string, THREE.BufferGeometry>();
+
+/**
+ * Soft rounded-rectangle undercarriage contact shadow for instanced traffic.
+ * Returns an InstancedMesh-ready spec (ground plane at y≈0.035, footprint sized to the vehicle)
+ * that can share the exact same instance matrices as the vehicle body so cars never float.
+ */
+export function getHqVehicleContactShadowSpec(
+  kind: 'sedan' | 'raceCar' | 'police' | 'truck'
+): { geometry: THREE.BufferGeometry; material: THREE.MeshBasicMaterial } {
+  if (!_hqVehicleShadowTex) {
+    const size = 64;
+    const data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const u = Math.abs(((x + 0.5) / size) * 2 - 1);
+        const v = Math.abs(((y + 0.5) / size) * 2 - 1);
+        // Signed distance to a rounded rectangle (normalized), feathered outward
+        const qx = Math.max(u - 0.52, 0);
+        const qy = Math.max(v - 0.62, 0);
+        const dist = Math.sqrt(qx * qx + qy * qy) / 0.42;
+        const a = Math.pow(1 - THREE.MathUtils.smoothstep(dist, 0.0, 1.0), 1.45);
+        const i = (y * size + x) * 4;
+        data[i] = 5;
+        data[i + 1] = 6;
+        data[i + 2] = 9;
+        data[i + 3] = Math.round(Math.min(1, a) * 255);
+      }
+    }
+    _hqVehicleShadowTex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    _hqVehicleShadowTex.magFilter = THREE.LinearFilter;
+    _hqVehicleShadowTex.minFilter = THREE.LinearMipmapLinearFilter;
+    _hqVehicleShadowTex.generateMipmaps = true;
+    _hqVehicleShadowTex.needsUpdate = true;
+  }
+  if (!_hqVehicleShadowMat) {
+    _hqVehicleShadowMat = new THREE.MeshBasicMaterial({
+      name: 'hq_vehicle_contact_shadow',
+      map: _hqVehicleShadowTex,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false,
+    });
+  }
+  let geo = _hqVehicleShadowGeos.get(kind);
+  if (!geo) {
+    const dims =
+      kind === 'truck' ? [3.3, 8.6] : kind === 'police' ? [2.55, 5.3] : kind === 'raceCar' ? [2.5, 5.1] : [2.45, 5.0];
+    geo = new THREE.PlaneGeometry(dims[0], dims[1]);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, 0.035, 0);
+    _hqVehicleShadowGeos.set(kind, geo);
+  }
+  return { geometry: geo, material: _hqVehicleShadowMat };
+}
+
+const HQ_FLAKE_VERT_PARS = /* glsl */ `
+#include <common>
+varying vec3 vHqFlakePos;
+`;
+const HQ_FLAKE_VERT_POS = /* glsl */ `
+#include <begin_vertex>
+vHqFlakePos = position;
+`;
+const HQ_FLAKE_FRAG_PARS = /* glsl */ `
+#include <common>
+varying vec3 vHqFlakePos;
+uniform float uHqFlakeStrength;
+uniform float uHqFlakeScale;
+float hqFlakeHash( vec3 p ) {
+	p = fract( p * 0.3183099 + vec3( 0.71, 0.113, 0.419 ) );
+	p *= 17.0;
+	return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) );
+}
+`;
+// Metallic flake: per-micro-cell randomized base-layer normals (under the smooth clearcoat)
+// sparkle in sun highlights; fades by screen-space footprint to avoid distant shimmer.
+const HQ_FLAKE_FRAG_NORMAL = /* glsl */ `
+#include <normal_fragment_maps>
+{
+	vec3 hqFp = vHqFlakePos * uHqFlakeScale;
+	vec3 hqCell = floor( hqFp );
+	vec3 hqFn = vec3( hqFlakeHash( hqCell ), hqFlakeHash( hqCell + 17.31 ), hqFlakeHash( hqCell + 41.73 ) ) * 2.0 - 1.0;
+	float hqFade = 1.0 - smoothstep( 0.35, 1.15, length( fwidth( hqFp ) ) );
+	normal = normalize( normal + normalize( hqFn + 1e-4 ) * uHqFlakeStrength * hqFade );
+}
+`;
+
+interface HqClearcoatPaintParams {
+  name: string;
+  color: THREE.ColorRepresentation;
+  metalness?: number;
+  roughness?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  envMapIntensity?: number;
+  flakeStrength?: number;
+  flakeScale?: number;
+}
+
+/**
+ * Forza-style automotive clearcoat lacquer: metallic base coat with sparkling flake normals under a
+ * mirror-smooth clearcoat (MeshPhysicalMaterial clearcoat 0.92 / clearcoatRoughness 0.09) that catches
+ * crisp sunset PMREM reflections.
+ */
+function createHqClearcoatPaint(p: HqClearcoatPaintParams): THREE.MeshPhysicalMaterial {
+  const mat = new THREE.MeshPhysicalMaterial({
+    name: p.name,
+    color: p.color,
+    metalness: p.metalness ?? 0.58,
+    roughness: p.roughness ?? 0.34,
+    clearcoat: p.clearcoat ?? 0.92,
+    clearcoatRoughness: p.clearcoatRoughness ?? 0.09,
+    envMapIntensity: p.envMapIntensity ?? 1.75,
+  });
+  const flakeStrength = p.flakeStrength ?? 0.34;
+  if (flakeStrength > 0.001) {
+    const flakeUniforms = {
+      uHqFlakeStrength: { value: flakeStrength },
+      uHqFlakeScale: { value: p.flakeScale ?? 210 },
+    };
+    mat.userData.hqFlakeUniforms = flakeUniforms;
+    mat.customProgramCacheKey = () => 'hq-clearcoat-flake-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uHqFlakeStrength = flakeUniforms.uHqFlakeStrength;
+      shader.uniforms.uHqFlakeScale = flakeUniforms.uHqFlakeScale;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', HQ_FLAKE_VERT_PARS)
+        .replace('#include <begin_vertex>', HQ_FLAKE_VERT_POS);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', HQ_FLAKE_FRAG_PARS)
+        .replace('#include <normal_fragment_maps>', HQ_FLAKE_FRAG_NORMAL);
+    };
+  }
+  return mat;
+}
+
+const HQ_TREAD_VERT_PARS = /* glsl */ `
+#include <common>
+varying vec3 vHqTreadPos;
+varying vec3 vHqTreadNrm;
+`;
+const HQ_TREAD_VERT_POS = /* glsl */ `
+#include <begin_vertex>
+vHqTreadPos = position;
+vHqTreadNrm = normal;
+`;
+const HQ_TREAD_FRAG_PARS = /* glsl */ `
+#include <common>
+varying vec3 vHqTreadPos;
+varying vec3 vHqTreadNrm;
+float hqTreadGroove() {
+	// Wheel spins about local X: chevron tread blocks wrap the contact face (radial normals only)
+	vec3 n = normalize( vHqTreadNrm );
+	float face = smoothstep( 0.55, 0.85, length( n.yz ) );
+	float ang = atan( vHqTreadPos.z, vHqTreadPos.y ) * 0.1591549;
+	float chevron = fract( ang * 26.0 + abs( vHqTreadPos.x ) * 2.6 );
+	float groove = smoothstep( 0.0, 0.06, chevron ) * ( 1.0 - smoothstep( 0.2, 0.27, chevron ) );
+	float centerRib = 1.0 - smoothstep( 0.012, 0.02, abs( vHqTreadPos.x ) );
+	return clamp( max( groove, centerRib * 0.8 ), 0.0, 1.0 ) * face;
+}
+`;
+const HQ_TREAD_FRAG_COLOR = /* glsl */ `
+#include <color_fragment>
+float hqTread = hqTreadGroove();
+diffuseColor.rgb *= mix( 1.3, 0.4, hqTread );
+`;
+const HQ_TREAD_FRAG_ROUGH = /* glsl */ `
+#include <roughnessmap_fragment>
+// Worn rubber tread blocks catch a soft satin sheen; grooves stay fully matte
+roughnessFactor = clamp( mix( roughnessFactor - 0.1, 0.98, hqTread ), 0.0, 1.0 );
+`;
+
+/** Matte vulcanized treaded rubber (roughness 0.86) with procedural chevron tread grooves. */
+function applyHqTireTread(mat: THREE.MeshStandardMaterial): void {
+  // Chain any existing shared-shader hook (fog / aerial perspective etc.) instead of replacing it
+  const prevHook = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey();
+  mat.customProgramCacheKey = () => `${prevKey}|hq-tire-tread-v1`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevHook.call(mat, shader, renderer);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', HQ_TREAD_VERT_PARS)
+      .replace('#include <begin_vertex>', HQ_TREAD_VERT_POS);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', HQ_TREAD_FRAG_PARS)
+      .replace('#include <color_fragment>', HQ_TREAD_FRAG_COLOR)
+      .replace('#include <roughnessmap_fragment>', HQ_TREAD_FRAG_ROUGH);
+  };
+}
+
+const HQ_VEHICLE_CC_INJECT = /* glsl */ `
+#include <lights_physical_fragment>
+#ifdef USE_CLEARCOAT
+	// Clearcoat only on lacquered paint panels + windows (tires, trim & lights stay non-glossy)
+	material.clearcoat *= clamp( vVehicleMask.x + vVehicleMask.y * 0.85, 0.0, 1.0 );
+#endif
+`;
+const HQ_VEHICLE_EMISSIVE_BOOST = /* glsl */ `
+#include <emissivemap_fragment>
+totalEmissiveRadiance += diffuseColor.rgb * ( clamp( vVehicleMask.z, 0.0, 1.0 ) * 1.85 );
+`;
+
+/**
+ * Upgrades an instanced automotive PBR material (per-vertex paint/glass/emissive masks) into a
+ * MeshPhysicalMaterial with a masked automotive clearcoat and punchier HDR head/tail-lights,
+ * while chaining the original shader hook so all existing per-part shading is preserved.
+ */
+function upgradeVehicleMaterialToClearcoat(base: THREE.MeshStandardMaterial): THREE.MeshPhysicalMaterial {
+  const phys = new THREE.MeshPhysicalMaterial({
+    name: base.name,
+    color: base.color.clone(),
+    vertexColors: base.vertexColors,
+    roughness: base.roughness,
+    metalness: base.metalness,
+    envMapIntensity: Math.max(2.2, base.envMapIntensity * 1.35),
+    emissive: base.emissive.clone(),
+    emissiveIntensity: base.emissiveIntensity,
+    transparent: base.transparent,
+    opacity: base.opacity,
+    side: base.side,
+    flatShading: base.flatShading,
+    clearcoat: 0.96,
+    clearcoatRoughness: 0.075,
+  });
+  phys.userData = { ...base.userData };
+  const baseHook = base.onBeforeCompile;
+  const baseKey = base.customProgramCacheKey();
+  phys.customProgramCacheKey = () => `${baseKey}|hq-vehicle-cc-v1`;
+  phys.onBeforeCompile = (shader, renderer) => {
+    baseHook.call(base, shader, renderer);
+    if (shader.fragmentShader.includes('varying vec3 vVehicleMask')) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <lights_physical_fragment>', HQ_VEHICLE_CC_INJECT)
+        .replace('#include <emissivemap_fragment>', HQ_VEHICLE_EMISSIVE_BOOST);
+    }
+  };
+  return phys;
+}
+
 function prepareSuperbikeMaster(scene: THREE.Group): THREE.Group {
   scene.updateMatrixWorld(true);
   scene.traverse((obj) => {
@@ -651,103 +1038,105 @@ function prepareSuperbikeMaster(scene: THREE.Group): THREE.Group {
       const name = m.name || '';
       const lower = name.toLowerCase();
       const hasVC = Boolean(mesh.geometry?.getAttribute('color')) && name === '';
-      let rimColor = 0xfff7dc;
-      let rimStrength = 0.44;
-      let rimPower = 2.3;
-      let shadowTint = 0x6c90df;
-      let shadowTintStrength = 0.5;
-      let specularColor = 0xfff8e6;
-      let specularStrength: number | undefined;
-      let specularPower: number | undefined;
+
+      // Lacquered bodywork (delivery scooters keep master paint) & clear-coated carbon fiber
+      if (name === 'bike_primary' || name === 'bike_accent' || name === 'bike_carbon') {
+        const isCarbon = name === 'bike_carbon';
+        const paint = createHqClearcoatPaint({
+          name,
+          color: std.color ? std.color.clone() : 0xffffff,
+          metalness: isCarbon ? 0.24 : 0.44,
+          roughness: isCarbon ? 0.42 : 0.27,
+          clearcoat: isCarbon ? 0.88 : 0.96,
+          clearcoatRoughness: isCarbon ? 0.11 : 0.08,
+          envMapIntensity: isCarbon ? 1.4 : 2.05,
+          flakeStrength: isCarbon ? 0.12 : 0.34,
+          flakeScale: isCarbon ? 90 : 210,
+        });
+        paint.userData.hqShared = true;
+        m.dispose();
+        return paint;
+      }
       let transparent = m.transparent;
       let opacity = m.opacity;
       let depthWrite = m.depthWrite;
       let emissive = std.emissive ? std.emissive.clone() : new THREE.Color(0x000000);
       let emissiveIntensity = std.emissiveIntensity ?? 0;
 
-      if (name === 'bike_primary' || name === 'bike_accent') {
-        rimColor = 0xfff7dc;
-        rimStrength = 0.5;
-        rimPower = 2.2;
-        specularColor = 0xfff9ea;
-        specularStrength = 0.36;
-        specularPower = 34;
-      } else if (name === 'bike_chrome' || name === 'bike_exhaust_tip') {
-        rimColor = 0xffffff;
-        rimStrength = 0.66;
-        rimPower = 1.85;
-        specularColor = 0xffffff;
-        specularStrength = 0.6;
-        specularPower = 44;
+      // Explicit calibrated PBR targets per authored part (sun-catching chrome/alloy, matte treaded rubber,
+      // satin leather, HDR LEDs that clear the ~0.92 bloom threshold)
+      let roughness: number | undefined;
+      let metalness: number | undefined;
+      let envMapIntensity: number | undefined;
+      let isTire = false;
+
+      if (name === 'bike_chrome') {
+        roughness = 0.11;
+        metalness = 0.95;
+        envMapIntensity = 2.25;
+      } else if (name === 'bike_exhaust_tip') {
+        // Heat-blued titanium tailpipe tips
+        roughness = 0.13;
+        metalness = 0.94;
+        envMapIntensity = 2.2;
+        emissive = new THREE.Color(0x1d3cff);
+        emissiveIntensity = Math.max(0.14, emissiveIntensity);
       } else if (name === 'bike_gold') {
-        rimColor = 0xffea9e;
-        rimStrength = 0.54;
-        rimPower = 2.0;
-        specularColor = 0xfff0b0;
-        specularStrength = 0.54;
-        specularPower = 38;
+        roughness = 0.14;
+        metalness = 0.92;
+        envMapIntensity = 2.1;
       } else if (name === 'bike_windscreen') {
-        rimColor = 0xdff6ff;
-        rimStrength = 0.58;
-        rimPower = 1.8;
-        specularColor = 0xffffff;
-        specularStrength = 0.56;
-        specularPower = 48;
+        roughness = 0.04;
+        metalness = 0.12;
+        envMapIntensity = 2.15;
         transparent = true;
-        opacity = 0.56;
+        opacity = 0.52;
         depthWrite = false;
       } else if (name === 'bike_tire') {
-        // Subtle cool-sky rim bounce keeps tires sculpted in chase view instead of flat black!
-        rimColor = 0xd0e4ff;
-        rimStrength = 0.28;
-        rimPower = 2.45;
-        shadowTint = 0x6e8fd6;
-        shadowTintStrength = 0.42;
-        specularStrength = 0.05;
-        specularPower = 18;
+        roughness = 0.86;
+        metalness = 0.0;
+        envMapIntensity = 0.32;
+        isTire = true;
       } else if (name === 'bike_seat') {
-        rimColor = 0xffeec8;
-        rimStrength = 0.24;
-        rimPower = 2.7;
-        specularStrength = 0.06;
-        specularPower = 16;
-      } else if (name === 'bike_carbon') {
-        rimColor = 0xffeec8;
-        rimStrength = 0.3;
-        rimPower = 2.6;
-        specularStrength = 0.18;
-        specularPower = 26;
+        roughness = 0.64;
+        metalness = 0.02;
+        envMapIntensity = 0.55;
       } else if (name === 'bike_headlight') {
-        emissive = new THREE.Color(0xfff6cf);
-        emissiveIntensity = Math.max(1.25, emissiveIntensity);
-        rimStrength = 0.18;
-        specularStrength = 0.15;
+        emissive = new THREE.Color(0xfff4dc);
+        emissiveIntensity = Math.max(2.8, emissiveIntensity);
+        roughness = 0.08;
+        metalness = 0.0;
+        envMapIntensity = 1.25;
       } else if (name === 'bike_drl' || name === 'delivery_drl') {
-        emissive = std.emissive && std.emissive.getHex() !== 0 ? std.emissive.clone() : new THREE.Color(0xc2f0ff);
-        emissiveIntensity = Math.max(1.15, emissiveIntensity);
-        rimStrength = 0.16;
-        specularStrength = 0;
+        emissive = std.emissive && std.emissive.getHex() !== 0 ? std.emissive.clone() : new THREE.Color(0x7fe9ff);
+        emissiveIntensity = Math.max(2.4, emissiveIntensity);
+        roughness = 0.1;
+        metalness = 0.0;
       } else if (name === 'bike_dash' || name === 'delivery_phone_scr') {
         emissive = std.emissive && std.emissive.getHex() !== 0 ? std.emissive.clone() : new THREE.Color(0x3cf0e4);
-        emissiveIntensity = Math.max(1.1, emissiveIntensity);
-        rimStrength = 0.14;
-        specularStrength = 0.12;
+        emissiveIntensity = Math.max(1.6, emissiveIntensity);
+        roughness = 0.1;
+        metalness = 0.0;
       } else if (name === 'bike_taillight') {
-        emissive = new THREE.Color(0xff2042);
-        emissiveIntensity = Math.max(1.35, emissiveIntensity);
-        rimStrength = 0.2;
-        specularStrength = 0.18;
+        emissive = new THREE.Color(0xff1438);
+        emissiveIntensity = Math.max(3.4, emissiveIntensity);
+        roughness = 0.08;
+        metalness = 0.0;
+        envMapIntensity = 1.3;
       } else if (name === 'delivery_reflect') {
         emissive = new THREE.Color(0xdceaff);
-        emissiveIntensity = Math.max(0.55, emissiveIntensity);
-        rimColor = 0xffffff;
-        rimStrength = 0.56;
-        specularStrength = 0.42;
-        specularPower = 36;
-      } else if (lower.includes('logo') || lower.includes('white') || lower.includes('plate') || lower.includes('cup')) {
-        rimStrength = 0.42;
-        specularStrength = 0.22;
-        specularPower = 28;
+        emissiveIntensity = Math.max(0.6, emissiveIntensity);
+        roughness = 0.16;
+        metalness = 0.75;
+        envMapIntensity = 1.7;
+      } else if (lower.includes('plate') || lower.includes('white') || lower.includes('logo') || lower.includes('cup')) {
+        roughness = 0.3;
+        metalness = 0.04;
+        envMapIntensity = 1.0;
+      } else if (lower.includes('bag')) {
+        roughness = 0.78;
+        metalness = 0.0;
+        envMapIntensity = 0.45;
       }
 
       const toon = createZeldaToonMaterial({
@@ -761,15 +1150,12 @@ function prepareSuperbikeMaster(scene: THREE.Group): THREE.Group {
         side: m.side,
         emissive,
         emissiveIntensity,
-        rimColor,
-        rimStrength,
-        rimPower,
-        shadowTint,
-        shadowTintStrength,
-        specularColor,
-        specularStrength,
-        specularPower,
+        roughness,
+        metalness,
+        envMapIntensity,
+        microDetailStrength: isTire ? 0 : undefined,
       });
+      if (isTire) applyHqTireTread(toon);
       toon.userData.hqShared = true;
       m.dispose();
       return toon;
@@ -1278,35 +1664,32 @@ export function cloneHqSuperbike(
   const isDedicatedDelivery = dedicatedScene !== null;
   const clone = (dedicatedScene ?? bank.superbikeScene).clone(true);
 
+  // Forza-style glossy automotive clearcoat lacquer (metallic flake base + mirror clearcoat) per bike
   const primaryMat = isDedicatedDelivery
     ? null
-    : createZeldaToonMaterial({
+    : createHqClearcoatPaint({
         name: 'bike_primary',
-        color: zeldaToneHex(primaryHex, 1.06, 0.82),
-        rimColor: 0xfff7dc,
-        rimStrength: 0.5,
-        rimPower: 2.2,
-        shadowTint: 0x6c90df,
-        shadowTintStrength: 0.5,
-        specularColor: 0xfff9ea,
-        specularStrength: 0.36,
-        specularPower: 34,
+        color: zeldaToneHex(primaryHex, 1.14, 0.8),
+        metalness: 0.44,
+        roughness: 0.27,
+        clearcoat: 0.96,
+        clearcoatRoughness: 0.08,
+        envMapIntensity: 2.05,
+        flakeStrength: 0.34,
       });
   if (primaryMat) primaryMat.userData.hqOwned = true;
 
   const accentMat = isDedicatedDelivery
     ? null
-    : createZeldaToonMaterial({
+    : createHqClearcoatPaint({
         name: 'bike_accent',
-        color: zeldaToneHex(accentHex, 1.04, 0.84),
-        rimColor: 0xfff8e2,
-        rimStrength: 0.46,
-        rimPower: 2.25,
-        shadowTint: 0x6f92df,
-        shadowTintStrength: 0.5,
-        specularColor: 0xfff9ea,
-        specularStrength: 0.34,
-        specularPower: 32,
+        color: zeldaToneHex(accentHex, 1.12, 0.82),
+        metalness: 0.38,
+        roughness: 0.27,
+        clearcoat: 0.96,
+        clearcoatRoughness: 0.085,
+        envMapIntensity: 1.95,
+        flakeStrength: 0.26,
       });
   if (accentMat) accentMat.userData.hqOwned = true;
 
@@ -1480,25 +1863,82 @@ export function cloneHqHumanCharacter(
       !isEyeOrVisor &&
       (lname.includes('polish') || lname.includes('pomade') || lname.includes('leather'));
     const isBodySkin = hasVC || lname.includes('skinmat') || lname.includes('hand_mat');
+    const isNamedSkin = !hasVC && (lname.includes('skinmat') || lname.includes('hand_mat'));
+    const isSclera = lname.includes('sclera');
+    const isIrisOrPupil = lname.includes('iris') || lname.includes('pupil');
+    const srcStd = m as THREE.MeshStandardMaterial;
+    const hasRoughnessMap = Boolean(srcStd.roughnessMap);
+    const hasDetailMaps = Boolean(srcStd.map || srcStd.normalMap || srcStd.roughnessMap);
+
+    // Skin calibration (matte-satin 0.58-0.72, never waxy):
+    //  - roughnessMap present (e.g. FanDebiao_Face_SkinMat): factor 1.0 so the authored map drives
+    //    roughness unscaled (its G channel spans ~0.55-0.88, mean ~0.67) instead of a flat 0.88 multiply.
+    //  - named untextured skin (body/hands): 0.66 satin.
+    //  - vertex-colored stylized avatars keep their established matte 0.86 look.
+    const skinRoughness = hasRoughnessMap ? 1.0 : isNamedSkin ? 0.66 : 0.86;
 
     const pbr = convertMaterialToZeldaToon(m, hasVC, {
-      surfaceKind: isMetal ? 'metal' : isEyeOrVisor ? 'glass' : isGlossyFinish ? 'paint' : 'fabric',
+      surfaceKind: isMetal
+        ? 'metal'
+        : isSclera
+          ? 'matte'
+          : isEyeOrVisor
+            ? 'glass'
+            : isGlossyFinish
+              ? 'paint'
+              : 'fabric',
       roughness: isGlint
         ? 0.2
         : isMetal
           ? 0.2
-          : isEyeOrVisor
-            ? 0.1
-            : isGlossyFinish
-              ? 0.28
-              : isBodySkin
-                ? 0.88
-                : 0.84,
-      metalness: isMetal ? 0.9 : isEyeOrVisor ? 0.25 : isGlossyFinish ? 0.08 : 0.0,
-      envMapIntensity: isMetal ? 1.65 : isEyeOrVisor ? 1.8 : isGlossyFinish ? 0.85 : 0.3,
-      microDetailStrength: isMetal || isEyeOrVisor || isGlint || isGlossyFinish ? 0 : 0.2,
+          : isSclera
+            ? 0.62
+            : isIrisOrPupil
+              ? 0.05
+              : isEyeOrVisor
+                ? 0.1
+                : isGlossyFinish
+                  ? 0.28
+                  : isBodySkin
+                    ? skinRoughness
+                    : hasRoughnessMap
+                      ? 1.0
+                      : 0.84,
+      metalness: isMetal ? 0.9 : isSclera || isIrisOrPupil ? 0.0 : isEyeOrVisor ? 0.25 : isGlossyFinish ? 0.08 : 0.0,
+      envMapIntensity: isMetal
+        ? 1.65
+        : isSclera
+          ? 0.4
+          : isIrisOrPupil
+            ? 1.6
+            : isEyeOrVisor
+              ? 1.8
+              : isGlossyFinish
+                ? 0.85
+                : isNamedSkin
+                  ? 0.45
+                  : 0.3,
+      // Never overlay procedural micro-grain on authored texture/normal detail (keeps face sculpt clean)
+      microDetailStrength:
+        isMetal || isEyeOrVisor || isGlint || isGlossyFinish || isSclera || isIrisOrPupil || hasDetailMaps
+          ? 0
+          : 0.2,
       preserveVertexColors: true,
     });
+    if (isIrisOrPupil) {
+      // Wet, lively corneal glint on iris/pupil (clean specular, no metallic tint)
+      pbr.envMapIntensity = 1.6;
+    }
+    if (srcStd.normalMap && !pbr.normalMap) {
+      pbr.normalMap = srcStd.normalMap;
+      if (srcStd.normalScale) pbr.normalScale.copy(srcStd.normalScale);
+    }
+    if (srcStd.roughnessMap && !pbr.roughnessMap) {
+      pbr.roughnessMap = srcStd.roughnessMap;
+    }
+    if (srcStd.map && !pbr.map) {
+      pbr.map = srcStd.map;
+    }
     if (isGlint) {
       pbr.emissive.setHex(0xffffff);
       pbr.emissiveIntensity = Math.max(0.65, pbr.emissiveIntensity);
@@ -1638,6 +2078,7 @@ export function cloneHqHumanCharacter(
     preserveModelColors: shouldPreserve,
     weapons,
     gripMorphMeshes,
+    shoeShadows: createHqShoeShadows(root),
   };
   // Apply relaxed natural standing pose immediately so character never T-poses!
   poseHqHumanWalking(rig, 0, 0, 0);
@@ -1829,6 +2270,8 @@ export function poseHqHumanRiding(
   }
   rig.model.position.y = -tuck * 0.02;
   rig.model.scale.set(1, 1, 1);
+  // Seated on the bike: the bike's own tire contact shadows ground the rider
+  updateHqShoeShadows(rig, false, 0);
 }
 
 function clamp01(v: number): number {
@@ -2190,6 +2633,9 @@ export function poseHqHumanWalking(
   const clampedSY = Math.max(0.90, Math.min(1.06, stretchY));
   const scaleXZ = 1 / Math.sqrt(clampedSY);
   rig.model.scale.set(scaleXZ, clampedSY, scaleXZ);
+
+  // Soft grounded per-shoe contact shadows tracking the planted feet
+  updateHqShoeShadows(rig, true, air);
 }
 
 export function cloneHqDeliveryBox(

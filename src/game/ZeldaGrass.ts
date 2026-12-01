@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ARCADE_CITY_CONFIG } from './ArcadeCityLandmark';
 import {
   CURB_WIDTH,
   ROAD_HALF_WIDTH,
@@ -12,11 +13,13 @@ import {
 import { ZELDA_CLOUD_SHADOW_GLSL, ZELDA_WORLD_UNIFORMS } from './ZeldaToon';
 
 const GRASS_CELL = 1.75;
-const MAX_GRASS_INSTANCES = 1800;
-const MAX_FLOWER_INSTANCES = 260;
+const MAX_GRASS_INSTANCES = 2250;
+const MAX_FLOWER_INSTANCES = 1150;
 
 const GAS_STATION_STOPS = [420, 1620] as const;
 const DINER_STOPS = [900, 2100] as const;
+const ARCADE_COS = Math.cos(ARCADE_CITY_CONFIG.rotationY);
+const ARCADE_SIN = Math.sin(ARCADE_CITY_CONFIG.rotationY);
 
 interface GrassTierConfig {
   radiusM: number;
@@ -32,8 +35,8 @@ const GRASS_TIER_CONFIGS: readonly GrassTierConfig[] = [
   {
     radiusM: 26,
     innerDenseM: 15,
-    maxGrass: 560,
-    maxFlowers: 80,
+    maxGrass: 760,
+    maxFlowers: 340,
     fadeStart: 17,
     fadeEnd: 26,
   },
@@ -41,29 +44,30 @@ const GRASS_TIER_CONFIGS: readonly GrassTierConfig[] = [
   {
     radiusM: 36,
     innerDenseM: 22,
-    maxGrass: 1180,
-    maxFlowers: 165,
+    maxGrass: 1500,
+    maxFlowers: 720,
     fadeStart: 24,
     fadeEnd: 36,
   },
-  // Tier 2: Crisp HD (1750 volumetric 7-blade tussocks × 31 tris = ~54k tris in 1 draw call, 55-60 FPS!)
+  // Tier 2: Crisp HD (2200 volumetric tussocks + 1120 lush 4-blossom wildflower bouquets in 2 draw calls)
   {
     radiusM: 44,
-    innerDenseM: 26,
-    maxGrass: 1750,
-    maxFlowers: 250,
-    fadeStart: 28,
+    innerDenseM: 28,
+    maxGrass: 2200,
+    maxFlowers: 1120,
+    fadeStart: 29,
     fadeEnd: 44,
   },
 ];
 
-// Curated Hyrule Field wildflower palette (golden buttercup, warm daisy cream, Silent Princess sky-cyan, Hyrule apricot)
+// Sunny meadow wildflower palette matching style-reference.jpg: bright buttercup yellow (#ffd633) & crisp daisy white (#fffdf0)
 const FLOWER_PALETTE_DAY = [
-  new THREE.Color('#ffe042'), // Buttercup gold
-  new THREE.Color('#fff9e4'), // Sunlit meadow daisy
-  new THREE.Color('#7ae0ff'), // Silent Princess pale cyan
-  new THREE.Color('#ffb35c'), // Warm apricot blossom
-  new THREE.Color('#ffe866'), // Bright dandelion
+  new THREE.Color('#ffd633'), // Vibrant buttercup yellow
+  new THREE.Color('#fffdf0'), // Crisp sunlit daisy white
+  new THREE.Color('#ffc41c'), // Warm golden marigold
+  new THREE.Color('#fffdf0'), // Crisp sunlit daisy white (weighted)
+  new THREE.Color('#ffe052'), // Sunshine meadow yellow
+  new THREE.Color('#ffd633'), // Vibrant buttercup yellow (weighted)
 ] as const;
 
 interface BladeSpec {
@@ -187,8 +191,9 @@ function createGrassTuftGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Builds a stylized BOTW wildflower cluster geometry (2 slender stems + 2 crisp 5-petal cupped blossoms).
- * `uv.y < 0.65` encodes stem vertices; `uv.y >= 0.7` encodes petal vertices (`uv.x = 0` center, `1` outer petal).
+ * Builds a lush 4-blossom wildflower bouquet geometry (4 stems + 4 large 6-petal cupped blossoms)
+ * matching style-reference.jpg's cheerful golden-yellow & white daisy clusters!
+ * `uv.y < 0.65` encodes stem vertices; `uv.y >= 0.7` encodes petal vertices (`uv.x = 0` golden heart, `1` outer petal).
  */
 function createWildflowerGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
@@ -196,37 +201,43 @@ function createWildflowerGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
 
   const flowers = [
-    { ox: -0.13, oz: -0.06, h: 0.48, r: 0.145, tiltX: 0.14, tiltZ: -0.08 },
-    { ox: 0.14, oz: 0.09, h: 0.38, r: 0.12, tiltX: -0.11, tiltZ: 0.12 },
+    { ox: -0.20, oz: -0.11, h: 0.44, r: 0.20, tiltX: 0.16, tiltZ: -0.10, faceTiltX: -0.24, faceTiltZ: 0.14 },
+    { ox: 0.22, oz: 0.13, h: 0.36, r: 0.18, tiltX: -0.14, tiltZ: 0.14, faceTiltX: 0.22, faceTiltZ: -0.16 },
+    { ox: 0.13, oz: -0.22, h: 0.31, r: 0.16, tiltX: 0.10, tiltZ: 0.12, faceTiltX: 0.14, faceTiltZ: 0.24 },
+    { ox: -0.15, oz: 0.20, h: 0.28, r: 0.145, tiltX: -0.12, tiltZ: -0.10, faceTiltX: -0.18, faceTiltZ: -0.22 },
   ];
 
   for (const f of flowers) {
     const stemBase = positions.length / 3;
-    const sw = 0.024;
+    const sw = 0.028;
+    const cx = f.ox + f.tiltX * 0.42;
+    const cy = f.h + 0.014;
+    const cz = f.oz + f.tiltZ * 0.42;
+
     positions.push(
       f.ox - sw, 0.0, f.oz,
       f.ox + sw, 0.0, f.oz,
-      f.ox + f.tiltX * 0.42, f.h, f.oz + f.tiltZ * 0.42
+      cx, f.h, cz
     );
     uvs.push(0.5, 0.0, 0.5, 0.0, 0.5, 0.58);
     indices.push(stemBase, stemBase + 1, stemBase + 2);
 
-    const cx = f.ox + f.tiltX * 0.42;
-    const cy = f.h + 0.012;
-    const cz = f.oz + f.tiltZ * 0.42;
     const centerIdx = positions.length / 3;
-    positions.push(cx, cy - 0.016, cz);
+    positions.push(cx, cy - 0.012, cz);
     uvs.push(0.0, 0.92);
 
-    const petals = 5;
+    const petals = 6;
     const ringStart = positions.length / 3;
     for (let p = 0; p < petals * 2; p++) {
       const ang = (p / (petals * 2)) * Math.PI * 2;
       const isTip = p % 2 === 0;
-      const rad = isTip ? f.r : f.r * 0.44;
-      const lift = isTip ? 0.042 : 0.01;
-      positions.push(cx + Math.cos(ang) * rad, cy + lift, cz + Math.sin(ang) * rad);
-      uvs.push(isTip ? 1.0 : 0.45, 0.95);
+      const rad = isTip ? f.r : f.r * 0.64;
+      const px = Math.cos(ang) * rad;
+      const pz = Math.sin(ang) * rad;
+      // Gentle cupped upward lift + slight outward face tilt so blossoms read plump from low chase cam!
+      const lift = (isTip ? 0.062 : 0.022) + px * f.faceTiltX + pz * f.faceTiltZ;
+      positions.push(cx + px, cy + lift, cz + pz);
+      uvs.push(isTip ? 1.0 : 0.42, 0.95);
     }
 
     for (let p = 0; p < petals * 2; p++) {
@@ -348,40 +359,44 @@ varying vec3 vWorldViewDir;
 void main() {
 	float h = clamp( vUv.y, 0.0, 1.0 );
 
-	// Seamless BOTW ground-matched root -> rich vivid meadow mid -> warm sunlit curved tip
-	vec3 rootCol = uGroundColor * mix( 0.78, 0.95, smoothstep( 0.0, 0.30, h ) );
-	vec3 midCol = mix( uGroundColor * 0.98, uMidColor, 0.66 );
+	// Seamless ground-matched root -> vibrant sunlit emerald mid -> bright lime-gold tip (no dark spikes!)
+	vec3 rootCol = uGroundColor * mix( 0.96, 1.0, smoothstep( 0.0, 0.28, h ) );
+	vec3 midCol = mix( uGroundColor, uMidColor, 0.72 );
 	vec3 tipCol = mix( uTipColor, uGustTipColor, vGust * 0.72 );
-	vec3 col = mix( rootCol, midCol, smoothstep( 0.08, 0.56, h ) );
+	vec3 col = mix( rootCol, midCol, smoothstep( 0.12, 0.58, h ) );
 	col = mix( col, tipCol, smoothstep( 0.56, 1.0, h ) );
-	col *= mix( vec3( 1.0 ), vInstanceTint, smoothstep( 0.05, 0.45, h ) );
+	col *= mix( vec3( 1.0 ), vInstanceTint, smoothstep( 0.10, 0.48, h ) );
 
 	// Soft cylindrical rounding highlight across blade width (replaces flat card look with organic roundness)
-	float roundProfile = 0.94 + 0.09 * sin( clamp( vUv.x, 0.0, 1.0 ) * 3.14159265 );
-	col *= mix( 1.0, roundProfile, smoothstep( 0.1, 0.6, h ) );
+	float roundProfile = 0.95 + 0.08 * sin( clamp( vUv.x, 0.0, 1.0 ) * 3.14159265 );
+	col *= mix( 1.0, roundProfile, smoothstep( 0.12, 0.6, h ) );
 
-	// Cloud shadow darkens grass equally with terrain while tinting shaded blades gently cool Hyrule emerald
+	// Cloud shadow darkens grass equally with terrain while tinting shaded blades gently cool emerald
 	float cloudLight = vCloudLight;
-	vec3 shadowCool = mix( vec3( 0.80, 0.89, 1.0 ), vec3( 1.0 ), cloudLight );
+	vec3 shadowCool = mix( vec3( 0.84, 0.92, 1.0 ), vec3( 1.0 ), cloudLight );
 
-	// Blend base normal with pure terrain-up (0,1,0) so root lighting matches ground 1:1 with zero polygon seam!
+	// Blend base normal with pure terrain-up (0,1,0) so root lighting matches ground 1:1 with zero seam!
 	vec3 bladeN = normalize( vWorldNormal );
 	if ( !gl_FrontFacing ) {
 		bladeN.xz = -bladeN.xz;
 	}
-	vec3 N = normalize( mix( vec3( 0.0, 1.0, 0.0 ), bladeN, smoothstep( 0.18, 0.82, h ) * 0.65 ) );
+	vec3 N = normalize( mix( vec3( 0.0, 1.0, 0.0 ), bladeN, smoothstep( 0.22, 0.85, h ) * 0.55 ) );
 	float ndotl = clamp( dot( N, uSunDir ) * 0.5 + 0.5, 0.0, 1.0 );
-	// Soft wrapped BOTW shading (eliminates harsh dark/light flat paper facets between adjacent blades)
-	float softSun = mix( 0.78, 1.06, smoothstep( 0.12, 0.88, ndotl ) ) * cloudLight;
+	// Soft wrapped sunlit shading calibrated to match PBR meadow ground brightness
+	float softSun = mix( 0.86, 1.12, smoothstep( 0.10, 0.86, ndotl ) ) * cloudLight;
 
 	vec3 viewDir = normalize( vWorldViewDir );
-	// Translucent sunlit subsurface glow through slender upper tips
-	float backLight = pow( clamp( dot( -viewDir, uSunDir ), 0.0, 1.0 ), 2.6 ) * h * h * cloudLight * uDaylight;
-	float rimGlow = pow( 1.0 - abs( dot( N, viewDir ) ), 2.2 ) * h * 0.10 * cloudLight * uDaylight;
+	// Translucent sunlit subsurface glow through slender upper tips (sun-tinted, strongest when backlit)
+	float backLight = pow( clamp( dot( -viewDir, uSunDir ), 0.0, 1.0 ), 2.4 ) * h * h * cloudLight * uDaylight;
+	float rimGlow = pow( 1.0 - abs( dot( N, viewDir ) ), 2.0 ) * h * h * 0.14 * cloudLight * uDaylight;
+	vec3 sssCol = mix( uGustTipColor, uSunColor * vec3( 1.0, 0.97, 0.72 ), 0.36 );
+	// Very subtle root grounding (never dark spikes!)
+	float rootAo = mix( 0.93, 1.0, smoothstep( 0.0, 0.26, h ) );
 	vec3 directTerm = col * uSunColor * softSun;
-	vec3 skyTerm = col * mix( vec3( 0.42, 0.58, 0.82 ), uHemiSkyColor, 0.5 ) * ( 0.28 * cloudLight + 0.18 );
-	vec3 lit = ( directTerm + skyTerm ) * shadowCool
-		+ uGustTipColor * ( backLight * 0.16 + rimGlow + vGust * h * h * cloudLight * uDaylight * 0.045 );
+	vec3 skyTerm = col * mix( vec3( 0.45, 0.68, 0.88 ), uHemiSkyColor, 0.55 ) * ( 0.34 * cloudLight + 0.24 );
+	vec3 lit = ( directTerm + skyTerm ) * shadowCool * rootAo
+		+ sssCol * ( backLight * 0.38 + rimGlow )
+		+ uGustTipColor * ( vGust * h * h * cloudLight * uDaylight * 0.05 );
 
 	// Seamless Three.js linear fog integration
 	float fogFactor = smoothstep( uFogNear, uFogFar, vFogDepth );
@@ -434,7 +449,7 @@ void main() {
 	float flutter = sin( uTime * 4.8 + worldXS.x * 0.72 + worldXS.y * 0.58 ) * 0.14;
 	vGust = gustCrest;
 
-	vec3 localPos = position * vec3( 1.0, max( 0.0, distScale ), 1.0 );
+	vec3 localPos = position * max( 0.0, distScale );
 	float hMask = clamp( position.y / 0.65, 0.0, 1.0 );
 	hMask *= hMask;
 
@@ -468,12 +483,15 @@ void main() {
 	float isPetal = step( 0.65, vUv.y );
 	float cloudLight = vCloudLight;
 
-	// Golden-warm flower heart blending out into crisp sunlit petal hue
-	vec3 petalCol = mix( vec3( 1.0, 0.74, 0.18 ), vFlowerColor, smoothstep( 0.05, 0.52, vUv.x ) );
+	// Warm golden daisy heart blending cleanly out into crisp bright sunlit yellow/white petals
+	vec3 petalCol = mix( vec3( 1.0, 0.56, 0.04 ), vFlowerColor, smoothstep( 0.20, 0.48, vUv.x ) );
 	vec3 baseCol = mix( uStemColor, petalCol, isPetal );
 
 	float nightGlow = ( 1.0 - uDaylight ) * isPetal * 0.35;
-	vec3 lit = baseCol * ( uSunColor * ( 0.84 * cloudLight + 0.18 ) + vec3( 0.18, 0.24, 0.34 ) ) + petalCol * ( nightGlow + vGust * isPetal * 0.05 * cloudLight );
+	// Bright crisp sunlit blossoms matching style-reference.jpg (never muddy grey in shadow)
+	vec3 petalLight = uSunColor * ( 0.82 * cloudLight + 0.32 ) + vec3( 0.26, 0.32, 0.40 );
+	vec3 stemLight = uSunColor * ( 0.84 * cloudLight + 0.20 ) + vec3( 0.20, 0.28, 0.36 );
+	vec3 lit = baseCol * mix( stemLight, petalLight, isPetal ) + petalCol * ( nightGlow + vGust * isPetal * 0.06 * cloudLight );
 
 	float fogFactor = smoothstep( uFogNear, uFogFar, vFogDepth );
 	lit = mix( lit, uFogColor, fogFactor );
@@ -484,7 +502,7 @@ void main() {
 }
 `;
 
-function isInsideLandmarkApron(ws: number, lat: number): boolean {
+function isInsideLandmarkApron(wx: number, ws: number, lat: number): boolean {
   const wrappedS = wrapTrackS(ws);
   if (lat > 7.5 && lat < 29.0) {
     for (let i = 0; i < GAS_STATION_STOPS.length; i++) {
@@ -493,6 +511,19 @@ function isInsideLandmarkApron(ws: number, lat: number): boolean {
   } else if (lat < -7.5 && lat > -29.0) {
     for (let i = 0; i < DINER_STOPS.length; i++) {
       if (Math.abs(signedTrackDelta(wrappedS, DINER_STOPS[i])) < 14.0) return true;
+    }
+  }
+  // Exact rotated-OBB exclusion for Victoria Arcade City stone plaza, front welcome apron, steps & bollards
+  const dS = signedTrackDelta(wrappedS, ARCADE_CITY_CONFIG.worldS);
+  if (Math.abs(dS) < 26.0) {
+    const dx = wx - ARCADE_CITY_CONFIG.worldX;
+    if (Math.abs(dx) < 26.0) {
+      const dz = -dS;
+      const lx = dx * ARCADE_COS - dz * ARCADE_SIN;
+      const lz = dx * ARCADE_SIN + dz * ARCADE_COS;
+      if (Math.abs(lx) < 17.4 && lz > -11.5 && lz < 15.8) {
+        return true;
+      }
     }
   }
   return false;
@@ -628,8 +659,8 @@ export class ZeldaGrassSystem {
     const gu = this.grassMat.uniforms;
     gu.uFadeStart.value = cfg.fadeStart;
     gu.uFadeEnd.value = cfg.fadeEnd;
-    this.flowerMat.uniforms.uFadeStart.value = cfg.fadeStart * 0.80;
-    this.flowerMat.uniforms.uFadeEnd.value = cfg.fadeEnd * 0.86;
+    this.flowerMat.uniforms.uFadeStart.value = cfg.fadeStart * 0.92;
+    this.flowerMat.uniforms.uFadeEnd.value = cfg.fadeEnd;
 
     // Match grass root to actual photographic aerial_grass_rock average coastal turf albedo * biome tint!
     const rootTint = (gu.uGroundColor.value as THREE.Color).copy(terrainTint);
@@ -652,16 +683,17 @@ export class ZeldaGrassSystem {
       this._tipCol.set('#587a3c');
       this._gustTipCol.set('#809a4e');
     } else {
-      // Natural sunlit coastal olive-emerald turf matching real aerial_grass_rock photo texture
-      this._midCol.set('#4c6428').lerp(rootTint, 0.45);
-      this._tipCol.set('#748636');
-      this._gustTipCol.set('#a2ac4e');
+      // Seamless ground-matched sunlit emerald-lime meadow (#58be38 -> #78d446 -> golden-lime tip)
+      rootTint.set('#49a82b').multiply(this._tint.copy(terrainTint).multiplyScalar(1.0 / 0.72));
+      this._midCol.set('#64c43a').lerp(rootTint, 0.25);
+      this._tipCol.set('#90e24e');
+      this._gustTipCol.set('#ccf472');
     }
 
     (gu.uMidColor.value as THREE.Color).copy(this._midCol);
     (gu.uTipColor.value as THREE.Color).copy(this._tipCol);
     (gu.uGustTipColor.value as THREE.Color).copy(this._gustTipCol);
-    (this.flowerMat.uniforms.uStemColor.value as THREE.Color).copy(terrainTint).multiplyScalar(0.65);
+    (this.flowerMat.uniforms.uStemColor.value as THREE.Color).copy(rootTint);
 
     this._sunDir
       .copy(sunLight.position)
@@ -670,7 +702,7 @@ export class ZeldaGrassSystem {
     (gu.uSunDir.value as THREE.Vector3).copy(this._sunDir);
     (gu.uSunColor.value as THREE.Color)
       .copy(sunLight.color)
-      .multiplyScalar(THREE.MathUtils.clamp(sunLight.intensity * 0.34, 0.40, 0.96));
+      .multiplyScalar(THREE.MathUtils.clamp(sunLight.intensity * 0.34, 0.42, 1.06));
     (gu.uHemiSkyColor.value as THREE.Color).copy(hemiLight.color);
     (gu.uFogColor.value as THREE.Color).copy(fog.color);
     gu.uFogNear.value = fog.near;
@@ -758,13 +790,16 @@ export class ZeldaGrassSystem {
         const patchWave =
           Math.sin(cellCenterWx * 0.13 + rowWs * 0.09) *
           Math.cos(cellCenterWx * 0.07 - rowWs * 0.11);
+        // Lush meadow: dense 3-tuft clumps in drift patches, fuller silhouettes everywhere else
         const tuftCount = isInner
-          ? h0 < 0.56 + patchWave * 0.22
-            ? 2
-            : h0 < 0.88
-              ? 1
-              : 0
-          : h0 < 0.62 + patchWave * 0.18
+          ? h0 < 0.26 + patchWave * 0.2
+            ? 3
+            : h0 < 0.66 + patchWave * 0.18
+              ? 2
+              : h0 < 0.94
+                ? 1
+                : 0
+          : h0 < 0.72 + patchWave * 0.18
             ? 1
             : 0;
         if (tuftCount === 0) continue;
@@ -789,7 +824,7 @@ export class ZeldaGrassSystem {
           const absLat = Math.abs(lat);
           if (absLat < roadClearMin) continue;
 
-          if (absLat < 30.0 && isInsideLandmarkApron(ws, lat)) continue;
+          if (absLat < 52.0 && isInsideLandmarkApron(wx, ws, lat)) continue;
 
           const wy = openWorldGroundY(wx, ws);
 
@@ -800,17 +835,17 @@ export class ZeldaGrassSystem {
           }
 
           const vergeScale = absLat < vergeBandEnd
-            ? 0.70 + ((absLat - roadClearMin) / (vergeBandEnd - roadClearMin)) * 0.30
+            ? 0.72 + ((absLat - roadClearMin) / (vergeBandEnd - roadClearMin)) * 0.28
             : 1.0;
           const farScale = isInner ? 1.0 : 1.08;
-          // Keep lateral scale restrained so individual blades stay slender & botanical, never fat cards!
-          const scX = (0.82 + hScale * 0.44) * farScale;
-          const scZ = (0.82 + hash1(sK + 157) * 0.44) * farScale;
-          const scY = (0.74 + hScale * 0.54) * vergeScale;
+          // Slightly fuller arched meadow tufts so grass reads as soft lush lawn rather than isolated spikes
+          const scX = (0.94 + hScale * 0.48) * farScale;
+          const scZ = (0.94 + hash1(sK + 157) * 0.48) * farScale;
+          const scY = (0.64 + hScale * 0.44) * vergeScale;
 
           d.position.set(
             dx * GRASS_CELL + 0.5 * GRASS_CELL + offX,
-            wy - 0.04,
+            wy - 0.05,
             localZBase - 0.5 * GRASS_CELL - offS
           );
           // Slight natural pitch/roll jitter (±0.08 rad) breaks vertical uniformity
@@ -821,29 +856,33 @@ export class ZeldaGrassSystem {
           d.updateMatrix();
           this.grassInst.setMatrixAt(grassC, d.matrix);
 
-          // Harmonious painterly meadow variation (gentle emerald-to-sunlit olive, zero dark cutout blotches)
-          const shade = 0.90 + hCol * 0.18;
-          const warm = 0.95 + hash1(sK + 241) * 0.10;
-          tint.setRGB(shade * warm, shade * 1.02, shade * 0.94);
+          // Harmonious painterly meadow variation (gentle emerald-to-sunlit lime, zero dark cutout blotches)
+          const shade = 0.94 + hCol * 0.14;
+          const warm = 0.96 + hash1(sK + 241) * 0.09;
+          tint.setRGB(shade * warm, shade * 1.02, shade * 0.95);
           this.grassInst.setColorAt(grassC, tint);
           grassC++;
 
-          // Scatter crisp Hyrule wildflowers (~22% of inner meadow tufts!)
+          // Abundant joyful yellow & white wildflower clusters along roadsides & meadow drifts like style-reference.jpg
+          const nearVerge = absLat < roadClearMin + 14.0;
+          const flowerBand = patchWave > -0.25 || nearVerge;
+          const flowerChance = isInner
+            ? flowerBand && h0 > 0.02 && h0 < 0.76
+            : h0 > 0.08 && h0 < 0.58;
           if (
-            k === 0 &&
-            isInner &&
+            k <= 1 &&
+            (k === 0 || (nearVerge && hScale > 0.35) || hScale > 0.52) &&
+            flowerChance &&
             flowerC < cfg.maxFlowers &&
-            absLat > roadClearMin + 0.6 &&
-            h0 > 0.14 &&
-            h0 < 0.36
+            absLat > roadClearMin + 0.45
           ) {
-            const fScale = 0.95 + hScale * 0.58;
+            const fScale = (nearVerge ? 0.96 : 0.88) + hScale * 0.38;
             d.position.set(
-              dx * GRASS_CELL + 0.5 * GRASS_CELL + offX + 0.26,
+              dx * GRASS_CELL + 0.5 * GRASS_CELL + offX + (k === 0 ? 0.24 : -0.28),
               wy - 0.03,
-              localZBase - 0.5 * GRASS_CELL - offS - 0.20
+              localZBase - 0.5 * GRASS_CELL - offS + (k === 0 ? -0.18 : 0.26)
             );
-            d.rotation.set(0, (hRot + 0.37) * Math.PI * 2, 0);
+            d.rotation.set(0, (hRot + 0.37 + k * 1.1) * Math.PI * 2, 0);
             d.scale.set(fScale, fScale, fScale);
             d.updateMatrix();
             this.flowerInst.setMatrixAt(flowerC, d.matrix);

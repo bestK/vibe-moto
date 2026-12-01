@@ -174,6 +174,111 @@ function heightFieldToNormalTexture(
 }
 
 /**
+ * 512x1024 lane-aligned packed highway surface map (one 15.2 m x 12 m road tile, repeat 1:1 on road UV):
+ * - R: thermoplastic paint integrity (1 = intact, 0 = chipped / worn through to aggregate)
+ * - G: physically authored roughness — polished longitudinal tire-wear grooves (0.42-0.50) inside the
+ *      8 wheel paths vs matte aggregate (~0.76) and dusty shoulders (~0.80); glossy tar-sealed cracks (0.5)
+ * - B: cavity / grime (1 = clean, lower = tar snakes, paving seams, repair-patch edges, open pores)
+ * Tileable along V so the 12 m UV re-basing of the road ribbon never pops.
+ */
+function createRoadPackedSurfaceMap(): THREE.CanvasTexture {
+  const W = 512;
+  const H = 1024;
+  const [canvas, ctx] = makeSmoothCanvas(W, H);
+  const img = ctx.createImageData(W, H);
+  const d = img.data;
+  const laneCenters = [0.125, 0.375, 0.625, 0.875];
+
+  // Deterministic tileable repair patches (rectangular sealant overlays)
+  const patches: { u0: number; u1: number; v0: number; v1: number }[] = [];
+  for (let i = 0; i < 3; i++) {
+    const pu = 0.08 + hash2(i, 3, 97, 97, 4401) * 0.8;
+    const pv = hash2(i, 7, 97, 97, 4409);
+    const pw = 0.05 + hash2(i, 11, 97, 97, 4421) * 0.09;
+    const ph = 0.04 + hash2(i, 13, 97, 97, 4423) * 0.08;
+    patches.push({ u0: pu, u1: pu + pw, v0: pv, v1: pv + ph });
+  }
+
+  for (let y = 0; y < H; y++) {
+    const v = y / H;
+    for (let x = 0; x < W; x++) {
+      const u = x / W;
+
+      // Rubber-polished wheel paths (matches road shader lanes)
+      let tire = 0;
+      for (let i = 0; i < laneCenters.length; i++) {
+        const lc = laneCenters[i];
+        const dL = (u - (lc - 0.044)) / 0.03;
+        const dR = (u - (lc + 0.044)) / 0.03;
+        tire += Math.exp(-dL * dL) + Math.exp(-dR * dR);
+      }
+      if (tire > 1) tire = 1;
+
+      // Longitudinal micro-grooves (fine across, long along travel direction)
+      const groove = tileNoise2D(u, v, 220, 6, 4507);
+      const grooveFine = tileNoise2D(u, v, 512, 12, 4513);
+      // Isotropic aggregate grain + per-pixel grit
+      const agg = tileNoise2D(u, v, 128, 200, 4519);
+      const grit = hash2(x, y, W, H, 4523);
+
+      const edgeDist = Math.min(u, 1 - u);
+      const shoulder = edgeDist < 0.07 ? (0.07 - edgeDist) / 0.07 : 0;
+
+      // Organic tar-sealed crack network (iso-lines of tileable fbm, concentrated near shoulders/zones)
+      const crackField = tileFbm(u, v, 6, 3, 4547);
+      const crackZone = tileNoise2D(u, v, 3, 4, 4549);
+      const crackW = 0.0042 + crackZone * 0.002;
+      const crackLine = Math.max(0, 1 - Math.abs(crackField - 0.5) / crackW);
+      const crack = crackLine * Math.min(1, Math.max(0, (crackZone - 0.45) * 3.2 + shoulder * 0.8));
+
+      // Longitudinal paving seam under the centre line
+      const seam = Math.exp(-Math.pow((u - 0.5) / 0.0035, 2));
+
+      // Repair patches
+      let patch = 0;
+      let patchEdge = 0;
+      for (let p = 0; p < patches.length; p++) {
+        const pr = patches[p];
+        let pv = v;
+        if (pv < pr.v0) pv += 1; // wrap along V
+        if (u >= pr.u0 && u <= pr.u1 && pv >= pr.v0 && pv <= pr.v1) {
+          patch = 1;
+          const e = Math.min(u - pr.u0, pr.u1 - u, (pv - pr.v0) * 0.8, (pr.v1 - pv) * 0.8);
+          if (e < 0.004) patchEdge = 1 - e / 0.004;
+        }
+      }
+
+      // --- G: roughness ---
+      let rough = 0.78 + (agg - 0.5) * 0.1 + (grit - 0.5) * 0.06 + shoulder * 0.06;
+      const rTrack = 0.42 + (groove - 0.5) * 0.06 + (grooveFine - 0.5) * 0.03 + (grit - 0.5) * 0.02;
+      rough = rough + (rTrack - rough) * tire;
+      rough = rough + (0.64 + (agg - 0.5) * 0.06 - rough) * patch;
+      rough = rough + (0.5 - rough) * crack;
+
+      // --- B: cavity ---
+      let cavity = 1 - crack * 0.62 - seam * 0.28 - patchEdge * 0.35 - patch * 0.1;
+      if (grit < 0.035) cavity -= 0.18;
+      cavity -= (1 - agg) * 0.05;
+
+      // --- R: paint integrity ---
+      const chipField = tileFbm(u, v, 40, 2, 4561) * 0.72 + grit * 0.28;
+      let integrity = 1 - Math.min(1, Math.max(0, (chipField - 0.64) / 0.08));
+      if (grit > 0.965) integrity *= 0.25; // pinhole pores
+      integrity *= 1 - crack * 0.85;
+      integrity *= 1 - tire * 0.18 * (groove > 0.62 ? 1 : 0);
+
+      const idx = (y * W + x) * 4;
+      d[idx] = clampByte(integrity * 255);
+      d[idx + 1] = clampByte(rough * 255);
+      d[idx + 2] = clampByte(cavity * 255);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return toSmoothPbrTexture(canvas, THREE.ClampToEdgeWrapping, THREE.RepeatWrapping, false, 16);
+}
+
+/**
  * 512x512 realistic weathered coastal highway asphalt PBR set (albedo + roughness + tangent normal map).
  * Coarse mineral aggregate grain, polished darker tire tracks, subtle tar seams, weathered golden-amber
  * double centerlines and crisp white dashed lane markings with asphalt pores peeking through!
@@ -361,13 +466,8 @@ function createRoadTextures(): {
       true,
       16
     ),
-    roadRoughnessMap: toSmoothPbrTexture(
-      roughCanvas,
-      THREE.ClampToEdgeWrapping,
-      THREE.RepeatWrapping,
-      false,
-      16
-    ),
+    // Lane-aligned packed PBR surface map (R paint integrity, G roughness w/ tire-wear grooves, B cavity)
+    roadRoughnessMap: createRoadPackedSurfaceMap(),
     roadNormalMap: heightFieldToNormalTexture(
       heightField,
       W,

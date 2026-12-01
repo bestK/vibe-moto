@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getLang, type Lang } from '../i18n';
 import {
   BoxSpec,
@@ -7,6 +8,7 @@ import {
   getSharedVertexColorMat,
   mergeColoredBoxes,
 } from './AvatarModels';
+import { GroundDecals } from '../vfx/core/GroundDecals';
 import { getChinaAtlas } from './ChinaTextures';
 import {
   buildCustomAvatarCharacterModel,
@@ -23,6 +25,8 @@ import {
   cloneHqHumanCharacter,
   cloneHqSuperbike,
   ensureHqAvatarLoaded,
+  getHqContactShadowTexture,
+  getHqRadialGlowTexture,
   poseHqHumanRiding,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
@@ -59,67 +63,129 @@ function parseHexColor(cssHex: string): number {
 }
 
 /**
- * Merges left + right dual outer/inner exhaust flame cones into a single 1-draw-call BufferGeometry.
+ * Builds sculpted, tapered dual exhaust plasma plumes (outer electric-cyan sheath + inner
+ * safety-orange/gold core for both left & right tailpipes) into a single 1-draw-call BufferGeometry
+ * with `aFlame = vec3(tAlong, angle, layerId)` for the animated Mach-diamond GLSL jet shader.
  */
-function buildDualFlameGeometry(outerHex: number, innerHex: number): THREE.BufferGeometry {
-  const specs: readonly { x: number; radius: number; height: number; zOff: number; color: number }[] = [
-    { x: -0.26, radius: 0.14, height: 0.95, zOff: 0.45, color: outerHex },
-    { x: -0.26, radius: 0.08, height: 0.56, zOff: 0.27, color: innerHex },
-    { x: 0.26, radius: 0.14, height: 0.95, zOff: 0.45, color: outerHex },
-    { x: 0.26, radius: 0.08, height: 0.56, zOff: 0.27, color: innerHex },
-  ];
+function buildDualFlameGeometry(): THREE.BufferGeometry {
+  const pipes = [-0.26, 0.26] as const;
+  const layers = [
+    { len: 0.74, maxR: 0.098, zStart: -0.02, layerId: 0.0 }, // outer electric-cyan plasma sheath
+    { len: 0.50, maxR: 0.056, zStart: -0.02, layerId: 1.0 }, // inner safety-orange/gold core
+  ] as const;
+  const radSegs = 12;
+  const lenSegs = 6;
+  const vertsPerPlume = (radSegs + 1) * (lenSegs + 1);
+  const idxPerPlume = radSegs * lenSegs * 6;
+  const totalPlumes = pipes.length * layers.length;
 
-  const geos: THREE.BufferGeometry[] = [];
-  let totalVerts = 0;
-  let totalIndices = 0;
+  const positions = new Float32Array(totalPlumes * vertsPerPlume * 3);
+  const normals = new Float32Array(totalPlumes * vertsPerPlume * 3);
+  const flameAttr = new Float32Array(totalPlumes * vertsPerPlume * 3);
+  const indices = new Uint16Array(totalPlumes * idxPerPlume);
 
-  for (let i = 0; i < specs.length; i++) {
-    const s = specs[i];
-    const g = new THREE.ConeGeometry(s.radius, s.height, 5);
-    g.rotateX(Math.PI / 2);
-    g.translate(s.x, 0, s.zOff);
-    geos.push(g);
-    totalVerts += g.attributes.position.count;
-    totalIndices += g.index!.count;
-  }
-
-  const positions = new Float32Array(totalVerts * 3);
-  const colors = new Float32Array(totalVerts * 3);
-  const indices = new Uint16Array(totalIndices);
-  const tmpColor = new THREE.Color();
+  const plumeRadius = (t: number, maxR: number): number => {
+    if (t < 0.16) {
+      return maxR * (0.56 + 0.44 * Math.sin((t / 0.16) * Math.PI * 0.5));
+    }
+    return maxR * Math.max(0.012, Math.pow(1 - (t - 0.16) / 0.84, 1.32));
+  };
 
   let vOff = 0;
   let iOff = 0;
-  for (let i = 0; i < geos.length; i++) {
-    const g = geos[i];
-    const posArr = g.attributes.position.array as Float32Array;
-    const idxArr = g.index!.array;
-    const vCount = g.attributes.position.count;
+  for (const pipeX of pipes) {
+    for (const layer of layers) {
+      const baseV = vOff;
+      for (let r = 0; r <= lenSegs; r++) {
+        const t = r / lenSegs;
+        const rad = plumeRadius(t, layer.maxR);
+        const z = layer.zStart + t * layer.len;
+        const eps = 0.02;
+        const drdt =
+          (plumeRadius(Math.min(1, t + eps), layer.maxR) - plumeRadius(Math.max(0, t - eps), layer.maxR)) /
+          (2 * eps * layer.len);
+        for (let s = 0; s <= radSegs; s++) {
+          const ang = (s / radSegs) * Math.PI * 2;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          const vi = vOff * 3;
+          positions[vi] = pipeX + ca * rad;
+          positions[vi + 1] = sa * rad;
+          positions[vi + 2] = z;
 
-    positions.set(posArr, vOff * 3);
-    tmpColor.setHex(specs[i].color);
-    for (let v = 0; v < vCount; v++) {
-      const ci = (vOff + v) * 3;
-      colors[ci] = tmpColor.r;
-      colors[ci + 1] = tmpColor.g;
-      colors[ci + 2] = tmpColor.b;
+          // Smooth outward normal accounting for plume taper slope
+          const nz = -drdt;
+          const invLen = 1 / Math.sqrt(1 + nz * nz);
+          normals[vi] = ca * invLen;
+          normals[vi + 1] = sa * invLen;
+          normals[vi + 2] = nz * invLen;
+
+          flameAttr[vi] = t;
+          flameAttr[vi + 1] = ang;
+          flameAttr[vi + 2] = layer.layerId;
+          vOff++;
+        }
+      }
+      const stride = radSegs + 1;
+      for (let r = 0; r < lenSegs; r++) {
+        for (let s = 0; s < radSegs; s++) {
+          const a = baseV + r * stride + s;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          indices[iOff++] = a;
+          indices[iOff++] = c;
+          indices[iOff++] = b;
+          indices[iOff++] = b;
+          indices[iOff++] = c;
+          indices[iOff++] = d;
+        }
+      }
     }
-
-    for (let k = 0; k < idxArr.length; k++) {
-      indices[iOff + k] = idxArr[k] + vOff;
-    }
-
-    vOff += vCount;
-    iOff += idxArr.length;
-    g.dispose();
   }
 
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('aFlame', new THREE.BufferAttribute(flameAttr, 3));
   merged.setIndex(new THREE.BufferAttribute(indices, 1));
   return merged;
 }
+
+/** Soft, tight radial nozzle heat-glow cards tucked inside both tailpipe openings (1 draw call). */
+function buildExhaustGlowGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const x of [-0.26, 0.26]) {
+    const v = new THREE.PlaneGeometry(0.22, 0.22);
+    v.translate(x, 0, 0.01);
+    parts.push(v);
+    const h = new THREE.PlaneGeometry(0.18, 0.42);
+    h.rotateX(-Math.PI / 2);
+    h.translate(x, 0, 0.16);
+    parts.push(h);
+  }
+  const merged = mergeGeometries(parts, false) ?? new THREE.PlaneGeometry(0.22, 0.22);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/** Two soft tire contact patches (front + rear) merged into a single ground-plane geometry. */
+function buildTireContactGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const z of [-0.8, 0.8]) {
+    const g = new THREE.PlaneGeometry(0.44, 0.78);
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, 0, z);
+    parts.push(g);
+  }
+  const merged = mergeGeometries(parts, false) ?? new THREE.PlaneGeometry(0.4, 0.8);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+const NITRO_SPARK_COUNT = 30;
+const _skidTmpA = new THREE.Vector3();
+const _skidTmpB = new THREE.Vector3();
 
 function buildDeliveryUpper(role: 'meituan' | 'eleme', includeArms: boolean): THREE.BufferGeometry {
   const isMeituan = role === 'meituan';
@@ -155,8 +221,8 @@ let _sharedGeos: {
   wheel: THREE.CylinderGeometry;
   frontFork: THREE.BufferGeometry;
   light: THREE.BoxGeometry;
-  dualFlamesNormal: THREE.BufferGeometry;
-  dualFlamesRage: THREE.BufferGeometry;
+  dualFlames: THREE.BufferGeometry;
+  tailGlow: THREE.PlaneGeometry;
   arm: THREE.BoxGeometry;
   leg: THREE.BoxGeometry;
   bat: THREE.BufferGeometry;
@@ -169,6 +235,8 @@ let _sharedGeos: {
   elemeUpperNoArms: THREE.BufferGeometry;
   auraRing: THREE.RingGeometry;
   shadow: THREE.PlaneGeometry;
+  exhaustGlow: THREE.BufferGeometry;
+  tireContact: THREE.BufferGeometry;
 } | null = null;
 
 function getSharedGeos() {
@@ -215,8 +283,8 @@ function getSharedGeos() {
     wheel,
     frontFork,
     light: new THREE.BoxGeometry(0.28, 0.12, 0.08),
-    dualFlamesNormal: buildDualFlameGeometry(0x00e5ff, 0xffbe0b),
-    dualFlamesRage: buildDualFlameGeometry(0xff2a54, 0xffbe0b),
+    dualFlames: buildDualFlameGeometry(),
+    tailGlow: new THREE.PlaneGeometry(0.32, 0.12),
     arm: new THREE.BoxGeometry(0.15, 0.46, 0.15),
     leg: new THREE.BoxGeometry(0.18, 0.52, 0.2),
     bat,
@@ -229,6 +297,8 @@ function getSharedGeos() {
     elemeUpperNoArms: buildDeliveryUpper('eleme', false),
     auraRing,
     shadow,
+    exhaustGlow: buildExhaustGlowGeometry(),
+    tireContact: buildTireContactGeometry(),
   };
   return _sharedGeos;
 }
@@ -335,7 +405,7 @@ function getHqBikeShadowMat(): THREE.MeshBasicMaterial {
     _hqShadowMat = new THREE.MeshBasicMaterial({
       map: getHqAtlas().radialShadowMap,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.8,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -343,12 +413,170 @@ function getHqBikeShadowMat(): THREE.MeshBasicMaterial {
   }
   return _hqShadowMat;
 }
-const _brakeOnMat = new THREE.MeshBasicMaterial({ color: 0xff4d6d });
-const _flameMat = new THREE.MeshBasicMaterial({
-  vertexColors: true,
-  transparent: true,
-  opacity: 0.9,
+// HDR (>1.0) unlit colors so brake LEDs & nitro plasma clear the selective bloom threshold cleanly
+const _brakeOnMat = new THREE.MeshBasicMaterial({
+  color: new THREE.Color(0xff1e3e).multiplyScalar(3.0),
 });
+let _tailGlowMat: THREE.MeshBasicMaterial | null = null;
+function getTailGlowMat(): THREE.MeshBasicMaterial {
+  if (!_tailGlowMat) {
+    _tailGlowMat = new THREE.MeshBasicMaterial({
+      map: getHqRadialGlowTexture(),
+      color: new THREE.Color(0xff183c).multiplyScalar(1.85),
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+    });
+  }
+  return _tailGlowMat;
+}
+
+const _flameTimeUniform = { value: 0 };
+const FLAME_VERT = /* glsl */ `
+  attribute vec3 aFlame; // x=tAlong (0..1), y=angle, z=layerId (0=outer cyan, 1=inner orange/gold)
+  uniform float uTime;
+  varying float vAlong;
+  varying float vAngle;
+  varying float vLayer;
+  varying vec3 vViewNrm;
+  varying vec3 vViewDir;
+  void main() {
+    float t = aFlame.x;
+    float ang = aFlame.y;
+    float pipeX = position.x < 0.0 ? -0.26 : 0.26;
+    vec3 rel = vec3(position.x - pipeX, position.y, position.z);
+    // High-frequency aerodynamic jet flutter & Mach-diamond radial breathing
+    float breath = 1.0 + 0.09 * sin(uTime * 54.0 - t * 13.0 + ang * 2.0) * (0.35 + 0.65 * t);
+    rel.xy *= breath;
+    rel.x += sin(uTime * 42.0 - t * 9.0 + pipeX * 16.0) * 0.015 * t * t;
+    rel.y += cos(uTime * 38.0 - t * 8.0 + pipeX * 11.0) * 0.012 * t * t;
+    vec3 finalPos = vec3(pipeX + rel.x, rel.y, rel.z);
+    vec4 mvPos = modelViewMatrix * vec4(finalPos, 1.0);
+    vAlong = t;
+    vAngle = ang;
+    vLayer = aFlame.z;
+    vViewNrm = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+const FLAME_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uRage;
+  varying float vAlong;
+  varying float vAngle;
+  varying float vLayer;
+  varying vec3 vViewNrm;
+  varying vec3 vViewDir;
+  void main() {
+    float t = clamp(vAlong, 0.0, 1.0);
+    // Soft Fresnel volume edge fade eliminates rigid geometric cone edges
+    float ndotv = abs(dot(normalize(vViewNrm), normalize(vViewDir)));
+    float fresnel = pow(clamp(ndotv, 0.0, 1.0), 0.48);
+    // Supersonic Mach shock-diamonds + streaming plasma filaments
+    float mach = pow(0.5 + 0.5 * sin(t * 22.0 - uTime * 58.0), 2.4);
+    float streak = 0.80 + 0.20 * sin(vAngle * 5.0 + t * 6.0 - uTime * 28.0);
+    float nozzle = smoothstep(0.0, 0.08, t);
+    float tip = pow(1.0 - t, vLayer > 0.5 ? 1.4 : 1.3);
+
+    // Saturated non-clipping plasma palette: pure electric cyan (#2ce6ff) sheath + fiery orange/gold (#ffae33) core
+    // Keeping opposite channels low prevents additive blending from clipping to flat solid white!
+    vec3 outerNorm = mix(vec3(0.06, 0.86, 1.0), vec3(0.02, 0.42, 1.0), smoothstep(0.12, 0.86, t));
+    vec3 outerRage = mix(vec3(1.0, 0.12, 0.30), vec3(1.0, 0.34, 0.04), smoothstep(0.14, 0.85, t));
+    vec3 coreNorm = mix(vec3(1.0, 0.58, 0.08), vec3(1.0, 0.28, 0.02), smoothstep(0.18, 0.84, t));
+    vec3 coreRage = mix(vec3(1.0, 0.78, 0.14), vec3(1.0, 0.38, 0.04), smoothstep(0.18, 0.84, t));
+
+    vec3 outerCol = mix(outerNorm, outerRage, uRage) + mix(vec3(0.06, 0.26, 0.34), vec3(0.28, 0.12, 0.04), uRage) * mach;
+    vec3 coreCol = mix(coreNorm, coreRage, uRage) + vec3(0.25, 0.22, 0.04) * mach;
+
+    vec3 col = vLayer > 0.5 ? coreCol * 1.55 : outerCol * 1.45;
+    float layerAlpha = vLayer > 0.5 ? 0.96 : 0.90;
+    float alpha = nozzle * tip * fresnel * streak * (0.76 + 0.24 * mach) * layerAlpha;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
+  }
+`;
+let _flameMatNormal: THREE.ShaderMaterial | null = null;
+let _flameMatRage: THREE.ShaderMaterial | null = null;
+function getNitroFlameMat(rage: boolean): THREE.ShaderMaterial {
+  const make = (r: number) =>
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: _flameTimeUniform,
+        uRage: { value: r },
+      },
+      vertexShader: FLAME_VERT,
+      fragmentShader: FLAME_FRAG,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+      toneMapped: false,
+    });
+  if (rage) {
+    if (!_flameMatRage) _flameMatRage = make(1.0);
+    return _flameMatRage;
+  }
+  if (!_flameMatNormal) _flameMatNormal = make(0.0);
+  return _flameMatNormal;
+}
+let _hqTireContactMat: THREE.MeshBasicMaterial | null = null;
+function getHqTireContactMat(): THREE.MeshBasicMaterial {
+  if (!_hqTireContactMat) {
+    _hqTireContactMat = new THREE.MeshBasicMaterial({
+      map: getHqContactShadowTexture(),
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false,
+    });
+  }
+  return _hqTireContactMat;
+}
+let _exhaustGlowNormalMat: THREE.MeshBasicMaterial | null = null;
+let _exhaustGlowRageMat: THREE.MeshBasicMaterial | null = null;
+function getExhaustGlowMat(rage: boolean): THREE.MeshBasicMaterial {
+  const make = (hex: number) =>
+    new THREE.MeshBasicMaterial({
+      map: getHqRadialGlowTexture(),
+      color: new THREE.Color(hex).multiplyScalar(1.05),
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+    });
+  if (rage) {
+    if (!_exhaustGlowRageMat) _exhaustGlowRageMat = make(0xff3d24);
+    return _exhaustGlowRageMat;
+  }
+  if (!_exhaustGlowNormalMat) _exhaustGlowNormalMat = make(0xff9620);
+  return _exhaustGlowNormalMat;
+}
+let _sparkMat: THREE.PointsMaterial | null = null;
+function getSparkMat(): THREE.PointsMaterial {
+  if (!_sparkMat) {
+    _sparkMat = new THREE.PointsMaterial({
+      map: getHqRadialGlowTexture(),
+      color: new THREE.Color(0xff9d1c).multiplyScalar(2.4),
+      size: 0.095,
+      sizeAttenuation: true,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+  }
+  return _sparkMat;
+}
 const _meituanVisorMat = new THREE.MeshBasicMaterial({ color: MEITUAN_PALETTE.visor });
 const _elemeVisorMat = new THREE.MeshBasicMaterial({ color: ELEME_PALETTE.visor });
 const _rageVisorMatA = new THREE.MeshBasicMaterial({ color: 0xff1e42 });
@@ -362,7 +590,17 @@ export class BikeVisual {
   private readonly rearWheel: THREE.Mesh;
   private readonly bikeBodyMesh: THREE.Mesh;
   private readonly brakeGlowMesh: THREE.Mesh;
+  private readonly tailGlowMesh: THREE.Mesh;
   private readonly nitroFlameMesh: THREE.Mesh;
+  private readonly exhaustGlowMesh: THREE.Mesh;
+  private nitroSparks: THREE.Points | null = null;
+  private nitroSparkData: Float32Array | null = null; // per spark: vx, vy, vz, age, life
+  private lastFxTime = -1;
+  // World-space previous tire contact points for crisp drift/brake skidmarks (local rider only)
+  private readonly skidPrevRear = new THREE.Vector3();
+  private readonly skidPrevFront = new THREE.Vector3();
+  private skidHasPrev = false;
+  private readonly tireContactMesh: THREE.Mesh;
   private readonly shadowMesh: THREE.Mesh;
   private readonly auraMesh: THREE.Mesh;
   private readonly auraMat: THREE.MeshBasicMaterial;
@@ -464,6 +702,13 @@ export class BikeVisual {
     this.shadowMesh.position.y = 0.04;
     this.root.add(this.shadowMesh);
 
+    // Dense soft tire contact patches (HQ only) so tires sit firmly on the asphalt
+    this.tireContactMesh = new THREE.Mesh(geos.tireContact, getHqTireContactMat());
+    this.tireContactMesh.position.y = 0.045;
+    this.tireContactMesh.renderOrder = 1;
+    this.tireContactMesh.visible = false;
+    this.root.add(this.tireContactMesh);
+
     // Powerup aura ring (magnet cyan / turbo shield gold / rage crimson)
     this.auraMat = new THREE.MeshBasicMaterial({
       color: 0x00f5d4,
@@ -510,17 +755,30 @@ export class BikeVisual {
     this.brakeGlowMesh.visible = false;
     this.bikePivot.add(this.brakeGlowMesh);
 
+    // Persistent tight ruby-red LED taillight halo in HQ mode for sharp chase-view pop (flares on brake)
+    this.tailGlowMesh = new THREE.Mesh(geos.tailGlow, getTailGlowMat());
+    this.tailGlowMesh.position.set(0, 0.912, 1.066);
+    this.tailGlowMesh.renderOrder = 8;
+    this.tailGlowMesh.visible = false;
+    this.bikePivot.add(this.tailGlowMesh);
+
     // Rear insulated delivery box (shown only for Meituan / Ele.me delivery riders)
     this.deliveryBoxMesh = new THREE.Mesh(geos.deliveryBox, getCachedLambertMat(0x1a1c26));
     this.deliveryBoxMesh.position.set(0, 1.18, 0.86);
     this.deliveryBoxMesh.visible = false;
     this.bikePivot.add(this.deliveryBoxMesh);
 
-    // Merged dual nitro exhaust flames (4 cones -> 1 draw call!)
-    this.nitroFlameMesh = new THREE.Mesh(geos.dualFlamesNormal, _flameMat);
+    // Merged dual nitro plasma jet plumes (outer cyan sheath + inner orange-gold core = 1 draw call!)
+    this.nitroFlameMesh = new THREE.Mesh(geos.dualFlames, getNitroFlameMat(false));
     this.nitroFlameMesh.position.set(0, 0.48, 1.12);
     this.nitroFlameMesh.visible = false;
+    this.nitroFlameMesh.renderOrder = 9;
     this.bikePivot.add(this.nitroFlameMesh);
+
+    // Tailpipe heat-bloom glow cards (child of flame so visibility/position follow automatically)
+    this.exhaustGlowMesh = new THREE.Mesh(geos.exhaustGlow, getExhaustGlowMat(false));
+    this.exhaustGlowMesh.renderOrder = 9;
+    this.nitroFlameMesh.add(this.exhaustGlowMesh);
 
     // Articulated Rider
     this.riderGroup.position.set(0, 0.84, 0.26);
@@ -682,6 +940,7 @@ export class BikeVisual {
     if (showShadow !== this.shadowEnabled) {
       this.shadowEnabled = showShadow;
       this.shadowMesh.visible = showShadow;
+      this.tireContactMesh.visible = showShadow && this.isHqActive();
     }
   }
 
@@ -895,6 +1154,7 @@ export class BikeVisual {
 
     // Soft radial contact shadow in HQ mode (kills ugly dark grey rectangle!)
     this.shadowMesh.material = active ? getHqBikeShadowMat() : _shadowMat;
+    this.tireContactMesh.visible = active && this.shadowEnabled;
 
     const isDelivery = this.deliveryRole === 'meituan' || this.deliveryRole === 'eleme';
     const hasDedicatedScooter = Boolean(this.hqBikeGroup?.userData.isDedicatedDeliveryScooter);
@@ -922,12 +1182,16 @@ export class BikeVisual {
       this.nitroFlameMesh.position.set(0, 0.46, 1.05);
       if (hasDedicatedScooter) {
         this.brakeGlowMesh.position.set(0, 0.65, 0.945);
+        this.tailGlowMesh.position.set(0, 0.65, 0.955);
       } else {
         this.brakeGlowMesh.position.set(0, 0.912, 1.058);
+        this.tailGlowMesh.position.set(0, 0.912, 1.07);
       }
+      this.tailGlowMesh.visible = true;
     } else {
       this.nitroFlameMesh.position.set(0, 0.48, 1.12);
       this.brakeGlowMesh.position.set(0, 0.84, 1.03);
+      this.tailGlowMesh.visible = false;
     }
   }
 
@@ -939,8 +1203,9 @@ export class BikeVisual {
       tmp.setHSL(hsl.h, Math.min(0.92, hsl.s * satScale), Math.max(0.14, Math.min(maxL, hsl.l * 0.98)));
       return tmp;
     };
-    const pCol = zeldaTone(this.currentPrimaryHex, 1.06, 0.82).clone();
-    const aCol = zeldaTone(this.currentAccentHex, 1.04, 0.84).clone();
+    // High-saturation glossy lacquer tones (match cloneHqSuperbike clearcoat paint)
+    const pCol = zeldaTone(this.currentPrimaryHex, 1.14, 0.8).clone();
+    const aCol = zeldaTone(this.currentAccentHex, 1.12, 0.82).clone();
     for (let i = 0; i < this.hqPrimaryMats.length; i++) {
       this.hqPrimaryMats[i].color.copy(pCol);
     }
@@ -1101,8 +1366,10 @@ export class BikeVisual {
       }
       if (hasDedicated) {
         this.brakeGlowMesh.position.set(0, 0.65, 0.945);
+        this.tailGlowMesh.position.set(0, 0.65, 0.955);
       } else {
         this.brakeGlowMesh.position.set(0, 0.912, 1.058);
+        this.tailGlowMesh.position.set(0, 0.912, 1.07);
       }
     }
     this.syncHqBikeColors();
@@ -1157,6 +1424,13 @@ export class BikeVisual {
       const airScale = Math.max(0.45, 1.0 - airY * 0.12);
       this.shadowMesh.scale.set(airScale, 1, airScale);
       this.shadowMesh.position.y = Math.max(0.03, 0.04 - airY);
+      if (this.tireContactMesh.visible) {
+        // Contact patches tighten & vanish as the bike leaves the ground (jumps / wheelies / crashes)
+        const contact = state.crashed ? 0 : Math.max(0, 1 - airY * 1.6);
+        const c = Math.max(0.001, contact);
+        this.tireContactMesh.scale.set(0.6 + 0.4 * c, 1, c);
+        this.tireContactMesh.position.y = Math.max(0.035, 0.045 - airY);
+      }
     }
 
     // Wheels spin forward (both Pixel & Kenney HQ wheels!)
@@ -1170,8 +1444,17 @@ export class BikeVisual {
     this.frontForkGroup.rotation.y = steerY;
     if (this.hqForkNode) this.hqForkNode.rotation.y = steerY * 0.65;
 
-    // Brake light glow mesh only draws when actively braking
+    // Brake light glow mesh only draws when actively braking; persistent HQ taillight halo pops from chase view
     this.brakeGlowMesh.visible = !state.onFoot && state.braking;
+    const showTailHalo = this.isHqActive() && !state.onFoot && !state.crashed;
+    this.tailGlowMesh.visible = showTailHalo;
+    if (showTailHalo) {
+      if (state.braking) {
+        this.tailGlowMesh.scale.set(1.55, 1.45, 1);
+      } else {
+        this.tailGlowMesh.scale.set(1.0, 1.0, 1);
+      }
+    }
 
     // Powerup & enraged aura ring (rage crimson > turbo gold > magnet cyan)
     if (!state.onFoot && !state.crashed && (enraged || state.turboShieldTimer > 0 || state.magnetTimer > 0)) {
@@ -1196,21 +1479,29 @@ export class BikeVisual {
       else if (crashLv >= 3) this.crashBarMat.color.setHex(0x38e2d4);
     }
 
-    // Dual nitro / enraged exhaust flames (single merged mesh!)
+    // Dual nitro / enraged GLSL plasma jet flames (single merged mesh!)
     const showFlames = !state.onFoot && (enraged || state.nitroActive || state.turboShieldTimer > 0) && !state.crashed;
     this.nitroFlameMesh.visible = showFlames;
     if (showFlames) {
-      const geos = getSharedGeos();
-      const targetGeo = enraged ? geos.dualFlamesRage : geos.dualFlamesNormal;
-      if (this.nitroFlameMesh.geometry !== targetGeo) {
-        this.nitroFlameMesh.geometry = targetGeo;
+      _flameTimeUniform.value = timeSec;
+      const targetMat = getNitroFlameMat(enraged);
+      if (this.nitroFlameMesh.material !== targetMat) {
+        this.nitroFlameMesh.material = targetMat;
       }
-      const modScale = 1 + (state.engineLevel ?? 0) * 0.14 + (state.nitroLevel ?? 0) * 0.12;
+      const modScale = 1 + (state.engineLevel ?? 0) * 0.08 + (state.nitroLevel ?? 0) * 0.08;
+      const baseLen = enraged || state.turboShieldTimer > 0 ? 1.15 : 0.94;
       const flicker =
-        ((enraged || state.turboShieldTimer > 0 ? 1.38 : 0.85) + 0.45 * Math.sin(timeSec * 48)) * modScale;
-      const widthScale = 1 + (state.engineLevel ?? 0) * 0.08;
+        (baseLen + 0.16 * Math.sin(timeSec * 52.0) + 0.06 * Math.cos(timeSec * 89.0)) * modScale;
+      const widthScale = 1 + (state.engineLevel ?? 0) * 0.05;
       this.nitroFlameMesh.scale.set(widthScale, widthScale, flicker);
+      const glowMat = getExhaustGlowMat(enraged);
+      if (this.exhaustGlowMesh.material !== glowMat) this.exhaustGlowMesh.material = glowMat;
+      // Subtle warm nozzle heat glow tucked inside tailpipe opening
+      const pulse = 0.88 + 0.16 * Math.sin(timeSec * 41.0) + 0.08 * Math.sin(timeSec * 83.0);
+      this.exhaustGlowMesh.scale.set(pulse, pulse, pulse / Math.max(0.4, flicker));
     }
+    this.updateNitroSparks(showFlames, enraged, timeSec);
+    this.updateSkidmarks(state);
 
     const hqOn = this.isHqActive();
     if (state.onFoot) {
@@ -1324,6 +1615,117 @@ export class BikeVisual {
     }
   }
 
+  /** Lays world-anchored dark rubber skidmarks under the local rider's tires while drifting / hard braking. */
+  private updateSkidmarks(state: RiderRenderState): void {
+    if (!state.isLocal) return;
+    const decals = GroundDecals.getActive();
+    const speed = Math.abs(state.speed);
+    const airY = state.freeRoam ? 0 : state.y;
+    const grounded = airY < 0.06 && !state.onFoot && !state.crashed && state.wheelie < 0.2;
+    const leanAbs = Math.abs(state.lean);
+    // Only near-max lean (full steer + lateral slide, |lean| caps at 0.56) at speed reads as a drift
+    const drift = speed > 18 ? Math.max(0, (leanAbs - 0.49) * 9) : 0;
+    const brake = state.braking && speed > 11 ? 0.8 : 0;
+    const spin = state.spinOutTimer > 0 ? 1 : 0;
+    const intensity = Math.min(1, Math.max(drift, brake, spin));
+    if (!decals || !grounded || speed < 7 || intensity < 0.08) {
+      this.skidHasPrev = false;
+      return;
+    }
+    const lateral = state.lean * 0.05;
+    const rear = _skidTmpA.set(lateral, 0, 0.8);
+    const front = _skidTmpB.set(lateral, 0, -0.8);
+    this.root.updateWorldMatrix(true, false);
+    this.root.localToWorld(rear);
+    this.root.localToWorld(front);
+    if (!this.skidHasPrev) {
+      this.skidPrevRear.copy(rear);
+      this.skidPrevFront.copy(front);
+      this.skidHasPrev = true;
+      return;
+    }
+    const segLen = Math.max(0.5, speed * 0.03);
+    const moved = rear.distanceTo(this.skidPrevRear);
+    if (moved > 4.0) {
+      this.skidPrevRear.copy(rear);
+      this.skidPrevFront.copy(front);
+      return;
+    }
+    if (moved < segLen) return;
+    decals.spawnSkidSegmentWorld(this.skidPrevRear, rear, 0.17, 0.35 + intensity * 0.55);
+    if (brake > 0 || spin > 0) {
+      decals.spawnSkidSegmentWorld(this.skidPrevFront, front, 0.13, 0.25 + intensity * 0.4);
+    }
+    this.skidPrevRear.copy(rear);
+    this.skidPrevFront.copy(front);
+  }
+
+  /** Lightweight pooled ember sparks spitting from the tailpipes while nitro / rage flames burn. */
+  private updateNitroSparks(active: boolean, enraged: boolean, timeSec: number): void {
+    const dt = this.lastFxTime < 0 ? 0 : Math.max(0, Math.min(0.05, timeSec - this.lastFxTime));
+    this.lastFxTime = timeSec;
+    if (!active && (!this.nitroSparks || !this.nitroSparks.visible)) return;
+    if (!this.nitroSparks) {
+      const geo = new THREE.BufferGeometry();
+      const pos = new Float32Array(NITRO_SPARK_COUNT * 3);
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+      geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 1.6), 3);
+      this.nitroSparks = new THREE.Points(geo, getSparkMat());
+      this.nitroSparks.renderOrder = 9;
+      this.nitroSparks.frustumCulled = false;
+      this.nitroSparkData = new Float32Array(NITRO_SPARK_COUNT * 5);
+      for (let i = 0; i < NITRO_SPARK_COUNT; i++) {
+        this.nitroSparkData[i * 5 + 3] = 1;
+        this.nitroSparkData[i * 5 + 4] = 1; // expired
+        pos[i * 3 + 1] = -100;
+      }
+      this.bikePivot.add(this.nitroSparks);
+    }
+    const sparks = this.nitroSparks;
+    const data = this.nitroSparkData!;
+    const posAttr = sparks.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const pos = posAttr.array as Float32Array;
+    const base = this.nitroFlameMesh.position;
+    let anyAlive = false;
+    for (let i = 0; i < NITRO_SPARK_COUNT; i++) {
+      const d = i * 5;
+      data[d + 3] += dt;
+      if (data[d + 3] >= data[d + 4]) {
+        if (active && Math.random() < 0.76) {
+          const side = i & 1 ? 0.26 : -0.26;
+          pos[i * 3] = base.x + side + (Math.random() - 0.5) * 0.06;
+          pos[i * 3 + 1] = base.y + (Math.random() - 0.5) * 0.05;
+          pos[i * 3 + 2] = base.z + 0.06 + Math.random() * 0.16;
+          data[d] = side * 1.8 + (Math.random() - 0.5) * 2.6;
+          data[d + 1] = 0.8 + Math.random() * 2.0;
+          data[d + 2] = 5.2 + Math.random() * 6.0;
+          data[d + 3] = 0;
+          data[d + 4] = 0.2 + Math.random() * 0.34;
+        } else {
+          pos[i * 3 + 1] = -100;
+          continue;
+        }
+      }
+      data[d + 1] -= 10.5 * dt;
+      pos[i * 3] += data[d] * dt;
+      pos[i * 3 + 1] += data[d + 1] * dt;
+      if (pos[i * 3 + 1] < 0.04) {
+        pos[i * 3 + 1] = 0.04;
+        data[d + 1] = Math.abs(data[d + 1]) * 0.45; // lively asphalt spark bounce!
+      }
+      pos[i * 3 + 2] += data[d + 2] * dt;
+      anyAlive = true;
+    }
+    posAttr.needsUpdate = true;
+    sparks.visible = anyAlive;
+    const mat = sparks.material as THREE.PointsMaterial;
+    const targetHex = enraged ? 0xff4c24 : 0xff9d1c;
+    if (mat.userData.hex !== targetHex) {
+      mat.userData.hex = targetHex;
+      mat.color.setHex(targetHex).multiplyScalar(2.4);
+    }
+  }
+
   private updateCombatLimbs(weapon: WeaponType, attackSide: 0 | 1 | 2, phase: number): void {
     this.leftArmPivot.rotation.set(0, 0, 0);
     this.rightArmPivot.rotation.set(0, 0, 0);
@@ -1407,6 +1809,10 @@ export class BikeVisual {
   dispose(): void {
     // Only dispose per-instance resources — shared cached geometries & materials (including HqAssetBank) stay alive!
     this.auraMat.dispose();
+    if (this.nitroSparks) {
+      this.nitroSparks.geometry.dispose();
+      this.nitroSparks = null;
+    }
     for (const mat of this.hqOwnedMats) {
       mat.dispose();
     }

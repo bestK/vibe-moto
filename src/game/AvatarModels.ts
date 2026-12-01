@@ -126,6 +126,7 @@ export function getSharedBasicVertexMat(): THREE.MeshBasicMaterial {
 const AVATAR_CHARACTER_SPECS: readonly {
   head: readonly BoxSpec[];
   torsoExtra?: readonly BoxSpec[];
+  hideBackStripe?: boolean;
   floatParts?: readonly BoxSpec[];
   outfit: AvatarOutfit;
 }[] = [
@@ -519,40 +520,39 @@ const AVATAR_CHARACTER_SPECS: readonly {
     },
   },
 
-  // 10: FAN DEBIAO (范德彪 — Slicked-back oil hair + gold-rimmed shades + chunky gold chain + burgundy boss suit!)
+  // 10: FAN DEBIAO (范德彪 — crew cut, forehead shades and the skull sweatshirt)
   {
     head: [
-      // Round portly boss face
-      { w: 0.40, h: 0.38, d: 0.38, x: 0, y: 0.0, z: 0, color: 0xe4ad89 },
-      // Glossy jet-black 3/7 slicked-back pompadour & sideburns
-      { w: 0.42, h: 0.14, d: 0.42, x: -0.02, y: 0.16, z: 0.01, color: 0x15151a },
-      { w: 0.42, h: 0.24, d: 0.14, x: 0, y: 0.02, z: 0.15, color: 0x15151a },
-      { w: 0.06, h: 0.12, d: 0.08, x: -0.20, y: 0.02, z: -0.02, color: 0x15151a },
-      { w: 0.06, h: 0.12, d: 0.08, x: 0.20, y: 0.02, z: -0.02, color: 0x15151a },
-      // Wide-frame gold-rimmed black sunglasses + double nose bridge
-      { w: 0.36, h: 0.10, d: 0.06, x: 0, y: 0.03, z: -0.20, color: 0xf5c242 },
-      { w: 0.13, h: 0.08, d: 0.05, x: -0.09, y: 0.03, z: -0.22, color: 0x0b0e16 },
-      { w: 0.13, h: 0.08, d: 0.05, x: 0.09, y: 0.03, z: -0.22, color: 0x0b0e16 },
-      // Confident boss smirk
-      { w: 0.13, h: 0.03, d: 0.04, x: 0.01, y: -0.10, z: -0.19, color: 0x5a2820 },
-      // Open retro cream shirt collar + chunky gold chain base around neck
-      { w: 0.38, h: 0.08, d: 0.36, x: 0, y: -0.19, z: 0.0, color: 0xeed7af },
-      { w: 0.26, h: 0.06, d: 0.06, x: 0, y: -0.22, z: -0.18, color: 0xffd04a },
+      { w: 0.33, h: 0.36, d: 0.33, x: 0, y: 0, z: 0, color: 0xce9675 },
+      { w: 0.33, h: 0.10, d: 0.33, x: 0, y: 0.14, z: 0.01, color: 0x211a19 },
+      { w: 0.34, h: 0.12, d: 0.09, x: 0, y: 0.09, z: 0.13, color: 0x211a19 },
+      { w: 0.26, h: 0.029, d: 0.031, x: 0, y: 0.081, z: -0.166, color: 0x343643 },
+      { w: 0.103, h: 0.050, d: 0.034, x: -0.067, y: 0.081, z: -0.177, color: 0x181921 },
+      { w: 0.103, h: 0.050, d: 0.034, x: 0.067, y: 0.081, z: -0.177, color: 0x181921 },
+      { w: 0.043, h: 0.013, d: 0.014, x: -0.066, y: 0.017, z: -0.166, color: 0x4e3129 },
+      { w: 0.043, h: 0.013, d: 0.014, x: 0.066, y: 0.017, z: -0.166, color: 0x4e3129 },
+      { w: 0.10, h: 0.013, d: 0.014, x: 0.005, y: -0.09, z: -0.167, color: 0x824637 },
     ],
     torsoExtra: [
-      // Open retro shirt front + iconic chunky gold Cuban chain & gold medallion on chest!
-      { w: 0.18, h: 0.44, d: 0.06, x: 0, y: 0.30, z: -0.20, rx: -0.42, color: 0xeed7af },
-      { w: 0.14, h: 0.16, d: 0.05, x: 0, y: 0.40, z: -0.22, rx: -0.42, color: 0xffd04a },
-      { w: 0.08, h: 0.08, d: 0.05, x: 0, y: 0.31, z: -0.23, rx: -0.42, color: 0xffd04a },
-      // Burgundy peak lapels & white pocket square
-      { w: 0.08, h: 0.38, d: 0.06, x: -0.12, y: 0.34, z: -0.20, rx: -0.42, color: 0x52101e },
-      { w: 0.08, h: 0.38, d: 0.06, x: 0.12, y: 0.34, z: -0.20, rx: -0.42, color: 0x52101e },
-      { w: 0.07, h: 0.04, d: 0.05, x: 0.16, y: 0.40, z: -0.21, rx: -0.42, color: 0xffffff },
+      // Wrap the horizontal color blocks around the same torso as the red shoulders.
+      { w: 0.484, h: 0.204, d: 0.325, x: 0, y: 0.212, z: -0.019, rx: -0.42, color: 0xeda72b },
+      { w: 0.484, h: 0.124, d: 0.326, x: 0, y: 0.070, z: 0.044, rx: -0.42, color: 0x202126 },
+      { w: 0.012, h: 0.125, d: 0.022, x: -0.048, y: 0.417, z: -0.265, rx: -0.42, rz: 0.6, color: 0xdfae52 },
+      { w: 0.012, h: 0.125, d: 0.022, x: 0.048, y: 0.417, z: -0.265, rx: -0.42, rz: -0.6, color: 0xdfae52 },
+      { w: 0.027, h: 0.030, d: 0.022, x: 0, y: 0.350, z: -0.240, rx: -0.42, color: 0xf8cf7c },
+      { w: 0.36, h: 0.027, d: 0.014, x: 0, y: 0.217, z: -0.195, rx: -0.42, rz: -0.37, color: 0xefe4d5 },
+      { w: 0.36, h: 0.027, d: 0.014, x: 0, y: 0.217, z: -0.196, rx: -0.42, rz: 0.37, color: 0xefe4d5 },
+      { w: 0.153, h: 0.130, d: 0.022, x: 0, y: 0.239, z: -0.205, rx: -0.42, color: 0xefe4d5 },
+      { w: 0.088, h: 0.058, d: 0.020, x: 0, y: 0.162, z: -0.177, rx: -0.42, color: 0xefe4d5 },
+      { w: 0.041, h: 0.028, d: 0.014, x: -0.040, y: 0.226, z: -0.219, color: 0x9e1d25 },
+      { w: 0.041, h: 0.028, d: 0.014, x: 0.040, y: 0.226, z: -0.219, color: 0x9e1d25 },
+      { w: 0.055, h: 0.015, d: 0.014, x: 0, y: 0.169, z: -0.191, color: 0x252021 },
     ],
+    hideBackStripe: true,
     outfit: {
-      jacket: '#6d1729',
-      pants: '#222633',
-      stripe: '#ffd04a',
+      jacket: '#ba2426',
+      pants: '#222228',
+      stripe: '#eda72b',
       bikePrimary: '#7b1b2e',
       bikeAccent: '#ffd04a',
       visor: '#0b0e16',
@@ -619,13 +619,14 @@ export function getAvatarCharacterModel(avatarIdx: number): AvatarCharacterModel
 
   const spec = AVATAR_CHARACTER_SPECS[safe];
   const jacketHex = parseCssHex(spec.outfit.jacket);
-  const stripeHex = parseCssHex(spec.outfit.stripe);
 
-  // Base torso + back stripe + translated head + torso accessories (in torsoGroup space)
+  // Base torso + translated head + torso accessories (in torsoGroup space)
   const baseParts: BoxSpec[] = [
     { w: 0.48, h: 0.58, d: 0.32, x: 0, y: 0.28, z: -0.05, rx: -0.42, color: jacketHex },
-    { w: 0.16, h: 0.5, d: 0.05, x: 0, y: 0.28, z: 0.11, rx: -0.42, color: stripeHex },
   ];
+  if (!spec.hideBackStripe) {
+    baseParts.push({ w: 0.16, h: 0.5, d: 0.05, x: 0, y: 0.28, z: 0.11, rx: -0.42, color: parseCssHex(spec.outfit.stripe) });
+  }
   for (let i = 0; i < spec.head.length; i++) {
     const h = spec.head[i];
     baseParts.push({

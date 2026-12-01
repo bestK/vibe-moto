@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getRealPbrBank, type RealPbrBank } from './PbrAssets';
+import { getRealPbrBank, loadPbrTextureSetInstance, type RealPbrBank } from './PbrAssets';
 import {
   openWorldGroundY,
   roadToWorldAbs,
@@ -885,6 +885,116 @@ function createHoloGateSignTexture(): THREE.CanvasTexture {
 // Landmark Factory
 // ---------------------------------------------------------------------------
 
+/**
+ * Procedural 512x512 curtain-wall facade set (4 x 4 window panes of 2.2 m, box-projected at 8.8 m tiles):
+ * - map: brushed-silver mullion frames + clean sky-blue reflective glass with soft vertical sky gradient
+ * - emissiveMap: warm lit interiors / cool office panes / dark empty rooms (HDR emissive for selective bloom)
+ * - roughnessMap: mirror-smooth glass (0.05) vs satin anodised frames (0.42)
+ */
+function createGlassFacadeTextures(): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const S = 512;
+  const P = 128; // pane pitch
+  const F = 7; // frame thickness
+  const [mc, m] = makeCanvas(S, S);
+  const [ec, e] = makeCanvas(S, S);
+  const [rc, r] = makeCanvas(S, S);
+  let seed = 1337;
+  const rnd = (): number => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  if (m && e && r) {
+    m.fillStyle = '#d6dde6';
+    m.fillRect(0, 0, S, S);
+    e.fillStyle = '#000000';
+    e.fillRect(0, 0, S, S);
+    r.fillStyle = 'rgb(107,107,107)';
+    r.fillRect(0, 0, S, S);
+    for (let py = 0; py < 4; py++) {
+      for (let px = 0; px < 4; px++) {
+        const x0 = px * P + F;
+        const y0 = py * P + F;
+        const w = P - F * 2;
+        const h = P - F * 2;
+        // Sky-blue reflective glass with slight per-pane tint variation & diagonal sheen streak
+        const g = m.createLinearGradient(0, y0, 0, y0 + h);
+        const tint = rnd() * 0.12;
+        g.addColorStop(0, `rgb(${Math.round(70 + tint * 60)},${Math.round(128 + tint * 50)},${Math.round(196 + tint * 30)})`);
+        g.addColorStop(0.55, `rgb(${Math.round(104 + tint * 60)},${Math.round(168 + tint * 40)},${Math.round(226 + tint * 20)})`);
+        g.addColorStop(1, `rgb(${Math.round(150 + tint * 40)},${Math.round(204 + tint * 30)},${Math.round(240)})`);
+        m.fillStyle = g;
+        m.fillRect(x0, y0, w, h);
+        m.save();
+        m.beginPath();
+        m.rect(x0, y0, w, h);
+        m.clip();
+        m.globalAlpha = 0.18;
+        m.fillStyle = '#ffffff';
+        m.beginPath();
+        const sx = x0 + rnd() * w * 0.6;
+        m.moveTo(sx, y0 + h);
+        m.lineTo(sx + 18, y0 + h);
+        m.lineTo(sx + 58, y0);
+        m.lineTo(sx + 40, y0);
+        m.closePath();
+        m.fill();
+        m.restore();
+        // Inner pane transom
+        m.fillStyle = '#c2cbd6';
+        m.fillRect(x0, y0 + Math.round(h * 0.72), w, 3);
+
+        r.fillStyle = 'rgb(13,13,13)';
+        r.fillRect(x0, y0, w, h);
+        r.fillStyle = 'rgb(107,107,107)';
+        r.fillRect(x0, y0 + Math.round(h * 0.72), w, 3);
+
+        // Interior lighting
+        const roll = rnd();
+        if (roll < 0.42) {
+          // Warm lit lounge / arcade interior: ceiling light bar + warm falloff + furniture silhouettes
+          const ig = e.createLinearGradient(0, y0, 0, y0 + h);
+          ig.addColorStop(0, 'rgb(255,214,150)');
+          ig.addColorStop(0.18, 'rgb(236,170,96)');
+          ig.addColorStop(1, 'rgb(96,54,26)');
+          e.fillStyle = ig;
+          e.fillRect(x0, y0, w, h);
+          e.fillStyle = 'rgb(255,240,210)';
+          e.fillRect(x0 + 10, y0 + 6, w - 20, 5);
+          e.fillStyle = 'rgba(20,12,8,0.75)';
+          const n = 2 + Math.floor(rnd() * 3);
+          for (let k = 0; k < n; k++) {
+            const fw = 10 + rnd() * 26;
+            const fh = 14 + rnd() * 30;
+            e.fillRect(x0 + rnd() * (w - fw), y0 + h - fh, fw, fh);
+          }
+        } else if (roll < 0.62) {
+          // Cool white office / neon-arcade glow
+          const ig = e.createLinearGradient(0, y0, 0, y0 + h);
+          ig.addColorStop(0, 'rgb(190,232,255)');
+          ig.addColorStop(1, 'rgb(40,70,96)');
+          e.fillStyle = ig;
+          e.fillRect(x0, y0, w, h);
+          e.fillStyle = rnd() < 0.5 ? 'rgb(56,226,255)' : 'rgb(255,122,24)';
+          e.fillRect(x0 + 8, y0 + h * 0.4, w - 16, 4);
+        } else {
+          // Dark room: faint ambient so glass still reads as depth, not flat paint
+          e.fillStyle = 'rgb(14,18,26)';
+          e.fillRect(x0, y0, w, h);
+        }
+      }
+    }
+  }
+  const map = finalizeCanvasTexture(mc, true);
+  const emissiveMap = finalizeCanvasTexture(ec, true);
+  const roughnessMap = finalizeCanvasTexture(rc, true);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  return { map, emissiveMap, roughnessMap };
+}
+
 export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
   const bank = pbrBank ?? getRealPbrBank();
   const group = new THREE.Group();
@@ -967,35 +1077,57 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
         { w: 1.15, h: 11.9, d: 1.15, x: -5.1, y: 6.65, z: -6.2, colorHex: 0xaab4c4 },
         { w: 1.15, h: 11.9, d: 1.15, x: 5.1, y: 6.65, z: -6.2, colorHex: 0xaab4c4 },
         // Central rooftop stepped crown / parapet
-        { w: 11.2, h: 0.85, d: 12.8, x: 0, y: 12.35, z: -0.4, colorHex: 0x5c6678 },
-        { w: 8.6, h: 1.35, d: 8.2, x: 0, y: 13.3, z: -1.4, colorHex: 0x768296 },
+        { w: 11.2, h: 0.85, d: 12.8, x: 0, y: 12.35, z: -0.4, colorHex: 0x2a5cb4 },
+        { w: 8.6, h: 1.35, d: 8.2, x: 0, y: 13.3, z: -1.4, colorHex: 0xe9eef5 },
+        // Crisp white cornice + floor-line string course (architectural trim depth)
+        { w: 11.0, h: 0.34, d: 0.5, x: 0, y: 11.62, z: 5.92, colorHex: 0xf4f6fa },
+        { w: 0.5, h: 0.34, d: 12.6, x: 5.42, y: 11.62, z: -0.4, colorHex: 0xf4f6fa },
+        { w: 0.5, h: 0.34, d: 12.6, x: -5.42, y: 11.62, z: -0.4, colorHex: 0xf4f6fa },
+        { w: 9.2, h: 0.22, d: 0.42, x: 0, y: 5.86, z: 5.9, colorHex: 0xf4f6fa },
 
         // Left Wing (Snowball Fight Hall, 2 stories)
         { w: 8.4, h: 7.4, d: 10.8, x: -9.4, y: 4.4, z: -0.3, colorHex: 0xcde2f2 },
         { w: 1.05, h: 7.8, d: 1.1, x: -13.3, y: 4.6, z: 4.95, colorHex: 0x99bcd4 },
         { w: 0.9, h: 7.8, d: 0.9, x: -13.3, y: 4.6, z: -5.5, colorHex: 0x8eaec4 },
-        { w: 8.8, h: 0.65, d: 11.2, x: -9.4, y: 8.25, z: -0.3, colorHex: 0x4b6378 },
+        { w: 8.8, h: 0.65, d: 11.2, x: -9.4, y: 8.25, z: -0.3, colorHex: 0x2a5cb4 },
+        // Left wing white window sill / lintel trims (front + side)
+        { w: 7.8, h: 0.16, d: 0.42, x: -9.4, y: 6.17, z: 5.22, colorHex: 0xf4f6fa },
+        { w: 7.8, h: 0.16, d: 0.42, x: -9.4, y: 7.73, z: 5.22, colorHex: 0xf4f6fa },
+        { w: 0.42, h: 0.16, d: 8.2, x: -13.7, y: 6.17, z: -0.3, colorHex: 0xf4f6fa },
+        { w: 0.42, h: 0.16, d: 8.2, x: -13.7, y: 7.73, z: -0.3, colorHex: 0xf4f6fa },
+        { w: 8.7, h: 0.42, d: 10.9, x: -9.4, y: 0.93, z: -0.3, colorHex: 0x8ea3b8 },
 
         // Right Wing (CS 1.6 Tactical Hall, 2 stories)
         { w: 8.4, h: 7.4, d: 10.8, x: 9.4, y: 4.4, z: -0.3, colorHex: 0xe6dacb },
         { w: 1.05, h: 7.8, d: 1.1, x: 13.3, y: 4.6, z: 4.95, colorHex: 0xc9b49c },
         { w: 0.9, h: 7.8, d: 0.9, x: 13.3, y: 4.6, z: -5.5, colorHex: 0xb8a38c },
-        { w: 8.8, h: 0.65, d: 11.2, x: 9.4, y: 8.25, z: -0.3, colorHex: 0x5d5044 },
+        { w: 8.8, h: 0.65, d: 11.2, x: 9.4, y: 8.25, z: -0.3, colorHex: 0x2a5cb4 },
+        // Right wing white window sill / lintel trims (front + side)
+        { w: 7.8, h: 0.16, d: 0.42, x: 9.4, y: 6.17, z: 5.22, colorHex: 0xf4f6fa },
+        { w: 7.8, h: 0.16, d: 0.42, x: 9.4, y: 7.73, z: 5.22, colorHex: 0xf4f6fa },
+        { w: 0.42, h: 0.16, d: 8.2, x: 13.7, y: 6.17, z: -0.3, colorHex: 0xf4f6fa },
+        { w: 0.42, h: 0.16, d: 8.2, x: 13.7, y: 7.73, z: -0.3, colorHex: 0xf4f6fa },
+        { w: 8.7, h: 0.42, d: 10.9, x: 9.4, y: 0.93, z: -0.3, colorHex: 0xb8a690 },
       ],
       { withVertexColors: true, tileMeters: 3.6 }
     )
   );
+  // Clean painted architectural concrete (own texture transforms; never mutates the shared bank textures)
+  const wallSet = loadPbrTextureSetInstance('concrete');
+  const wallMap = trackTex(wallSet.map);
+  const wallNormal = trackTex(wallSet.normalMap);
+  const wallRough = trackTex(wallSet.roughnessMap);
   const wallsMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0xf2f4f7,
       vertexColors: true,
-      map: bank.stone.map,
-      normalMap: bank.stone.normalMap,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      roughnessMap: bank.stone.roughnessMap,
-      roughness: 0.85,
-      metalness: 0.06,
-      envMapIntensity: 0.55,
+      map: wallMap,
+      normalMap: wallNormal,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughnessMap: wallRough,
+      roughness: 0.82,
+      metalness: 0.04,
+      envMapIntensity: 0.7,
     })
   );
   const wallsMesh = new THREE.Mesh(wallsGeo, wallsMat);
@@ -1091,16 +1223,24 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
       // Right Wing upper-story panoramic glass strip (front + side)
       { w: 7.4, h: 1.40, d: 0.22, x: 9.4, y: 6.95, z: 5.14 },
       { w: 0.22, h: 1.40, d: 7.8, x: 13.62, y: 6.95, z: -0.3 },
-    ])
+    ], { tileMeters: 8.8 })
   );
+  const facadeTex = createGlassFacadeTextures();
+  trackTex(facadeTex.map);
+  trackTex(facadeTex.emissiveMap);
+  trackTex(facadeTex.roughnessMap);
   const glassMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x163858,
-      emissive: 0x0d2b49,
-      emissiveIntensity: 0.55,
-      roughness: 0.08,
-      metalness: 0.88,
-      envMapIntensity: 1.85,
+      color: 0xffffff,
+      map: facadeTex.map,
+      roughnessMap: facadeTex.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.82,
+      envMapIntensity: 1.9,
+      // HDR interior glow (> 1.0) catches selective bloom for warm lit rooms & neon accents
+      emissive: 0xffffff,
+      emissiveMap: facadeTex.emissiveMap,
+      emissiveIntensity: 1.85,
     })
   );
   const glassMesh = new THREE.Mesh(glassGeo, glassMat);
@@ -1142,6 +1282,50 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
   carpetMesh.receiveShadow = true;
   group.add(carpetMesh);
 
+  // 5b. Warm safety-orange rooftop guard rails on both wings (train-style accents from the reference)
+  const railParts: BoxSpec[] = [];
+  for (const wx of [-9.4, 9.4]) {
+    const outerX = wx < 0 ? -13.55 : 13.55;
+    // Front rail + mid rail along the wing front edge
+    railParts.push({ w: 8.4, h: 0.09, d: 0.09, x: wx, y: 9.38, z: 5.42 });
+    railParts.push({ w: 8.4, h: 0.06, d: 0.06, x: wx, y: 9.0, z: 5.42 });
+    // Outer side rail
+    railParts.push({ w: 0.09, h: 0.09, d: 10.6, x: outerX, y: 9.38, z: -0.3 });
+    railParts.push({ w: 0.06, h: 0.06, d: 10.6, x: outerX, y: 9.0, z: -0.3 });
+    for (let i = 0; i <= 6; i++) {
+      railParts.push({ w: 0.08, h: 0.82, d: 0.08, x: wx - 4.15 + i * (8.3 / 6), y: 8.98, z: 5.42 });
+    }
+    for (let i = 1; i <= 6; i++) {
+      railParts.push({ w: 0.08, h: 0.82, d: 0.08, x: outerX, y: 8.98, z: 5.42 - i * (10.4 / 6) });
+    }
+  }
+  const railGeo = trackGeo(mergeBoxes(railParts));
+  const railMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff7a18,
+      roughness: 0.34,
+      metalness: 0.35,
+      envMapIntensity: 1.1,
+    })
+  );
+  const railMesh = new THREE.Mesh(railGeo, railMat);
+  railMesh.castShadow = true;
+  group.add(railMesh);
+
+  // 5c. Warm canopy downlight strips (HDR emissive -> soft selective bloom under the entrances)
+  const downlightGeo = trackGeo(
+    mergeBoxes([
+      { w: 8.6, h: 0.04, d: 0.32, x: 0, y: 4.97, z: 6.75 },
+      { w: 8.6, h: 0.04, d: 0.32, x: 0, y: 4.97, z: 7.9 },
+      { w: 7.2, h: 0.04, d: 0.28, x: -9.4, y: 4.25, z: 6.2 },
+      { w: 7.2, h: 0.04, d: 0.28, x: 9.4, y: 4.25, z: 6.2 },
+    ])
+  );
+  const downlightMat = trackMat(
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.0, 1.45) })
+  );
+  group.add(new THREE.Mesh(downlightGeo, downlightMat));
+
   // -------------------------------------------------------------------------
   // 6. Glowing Neon Accent Trim (3 independent pulsing color groups)
   // -------------------------------------------------------------------------
@@ -1165,7 +1349,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
     new THREE.MeshStandardMaterial({
       color: 0x38f2e8,
       emissive: 0x22f3e6,
-      emissiveIntensity: 1.65,
+      emissiveIntensity: 2.45,
       roughness: 0.2,
       metalness: 0.1,
     })
@@ -1192,7 +1376,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
     new THREE.MeshStandardMaterial({
       color: 0xffc24d,
       emissive: 0xff9f1c,
-      emissiveIntensity: 1.65,
+      emissiveIntensity: 2.45,
       roughness: 0.2,
       metalness: 0.1,
     })
@@ -1217,7 +1401,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
     new THREE.MeshStandardMaterial({
       color: 0xff4d79,
       emissive: 0xff2e63,
-      emissiveIntensity: 1.55,
+      emissiveIntensity: 2.25,
       roughness: 0.22,
       metalness: 0.1,
     })
@@ -1233,7 +1417,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
       map: mainMarqueeTex,
       emissive: 0xffffff,
       emissiveMap: mainMarqueeTex,
-      emissiveIntensity: 0.95,
+      emissiveIntensity: 1.15,
       roughness: 0.3,
       metalness: 0.08,
       side: THREE.DoubleSide,
@@ -1260,7 +1444,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
       map: entryBannerTex,
       emissive: 0xffffff,
       emissiveMap: entryBannerTex,
-      emissiveIntensity: 0.95,
+      emissiveIntensity: 1.15,
       roughness: 0.3,
       metalness: 0.08,
     })
@@ -1277,7 +1461,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
       map: snowballSignTex,
       emissive: 0xffffff,
       emissiveMap: snowballSignTex,
-      emissiveIntensity: 0.95,
+      emissiveIntensity: 1.15,
       roughness: 0.3,
       metalness: 0.08,
     })
@@ -1294,7 +1478,7 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
       map: cs16SignTex,
       emissive: 0xffffff,
       emissiveMap: cs16SignTex,
-      emissiveIntensity: 0.95,
+      emissiveIntensity: 1.15,
       roughness: 0.3,
       metalness: 0.08,
     })
@@ -1454,9 +1638,10 @@ export function createArcadeCityLandmark(pbrBank?: RealPbrBank): ArcadeCityRig {
       const s1 = Math.sin(timeSec * 2.4);
       const s2 = Math.sin(timeSec * 2.4 + 2.1);
       const s3 = Math.sin(timeSec * 2.8 + 4.2);
-      cyanNeonMat.emissiveIntensity = 1.55 + 0.40 * s1;
-      amberNeonMat.emissiveIntensity = 1.55 + 0.40 * s2;
-      crimsonNeonMat.emissiveIntensity = 1.45 + 0.35 * s3;
+      // HDR neon (> 1.0 luminance even at the bright daytime bloom threshold)
+      cyanNeonMat.emissiveIntensity = 2.45 + 0.45 * s1;
+      amberNeonMat.emissiveIntensity = 2.35 + 0.45 * s2;
+      crimsonNeonMat.emissiveIntensity = 2.25 + 0.4 * s3;
 
       // Animate front entrance beacon ring & holographic gate marker
       const pulse = 0.5 + 0.5 * Math.sin(timeSec * 2.8);

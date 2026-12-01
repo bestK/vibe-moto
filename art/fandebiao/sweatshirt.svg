@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>范德彪骷髅卫衣 · 前片与纯色采样带</title>
+  <desc>Redrawn from the original wardrobe fitting: amber chest panel, red sockets, asymmetrical skull and crossed bones. The right margin is the unprinted panel.</desc>
+  <defs>
+    <linearGradient id="red" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#bb2528"/><stop offset="1" stop-color="#ba1d20"/>
+    </linearGradient>
+    <linearGradient id="amber" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#eda72b"/><stop offset="1" stop-color="#e4a022"/>
+    </linearGradient>
+    <linearGradient id="bone" x1=".18" y1=".14" x2=".74" y2=".91" gradientUnits="objectBoundingBox">
+      <stop stop-color="#f5eee0"/><stop offset=".55" stop-color="#e5dfd5"/><stop offset="1" stop-color="#c8c3be"/>
+    </linearGradient>
+    <linearGradient id="socket" x1=".18" y1=".85" x2=".88" y2=".08" gradientUnits="objectBoundingBox">
+      <stop stop-color="#701d24"/><stop offset="1" stop-color="#bc3641"/>
+    </linearGradient>
+  </defs>
+  <path fill="#202126" d="M0 0h1024v1024H0z"/>
+  <path fill="url(#amber)" d="M0 335h1024v441H0z"/>
+  <path fill="url(#red)" d="M0 0h1024v340H0z"/>
+  <path fill="#a8651c" opacity=".64" d="M0 340h1024v2H0zm0 433h1024v3H0z"/>
+  <!-- Two outlined tapered bones. Only the front artwork occupies x=0…896. -->
+  <g transform="translate(18 279)" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="url(#bone)" stroke="#241f20" stroke-width="8">
+      <path d="M39 101c10 11 21 28 40 39 87 49 164 67 237 80l145 35 177 50c64 16 117 34 160 52l25 35-4 40 24 39-12 17-29-8-27-40c-82-34-153-55-217-73l-152-36-160-25C170 288 114 262 71 244c-21-9-31-17-46-24l-5-39-18-45 10-25 15 5z"/>
+      <path d="M821 102c-16 24-18 40-51 56-69 33-143 52-198 76l-175 74-153 78c-81 44-140 70-188 73l-29-8-15 12 6 31 31 36 7 26 22 9 28-29c41-38 87-61 172-105l164-69 143-54c89-30 148-67 205-82l24-3 23-21-2-29 14-48-12-23z"/>
+    </g>
+    <g fill="none" stroke="#302a2b" stroke-width="6">
+      <path d="M55 152c23 23 53 25 95 51m-93 14 37 11 25 15m-69 244 25 11 23-7 35-14m-58 60 20-23 22-9m644-346 37-13 20-18m-50 80 36-12 15-22m-40 218 26 25m-1 19 3 18"/>
+      <path opacity=".44" stroke-width="4" d="M101 193c40 21 92 36 121 41m-92 225 83-37m462-226 60-21m-82 201 79 27"/>
+    </g>
+    <!-- The original has a high crown, a higher right socket, and an open jaw. -->
+    <path fill="#272229" stroke="#251e21" stroke-width="9" d="M409 35c49-7 84 6 114 22 30 16 49 43 64 70l38 43c23 28 18 70 7 103l-24 45-26 17-11 41-26 22-16 47-31 32-31 13-48 1-37-30-21-40-24-22-29-53-32-20-16-32 1-52 21-32-4-34 17-49c15-38 55-75 114-92z"/>
+    <path fill="url(#bone)" d="M402 42c35-7 76-2 117 19 26 13 49 38 63 65l12 19-19 13-23 8-22-5-16-8-9 2c19 24 41 37 62 34l19-18 19-16 14 26c19 31 20 56 8 91l-13 28-23 10-16 0-20 22-23 20-9-14-12 14-19 8-11-11-18 13-18 4-15-9-18 13-14-11-14 1-12-18-15 6-13-28-20-4-17 16-27-22-15-22 10-19 1-24 15-53-2-26c20-58 61-107 128-119z"/>
+    <path fill="url(#bone)" d="M306 337l25 7 15 37 15 12 5 28 18 14 12-7 13 11 20 3 14-8 13 8 24-4 18 7 22-14 5-23 22-14 11-37 13-18 20-5-19 49-18 23-9 30-20 28-28 19-30 7-34-1-29-19-16-29-22-17-18-35-15-34z"/>
+    <g fill="#2d282a">
+      <path d="M330 157l12-17 11 7-5 9zm205-39 18-6 10 8-11 7zm-96 58 25-16 23 7-6 17-24 9zm45 37 5-13 16-10 2 8-12 19z"/>
+      <path d="M289 232l10-16 9 10-7 33 9 20-17 3zm322-40c12 17 17 44 2 74l-9-8c3-26 3-44-7-64z"/>
+      <path d="M321 270c-8-21-1-54 16-69 23-20 60-29 89-18 28 10 45 39 41 64-4 22-20 38-45 46-29 10-73 16-92-5zm172-40c-3-25 5-42 25-54 21-13 55-18 73-4 21 16 26 40 18 64-9 28-36 45-63 44-24-1-49-18-53-50z"/>
+      <path d="M459 284c7-11 11-26 16-28 6-3 17 9 22 18l19 29-3 15-17 5-10-15-8 8-14-3-9-12z"/>
+      <path d="M390 321l15-21 12 6-7 14 16 5-9 18-15-6zm36 13 15-14 12 6-7 10 12 7-9 13zm83-8 15-8 10 14-9 10 5 11-15 6-9-14zm36-14 19-10 3 9-13 10 6 10-12 7z"/>
+      <path d="M381 370l14 3 15-3 19 12 18-4 20 5 13-8 15 3 9-12 16 3-8 31-13 5 2 10-19 8-11-8-20 7-18-9-21 1-14-13-13-3z"/>
+    </g>
+    <g fill="url(#socket)">
+      <path d="M336 257c-2-23 10-44 31-51 17-7 39-11 54-3 16 8 24 23 24 43-1 23-21 31-42 35-29 7-62 6-67-24z"/>
+      <path d="M512 226c-2-19 6-34 25-40 15-6 34-9 44-2 13 10 17 28 11 46-8 22-25 28-41 30-21 2-35-13-39-34z"/>
+    </g>
+    <path fill="#f1e9df" d="M482 293c1-6 2-17 4-16 4 1 8 11 9 18l-3 7-7-2zm-94 104 9 5 2 17-9-1zm24 13 11 4 2 17-9 3zm28 10 11 2 1 15-11 3zm27 1 11-3-2 16-12 2zm21-3 10-6-2 16-11 6z"/>
+    <g fill="none" stroke="#50454a" stroke-width="5">
+      <path d="M331 117c26-38 43-38 63-49m-87 90-8 31m232-108 30 28m61 125-6 27m-303 18-5 20 11 11m20-6 13 10m38 21 6 13m55-23 7 10m-45 91 9 7m10 9 13 10 9 17m18-17 2 14m22-18 4-13m19-18 4-13m21-15 8-15m18-39 10-24"/>
+      <path opacity=".53" stroke-width="3" d="M442 65l-8 36 2 21m12-51 3 23-5 31m-89 182-9 15m208-41 17-9m-165 176 8 15m95-36-6 16"/>
+    </g>
+  </g>
+</svg>

@@ -13,12 +13,14 @@ const DUST_VERTEX = /* glsl */ `
   uniform float uDaylight;
   uniform vec3  uVolume;
   uniform vec3  uAnchor;
+  uniform vec3  uSunDir;
 
   attribute float aSeed;
 
   varying float vAlpha;
   varying float vSeed;
   varying float vPulse;
+  varying float vSunScatter;
 
   ${noiseGLSL}
 
@@ -58,8 +60,16 @@ const DUST_VERTEX = /* glsl */ `
     float distFade = smoothstep(48.0, 10.0, dist) * smoothstep(0.6, 3.2, dist);
     vAlpha = vPulse * distFade * vertMask * edgeMask;
 
+    // Mie-like forward scattering: motes light up brightly when seen against the sun (backlit pollen),
+    // with a gentle broad lobe so sunlit dust still sparkles from other angles.
+    vec3 viewDir = normalize(p - cameraPosition);
+    float cosSun = dot(viewDir, normalize(uSunDir));
+    float forward = pow(max(0.0, cosSun), 7.0);
+    float broad = 0.5 + 0.5 * cosSun;
+    vSunScatter = (forward * 1.9 + broad * 0.35) * uDaylight;
+
     gl_Position = projectionMatrix * mv;
-    float sizeScale = mix(1.22, 0.92, uDaylight);
+    float sizeScale = mix(1.22, 0.92 + forward * 0.35, uDaylight);
     gl_PointSize = clamp(uSize * sizeScale * uPixelRatio * (0.42 + aSeed * 0.85) / max(dist, 1.0), 1.0, 42.0);
   }
 `;
@@ -71,6 +81,7 @@ const DUST_FRAGMENT = /* glsl */ `
   varying float vAlpha;
   varying float vSeed;
   varying float vPulse;
+  varying float vSunScatter;
 
   void main() {
     vec2 uv = gl_PointCoord - 0.5;
@@ -81,15 +92,16 @@ const DUST_FRAGMENT = /* glsl */ `
     float halo = smoothstep(0.5, 0.02, d);
     float core = smoothstep(0.24, 0.0, d);
 
-    // Daytime: warm golden Zelda sunlight pollen / floating dust
-    vec3 dayColor = mix(vec3(1.0, 0.94, 0.72), vec3(1.0, 0.85, 0.52), vSeed);
+    // Daytime: bright sunlit golden-white pollen / floating dust catching the sun
+    vec3 dayColor = mix(vec3(1.0, 0.97, 0.86), vec3(1.0, 0.86, 0.56), vSeed);
+    dayColor *= 0.85 + vSunScatter;
 
     // Dusk/Night: luminous emerald-gold fireflies with HDR intensity for bloom
     vec3 nightBase = mix(vec3(0.45, 1.0, 0.62), vec3(1.0, 0.9, 0.42), vSeed);
     vec3 nightColor = nightBase * (1.25 + core * 1.15) * (0.7 + 0.6 * vPulse);
 
     vec3 tint = mix(nightColor, dayColor * (0.9 + core * 0.35), uDaylight);
-    float baseAlpha = mix(0.62, 0.32, uDaylight);
+    float baseAlpha = mix(0.62, 0.36 + min(vSunScatter, 1.2) * 0.22, uDaylight);
     float a = (halo * 0.72 + core * 0.45) * vAlpha * uAmount * baseAlpha;
     if (a < 0.003) discard;
 
@@ -107,6 +119,9 @@ export class DustMotes {
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly maxCount: number;
+  private sunLight: THREE.DirectionalLight | null = null;
+  private sunSearchCooldown = 0;
+  private manualSunDir = false;
 
   constructor(scene?: THREE.Scene, count = DEFAULT_COUNT) {
     this.maxCount = Math.max(100, count);
@@ -141,6 +156,7 @@ export class DustMotes {
         uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
         uVolume: { value: new THREE.Vector3(VOLUME_X, VOLUME_Y, VOLUME_Z) },
         uAnchor: { value: new THREE.Vector3(0, VOLUME_Y * 0.5, 0) },
+        uSunDir: { value: new THREE.Vector3(0.35, 0.72, -0.6).normalize() },
       },
       vertexShader: DUST_VERTEX,
       fragmentShader: DUST_FRAGMENT,
@@ -180,6 +196,36 @@ export class DustMotes {
     this.material.uniforms.uPixelRatio.value = Math.max(0.5, ratio);
   }
 
+  /** Optional explicit world-space direction TOWARD the sun (otherwise auto-tracked from the scene's sun light). */
+  setSunDirection(dir: THREE.Vector3): void {
+    (this.material.uniforms.uSunDir.value as THREE.Vector3).copy(dir).normalize();
+    this.manualSunDir = true;
+  }
+
+  private syncSunDirection(): void {
+    if (this.manualSunDir) return;
+    if (!this.sunLight) {
+      if (this.sunSearchCooldown-- > 0) return;
+      this.sunSearchCooldown = 120;
+      let root: THREE.Object3D = this.points;
+      while (root.parent) root = root.parent;
+      let best: THREE.DirectionalLight | null = null;
+      root.traverse((obj) => {
+        const l = obj as THREE.DirectionalLight;
+        if (l.isDirectionalLight && (!best || (l.castShadow && !best.castShadow) || l.intensity > best.intensity)) {
+          best = l;
+        }
+      });
+      this.sunLight = best;
+      if (!this.sunLight) return;
+    }
+    const sun = this.sunLight;
+    const dir = this.material.uniforms.uSunDir.value as THREE.Vector3;
+    dir.copy(sun.position).sub(sun.target.position);
+    if (dir.lengthSq() < 1e-6) dir.set(0.35, 0.72, -0.6);
+    dir.normalize();
+  }
+
   setVisible(visible: boolean): void {
     this.points.visible = visible;
   }
@@ -188,6 +234,7 @@ export class DustMotes {
   update(elapsed: number, anchor?: THREE.Vector3): void;
   update(elapsed: number, anchorOrX?: THREE.Vector3 | number, anchorY?: number, anchorZ?: number): void {
     this.material.uniforms.uTime.value = elapsed;
+    this.syncSunDirection();
     const anchor = this.material.uniforms.uAnchor.value as THREE.Vector3;
     if (typeof anchorOrX === 'number') {
       anchor.set(anchorOrX, (anchorY ?? 0) + VOLUME_Y * 0.42, anchorZ ?? 0);

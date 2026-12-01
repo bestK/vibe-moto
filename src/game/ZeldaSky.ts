@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { WeatherId, WeatherRenderSnapshot } from './WeatherSystem';
+import { ZELDA_WORLD_UNIFORMS } from './ZeldaToon';
 
 interface SkyPalette {
   zenith: THREE.Color;
@@ -25,49 +26,57 @@ interface SkyPalette {
 }
 
 const SKY_PALETTES: Readonly<Record<WeatherId, SkyPalette>> = {
+  // Signature bright sun-drenched stylized-PBR daytime (style-contract north star):
+  // crisp azure zenith -> clean cerulean mid-sky -> airy pale-cyan horizon, fluffy painterly white
+  // cumulus with soft sky-blue undersides, layered misty-azure distant ranges over soft-sage foothills.
   clear: {
-    zenith: new THREE.Color('#1358be'),
-    midSky: new THREE.Color('#3b98e6'),
-    horizon: new THREE.Color('#cbe7f8'),
-    lower: new THREE.Color('#8ec2e6'),
-    sunCore: new THREE.Color('#fffef5'),
-    sunHalo: new THREE.Color('#ffe8ae'),
+    // Calibrated in linear space for ACESFilmicToneMapping (exposure ~1.10) so the rendered viewport
+    // matches style-reference.jpg's rich cerulean-azure (#42a3e8 -> #5eb0ec -> #b9dcf0) with pure
+    // bright white cloud crowns and crisp soft sky-blue cloud undersides (#aacde9).
+    zenith: new THREE.Color('#0c62da'),
+    midSky: new THREE.Color('#1d8ef2'),
+    horizon: new THREE.Color('#b6e4ff'),
+    lower: new THREE.Color('#9ad0f2'),
+    sunCore: new THREE.Color('#fffdf6'),
+    sunHalo: new THREE.Color('#fff4db'),
     sunIntensity: 1.0,
     starIntensity: 0.0,
-    cirrusOpacity: 0.28,
-    cloudTop: new THREE.Color('#fffefb'),
-    cloudMid: new THREE.Color('#eef5fc'),
-    cloudBot: new THREE.Color('#97aec9'),
-    cloudRim: new THREE.Color('#fff9e6'),
-    cloudAlpha: 0.98,
-    mtnFarLit: new THREE.Color('#86b0d2'),
-    mtnFarShadow: new THREE.Color('#5a84b0'),
-    mtnNearLit: new THREE.Color('#5d8c82'),
-    mtnNearShadow: new THREE.Color('#3f6474'),
-    mtnSnow: new THREE.Color('#eef5fa'),
-    mtnHazeStrength: 0.48,
+    cirrusOpacity: 0.0,
+    cloudTop: new THREE.Color('#ffffff'),
+    cloudMid: new THREE.Color('#dcf0fd'),
+    cloudBot: new THREE.Color('#74aae2'),
+    cloudRim: new THREE.Color('#ffffff'),
+    cloudAlpha: 1.0,
+    mtnFarLit: new THREE.Color('#88bce4'),
+    mtnFarShadow: new THREE.Color('#6096cc'),
+    mtnNearLit: new THREE.Color('#72b87e'),
+    mtnNearShadow: new THREE.Color('#4c8c78'),
+    mtnSnow: new THREE.Color('#f4faff'),
+    mtnHazeStrength: 0.36,
   },
+  // Clean late-afternoon golden hour: still-blue upper sky, warm amber horizon band, golden-lit cloud
+  // crowns with soft periwinkle bellies (no murky purple/brown wash).
   sunset: {
-    zenith: new THREE.Color('#1b2f72'),
-    midSky: new THREE.Color('#7c4c96'),
-    horizon: new THREE.Color('#ffad60'),
-    lower: new THREE.Color('#d47f6e'),
-    sunCore: new THREE.Color('#fffbe0'),
-    sunHalo: new THREE.Color('#ff964f'),
-    sunIntensity: 1.15,
-    starIntensity: 0.45,
-    cirrusOpacity: 0.30,
-    cloudTop: new THREE.Color('#ffe8b6'),
-    cloudMid: new THREE.Color('#f79b78'),
-    cloudBot: new THREE.Color('#784c88'),
-    cloudRim: new THREE.Color('#fff0bd'),
-    cloudAlpha: 0.95,
-    mtnFarLit: new THREE.Color('#cf8a88'),
-    mtnFarShadow: new THREE.Color('#6a4f86'),
-    mtnNearLit: new THREE.Color('#a46a7a'),
-    mtnNearShadow: new THREE.Color('#493b6b'),
-    mtnSnow: new THREE.Color('#ffdfc2'),
-    mtnHazeStrength: 0.58,
+    zenith: new THREE.Color('#2a6cc8'),
+    midSky: new THREE.Color('#62a2e2'),
+    horizon: new THREE.Color('#ffd29c'),
+    lower: new THREE.Color('#f6c9a0'),
+    sunCore: new THREE.Color('#fff4dc'),
+    sunHalo: new THREE.Color('#ffb46a'),
+    sunIntensity: 1.12,
+    starIntensity: 0.08,
+    cirrusOpacity: 0.32,
+    cloudTop: new THREE.Color('#fff1d8'),
+    cloudMid: new THREE.Color('#f2cbab'),
+    cloudBot: new THREE.Color('#8f9cc6'),
+    cloudRim: new THREE.Color('#fff0c0'),
+    cloudAlpha: 0.97,
+    mtnFarLit: new THREE.Color('#d6b6a4'),
+    mtnFarShadow: new THREE.Color('#9098bc'),
+    mtnNearLit: new THREE.Color('#a9a77c'),
+    mtnNearShadow: new THREE.Color('#6f7e88'),
+    mtnSnow: new THREE.Color('#ffe8d0'),
+    mtnHazeStrength: 0.5,
   },
   storm: {
     zenith: new THREE.Color('#162640'),
@@ -137,7 +146,7 @@ const SKY_PALETTES: Readonly<Record<WeatherId, SkyPalette>> = {
   },
 };
 
-const GERUDO_HORIZON_TINT = new THREE.Color('#f7dfb8');
+const GERUDO_HORIZON_TINT = new THREE.Color('#f4e6c8');
 const GERUDO_MTN_FAR_TINT = new THREE.Color('#cfa386');
 const GERUDO_MTN_NEAR_TINT = new THREE.Color('#b68166');
 
@@ -187,9 +196,12 @@ uniform vec3 uCloudBot;
 uniform vec3 uCloudRim;
 uniform float uCloudAlpha;
 uniform float uCloudCoverage;
+uniform float uCloudSharpness;
+uniform float uCloudQuality;
 uniform float uSunIntensity;
 uniform float uStarIntensity;
 uniform float uCirrusOpacity;
+uniform float uSkyExposure;
 uniform float uTime;
 uniform float uFlash;
 
@@ -212,64 +224,85 @@ float noise2( vec2 p ) {
 	);
 }
 
-// 4-octave smooth FBM with golden-angle rotation per octave (zero grid artifacts!)
-float fbmCloud( vec2 p ) {
+// Fast 2-octave rotated FBM (2 noise calls — used for cloud normals & sun self-shadowing)
+float fbm2( vec2 p ) {
 	const mat2 rot = mat2( 0.80, -0.60, 0.60, 0.80 );
-	float v = 0.0;
-	float a = 0.52;
-	v += a * noise2( p ); p = rot * p * 2.03 + vec2( 11.4, -7.2 ); a *= 0.50;
-	v += a * noise2( p ); p = rot * p * 2.07 + vec2( -5.7, 13.1 ); a *= 0.50;
-	v += a * noise2( p ); p = rot * p * 2.11 + vec2( 8.3, 4.9 ); a *= 0.50;
-	v += a * noise2( p );
+	float v = 0.6667 * noise2( p );
+	p = rot * p * 2.03 + vec2( 11.4, -7.2 );
+	v += 0.3333 * noise2( p );
 	return v;
 }
 
-float sampleCumulusDensity( vec2 p, float coverage ) {
-	// Subtle domain warp produces natural billowing cumulus cauliflower tops
-	vec2 warp = vec2(
-		noise2( p * 0.65 + vec2( 3.2, -1.7 ) ),
-		noise2( p * 0.65 + vec2( -4.8, 6.1 ) )
-	) * 0.72;
-	float base = fbmCloud( p + warp );
-	float detail = noise2( p * 4.4 - warp * 1.4 );
-	float shape = base * 0.82 + detail * 0.18;
-	float thresh = mix( 0.60, 0.34, clamp( coverage, 0.0, 1.0 ) );
-	return smoothstep( thresh, thresh + 0.24, shape );
+// 3-octave rotated FBM (3 noise calls — crisp puffy cloud body, ~2.5x faster than 4-oct + warp)
+float fbm3( vec2 p, out float base2 ) {
+	const mat2 rot = mat2( 0.80, -0.60, 0.60, 0.80 );
+	float n0 = noise2( p );
+	p = rot * p * 2.03 + vec2( 11.4, -7.2 );
+	float n1 = noise2( p );
+	base2 = n0 * 0.6667 + n1 * 0.3333;
+	p = rot * p * 2.07 + vec2( -5.7, 13.1 );
+	float n2 = noise2( p );
+	return base2 * 0.84 + n2 * 0.16;
+}
+
+// Painterly puffy cumulus density (4 noise calls total, returns smooth base2 for free normal/belly shading)
+float sampleCumulusDensity( vec2 p, float coverage, float sharp, out float base2 ) {
+	float body = fbm3( p, base2 );
+	// Soft rounded cauliflower puff domes (smooth value noise avoids sharp ridged-noise creases)
+	float puff = smoothstep( 0.12, 0.92, noise2( p * 2.25 + vec2( 3.1, -2.4 ) ) );
+	float shape = body * 0.80 + puff * 0.20;
+	float thresh = mix( 0.69, 0.44, clamp( coverage, 0.0, 1.0 ) );
+	float width = mix( 0.20, 0.085, clamp( sharp, 0.0, 1.0 ) );
+	return smoothstep( thresh, thresh + width, shape );
 }
 
 void main() {
 	vec3 dir = normalize( vDir );
 	vec3 sunDir = normalize( uSunDir );
 	float y = dir.y;
+	float cosT = dot( dir, sunDir );
+	float sunDot = max( cosT, 0.0 );
+	float sunLow = 1.0 - smoothstep( 0.06, 0.72, sunDir.y );
+	vec2 dirXZ = normalize( dir.xz + vec2( 1e-5 ) );
+	vec2 sunXZ = normalize( sunDir.xz + vec2( 1e-5 ) );
+	float sunAz = dot( dirXZ, sunXZ ) * 0.5 + 0.5;
 
-	// 1. Physical Rayleigh atmospheric sky dome gradient
+	// 1. Vibrant cerulean-azure sky gradient with a tight (<18 deg) airy pale-cyan horizon band
 	vec3 skyCol;
 	if ( y >= 0.0 ) {
-		float tLow = pow( clamp( y / 0.36, 0.0, 1.0 ), 0.68 );
-		float tHigh = pow( clamp( ( y - 0.18 ) / 0.82, 0.0, 1.0 ), 0.82 );
+		float tLow = pow( clamp( y / 0.24, 0.0, 1.0 ), 0.68 );
+		float tHigh = smoothstep( 0.14, 0.62, y );
 		skyCol = mix( uHorizonColor, uMidSkyColor, tLow );
 		skyCol = mix( skyCol, uZenithColor, tHigh );
+		// Subtle Rayleigh polarisation darkening opposite the sun
+		skyCol *= 1.0 - ( 1.0 - sunAz ) * 0.05 * smoothstep( 0.08, 0.55, y );
 	} else {
-		float tDown = smoothstep( 0.0, -0.26, y );
+		float tDown = smoothstep( 0.0, -0.22, y );
 		skyCol = mix( uHorizonColor, uLowerColor, tDown );
 	}
 
-	// Blend exact horizon seam seamlessly into scene fog
-	float horizonMist = exp( -abs( y ) * 14.0 );
-	skyCol = mix( skyCol, mix( uHorizonColor, uFogColor, 0.60 ), horizonMist * 0.52 );
+	// Tight horizon scatter band (<10 deg) so upper/mid sky stays pure saturated cerulean-azure
+	float horizonBand = exp( -abs( y ) * 18.0 );
+	skyCol += uSunHaloColor * ( horizonBand * pow( sunAz, 2.8 ) * ( 0.03 + 0.34 * sunLow ) * uSunIntensity );
+	skyCol += uHorizonColor * ( exp( -abs( y ) * 36.0 ) * 0.07 );
 
-	// 2. Radiant Sun Disk + Mie Atmospheric Scattering Halo (rendered behind clouds for natural backlighting!)
-	float sunDot = max( dot( dir, sunDir ), 0.0 );
-	float mieWide = pow( sunDot, 3.5 ) * 0.22;
-	float mieMid = pow( sunDot, 18.0 ) * 0.38;
-	float sunDisk = smoothstep( 0.9974, 0.9989, sunDot );
-	float sunRim = smoothstep( 0.992, 0.9982, sunDot ) * 0.52;
-	float aboveHorizon = smoothstep( -0.05, 0.08, y );
+	// Blend exact horizon seam seamlessly into scene fog / aerial perspective
+	float horizonMist = exp( -abs( y ) * 24.0 );
+	skyCol = mix( skyCol, mix( uHorizonColor, uFogColor, 0.55 ), horizonMist * 0.38 );
 
-	skyCol += uSunHaloColor * ( ( mieWide + mieMid ) * uSunIntensity * aboveHorizon );
-	skyCol += uSunCoreColor * ( ( sunDisk * 1.65 + sunRim * 0.55 ) * uSunIntensity * aboveHorizon );
+	// 2. Crisp HDR Sun Disc + focused Mie Halo (tight in daytime, richer warm glow at sunset)
+	float aboveHorizon = smoothstep( -0.04, 0.06, y );
+	float g = 0.80;
+	float hgDen = max( 1.0 + g * g - 2.0 * g * cosT, 1e-4 );
+	float mieHG = ( 1.0 - g * g ) / ( hgDen * sqrt( hgDen ) );
+	float mie = mieHG * 0.005 + pow( sunDot, 12.0 ) * 0.045 + pow( sunDot, 5.0 ) * ( 0.09 * sunLow );
+	skyCol += uSunHaloColor * ( mie * uSunIntensity * aboveHorizon );
+	float disc = smoothstep( 0.99930, 0.99962, cosT );
+	float limb = 0.72 + 0.28 * smoothstep( 0.99930, 0.99994, cosT );
+	float corona = smoothstep( 0.9972, 0.99930, cosT );
+	skyCol += uSunCoreColor * ( ( disc * 8.5 * limb + corona * corona * 0.85 ) * uSunIntensity * aboveHorizon );
 
-	// 3. Crisp pinpoint Twilight & Night Stars in upper sky (before clouds so clouds occlude stars!)
+	// 3. Crisp pinpoint twilight & night stars (before clouds so clouds occlude stars)
 	if ( uStarIntensity > 0.01 && y > 0.10 ) {
 		vec2 starCoord = dir.xz / ( y + 0.45 ) * 140.0;
 		vec2 starGrid = floor( starCoord );
@@ -283,51 +316,57 @@ void main() {
 		}
 	}
 
-	// 4. Real-Time Layered Volumetric Cumulus & High-Altitude Cirrus Clouds
-	if ( y > 0.012 ) {
-		// Curved planetary cloud-layer projection (realistic perspective recession toward horizon!)
-		float cloudRayT = 1.0 / ( y + 0.145 );
-		vec2 cloudUv = dir.xz * cloudRayT * 0.78;
-		vec2 drift = vec2( uTime * 0.0085, -uTime * 0.0042 );
+	// 4. Painterly fluffy cumulus clouds (+ optional cirrus veil in sunset/storm/snow)
+	if ( y > 0.04 ) {
+		// Seam-free gentle dome projection: compact, flat-bottomed puffy cumulus banks (~1.8:1 aspect),
+		// zero horizon streaking and zero zenith pinching.
+		vec2 cloudUv = ( dir.xz / ( y + 0.42 ) ) * 3.35;
+		vec2 drift = vec2( uTime * 0.012, -uTime * 0.006 );
 
-		// High-altitude wispy cirrus veil
-		if ( uCirrusOpacity > 0.005 ) {
-			float cir = smoothstep( 0.56, 0.86, fbmCloud( cloudUv * vec2( 0.72, 1.45 ) + drift * 0.55 ) );
-			float cirFade = smoothstep( 0.03, 0.22, y ) * ( 1.0 - smoothstep( 0.78, 0.98, y ) );
-			vec3 cirCol = mix( uCloudMid, uCloudTop, 0.72 );
-			skyCol = mix( skyCol, cirCol, cir * cirFade * uCirrusOpacity * 0.85 );
+		if ( uCirrusOpacity > 0.01 ) {
+			float cirBase;
+			vec2 cirUv = dir.xz * ( 1.0 / ( y + 0.36 ) ) * vec2( 0.68, 1.35 );
+			float cir = smoothstep( 0.56, 0.84, fbm3( cirUv + drift * 0.55 + vec2( 21.0, 7.0 ), cirBase ) );
+			float cirFade = smoothstep( 0.06, 0.24, y ) * ( 1.0 - smoothstep( 0.78, 0.98, y ) );
+			vec3 cirCol = mix( uCloudMid, uCloudTop, 0.75 ) + uSunHaloColor * ( pow( sunDot, 6.0 ) * 0.32 );
+			skyCol = mix( skyCol, cirCol, cir * cirFade * uCirrusOpacity * 0.75 );
 		}
 
-		// Main volumetric sunlit cumulus layer with directional Beer-Lambert self-shadowing
 		if ( uCloudAlpha > 0.01 ) {
 			vec2 p = cloudUv + drift;
-			float dens = sampleCumulusDensity( p, uCloudCoverage );
-			if ( dens > 0.004 ) {
-				// Step toward sun along cloud plane for true 3D lit-top / shadowed-belly cloud volume!
-				vec2 sunStep = normalize( sunDir.xz + vec2( 0.0001 ) ) * 0.22;
-				float densSun1 = sampleCumulusDensity( p + sunStep * 0.55, uCloudCoverage );
-				float densSun2 = sampleCumulusDensity( p + sunStep * 1.25, uCloudCoverage );
-				float opticalDepth = densSun1 * 0.62 + densSun2 * 0.38;
+			float sharp = uCloudSharpness;
+			// Keep lowest horizon strip airy & open with distinct floating cloud islands
+			float covEff = uCloudCoverage - 0.07 * ( 1.0 - smoothstep( 0.045, 0.20, y ) );
+			float base2;
+			float dens = sampleCumulusDensity( p, covEff, sharp, base2 );
+			if ( dens > 0.005 ) {
+				// Fast finite-difference cloud volume (only 2-4 extra noise2 calls inside cloud pixels!):
+				// +dirXZ moves screen-DOWN toward the cloud belly; +sunXZ marches toward the sun.
+				float dFar = fbm2( p + dirXZ * 0.28 );
+				float belly = smoothstep( 0.06, -0.15, dFar - base2 );
 
-				// Beer-Lambert transmittance + powder sugar sunlit crest effect for vivid billowing cumulus volume
-				float lightTrans = exp( -opticalDepth * 2.45 );
-				float heightGrad = smoothstep( 0.05, 0.45, y );
-				float litMix = clamp( lightTrans * 0.82 + heightGrad * 0.18 + ( 1.0 - dens ) * 0.10, 0.0, 1.0 );
+				float sunLit = 0.85;
+				if ( uCloudQuality > 0.5 ) {
+					float dSun = fbm2( p + sunXZ * 0.28 );
+					sunLit = smoothstep( 0.16, -0.14, dSun - base2 );
+				}
 
-				vec3 cCol = mix( uCloudBot, uCloudMid, smoothstep( 0.14, 0.56, litMix ) );
-				cCol = mix( cCol, uCloudTop * 1.08, smoothstep( 0.44, 0.84, litMix ) );
+				// Crisp sunlit white crowns + clean soft sky-blue undersides (matching style-reference.jpg)
+				float shade = clamp( 0.66 + sunLit * 0.34 - belly * 0.82, 0.0, 1.0 );
+				vec3 cCol = mix( uCloudBot, uCloudMid, smoothstep( 0.08, 0.50, shade ) );
+				cCol = mix( cCol, uCloudTop * 1.08, smoothstep( 0.44, 0.84, shade ) );
 
-				// Forward-scattered Henyey-Greenstein silver lining where sunlight pierces thin cloud rims
-				float hgPhase = pow( sunDot, 5.0 ) * 0.65 + pow( sunDot, 24.0 ) * 0.95;
-				float thinEdge = dens * ( 1.0 - dens * 0.62 );
-				cCol += uCloudRim * ( hgPhase * thinEdge * 0.85 * uSunIntensity );
+				// Crisp sunlit silver/gold rim near the sun
+				float hgPhase = pow( sunDot, 5.0 ) * 0.42 + pow( sunDot, 22.0 ) * 0.85;
+				float thinEdge = clamp( dens * ( 1.0 - dens ) * 4.0, 0.0, 1.0 );
+				cCol += uCloudRim * ( hgPhase * thinEdge * 0.72 * uSunIntensity );
 
-				// Smooth atmospheric perspective haze melting distant low-horizon clouds into sky horizon
-				float horizonFade = smoothstep( 0.012, 0.18, y );
-				float distantHaze = 1.0 - smoothstep( 0.04, 0.28, y );
-				cCol = mix( cCol, mix( uHorizonColor, uFogColor, 0.55 ), distantHaze * 0.52 );
+				// Gentle horizon fade only at the very bottom edge so clouds stay bright & clean
+				float horizonFade = smoothstep( 0.04, 0.11, y );
+				float distantHaze = 1.0 - smoothstep( 0.045, 0.16, y );
+				cCol = mix( cCol, mix( uHorizonColor, uFogColor, 0.45 ), distantHaze * 0.22 );
 
-				float alpha = clamp( dens * horizonFade * uCloudAlpha, 0.0, 0.96 );
+				float alpha = clamp( smoothstep( 0.0, 0.78, dens ) * horizonFade * uCloudAlpha, 0.0, 0.96 );
 				skyCol = mix( skyCol, cCol, alpha );
 			}
 		}
@@ -338,7 +377,11 @@ void main() {
 		skyCol = mix( skyCol, vec3( 0.90, 0.96, 1.0 ), clamp( uFlash * 0.65, 0.0, 0.85 ) );
 	}
 
-	gl_FragColor = vec4( skyCol, 1.0 );
+	skyCol *= uSkyExposure;
+	// Anti-banding dither for silky smooth gradients through the HalfFloat -> 8-bit chain
+	skyCol += ( hash21( gl_FragCoord.xy + fract( uTime ) * 61.0 ) - 0.5 ) * ( 1.0 / 255.0 );
+
+	gl_FragColor = vec4( max( skyCol, vec3( 0.0 ) ), 1.0 );
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
 }
@@ -424,6 +467,7 @@ uniform vec3 uShadowColor;
 uniform vec3 uSnowColor;
 uniform vec3 uFogColor;
 uniform vec3 uSunDir;
+uniform vec3 uSunGlow;
 uniform float uHazeStrength;
 uniform float uSnowThreshold;
 
@@ -435,25 +479,29 @@ varying vec3 vWorldPos;
 void main() {
 	vec3 N = normalize( vNormalW );
 	vec3 sunDir = normalize( uSunDir );
+	vec3 viewDir = normalize( cameraPosition - vWorldPos );
 
-	// Realistic continuous mountain ridge sunlight + subtle atmospheric depth
+	// Clean stylized ridge lighting: sunlit faces vs cool sky-filled shade (never muddy)
 	float ndl = dot( N, sunDir );
-	float litFactor = smoothstep( -0.25, 0.65, ndl );
+	float litFactor = smoothstep( -0.28, 0.68, ndl );
 	vec3 col = mix( uShadowColor, uLitColor, litFactor );
+	// Soft sky-dome top light on upward-facing slopes
+	col *= 0.93 + 0.12 * smoothstep( 0.15, 0.9, N.y );
 
-	// Subtle sunlit alpine snow / warm limestone crest on the highest peaks
+	// Sunlit alpine snow / limestone crest on the highest peaks
 	float snowMask = smoothstep( uSnowThreshold, uSnowThreshold + 0.18, vPeakNorm ) * smoothstep( 0.25, 0.72, N.y );
 	col = mix( col, uSnowColor, snowMask * 0.62 );
 
-	// Valley mist gradient rising organically from the horizon floor (eliminates any harsh bottom cutoff!)
-	float valleyMist = 1.0 - smoothstep( 0.08, 0.62, vPeakNorm );
-	float baseBlend = clamp( valleyMist * 0.76 + uHazeStrength * 0.34, 0.0, 0.92 );
+	// Layered aerial perspective: valley mist rising from the horizon floor + overall distance haze
+	float valleyMist = 1.0 - smoothstep( 0.06, 0.6, vPeakNorm );
+	float baseBlend = clamp( valleyMist * 0.74 + uHazeStrength * 0.34, 0.0, 0.92 );
 	col = mix( col, uFogColor, baseBlend );
 
-	// Subtle warm atmospheric rim where distant peaks catch the sun
-	vec3 viewDir = normalize( cameraPosition - vWorldPos );
-	float sunHaze = pow( max( dot( -viewDir, sunDir ), 0.0 ), 4.0 ) * 0.22;
-	col = mix( col, uFogColor * 1.12, sunHaze );
+	// Sun-side atmospheric glow + crest rim where distant ridges catch the sun
+	float towardSun = pow( max( dot( -viewDir, sunDir ), 0.0 ), 4.0 );
+	col = mix( col, uFogColor * 1.08 + uSunGlow * 0.04, towardSun * 0.2 );
+	float crest = smoothstep( 0.55, 1.0, vPeakNorm ) * towardSun;
+	col += uSunGlow * ( crest * 0.1 );
 
 	gl_FragColor = vec4( col, 1.0 );
 	#include <tonemapping_fragment>
@@ -659,11 +707,14 @@ interface CloudSlot {
 const CLOUD_COUNT = 24;
 
 /**
- * Painterly Breath of the Wild Sky System:
- * - Atmospheric Rayleigh/Mie shader sky dome with sun disk, Mie halo, cirrus wisps & twilight stars
- * - Two-layer sculpted distant Hyrule mountain silhouette rings with aerial perspective valley mist
- * - 34 drifting multi-lobe 3D cel-shaded billowy cumulus clouds
- * Total draw calls: 4 (sky dome + 2 mountain rings + 1 instanced cloud mesh).
+ * Bright stylized-PBR Sky System:
+ * - Atmospheric sky dome: 3-stop azure gradient, sun-side horizon glow, Henyey-Greenstein Mie halo,
+ *   crisp HDR limb-darkened sun disc (the only sky pixels that bloom), cirrus veil & twilight stars
+ * - Painterly fluffy cumulus (Beer-Lambert sun shadowing, sky-blue bellies, silver-lining rims),
+ *   quality-tier scaled light samples (uCloudQuality)
+ * - Two-layer distant mountain rings with layered aerial perspective + sun-side crest glow
+ * - Publishes shared sun/atmosphere uniforms (ZELDA_WORLD_UNIFORMS) for fog in-scatter & rim light
+ * Total draw calls: 3 visible (sky dome + 2 mountain rings; legacy instanced clouds stay hidden).
  */
 export class ZeldaSkySystem {
   readonly group = new THREE.Group();
@@ -723,7 +774,7 @@ export class ZeldaSkySystem {
         uMidSkyColor: { value: clear.midSky.clone() },
         uHorizonColor: { value: clear.horizon.clone() },
         uLowerColor: { value: clear.lower.clone() },
-        uFogColor: { value: new THREE.Color('#a0d8f5') },
+        uFogColor: { value: new THREE.Color('#9ad0f2') },
         uSunDir: { value: this._sunDir.clone() },
         uSunCoreColor: { value: clear.sunCore.clone() },
         uSunHaloColor: { value: clear.sunHalo.clone() },
@@ -732,10 +783,13 @@ export class ZeldaSkySystem {
         uCloudBot: { value: clear.cloudBot.clone() },
         uCloudRim: { value: clear.cloudRim.clone() },
         uCloudAlpha: { value: clear.cloudAlpha },
-        uCloudCoverage: { value: 0.42 },
+        uCloudCoverage: { value: 0.28 },
+        uCloudSharpness: { value: 0.84 },
+        uCloudQuality: { value: 2 },
         uSunIntensity: { value: clear.sunIntensity },
         uStarIntensity: { value: clear.starIntensity },
         uCirrusOpacity: { value: clear.cirrusOpacity },
+        uSkyExposure: { value: 1.0 },
         uTime: { value: 0 },
         uFlash: { value: 0 },
       },
@@ -761,6 +815,7 @@ export class ZeldaSkySystem {
         uSnowColor: { value: clear.mtnSnow.clone() },
         uFogColor: this.skyMat.uniforms.uFogColor,
         uSunDir: this.skyMat.uniforms.uSunDir,
+        uSunGlow: this.skyMat.uniforms.uSunHaloColor,
         uHazeStrength: { value: clear.mtnHazeStrength },
         uSnowThreshold: { value: 0.76 },
       },
@@ -786,6 +841,7 @@ export class ZeldaSkySystem {
         uSnowColor: { value: clear.mtnSnow.clone() },
         uFogColor: this.skyMat.uniforms.uFogColor,
         uSunDir: this.skyMat.uniforms.uSunDir,
+        uSunGlow: this.skyMat.uniforms.uSunHaloColor,
         uHazeStrength: { value: clear.mtnHazeStrength * 0.72 },
         uSnowThreshold: { value: 0.94 },
       },
@@ -847,6 +903,23 @@ export class ZeldaSkySystem {
         bobPhase: r01 * Math.PI * 2,
       });
     }
+  }
+
+  private coverageOverride: number | null = null;
+  private sharpnessOverride: number | null = null;
+
+  /** Tuning hook: global sky brightness multiplier (1 = calibrated default). */
+  setSkyExposure(exposure: number): void {
+    this.skyMat.uniforms.uSkyExposure.value = THREE.MathUtils.clamp(exposure, 0.3, 2.5);
+  }
+
+  /**
+   * Tuning hook: override cumulus coverage (0..1, ~0.4 = scattered fair-weather puffs) and edge
+   * sharpness (0 = soft hazy, 1 = crisp painterly). Pass null to return to per-weather defaults.
+   */
+  setCloudOverrides(coverage: number | null, sharpness: number | null = null): void {
+    this.coverageOverride = coverage === null ? null : THREE.MathUtils.clamp(coverage, 0, 1);
+    this.sharpnessOverride = sharpness === null ? null : THREE.MathUtils.clamp(sharpness, 0, 1);
   }
 
   setEnabled(enabled: boolean): void {
@@ -955,8 +1028,15 @@ export class ZeldaSkySystem {
     }
     (su.uSunDir.value as THREE.Vector3).lerp(this._sunDir, rate).normalize();
 
+    // Scattered compact fluffy fair-weather puffs on sunny days; heavier, softer decks in bad weather
     const targetCoverage =
-      curId === 'storm' ? 0.86 : curId === 'fog' ? 0.62 : curId === 'snow' ? 0.68 : curId === 'sunset' ? 0.52 : 0.48;
+      this.coverageOverride ??
+      (curId === 'storm' ? 0.86 : curId === 'fog' ? 0.62 : curId === 'snow' ? 0.60 : curId === 'sunset' ? 0.34 : 0.28);
+    const targetSharpness =
+      this.sharpnessOverride ??
+      (curId === 'storm' ? 0.25 : curId === 'fog' ? 0.2 : curId === 'snow' ? 0.45 : curId === 'sunset' ? 0.72 : 0.84);
+    su.uCloudSharpness.value += (targetSharpness - su.uCloudSharpness.value) * rate;
+    su.uCloudQuality.value = qualityTier;
     (su.uCloudTop.value as THREE.Color).lerp(T.cloudTop, rate);
     (su.uCloudMid.value as THREE.Color).lerp(T.cloudMid, rate);
     (su.uCloudBot.value as THREE.Color).lerp(T.cloudBot, rate);
@@ -983,6 +1063,22 @@ export class ZeldaSkySystem {
     (nmu.uSnowColor.value as THREE.Color).lerp(T.mtnSnow, rate);
     nmu.uHazeStrength.value += (targetMtnHaze * 0.72 - nmu.uHazeStrength.value) * rate;
 
+    // Publish shared atmosphere to every ZeldaToon PBR material: sun-side warm aerial in-scattering in
+    // the fog & golden/crisp character rim light stay 1:1 with the sky's sun disc and halo colour.
+    const wu = ZELDA_WORLD_UNIFORMS;
+    wu.uZeldaSunDir.value.copy(su.uSunDir.value as THREE.Vector3);
+    wu.uZeldaSunGlow.value.copy(su.uSunHaloColor.value as THREE.Color);
+    wu.uZeldaRimColor.value
+      .copy(su.uSunCoreColor.value as THREE.Color)
+      .lerp(su.uSunHaloColor.value as THREE.Color, 0.45);
+    const inscatterTarget =
+      (curId === 'sunset' ? 0.55 : curId === 'storm' ? 0.06 : curId === 'fog' ? 0.18 : curId === 'snow' ? 0.2 : 0.26) *
+      (1 - nightMix * 0.7);
+    const rimTarget =
+      (curId === 'storm' ? 0.35 : curId === 'fog' ? 0.4 : curId === 'sunset' ? 1.15 : 1.0) * (1 - nightMix * 0.4);
+    wu.uZeldaInscatter.value += (inscatterTarget - wu.uZeldaInscatter.value) * rate;
+    wu.uZeldaRimStrength.value += (rimTarget - wu.uZeldaRimStrength.value) * rate;
+
     // Keep sky dome & mountain rings centered on camera with subtle parallax rotation as you travel
     this.skyMesh.position.copy(cameraPos);
     const baseHorizonY = cameraPos.y - 16.0;
@@ -992,26 +1088,28 @@ export class ZeldaSkySystem {
     this.nearMtnMesh.position.set(cameraPos.x, baseHorizonY - 2.0, cameraPos.z);
     this.nearMtnMesh.rotation.y = originS * 0.00022 - originX * 0.00011;
 
-    // Drift 3D cel-shaded clouds smoothly around the sky dome (scale count by qualityTier for 60 FPS)
-    const activeClouds = qualityTier === 2 ? CLOUD_COUNT : qualityTier === 1 ? 18 : 12;
-    const d = this._dummy;
-    const windMul = 1.0 + Math.abs(weather?.windX ?? 0) * 0.14;
-    for (let i = 0; i < activeClouds; i++) {
-      const c = this.clouds[i];
-      const ang = c.angle + timeSec * c.driftSpeed * windMul;
-      const bob = Math.sin(timeSec * 0.35 + c.bobPhase) * 1.8;
-      d.position.set(
-        cameraPos.x + Math.cos(ang) * c.radius,
-        cameraPos.y + c.height + bob,
-        cameraPos.z + Math.sin(ang) * c.radius
-      );
-      d.rotation.set(0, -ang + Math.PI * 0.5 + (c.rotY - c.angle) * 0.25, 0);
-      d.scale.set(c.scaleX, c.scaleY, c.scaleZ);
-      d.updateMatrix();
-      this.cloudInst.setMatrixAt(i, d.matrix);
+    // Only update legacy 3D instanced cloud transforms if explicitly made visible (clouds render in sky shader)
+    if (this.cloudInst.visible) {
+      const activeClouds = qualityTier === 2 ? CLOUD_COUNT : qualityTier === 1 ? 18 : 12;
+      const d = this._dummy;
+      const windMul = 1.0 + Math.abs(weather?.windX ?? 0) * 0.14;
+      for (let i = 0; i < activeClouds; i++) {
+        const c = this.clouds[i];
+        const ang = c.angle + timeSec * c.driftSpeed * windMul;
+        const bob = Math.sin(timeSec * 0.35 + c.bobPhase) * 1.8;
+        d.position.set(
+          cameraPos.x + Math.cos(ang) * c.radius,
+          cameraPos.y + c.height + bob,
+          cameraPos.z + Math.sin(ang) * c.radius
+        );
+        d.rotation.set(0, -ang + Math.PI * 0.5 + (c.rotY - c.angle) * 0.25, 0);
+        d.scale.set(c.scaleX, c.scaleY, c.scaleZ);
+        d.updateMatrix();
+        this.cloudInst.setMatrixAt(i, d.matrix);
+      }
+      this.cloudInst.count = activeClouds;
+      this.cloudInst.instanceMatrix.needsUpdate = true;
     }
-    this.cloudInst.count = activeClouds;
-    this.cloudInst.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {

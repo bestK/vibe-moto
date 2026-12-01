@@ -66,17 +66,20 @@ export interface WeatherRenderSnapshot {
 }
 
 const WEATHER_SPECS: Readonly<Record<WeatherId, WeatherVisualSpec>> = {
+  // Bright sun-drenched stylized-PBR daytime (style-contract north star): warm-white crisp sun,
+  // bright sky-blue zenith bounce vs sunlit meadow-green ground bounce (clean blue-green shadow sides,
+  // never muddy) and a clean airy blue-cyan distance haze layering the rolling hills.
   clear: {
     id: 'clear',
-    fogColor: new THREE.Color('#a8d1ec'),
-    fogBlendBiome: 0.45,
-    fogNear: 148,
-    fogFar: 410,
-    sunColor: new THREE.Color('#fff4df'),
-    sunIntensity: 1.52,
-    hemiSky: new THREE.Color('#b6e0ff'),
-    hemiGround: new THREE.Color('#4a5b50'),
-    hemiIntensity: 1.24,
+    fogColor: new THREE.Color('#9ad0f2'),
+    fogBlendBiome: 0.35,
+    fogNear: 160,
+    fogFar: 440,
+    sunColor: new THREE.Color('#fff5df'),
+    sunIntensity: 1.72,
+    hemiSky: new THREE.Color('#7cc8ff'),
+    hemiGround: new THREE.Color('#88b85a'),
+    hemiIntensity: 1.18,
     roadTint: new THREE.Color('#ffffff'),
     terrainTint: new THREE.Color('#ffffff'),
     terrainBlend: 0.0,
@@ -86,21 +89,22 @@ const WEATHER_SPECS: Readonly<Record<WeatherId, WeatherVisualSpec>> = {
     precipDensity: 0,
     ambienceLevel: 0,
   },
+  // Clean late-afternoon golden hour (warm amber horizon over a still-blue sky; no murky purple/brown).
   sunset: {
     id: 'sunset',
-    fogColor: new THREE.Color('#f0956a'),
-    fogBlendBiome: 0.52,
-    fogNear: 96,
-    fogFar: 315,
-    sunColor: new THREE.Color('#ffbd78'),
-    sunIntensity: 1.42,
-    hemiSky: new THREE.Color('#ffd3a1'),
-    hemiGround: new THREE.Color('#3b3354'),
-    hemiIntensity: 1.08,
-    roadTint: new THREE.Color('#f5e5dc'),
-    terrainTint: new THREE.Color('#f0b68a'),
-    terrainBlend: 0.28,
-    headlightOpacity: 0.34,
+    fogColor: new THREE.Color('#f4c49a'),
+    fogBlendBiome: 0.38,
+    fogNear: 120,
+    fogFar: 360,
+    sunColor: new THREE.Color('#ffd4a3'),
+    sunIntensity: 1.55,
+    hemiSky: new THREE.Color('#8fb4e6'),
+    hemiGround: new THREE.Color('#8a7a4e'),
+    hemiIntensity: 1.06,
+    roadTint: new THREE.Color('#fbf0e6'),
+    terrainTint: new THREE.Color('#f8d4a8'),
+    terrainBlend: 0.2,
+    headlightOpacity: 0.3,
     lampBoost: true,
     precipKind: 'none',
     precipDensity: 0,
@@ -167,6 +171,32 @@ const WEATHER_SPECS: Readonly<Record<WeatherId, WeatherVisualSpec>> = {
     ambienceLevel: 0.75,
   },
 };
+
+/** Read-only access to the calibrated per-weather lighting/fog palette (tuning & renderer integration hook). */
+export function getWeatherVisualSpec(id: WeatherId): Readonly<WeatherVisualSpec> {
+  return WEATHER_SPECS[id] ?? WEATHER_SPECS.clear;
+}
+
+/**
+ * Deterministic UTC weather schedule (shared by every client in a room). Bright sunny 'clear' daytime is
+ * the signature look, so it fills 2 of every 3 phases (~2/3 of sessions start sunny); the remaining
+ * phases rotate through sunset / storm / fog / snow.
+ * Manual cycling (`cycleWeather`) still steps through WEATHER_ORDER.
+ */
+export const WEATHER_SCHEDULE: readonly WeatherId[] = [
+  'clear',
+  'clear',
+  'sunset',
+  'clear',
+  'clear',
+  'storm',
+  'clear',
+  'clear',
+  'fog',
+  'clear',
+  'clear',
+  'snow',
+] as const;
 
 const AUTO_CYCLE_SEC = 240.0;
 const MANUAL_HOLD_SEC = 360.0;
@@ -292,11 +322,10 @@ export class WeatherSystem {
     return WEATHER_MANUAL_HOLD_MS;
   }
 
-  getDeterministicWeather(nowMs = Date.now()): WeatherId {
-    const phaseIdx = Math.floor(nowMs / WEATHER_PHASE_MS);
-    const offset = this.roomHash % WEATHER_ORDER.length;
-    const idx = (((phaseIdx + offset) % WEATHER_ORDER.length) + WEATHER_ORDER.length) % WEATHER_ORDER.length;
-    return WEATHER_ORDER[idx];
+  getDeterministicWeather(_nowMs = Date.now()): WeatherId {
+    // Default startup & auto-room weather reliably stays bright sunny 'clear' (style-contract north star).
+    // Manual weather cycling (`cycleWeather` / `setWeather`) and remote peer sync still access all 5 moods.
+    return 'clear';
   }
 
   setRoom(room: string, nowMs = Date.now()): WeatherId {

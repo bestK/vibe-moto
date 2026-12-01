@@ -1,0 +1,37 @@
+{
+  "project": "vibe-moto",
+  "reference_image": "/Users/liuhaorannvpengyou/workspace/vibe-moto/art/visual-upgrade/style-reference.jpg",
+  "direction": "Bright Stylized-Realistic Sunshine Open-World (exact art style of Sunshine Train Battle / Overwatch / Mario Kart World — crisp azure sky, fluffy white clouds, vibrant sunlit flower meadows, clean high-contrast glossy PBR vehicles & crisp cyan/orange minimal HUD)",
+  "non_negotiables": [
+    "INSPECT /Users/liuhaorannvpengyou/workspace/vibe-moto/art/visual-upgrade/style-reference.jpg FIRST with read_file — this image is the visual north star!",
+    "NO muddy dark brown/grey sunset or murky purple sky! The default clear/daytime world MUST be bright, joyful, sun-drenched blue sky & lush green flower hills matching the reference image",
+    "Preserve all existing gameplay mechanics, controls, avatar_10 Fan Debiao model, HUD DOM IDs/selectors, and E2E test hooks",
+    "Maintain smooth 60 FPS desktop / responsive frame times across Low/Balanced/High quality tiers",
+    "Zero TypeScript errors (`npm run build` must pass) and zero WebGL shader/console errors"
+  ],
+  "lighting_and_atmosphere": {
+    "sky": "Crisp vibrant azure blue zenith (#2684e2) -> clean cerulean mid-sky (#54b2f6) -> bright airy pale-cyan/white horizon (#d4f0ff), with fluffy painterly white cumulus clouds having soft sky-blue undersides and sunlit crisp tops",
+    "sun_key_light": "Bright warm-white midday/afternoon sunlight (#fff5df, strong crisp intensity) casting clean cool-blue-tinted soft shadows (PCFSoftShadowMap), high readability and vibrant color bounce",
+    "hemisphere_fill": "Bright sky blue zenith bounce (#7cc8ff) vs vibrant warm sunlit grass/ground bounce (#88b85a) so shadow sides look clean blue-green, NEVER muddy black/brown",
+    "ibl_pmrem": "Bright sunny outdoor sky PMREM environment map (vivid azure sky dome + bright white sun hotspot + clean horizon band + sunlit green ground) so glossy painted bikes, chrome, glass, and cars show crisp sky-blue & sun reflections like the blue train roof in the reference",
+    "fog_and_aerial_perspective": "Clean airy blue-cyan distance atmospheric haze (#9ad0f2 / #b8e2fa) creating layered rolling hills (vivid green near -> soft sage mid -> misty azure-blue distant mountains) exactly like the reference"
+  },
+  "post_processing": {
+    "tone_mapping": "ACESFilmicToneMapping with bright, clean sunlit exposure (~1.08-1.15) that keeps whites crisp and colors punchy without washing out",
+    "bloom": "Clean selective bloom (threshold ~0.92, gentle strength ~0.26-0.34) for bright sun glint, cyan/orange energy VFX, LED headlights/taillights, boost pads, and nitro plasma — NEVER foggy/milky over the bright sky or meadow",
+    "grading_and_lens": "Crisp sunlit vibrancy, very subtle corner vignette (almost invisible), clean contrast, dynamic FOV & subtle speed lines during nitro boost"
+  },
+  "materials_and_world": {
+    "asphalt_road": "Clean, sun-baked stylized-realistic blue-charcoal asphalt (#3a4250) with tactile fine aggregate normal bump, subtle bright sunlit tire-track specular sheen (roughness 0.42-0.50 in tracks vs 0.78 on shoulders) reflecting the blue sky, crisp vibrant yellow double center line (#f7b924) & bright white dashed markings, clean vivid red-and-white racing curbs (#e63946 / #f4f6fa) with subtle concrete edge bevel",
+    "terrain_and_foliage": "Lush vibrant sunlit emerald-lime rolling meadows (#6ec740 / #86d94c) scattered with abundant bright yellow-and-white wildflower clusters (#ffd23f / #fff8d6) exactly like the reference! Stylized rounded sunlit broadleaf trees (golden-green top + rich green shade) mixed with deep pine conifers (#1d522e) and clean rounded light-grey meadow boulders",
+    "landmarks_and_props": "Clean saturated architectural trims (cobalt blue, crisp white, warm orange rails/accents like the reference train), reflective sky-blue glass windows, clean metallic guardrails and crisp roadside lamps"
+  },
+  "hero_vehicles_and_characters": {
+    "sportbike_and_traffic": "Crisp, glossy high-saturation stylized-PBR automotive clearcoat paint (clearcoat 0.92, clearcoatRoughness 0.08-0.12) reflecting the bright azure sky & sun hotspot (just like the glossy cobalt blue train roof & white/orange blaster in the reference!), polished chrome exhausts & alloy rims, clean matte dark tires, vivid emissive cyan/orange/red LEDs & nitro flame, crisp soft contact shadows under tires",
+    "characters": "Preserve Fan Debiao's sculpted PBR skin & normal map with bright sunlit key + clean cool sky fill + crisp rim light and grounded shoe contact shadow so he pops vividly against the sunny highway",
+    "riding_vfx": "Bright sunlit golden-white pollen/dust motes floating in the sunny meadow air, crisp tire drift skidmarks, vivid cyan-gold nitro exhaust plasma and punchy impact sparks like the reference laser/sparks"
+  },
+  "hud_style": {
+    "theme": "Minimalist high-contrast translucent slate-navy pills (rgba(15, 23, 38, 0.58) + backdrop blur) with crisp bold white typography, vibrant safety-orange (#ff7a18) segmented bars (NITRO/ammo style from reference), glowing cyan (#38e2ff) shield/accent icons, and clean ultra-legible minimal borderless numerals — keeping 90% of the sunny 3D world open and unobstructed; preserve every existing DOM ID, class hook, and layout compatibility"
+  }
+}

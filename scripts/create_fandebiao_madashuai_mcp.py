@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """
-Builds and exports two iconic stylized 3D rigged character models via the running
-Blender 5.3+ MCP server (TCP 127.0.0.1:9876):
-  - `public/models/avatar_10.glb` — 范德彪 (Fan Debiao: portly Victoria Entertainment boss,
-    slicked-back pompadour, wide-frame gold-rimmed black shades, chunky Cuban gold chain,
-    gold wristwatch, open burgundy suit with notched lapels & retro patterned shirt,
-    dark dress trousers, polished black leather shoes)
+Builds and exports two rigged characters in Blender 5.3+, either in the running MCP
+session (127.0.0.1:9876) or in background Blender:
+  - `public/models/avatar_10.glb` — 范德彪: the TV skull sweatshirt, close crew cut,
+    forehead sunglasses, gold curb chain and rectangular pendant.
   - `public/models/avatar_11.glb` — 马大帅 (Ma Dashuai: lean honest Northeast tough guy,
     classic navy-slate flat cap / newsboy cap, trim short hair, thick earnest eyebrows,
     90s olive-khaki vintage work jacket with turn-down collar, twin chest pockets &
@@ -17,12 +15,12 @@ world anchors, orientation, and 95.8572 scale) from `public/models/avatar_5.glb`
 including `Grip.L` and `Grip.R` finger morph targets so walking, sprinting, riding,
 and melee weapons deform cleanly with zero offset or distortion.
 
-After exporting both GLBs in exact rest pose, the script leaves both characters
-posed side-by-side in a lit studio showcase scene inside Blender and renders a
-high-resolution dual preview PNG.
+After GLB export in rest pose, the optional Blender studio uses a relaxed pose.
 
 Usage:
   python3 scripts/create_fandebiao_madashuai_mcp.py [--preview /path/to/preview.png]
+  blender -b --factory-startup --python scripts/create_fandebiao_madashuai_mcp.py -- \
+    --only fandebiao [--blend /path/to/model.blend] [--preview /path/to/preview.png]
 """
 
 from __future__ import annotations
@@ -79,6 +77,10 @@ from mathutils import Euler, Matrix, Vector
 OUT_DIR = __OUT_DIR__
 TEMPLATE_GLB = __TEMPLATE_GLB__
 PREVIEW_PATH = __PREVIEW_PATH__
+SKULL_PRINT = __SKULL_PRINT__
+HEAD_MPFB_BLEND = __HEAD_MPFB_BLEND__
+BLEND_PATH = __BLEND_PATH__
+ONLY_FAN = __ONLY_FAN__
 
 
 def srgb_to_linear(c: float) -> float:
@@ -231,7 +233,7 @@ def load_clean_armature() -> tuple[bpy.types.Object, dict[str, Vector]]:
     return arm, anc
 
 
-def export_avatar_glb(filename: str) -> dict:
+def export_avatar_glb(filename: str, *, texcoords: bool = False) -> dict:
     out_path = os.path.join(OUT_DIR, filename)
     bpy.ops.export_scene.gltf(
         filepath=out_path,
@@ -239,7 +241,7 @@ def export_avatar_glb(filename: str) -> dict:
         export_yup=True,
         export_apply=False,
         export_normals=True,
-        export_texcoords=False,
+        export_texcoords=texcoords,
         export_materials="EXPORT",
         export_skins=True,
         export_morph=True,
@@ -767,7 +769,7 @@ class OrganicAvatarBuilder:
 
         return spine_w
 
-    def finish(self, base_name: str, paint_fn, voxel_size: float = 0.015, smooth_iters: int = 10, decimate_ratio: float = 0.45, roughness: float = 0.80, coat: float = 0.04):
+    def finish(self, base_name: str, paint_fn, voxel_size: float = 0.015, smooth_iters: int = 10, decimate_ratio: float = 0.45, roughness: float = 0.80, coat: float = 0.04, seam_planes=()):
         inv_arm = self.arm.matrix_world.inverted()
 
         raw_mesh = bpy.data.meshes.new(f"{base_name}_RawBody")
@@ -797,6 +799,9 @@ class OrganicAvatarBuilder:
 
         bm_f = bmesh.new()
         bm_f.from_mesh(mesh)
+        for origin, normal in seam_planes:
+            bmesh.ops.bisect_plane(bm_f, geom=[*bm_f.verts, *bm_f.edges, *bm_f.faces],
+                                  dist=1e-6, plane_co=origin, plane_no=normal)
         bmesh.ops.triangulate(bm_f, faces=bm_f.faces)
         bmesh.ops.recalc_face_normals(bm_f, faces=bm_f.faces)
         bm_f.to_mesh(mesh)
@@ -967,6 +972,7 @@ def build_sculpted_head_common(
     ear_z: float,
     ear_scale: tuple[float, float, float] = (0.017, 0.036, 0.054),
     cuts: int = 16,
+    fused: bool = False,
 ) -> bpy.types.Object:
     """Pole-free subdivided cube-sphere sculpted head + neck + sculpted C-helix ears."""
     inv_arm = arm.matrix_world.inverted()
@@ -990,6 +996,11 @@ def build_sculpted_head_common(
         (1.468, neck_rx * 0.98, neck_ry * 0.98, -0.032),
         (1.520, neck_rx * 1.04, neck_ry * 1.02, -0.034),
     ]
+    if fused:
+        # Carry the top neck ring inside the jaw instead of leaving a visible cylinder rim.
+        neck_rings[-1:] = [(1.512, neck_rx * 0.98, neck_ry * 0.99, -0.030),
+                           (1.552, neck_rx * 0.98, neck_ry * 0.85, -0.017),
+                           (1.576, neck_rx * 0.93, neck_ry * 0.81, -0.012)]
     n_seg = 24
     n_rows = []
     for zn, rxn, ryn, yn in neck_rings:
@@ -1002,6 +1013,9 @@ def build_sculpted_head_common(
         for k in range(n_seg):
             k2 = (k + 1) % n_seg
             bm.faces.new((n_rows[r][k], n_rows[r][k2], n_rows[r + 1][k2], n_rows[r + 1][k]))
+    if fused:
+        bm.faces.new(tuple(reversed(n_rows[0])))
+        bm.faces.new(n_rows[-1])
 
     # Sculpted ears
     ear_vert_indices: set[int] = set()
@@ -1049,6 +1063,18 @@ def build_sculpted_head_common(
     head_mesh = bpy.data.meshes.new(f"{name}_Mesh")
     bm.to_mesh(head_mesh)
     bm.free()
+    head_obj = bpy.data.objects.new(name, head_mesh)
+    bpy.context.scene.collection.objects.link(head_obj)
+    if fused:
+        merge = head_obj.modifiers.new("Continuous jaw and neck", "REMESH")
+        merge.mode = "VOXEL"
+        merge.voxel_size = 0.00265
+        smooth = head_obj.modifiers.new("Soft skin transitions", "SMOOTH")
+        smooth.factor, smooth.iterations = 0.43, 4
+        dec = head_obj.modifiers.new("Sculpt detail", "DECIMATE")
+        dec.ratio = 0.20
+        head_mesh = apply_modifiers_to_mesh(head_obj)
+        ear_flag_mask = [abs(v.co.x - h.x) > ear_x + 0.002 for v in head_mesh.vertices]
     set_smooth_all(head_mesh, True)
 
     world_cos = [v.co.copy() for v in head_mesh.vertices]
@@ -1076,8 +1102,6 @@ def build_sculpted_head_common(
     head_mesh.transform(inv_arm)
     head_mesh.update()
 
-    head_obj = bpy.data.objects.new(name, head_mesh)
-    bpy.context.scene.collection.objects.link(head_obj)
     head_obj.parent = arm
 
     vg_head = head_obj.vertex_groups.new(name="Head")
@@ -1125,550 +1149,498 @@ def make_torso_sampler(torso_prof: list[tuple[float, float, float, float]]):
 
 
 # =============================================================================
-# AVATAR 10: 范德彪 (FAN DEBIAO — Victoria Entertainment General Manager!)
+# AVATAR 10: 范德彪 — red/amber/black skull sweatshirt from the original fitting
 # =============================================================================
+class FanDebiaoBuilder(OrganicAvatarBuilder):
+    def compute_organic_weights(self, p):
+        ax = abs(p.x)
+        if ax <= 0.139 or not 1.17 < p.z < 1.54:
+            return super().compute_organic_weights(p)
+        spine = super().compute_organic_weights(Vector((0, p.y, p.z)))
+        side = "L" if p.x > 0 else "R"
+        shoulder, elbow, hand = (self.anc[f"{bone}.{side}"] for bone in ("UpperArm", "LowerArm", "Hand"))
+        arm_radial = math.hypot(p.y - shoulder.y, p.z - shoulder.z)
+        socket = max(1 - smoothstep(0.092, 0.153, arm_radial), smoothstep(0.222, 0.274, ax))
+        weight = smoothstep(0.139, 0.250, ax) * socket
+        bend = smoothstep(abs(elbow.x) - 0.056, abs(elbow.x) + 0.066, ax)
+        wrist = smoothstep(abs(hand.x) - 0.035, abs(hand.x) + 0.030, ax)
+        return {**{bone: w * (1 - weight) for bone, w in spine.items()},
+                f"UpperArm.{side}": weight * (1 - bend),
+                f"LowerArm.{side}": weight * bend * (1 - wrist),
+                f"Hand.{side}": weight * bend * wrist}
+
+
+FAN_EYE_X = 0.041
+FAN_EYE_HALF_WIDTH = 0.0172
+
+
+def fan_lid_contours(x, side):
+    q = max(-1.0, min(1.0, (side * x - FAN_EYE_X) / FAN_EYE_HALF_WIDTH))
+    arch = max(0.012, 1 - q * q) ** 0.73
+    center = 0.0225 + 0.0009 * side + 0.0012 * (1 - q * q) - 0.0012 * q
+    return center - 0.00155 * arch, center + (0.0035 - 0.00058 * side) * arch
+
+
+def fan_lip_seam(x):
+    u = max(-1.0, min(1.0, x / 0.040))
+    return -0.0575 + 0.0009 * u**2 + 0.0038 * u**3 - 0.0013 * gauss(x + 0.003, 0, 0.014, 1)
+
+
+def fan_laugh_fold_x(z, side):
+    t = clamp01((-z - 0.022) / 0.057)
+    return 0.026 + 0.028 * t - 0.005 * t * t - 0.0014 * side
+
+
+def add_fandebiao_skin_detail(face, center):
+    """Bake small features that lie on the skin, not raised ribbons floating over it."""
+    import numpy as np
+
+    size = 512
+    half_width, z_min, z_max = 0.119, -0.130, 0.134
+    xs = ((np.arange(size, dtype=np.float32) + 0.5) / size * 2 - 1) * half_width
+    z = (z_min + (np.arange(size, dtype=np.float32) + 0.5) / size * (z_max - z_min))[:, None]
+    x, ax = xs[None, :], np.abs(xs)[None, :]
+    side = np.where(x >= 0, 1, -1)
+    tint = np.ones((size, size, 3), dtype=np.float32)
+
+    def bell(v, spread):
+        return np.exp(-0.5 * (v / spread) ** 2)
+
+    def glaze(weight, rgb):
+        tint[:] *= 1 - np.clip(weight, 0, 1)[..., None] * (1 - np.asarray(rgb, dtype=np.float32))
+
+    lids = np.asarray([fan_lid_contours(px, 1 if px >= 0 else -1) for px in xs])
+    lo, hi = lids.T
+    lid_span = np.exp(-((ax - FAN_EYE_X) / 0.0167) ** 4)
+    glaze(lid_span * bell(z - hi - 0.00015, 0.0009), (0.38, 0.30, 0.29))
+    glaze(lid_span * bell(z - hi - 0.0065, 0.0012), (0.79, 0.69, 0.67))
+    glaze(lid_span * bell(z - lo + 0.0068 + side * 0.0007, 0.0016), (0.92, 0.86, 0.83))
+    angle = np.clip((ax - 0.059) / 0.027, 0, 1)
+    crow = bell(ax - 0.067, 0.0055) * bell(z - (0.021 - 0.007 * angle), 0.0010)
+    glaze(crow, (0.94, 0.86, 0.83))
+
+    brow_t = np.clip((ax - 0.017) / 0.049, 0, 1)
+    brow_z = 0.0452 + 0.0034 * np.sin(np.pi * brow_t) - 0.0056 * brow_t + 0.0007 * side
+    brow_fade = np.maximum(0, np.sin(np.pi * brow_t)) ** 0.55
+    strands = 0.93 + 0.05 * np.sin(ax * 2230 + z * 1460) + 0.02 * np.sin(ax * 1280 - z * 2390)
+    glaze(brow_fade * strands * bell(z - brow_z, 0.00164), (0.31, 0.25, 0.24))
+
+    nostril_z = -0.0271 - 0.23 * (ax - 0.0139) + 0.00055 * side
+    nostril = bell(ax - 0.0140, 0.00375) * bell(z - nostril_z, 0.00165)
+    glaze(nostril, (0.66, 0.51, 0.47))
+    fold = np.array([fan_laugh_fold_x(zz, 1) for zz in z[:, 0]])[:, None] + (1 - side) * 0.0014
+    crease = bell(ax - fold, 0.00215) * bell(z + 0.043, 0.015)
+    glaze(crease * (0.87 + 0.13 * side), (0.92, 0.81, 0.76))
+
+    lip_z = np.asarray([fan_lip_seam(px) for px in xs])
+    span = np.exp(-((x / 0.034) ** 4))
+    lip = (0.66 * bell(z - lip_z - 0.0035, 0.0028) + 0.73 * bell(z - lip_z + 0.0050, 0.00415)) * span
+    glaze(lip, (0.94, 0.65, 0.73))
+    glaze(span * bell(z - lip_z, 0.00077), (0.49, 0.41, 0.39))
+    corners = bell(ax - 0.0377, 0.0025) * bell(z - lip_z, 0.0016)
+    glaze(corners, (0.68, 0.58, 0.52))
+    glaze(bell(x, 0.028) * bell(z - lip_z + 0.0168, 0.0019), (0.93, 0.83, 0.78))
+
+    rng = np.random.default_rng(306)
+    grain = rng.random((size, size), dtype=np.float32)
+    freckles = rng.random((size, size), dtype=np.float32)
+    stubble = bell(x, 0.048) * (0.49 * bell(z + 0.041, 0.007) + 0.88 * bell(z + 0.097, 0.014))
+    pores = bell(x, 0.074) * bell(z + 0.017, 0.049)
+    glaze(pores * grain * 0.30 + stubble * np.maximum(0, (freckles - 0.80) * 5), (0.83, 0.81, 0.80))
+
+    # Leave the edges white, so unpainted loops and the wrap into the temples use the base skin.
+    tint[[0, -1], :, :] = 1
+    tint[:, [0, -1], :] = 1
+    pixels = np.ones((size, size, 4), dtype=np.float32)
+    pixels[..., :3] = 1.055 * np.power(tint, 1 / 2.4) - 0.055
+    image = bpy.data.images.new("FanDebiao · facial detail", width=size, height=size, alpha=False)
+    image.pixels.foreach_set(pixels.ravel())
+    image.pack()
+
+    mesh = face.data
+    coords = [face.parent.matrix_world @ v.co - center for v in mesh.vertices]
+    uv = mesh.uv_layers.new(name="Facial detail")
+    for poly in mesh.polygons:
+        # Features on the front; ears, neck and the back sample a neutral corner.
+        front = sum(coords[i].y for i in poly.vertices) < -0.037 * len(poly.vertices)
+        for loop_i in poly.loop_indices:
+            p = coords[mesh.loops[loop_i].vertex_index]
+            uv.data[loop_i].uv = ((clamp01(0.5 + p.x / (2 * half_width)), clamp01((p.z - z_min) / (z_max - z_min)))
+                                  if front else (0.0, 0.0))
+
+    nodes = mesh.materials[0].node_tree
+    bsdf = nodes.nodes.get("Principled BSDF")
+    color = next(n for n in nodes.nodes if n.type == "VERTEX_COLOR")
+    tex = nodes.nodes.new("ShaderNodeTexImage")
+    tex.image, tex.extension = image, "EXTEND"
+    mix = nodes.nodes.new("ShaderNodeMix")
+    mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+    mix.inputs[0].default_value = 1.0
+    nodes.links.new(color.outputs["Color"], mix.inputs[6])
+    nodes.links.new(tex.outputs["Color"], mix.inputs[7])
+    nodes.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
+    bsdf.inputs["Specular IOR Level"].default_value = 0.26
+    bsdf.inputs["Coat Weight"].default_value = 0.0
+    bsdf.inputs["Subsurface Weight"].default_value = 0.055
+    bsdf.inputs["Subsurface Scale"].default_value = 0.004
+
+
+def add_fandebiao_eyes(arm, face, center):
+    """One curved, colored surface per lid opening, fitted to the finished head mesh."""
+    from mathutils.bvhtree import BVHTree
+
+    surface = BVHTree.FromPolygons([arm.matrix_world @ v.co for v in face.data.vertices],
+                                   [p.vertices[:] for p in face.data.polygons])
+    inverse = arm.matrix_world.inverted()
+    sclera = hex_rgb_lin(0x948375)
+    iris = hex_rgb_lin(0x422B21)
+    rim = hex_rgb_lin(0x2D221E)
+    pupil = hex_rgb_lin(0x170F0E)
+    waterline = hex_rgb_lin(0x8E574D)
+    vertices, colors, faces = [], [], []
+    nx, nz = 40, 8
+    for side in (-1, 1):
+        first = len(vertices)
+        iris_z = sum(fan_lid_contours(side * FAN_EYE_X, side)) * 0.5
+        for i in range(nx + 1):
+            t = i / nx
+            x = side * (FAN_EYE_X + (2 * t - 1) * FAN_EYE_HALF_WIDTH)
+            lo, hi = fan_lid_contours(x, side)
+            for j in range(nz + 1):
+                v = j / nz
+                z = lo + v * (hi - lo)
+                point, _, _, _ = surface.ray_cast(center + Vector((x, -0.280, z)), Vector((0, 1, 0)), 0.300)
+                # The upper lid keeps most of the iris covered; the gaze is just off-axis.
+                dx = x - (side * FAN_EYE_X - 0.0017)
+                r = math.hypot(dx, z - iris_z - 0.00035)
+                color = mix_rgb(iris, rim, smoothstep(0.0053, 0.0068, r))
+                color = mix_rgb(pupil, color, smoothstep(0.0027, 0.0037, r))
+                color = mix_rgb(color, sclera, smoothstep(0.0068, 0.0075, r))
+                color = mix_rgb(color, waterline, 0.49 * (1 - smoothstep(0.0, 0.13, t)))
+                shade = 1 - 0.33 * smoothstep(0.45, 1.0, v)
+                colors.append((*[c * shade for c in color], 1.0))
+                point.y -= 0.00056 + 0.00135 * math.sin(math.pi * t) * math.sin(math.pi * v)
+                vertices.append(inverse @ point)
+        for i in range(nx):
+            for j in range(nz):
+                a = first + i * (nz + 1) + j
+                b = a + nz + 1
+                quad = (a, b, b + 1, a + 1)
+                faces.append(quad if side == 1 else quad[::-1])
+
+    mesh = bpy.data.meshes.new("FanDebiao · squint openings")
+    mesh.from_pydata(vertices, [], faces)
+    set_smooth_all(mesh)
+    col = mesh.color_attributes.new(name="Col", type="BYTE_COLOR", domain="POINT")
+    for idx, rgba in enumerate(colors):
+        col.data[idx].color = rgba
+    eye_mat = make_vcol_mat("fdb_eye_surface", roughness=0.47, coat=0.0)
+    eye_mat.node_tree.nodes.get("Principled BSDF").inputs["Specular IOR Level"].default_value = 0.24
+    mesh.materials.append(eye_mat)
+    eye = bpy.data.objects.new("Squint · eyes inset under lids", mesh)
+    bpy.context.scene.collection.objects.link(eye)
+    eye.parent = arm
+    eye.vertex_groups.new(name="Head").add(list(range(len(vertices))), 1.0, "REPLACE")
+    eye.modifiers.new("Armature", "ARMATURE").object = arm
+
+
+def attach_mpfb2_fandebiao_head(arm: bpy.types.Object):
+    """Append the MPFB2 multi-view-fitted 41yo Fan Wei head, faded crew cut, and eyeballs,
+    align onto the 21-bone game armature, and return (head_obj, eye_world, head_bvh) for eyewear fitting.
+    """
+    from mathutils.bvhtree import BVHTree
+
+    names = ("FanWei_Head_HiPoly", "FanWei_CrewCut", "Eye_L", "Eye_R")
+    with bpy.data.libraries.load(HEAD_MPFB_BLEND, link=False) as (data_from, data_to):
+        data_to.objects = [n for n in names if n in data_from.objects]
+
+    loaded = {}
+    for obj in data_to.objects:
+        if obj is not None:
+            bpy.context.scene.collection.objects.link(obj)
+            loaded[obj.name] = obj
+    # CRITICAL: update view layer so appended objects have their real matrix_world (including Eye_L / Eye_R locations)!
+    bpy.context.view_layer.update()
+
+    face = loaded["FanWei_Head_HiPoly"]
+    hair = loaded["FanWei_CrewCut"]
+    eye_l = loaded["Eye_L"]
+    eye_r = loaded["Eye_R"]
+
+    src_eye = Vector(face["eye_mid"])
+    scale = 1.075
+    target_eye = Vector((0.0, -0.130, 1.628))
+    inv_arm = arm.matrix_world.inverted()
+
+    world_xf = Matrix.Translation(target_eye) @ Matrix.Diagonal((scale, scale, scale, 1.0)) @ Matrix.Translation(-src_eye)
+
+    # First bake face into world coords for BVH & smooth Neck/Head weighting
+    face_xf = world_xf @ face.matrix_world.copy()
+    face.matrix_world = Matrix.Identity(4)
+    face.data.transform(face_xf)
+    face.data.update()
+    face_world_cos = [v.co.copy() for v in face.data.vertices]
+    head_bvh = BVHTree.FromPolygons(face_world_cos, [p.vertices[:] for p in face.data.polygons])
+
+    # Transform face into arm-local space & rig cleanly onto Head / Neck / Chest
+    face.data.transform(inv_arm)
+    face.data.update()
+    face.name = "FanDebiao_Face"
+    face.vertex_groups.clear()
+    vg_head = face.vertex_groups.new(name="Head")
+    vg_neck = face.vertex_groups.new(name="Neck")
+    vg_chest = face.vertex_groups.new(name="Chest")
+    for vi, p in enumerate(face_world_cos):
+        if p.z >= 1.515:
+            vg_head.add([vi], 1.0, "REPLACE")
+        elif p.z >= 1.455:
+            t = smoothstep(1.455, 1.515, p.z)
+            vg_head.add([vi], t, "REPLACE")
+            vg_neck.add([vi], 1.0 - t, "REPLACE")
+        elif p.z >= 1.410:
+            t = smoothstep(1.410, 1.455, p.z)
+            vg_neck.add([vi], t, "REPLACE")
+            vg_chest.add([vi], 1.0 - t, "REPLACE")
+        else:
+            vg_chest.add([vi], 1.0, "REPLACE")
+    face.parent = arm
+    face.modifiers.clear()
+    face.modifiers.new("Armature", "ARMATURE").object = arm
+
+    # Hair & eyeballs: 100% bound to Head bone
+    for obj, new_name in ((hair, "Crew Cut · high fade"), (eye_l, "FanDebiao_Eye_L"), (eye_r, "FanDebiao_Eye_R")):
+        xf = world_xf @ obj.matrix_world.copy()
+        obj.matrix_world = Matrix.Identity(4)
+        obj.data.transform(inv_arm @ xf)
+        obj.data.update()
+        obj.name = new_name
+        obj.vertex_groups.clear()
+        obj.vertex_groups.new(name="Head").add(list(range(len(obj.data.vertices))), 1.0, "REPLACE")
+        obj.parent = arm
+        obj.modifiers.clear()
+        obj.modifiers.new("Armature", "ARMATURE").object = arm
+
+    return face, target_eye, head_bvh, scale
+
+
 def build_avatar_10_fandebiao() -> dict:
     arm, anc = load_clean_armature()
-    b = OrganicAvatarBuilder(arm, anc)
-
-    # 1) Portly, proud boss physique: generous rounded belly, broad padded suit shoulders!
+    b = FanDebiaoBuilder(arm, anc)
+    skin_hex = 0xB87A5C
     torso_prof = [
-        (0.73, 0.228, 0.186, -0.044),  # hip / tailored trouser seat
-        (0.84, 0.252, 0.212, -0.056),  # portly beltline
-        (0.97, 0.270, 0.232, -0.068),  # iconic proud "彪哥将军肚" belly curve!
-        (1.11, 0.268, 0.226, -0.060),  # broad full chest
-        (1.25, 0.264, 0.212, -0.048),  # upper chest
-        (1.36, 0.254, 0.192, -0.038),  # crisp padded suit shoulders
-        (1.43, 0.188, 0.156, -0.030),  # collar slope
-        (1.47, 0.138, 0.128, -0.026),  # neck root
+        (0.822, 0.196, 0.123, -0.034), (0.854, 0.207, 0.144, -0.046),
+        (0.885, 0.232, 0.157, -0.052), (0.959, 0.248, 0.171, -0.072),
+        (1.032, 0.252, 0.179, -0.075), (1.113, 0.245, 0.168, -0.066),
+        (1.209, 0.232, 0.150, -0.051), (1.300, 0.222, 0.137, -0.046),
+        (1.377, 0.195, 0.115, -0.045), (1.433, 0.134, 0.096, -0.043),
+        (1.459, 0.096, 0.083, -0.043),
     ]
-    b.body_loft(torso_prof, segs=32)
-    sample_torso, torso_front_y = make_torso_sampler(torso_prof)
+    b.body_loft(torso_prof, segs=42)
+    sample_torso, front_y = make_torso_sampler(torso_prof)
+    b.add_seamless_arms(r_sh=0.081, r_el=0.074, r_wr=0.047, hand_hex=skin_hex, hand_scale=0.92)
+    b.add_trouser_legs(r_kn=0.086, r_ank=0.070, fullness=1.12)
 
-    # Tailored suit sleeves + fair-warm boss hands
-    b.add_seamless_arms(r_sh=0.098, r_el=0.084, r_wr=0.052, hand_hex=0xE4AD89, hand_scale=0.98)
-    # Straight tailored dark dress trousers
-    b.add_trouser_legs(r_hip=0.090, r_kn=0.080, r_ank=0.064, fullness=1.06)
+    s_base = hex_rgb_lin(skin_hex)
+    s_light = hex_rgb_lin(0xD49879)
 
-    # 2) Dedicated Sculpted Portly Jovial Boss Head (round cheeks, strong nose, sly confident smirk!)
-    h = anc["Head"] + Vector((0.0, -0.004, 0.144))
-    rx_b, ry_b, rz_b = 0.196, 0.200, 0.214
+    face, eye_w, head_bvh, head_scale = attach_mpfb2_fandebiao_head(arm)
 
-    def eval_fdb_head(u_in: Vector) -> Vector:
-        ux, uy, uz = u_in.x, u_in.y, u_in.z
-        x = ux * rx_b
-        y = uy * ry_b
-        z = uz * rz_b
+    def forehead_y(x_world: float, z_world: float) -> float:
+        hit, _, _, _ = head_bvh.ray_cast(Vector((x_world, -0.40, z_world)), Vector((0.0, 1.0, 0.0)), 0.50)
+        if hit is not None:
+            return hit.y
+        return eye_w.y + 0.008 + 0.35 * (x_world * x_world)
 
-        # Round, prosperous, slightly fuller lower cheeks & soft boss jowls ("福态圆润脸")
-        jowl = (
-            math.exp(-((abs(ux) - 0.64) / 0.32) ** 2)
-            * math.exp(-((uz + 0.34) / 0.30) ** 2)
-            * smoothstep(0.42, -0.28, uy)
-        )
-        x += math.copysign(0.016 * jowl, ux) if abs(ux) > 1e-4 else 0.0
-        y -= 0.012 * jowl
+    # Small smoked wraparounds perched cleanly on the sculpted forehead above the brows, temples resting on real ears.
+    frame = make_mat("fdb_frames", 0x24201E, metallic=0.18, roughness=0.30)
+    lens = make_mat("fdb_shades_lens", 0x232634, metallic=0.34, roughness=0.12, coat=0.65)
+    steel = make_mat("fdb_steel", 0xC2BAB1, metallic=0.78, roughness=0.22)
+    bridge = []
+    for sign in (-1, 1):
+        points = []
+        for j in range(24):
+            theta = math.tau * j / 24
+            cx, sz = math.cos(theta), math.sin(theta)
+            dx = 0.0325 * math.copysign(abs(cx) ** 0.82, cx)
+            x = sign * (0.038 + dx)
+            z = eye_w.z + 0.056 + 0.0145 * math.copysign(abs(sz) ** 0.82, sz) - 0.11 * dx
+            y = forehead_y(x, z) - 0.0068 - 0.0042 * (1.0 - (dx / 0.0325) ** 2)
+            points.append(Vector((x, y, z)))
+        bm = bmesh.new()
+        rings = [[bm.verts.new(p + Vector((0, depth, 0))) for p in points] for depth in (0.0005, 0.0038)]
+        for j in range(24):
+            k = (j + 1) % 24
+            bm.faces.new((rings[0][j], rings[0][k], rings[1][k], rings[1][j]))
+        for row, ring in enumerate(rings):
+            center = sum((v.co for v in ring), Vector()) / len(ring) + Vector((0, -0.0055 + 0.0085 * row, 0))
+            v = bm.verts.new(center)
+            for j in range(24):
+                bm.faces.new((v, ring[j], ring[(j + 1) % 24]))
+        b._add_prop_bm(bm, lens, "Head", subsurf=0)
+        b.prop_tube(points + [points[0]], [0.0026] * 25, frame, "Head", segs=7, subsurf=0)
+        bridge.append(points[12])
+        # Raycast side temple points slightly outside sculpted skull so arms wrap snugly over the ears
+        def temple_pt(y_target, z_target, pad=0.0045):
+            hit, _, _, _ = head_bvh.ray_cast(Vector((sign * 0.25, y_target, z_target)), Vector((-sign, 0.0, 0.0)), 0.30)
+            x_val = (hit.x + sign * pad) if hit is not None else sign * 0.095
+            return Vector((x_val, y_target, z_target))
+        p_t1 = temple_pt(eye_w.y + 0.025, eye_w.z + 0.044, 0.0045)
+        p_t2 = temple_pt(eye_w.y + 0.068, eye_w.z + 0.025, 0.0045)
+        p_t3 = temple_pt(eye_w.y + 0.106, eye_w.z + 0.009, 0.0035)
+        temple = [points[0], p_t1, p_t2, p_t3]
+        b.prop_tube(temple, [0.0040, 0.0042, 0.0035, 0.0028], frame, "Head", segs=8)
+        b.prop_sphere(p_t1 + Vector((sign * 0.0025, 0, 0)), (0.0017, 0.0048, 0.0022), steel, "Head", segs=10, rings=8)
+    b.prop_tube([bridge[0], bridge[0].lerp(bridge[1], 0.5) + Vector((0, -0.0014, 0.0022)), bridge[1]],
+                [0.0030, 0.0032, 0.0030], frame, "Head", segs=9, subsurf=0)
 
-        # Full rounded cheekbones
-        cheek = (
-            (gauss(ux - 0.38, uz + 0.16, 0.24, 0.20) + gauss(ux + 0.38, uz + 0.16, 0.24, 0.20))
-            * smoothstep(0.15, -0.45, uy)
-        )
-        y -= 0.015 * cheek
+    collar = make_mat("fdb_ribbed_collar", 0xA51C20, roughness=0.92)
+    bm = bmesh.new()
+    loops = []
+    for dz, flare in ((-0.010, 1.12), (-0.003, 1.06), (0.011, 1.00), (0.015, 0.95), (0.006, 0.90)):
+        ring = []
+        for i in range(96):
+            a = math.tau * i / 96
+            wave = 1 + 0.009 * (1 - 2 * (i % 2))
+            ring.append(bm.verts.new((0.092 * math.sin(a) * flare * wave,
+                                     -0.047 - 0.082 * math.cos(a) * flare * wave,
+                                     1.464 + dz - 0.014 * math.cos(a))))
+        loops.append(ring)
+    for lo, hi in zip(loops, loops[1:]):
+        for j in range(96):
+            k = (j + 1) % 96
+            bm.faces.new((lo[j], lo[k], hi[k], hi[j]))
+    b._add_prop_bm(bm, collar, b.compute_organic_weights, subsurf=0)
 
-        # Soft double-chin warmth under jaw
-        under_chin = smoothstep(0.0, -0.70, uy) * math.exp(-((uz + 0.78) / 0.22) ** 2) * math.exp(-(ux / 0.55) ** 2)
-        z -= 0.010 * under_chin
-        y -= 0.010 * under_chin
+    # A slim curb chain and a rectangular tag follow the actual shirt surface.
+    gold = make_mat("fdb_gold_chain", 0xD9AC5D, metallic=0.86, roughness=0.26)
+    links = []
+    for i in range(121):
+        a = math.tau * i / 120
+        c = math.cos(a)
+        front = max(c, 0.0)
+        x = 0.099 * math.sin(a) * (1.07 - 0.07 * front)
+        z = 1.469 - 0.182 * front**1.55
+        y = -0.049 - 0.087 * c
+        if c > 0.0:
+            fabric_y = front_y(x, z) - 0.012
+            y += smoothstep(0.0, 0.24, c) * min(fabric_y - y, 0)
+        links.append(Vector((x, y, z)))
+    def add_links(path, spacing, radius, wire, weight, front_axis):
+        distance = 0.0
+        i = 0
+        for p, q in zip(path, path[1:]):
+            run = (q - p).length
+            tangent = (q - p).normalized()
+            while distance < run:
+                loc = p.lerp(q, distance / run)
+                normal = tangent.cross(front_axis).normalized()
+                rotation = Matrix((tangent, normal, tangent.cross(normal))).transposed().to_euler()
+                rotation.rotate_axis("X", 0.42 - 0.84 * (i % 2))
+                b.prop_torus(loc, radius, wire, gold, weight, maj_s=8, min_s=4, rot=rotation, scale=(1.42, 1.0, 1.0))
+                distance += spacing
+                i += 1
+            distance -= run
 
-        # Rounded occiput & clean nape
-        nape_in = smoothstep(0.20, 0.78, uy) * smoothstep(-0.38, -0.82, uz)
-        y -= 0.020 * nape_in
+    add_links(links, 0.0095, 0.0049, 0.0017, b.compute_organic_weights, Vector((0, -1, 0.32)))
+    tag_z = 1.256
+    tag = Vector((-0.004, front_y(-0.004, tag_z) - 0.012, tag_z))
+    b.prop_torus(links[0] + Vector((0, -0.001, -0.009)), 0.004, 0.0012, gold,
+                 b.compute_organic_weights, maj_s=10, min_s=5, rot=(math.pi/2, 0, 0))
+    b.prop_box(tag, (0.019, 0.0055, 0.033), gold, b.compute_organic_weights,
+               rot=(0.20, -0.10, 0.05), bevel=0.0024, subsurf=0)
 
-        fm = smoothstep(-0.18, -0.56, uy)
-        if fm > 0.001:
-            fx, fz = ux, uz
-            # Proud confident brow ridge
-            brow = math.exp(-((fz - 0.17) / 0.065) ** 2) * smoothstep(0.04, 0.16, abs(fx)) * (1.0 - smoothstep(0.42, 0.58, abs(fx)))
-            y -= 0.010 * brow * fm
+    strap = make_mat("fdb_watch_band", 0x262121, roughness=0.54)
+    dial = make_mat("fdb_shades_watch_dial", 0x373B40, roughness=0.19)
+    watch = anc["Hand.L"].lerp(anc["LowerArm.L"], 0.10)
+    b.prop_cone(watch, 0.051, 0.050, 0.018, strap, "LowerArm.L", segs=24, rot=(0, math.pi/2, 0), subsurf=0)
+    b.prop_cone(watch + Vector((0, 0, 0.052)), 0.023, 0.022, 0.007, steel, "LowerArm.L", segs=24, subsurf=0)
+    b.prop_cone(watch + Vector((0, 0, 0.056)), 0.018, 0.018, 0.002, dial, "LowerArm.L", segs=20, subsurf=0)
+    wrist = anc["Hand.R"].lerp(anc["LowerArm.R"], 0.09)
+    bracelet = [wrist + Vector((0, 0.050 * math.cos(a), 0.048 * math.sin(a)))
+                for a in (math.tau * i / 48 for i in range(49))]
+    add_links(bracelet, 0.0090, 0.0046, 0.0018, "LowerArm.R", Vector((1, 0, 0)))
 
-            # Sculpted strong straight nose bridge + dignified rounded nose tip & wings
-            bridge = gauss(fx, fz + 0.02, 0.068, 0.130)
-            tip = gauss(fx, fz + 0.18, 0.096, 0.072)
-            wings = gauss(abs(fx) - 0.098, fz + 0.21, 0.048, 0.038)
-            y -= (0.016 * bridge + 0.028 * tip + 0.013 * wings) * fm
+    shoe = make_mat("fdb_shoe_leather", 0x252427, roughness=0.47)
+    rubber = make_mat("fdb_shoe_rubber", 0x171719, roughness=0.82)
+    for sign, side in ((-1, "R"), (1, "L")):
+        p = anc[f"Foot.{side}"]
+        back, toe = p.y + 0.078, p.y - 0.196
+        sole = make_shoe_loft(p.x, [(0.001, 0.071, toe, back), (0.020, 0.074, toe, back)], n_s=24, toe_taper=-0.13)
+        upper = make_shoe_loft(p.x, [(0.017, 0.072, toe, back), (0.051, 0.071, toe+0.008, back-0.004),
+                                   (0.080, 0.063, toe+0.045, back-0.010), (0.122, 0.060, toe+0.098, back-0.014)],
+                                n_s=24, toe_taper=-0.13)
+        b._add_prop_bm(sole, rubber, f"Foot.{side}", subsurf=1)
+        b._add_prop_bm(upper, shoe, f"Foot.{side}", subsurf=1)
 
-            # Confident wry boss smile (slightly asymmetrical smirk — right corner lifted higher!)
-            fx_c = max(-0.28, min(0.28, fx))
-            z_m = -0.370 + 0.85 * (fx_c * fx_c) - 0.075 * fx_c  # subtle roguish asymmetrical lift!
-            m_w = math.exp(-((fx / 0.235) ** 4))
-            up_lip = math.exp(-((fz - (z_m + 0.026)) / 0.030) ** 2) * m_w
-            lo_lip = math.exp(-((fz - (z_m - 0.032)) / 0.034) ** 2) * math.exp(-((fx / 0.195) ** 4))
-            m_seam = math.exp(-((fz - z_m) / 0.013) ** 2) * m_w
-            y -= (0.014 * up_lip + 0.016 * lo_lip) * fm
-            y += 0.008 * m_seam * fm
+    hem, cuff = 0.850, 0.455
+    pants = hex_rgb_lin(0x222228)
+    def paint_body(p, n):
+        if p.z <= hem + 0.005:
+            crease = 0.5 + 0.5 * math.cos((abs(p.x) - 0.113) * 87 + p.z * 5)
+            wrinkle = (0.65 + 0.35 * math.cos(p.z * 84 + abs(p.x) * 36)) * (1 - smoothstep(0.08, 0.31, p.z))
+            return tuple(c * (0.89 + 0.26 * crease - 0.16 * wrinkle) for c in pants)
+        return mix_rgb(s_base, s_light, smoothstep(0, 0.87, n.z) * 0.16)
 
-            # Firm rounded chin
-            chin = gauss(fx, fz + 0.58, 0.20, 0.11)
-            y -= 0.016 * chin * fm
+    cuff_plane = (1, 0, 0)
+    seam_planes = [((0, 0, hem), (0, 0, 1)), ((cuff, 0, 0), cuff_plane), ((-cuff, 0, 0), cuff_plane)]
+    b.finish("FanDebiao", paint_body, voxel_size=0.0115, smooth_iters=7, decimate_ratio=0.44,
+             roughness=0.82, coat=0.02, seam_planes=seam_planes)
+    body = bpy.data.objects["FanDebiao_Body"]
+    fit_sweatshirt_texture(body, sample_torso, hem, cuff)
+    return export_avatar_glb("avatar_10.glb", texcoords=True)
 
-        return h + Vector((x, y, z))
 
-    c_skin = hex_rgb_lin(0xE4AD89)
-    c_skin_hi = hex_rgb_lin(0xF3C5A5)
-    c_skin_sh = hex_rgb_lin(0xB57456)
-    c_cheek = hex_rgb_lin(0xD97D66)
-    c_lip = hex_rgb_lin(0xC2685A)
-    c_mouth = hex_rgb_lin(0x5A2A20)
-    c_stubble = hex_rgb_lin(0xB08670)
-
-    def paint_fdb_head(vi: int, p: Vector, n: Vector, is_ear: bool):
-        d = p - h
-        u = Vector((d.x / rx_b, d.y / ry_b, d.z / rz_b))
-        ul = u.length or 1.0
-        ux, uy, uz = u.x / ul, u.y / ul, u.z / ul
-        if p.z < h.z - 0.175 and not is_ear:
-            return mix_rgb(c_skin_sh, c_skin, 0.45 + 0.40 * smoothstep(h.z - 0.24, h.z - 0.17, p.z))
-        col = mix_rgb(c_skin, c_skin_hi, smoothstep(-0.1, 0.72, n.z) * 0.28)
-        if is_ear:
-            t_bowl = smoothstep(0.018, -0.016, d.y - 0.012) * (1.0 - smoothstep(0.018, 0.040, abs(d.z + 0.020)))
-            return mix_rgb(col, c_skin_sh, t_bowl * 0.52)
-        fm = smoothstep(-0.18, -0.56, uy)
-        if fm > 0.001:
-            fx, fz = ux, uz
-            # Warm rosy prosperous cheeks
-            t_chk = (gauss(fx - 0.39, fz + 0.19, 0.22, 0.18) + gauss(fx + 0.39, fz + 0.19, 0.22, 0.18)) * fm
-            col = mix_rgb(col, c_cheek, clamp01(t_chk * 0.36))
-            # Subtle mature laugh-line (nasolabial) & light chin shadow
-            t_nl = (gauss(abs(fx) - 0.25, fz + 0.28, 0.045, 0.13) * 0.35 + gauss(fx, fz + 0.245, 0.09, 0.025) * 0.42) * fm
-            col = mix_rgb(col, c_skin_sh, clamp01(t_nl))
-            # Very subtle mature lower-jaw warmth
-            t_jaw = smoothstep(-0.28, -0.62, fz) * (1.0 - smoothstep(0.45, 0.75, abs(fx))) * fm
-            col = mix_rgb(col, c_stubble, t_jaw * 0.14)
-            # Confident smirk lips
-            fx_c = max(-0.28, min(0.28, fx))
-            z_m = -0.370 + 0.85 * (fx_c * fx_c) - 0.075 * fx_c
-            m_w = math.exp(-((fx / 0.235) ** 4))
-            t_lip = (math.exp(-((fz - (z_m + 0.024)) / 0.030) ** 2) + math.exp(-((fz - (z_m - 0.030)) / 0.034) ** 2)) * m_w * fm
-            col = mix_rgb(col, c_lip, clamp01(t_lip * 0.55))
-            t_seam = math.exp(-((fz - z_m) / 0.015) ** 2) * m_w * fm
-            col = mix_rgb(col, c_mouth, clamp01(t_seam * 0.86))
-        return col
-
-    build_sculpted_head_common(
-        arm, h, "Avatar10_FanDebiao_Head", rx_b, ry_b, rz_b,
-        eval_fdb_head, paint_fdb_head,
-        neck_rx=0.126, neck_ry=0.120, ear_x=0.194, ear_z=-0.020,
-        ear_scale=(0.018, 0.037, 0.056), cuts=16,
-    )
-
-    # 3) Body vertex colors (Rich Burgundy Suit + Retro Cream-Gold Patterned Shirt + Charcoal Dress Pants!)
-    c_suit_hi = hex_rgb_lin(0x7B1B2E)    # Victoria boss rich burgundy wine-red suit!
-    c_suit_lo = hex_rgb_lin(0x581120)    # Deep wine-burgundy shadow/damask tone
-    c_shirt_bg = hex_rgb_lin(0xEBD4AA)   # Retro champagne-gold open dress shirt
-    c_shirt_pat = hex_rgb_lin(0xB84A39)  # Subtle retro crimson-gold jacquard shirt motifs
-    c_pants = hex_rgb_lin(0x222633)      # Crisp charcoal-navy tailored trousers
-    c_pants_lo = hex_rgb_lin(0x191C27)
-    c_cuff_w = hex_rgb_lin(0xF6F2EA)     # French white shirt cuff peek
-    c_skin_w = hex_rgb_lin(0xE4AD89)
-
-    def paint_fdb_body(p: Vector, _n: Vector):
-        # Trousers cleanly tucked under 3D suit hem & belt (zero bleed onto thighs!)
-        if p.z < 0.848:
-            crease = 0.5 + 0.5 * math.sin(p.z * 20.0)
-            return mix_rgb(c_pants_lo, c_pants, 0.55 + 0.35 * crease)
-        # Sleeve wrist -> white French cuff -> hand
-        if abs(p.x) > 0.490 and p.z > 1.22:
-            if abs(p.x) > 0.520:
-                return mix_rgb(c_cuff_w, c_skin_w, smoothstep(0.520, 0.538, abs(p.x)))
-            return mix_rgb(c_suit_hi, c_cuff_w, smoothstep(0.490, 0.504, abs(p.x)))
-        # Open front shirt window (p.y < -0.10, center chest)
-        shirt_half_w = 0.095 + 0.024 * smoothstep(0.86, 1.38, p.z)
-        if p.y < -0.10 and abs(p.x) < shirt_half_w and p.z > 0.815:
-            pat = 0.5 + 0.5 * math.sin(p.x * 115.0) * math.cos(p.z * 85.0)
-            t_in = 1.0 - smoothstep(shirt_half_w - 0.012, shirt_half_w, abs(p.x))
-            shirt_c = mix_rgb(c_shirt_bg, c_shirt_pat, smoothstep(0.58, 0.90, pat) * 0.45)
-            return mix_rgb(c_suit_lo, shirt_c, t_in)
-        # Burgundy jacquard dark-pattern suit fabric
-        damask = 0.5 + 0.5 * math.sin(p.x * 68.0 + p.z * 54.0) * math.cos(p.y * 62.0 - p.z * 48.0)
-        return mix_rgb(c_suit_lo, c_suit_hi, 0.48 + 0.42 * damask)
-
-    # 4) Materials (Careful material naming for HqAssets.ts convertPreservedMat!)
-    #    - 'gold' -> gleaming PBR metal in Three.js!
-    #    - 'shades' -> glossy reflective glass in Three.js!
-    #    - 'pomade' / 'polish' -> sleek glossy finish!
-    #    - NO 'blk'/'dark' on matte fabric!
-    m_hair = make_mat("fdb_hair_pomade", 0x15151A, metallic=0.05, roughness=0.26, coat=0.68)
-    m_brow = make_mat("fdb_brow_hair", 0x1D1B1E, roughness=0.72)
-    m_mouth_ln = make_mat("fdb_mouth_line", 0x7E382C, roughness=0.52)
-    m_shades_lens = make_mat("fdb_shades_lens", 0x0B0E16, metallic=0.18, roughness=0.06, coat=1.0)
-    m_gold_frame = make_mat("fdb_gold_frame", 0xF5C242, metallic=0.94, roughness=0.16, coat=0.45)
-    m_gold_chain = make_mat("fdb_gold_chain", 0xFFD04A, metallic=0.96, roughness=0.15, coat=0.55)
-    m_gold_watch = make_mat("fdb_gold_watch", 0xF5C544, metallic=0.95, roughness=0.16, coat=0.50)
-    m_watch_dial = make_mat("fdb_watch_dial", 0xFAF6EB, roughness=0.18, coat=0.60)
-    m_suit = make_mat("fdb_suit_burgundy", 0x6D1729, roughness=0.84, coat=0.0)
-    m_lapel = make_mat("fdb_suit_lapel", 0x4E0F1D, roughness=0.74, coat=0.04)
-    m_shirt = make_mat("fdb_shirt_cream", 0xEED7AF, roughness=0.80, coat=0.0)
-    m_shirt_accent = make_mat("fdb_shirt_trim", 0xB84A39, roughness=0.78, coat=0.0)
-    m_cuff = make_mat("fdb_cuff_white", 0xF8F5EE, roughness=0.74)
-    m_pocket = make_mat("fdb_pocket_white", 0xFFFFFF, roughness=0.72)
-    m_belt = make_mat("fdb_belt_leather", 0x241B19, roughness=0.42, coat=0.22)
-    m_shoe = make_mat("fdb_shoe_polish", 0x14161D, metallic=0.08, roughness=0.20, coat=0.82)
-    m_sole = make_mat("fdb_shoe_sole", 0x2C211D, roughness=0.68)
-
-    def torso_w(co: Vector) -> dict[str, float]:
-        return b.compute_organic_weights(co)
-
-    # 5) ICONIC SLICKED-BACK 3/7 OIL POMPADOUR HAIR + SHARP SIDEBURNS ("乌黑油亮大背头与鬓角")!
-    # (a) Continuous slicked-back crown & rear hair shell hugging the skull
-    bm_hair = bmesh.new()
-    n_hu = 26
-    a0, a1 = math.radians(-22.0), math.radians(202.0)
-    hair_rows = [
-        (0.055, 0.055,  0.242, 0.024),  # crown top
-        (0.148, 0.148,  0.222, 0.026),  # upper dome
-        (0.206, 0.212,  0.155, 0.026),  # temple sweep
-        (0.212, 0.218,  0.058, 0.022),  # mid sides & back
-        (0.202, 0.212, -0.042, 0.018),  # lower back taper
-        (0.174, 0.194, -0.122, 0.012),  # clean nape hairline
-    ]
-    ho_g, hi_g = [], []
-    for ri, (rx, ry, zr, th) in enumerate(hair_rows):
-        orow, irow = [], []
-        for k in range(n_hu):
-            u = k / (n_hu - 1)
-            a = a0 + (a1 - a0) * u
-            ca, sa = math.cos(a), math.sin(a)
-            # Swept-back ridges (comb grooves!)
-            comb = 1.0 + 0.014 * math.sin(u * math.pi * 10.0) * smoothstep(0.0, 0.6, ri / 5.0)
-            y_shift = 0.012
-            # Raise slightly above ears so sculpted ears stay cleanly visible!
-            ear_clear = 0.0
-            if ri >= 3 and abs(ca) > 0.78 and sa < 0.35:
-                ear_clear = 0.042 * smoothstep(0.78, 0.96, abs(ca)) * (1.0 - smoothstep(-0.1, 0.35, sa))
-            po = h + Vector((ca * rx * comb, sa * ry * comb + y_shift, zr + ear_clear))
-            pi = h + Vector((ca * max(0.02, rx - th), sa * max(0.02, ry - th) + y_shift, zr + ear_clear - 0.004))
-            orow.append(bm_hair.verts.new(po))
-            irow.append(bm_hair.verts.new(pi))
-        ho_g.append(orow)
-        hi_g.append(irow)
-    for r in range(len(hair_rows) - 1):
-        for k in range(n_hu - 1):
-            bm_hair.faces.new((ho_g[r][k], ho_g[r + 1][k], ho_g[r + 1][k + 1], ho_g[r][k + 1]))
-            bm_hair.faces.new((hi_g[r][k], hi_g[r][k + 1], hi_g[r + 1][k + 1], hi_g[r + 1][k]))
-    for k in range(n_hu - 1):
-        bm_hair.faces.new((ho_g[-1][k], hi_g[-1][k], hi_g[-1][k + 1], ho_g[-1][k + 1]))
-    for r in range(len(hair_rows) - 1):
-        bm_hair.faces.new((ho_g[r][0], hi_g[r][0], hi_g[r + 1][0], ho_g[r + 1][0]))
-        bm_hair.faces.new((ho_g[r][-1], ho_g[r + 1][-1], hi_g[r + 1][-1], hi_g[r][-1]))
-    ct = bm_hair.verts.new(h + Vector((0.0, 0.012, 0.246)))
-    cb = bm_hair.verts.new(h + Vector((0.0, 0.012, 0.220)))
-    for k in range(n_hu - 1):
-        bm_hair.faces.new((ct, ho_g[0][k], ho_g[0][k + 1]))
-        bm_hair.faces.new((cb, hi_g[0][k + 1], hi_g[0][k]))
-    b._add_prop_bm(bm_hair, m_hair, "Head", subsurf=1, smooth=True)
-
-    # (b) Iconic high slicked-back 3/7 pompadour sweep wave (main voluminous sweep on -X..+0.06, sleek side on +X!)
-    b.prop_sphere(h + Vector((-0.028, -0.056, 0.172)), (0.168, 0.148, 0.088), m_hair, "Head", rot=(0.24, 0.14, 0.10), segs=24, rings=14)
-    # Sculpted slick swept hair strands sweeping back from the 3/7 part!
-    for idx_s, (x_start, x_end, z_peak, rad) in enumerate([
-        (-0.140, -0.155, 0.196, 0.036),
-        (-0.082, -0.095, 0.236, 0.046),
-        (-0.012, -0.018, 0.250, 0.048),
-        ( 0.045,  0.048, 0.238, 0.036),
-        ( 0.118,  0.148, 0.194, 0.034),
-    ]):
-        b.prop_tube(
-            [
-                h + Vector((x_start, -0.168 + abs(x_start) * 0.22, z_peak - 0.048)),
-                h + Vector((x_start * 0.95, -0.075, z_peak + 0.012)),
-                h + Vector((x_end, 0.065, z_peak - 0.010)),
-                h + Vector((x_end * 0.92, 0.175, z_peak - 0.095)),
-            ],
-            [rad * 0.62, rad, rad * 0.95, rad * 0.55],
-            m_hair, "Head", segs=12, subsurf=1,
-        )
-    # Sharp tailored sideburns ("鬓角") right in front of both ears!
-    for sx in (-1.0, 1.0):
-        b.prop_box(
-            h + Vector((sx * 0.186, -0.036, 0.018)), (0.024, 0.036, 0.096),
-            m_hair, "Head", rot=(0.08, 0.0, sx * 0.12), bevel=0.008, subsurf=1,
-        )
-        # Expressive confident eyebrows peeking cleanly right above the sunglasses top rim!
-        b.prop_tube(
-            [
-                h + Vector((sx * 0.038, -0.198, 0.068)),
-                h + Vector((sx * 0.088, -0.192, 0.080)),
-                h + Vector((sx * 0.140, -0.166, 0.068)),
-            ],
-            [0.0075, 0.0088, 0.0052], m_brow, "Head", segs=8, subsurf=1,
-        )
-
-    # 6) ICONIC WIDE-FRAME JET-BLACK BOSS SUNGLASSES WITH GOLD RIM & DOUBLE BRIDGE + CONFIDENT SMIRK!
-    # Crisp sculpted sly asymmetrical boss smile ("彪哥式自信微笑", proud on front lip surface!)
-    b.prop_tube(
-        [
-            h + Vector((-0.056, -0.196, -0.072)),
-            h + Vector((-0.020, -0.210, -0.083)),
-            h + Vector(( 0.022, -0.210, -0.080)),
-            h + Vector(( 0.058, -0.194, -0.062)),  # roguish lifted corner!
-        ],
-        [0.0044, 0.0064, 0.0064, 0.0048], m_mouth_ln, "Head", segs=8, subsurf=1,
-    )
-
-    sh_y = -0.214
-    sh_z = 0.010
-    for sx in (-1.0, 1.0):
-        # Wide glossy curved-feel jet-black lens (sleek & proud!)
-        b.prop_box(
-            h + Vector((sx * 0.078, sh_y - 0.004, sh_z)), (0.118, 0.020, 0.074),
-            m_shades_lens, "Head", rot=(0.05, 0.0, -sx * 0.12), bevel=0.008, subsurf=1,
-        )
-        # Crisp metallic gold rim frame hugging lens tightly
-        b.prop_box(
-            h + Vector((sx * 0.078, sh_y + 0.004, sh_z)), (0.130, 0.016, 0.085),
-            m_gold_frame, "Head", rot=(0.05, 0.0, -sx * 0.12), bevel=0.008, subsurf=1,
-        )
-        # Sleek metallic gold temple arms sweeping back cleanly over both ears!
-        b.prop_tube(
-            [
-                h + Vector((sx * 0.138, sh_y + 0.012, sh_z + 0.022)),
-                h + Vector((sx * 0.196, -0.115, sh_z + 0.026)),
-                h + Vector((sx * 0.200,  0.008, sh_z + 0.024)),
-                h + Vector((sx * 0.194,  0.052, sh_z - 0.010)),
-            ],
-            [0.0075, 0.0072, 0.0068, 0.0055], m_gold_frame, "Head", segs=8, subsurf=0,
-        )
-    # Signature double-bar golden aviator nose bridge & top brow bar!
-    b.prop_tube(
-        [h + Vector((-0.026, sh_y - 0.005, sh_z + 0.032)), h + Vector((0.0, sh_y - 0.012, sh_z + 0.036)), h + Vector((0.026, sh_y - 0.005, sh_z + 0.032))],
-        [0.0068, 0.0075, 0.0068], m_gold_frame, "Head", segs=8, subsurf=0,
-    )
-    b.prop_tube(
-        [h + Vector((-0.022, sh_y - 0.003, sh_z + 0.008)), h + Vector((0.0, sh_y - 0.010, sh_z + 0.012)), h + Vector((0.022, sh_y - 0.003, sh_z + 0.008))],
-        [0.0055, 0.0062, 0.0055], m_gold_frame, "Head", segs=8, subsurf=0,
-    )
-
-    # 7) TAILORED OPEN BURGUNDY SUIT JACKET (敞怀西装 + 宽翻领 + 复古敞领衬衫 + 口袋巾 + 皮带金扣!)
-    # (a) Crisp 3D retro cream-gold shirt front inset + popped open collar flaps (zero voxel blur!)
-    bm_shf = bmesh.new()
-    nsu, nsv = 7, 8
-    sf_o, sf_i = [], []
-    for iv in range(nsv):
-        vv = iv / (nsv - 1)
-        zs = 0.852 + vv * (1.418 - 0.852)
-        hw = 0.095 + 0.022 * smoothstep(0.4, 1.0, vv)
-        orow, irow = [], []
-        for iu in range(nsu):
-            uu = -1.0 + 2.0 * (iu / (nsu - 1))
-            xs = uu * hw
-            ys = torso_front_y(xs, zs, shrink=0.996) - 0.007
-            orow.append(bm_shf.verts.new((xs, ys, zs)))
-            irow.append(bm_shf.verts.new((xs, ys + 0.014, zs)))
-        sf_o.append(orow)
-        sf_i.append(irow)
-    for iv in range(nsv - 1):
-        for iu in range(nsu - 1):
-            bm_shf.faces.new((sf_o[iv][iu], sf_o[iv][iu + 1], sf_o[iv + 1][iu + 1], sf_o[iv + 1][iu]))
-            bm_shf.faces.new((sf_i[iv][iu], sf_i[iv + 1][iu], sf_i[iv + 1][iu + 1], sf_i[iv][iu + 1]))
-    b._add_prop_bm(bm_shf, m_shirt, torso_w, subsurf=1, smooth=True)
-    # Subtle vintage shirt center placket & two vertical retro pin-stripes
-    for xs_p, mat_p in ((0.0, m_shirt_accent), (-0.045, m_shirt_accent), (0.045, m_shirt_accent)):
-        st_pts = [Vector((xs_p, torso_front_y(xs_p, 0.855 + (i / 6.0) * 0.50, shrink=0.998) - 0.009, 0.855 + (i / 6.0) * 0.50)) for i in range(7)]
-        b.prop_tube(st_pts, [0.0042 if xs_p == 0.0 else 0.0026] * 7, mat_p, torso_w, segs=6, subsurf=0)
-
-    for sx in (-1.0, 1.0):
-        b.prop_box(
-            Vector((sx * 0.095, -0.136, 1.448)), (0.078, 0.022, 0.074),
-            m_shirt, "Chest", rot=(0.34, sx * 0.24, -sx * 0.42), bevel=0.006, subsurf=1,
-        )
-
-    # (b) Layered 3D open front suit panels (left & right curving cleanly over portly torso, open down front!)
-    for sx in (-1.0, 1.0):
-        bm_pnl = bmesh.new()
-        nu_p, nv_p = 7, 9
-        p_out, p_in = [], []
-        for iv in range(nv_p):
-            vv = iv / (nv_p - 1)
-            zp = 0.725 + vv * (1.410 - 0.725)
-            # Open front V-gap: wider at upper chest (showing big gold chain!), slightly closer near waist, flared open at bottom!
-            x_inner = 0.078 + 0.036 * smoothstep(0.55, 1.0, vv) + 0.026 * (1.0 - smoothstep(0.0, 0.24, vv))
-            rx_z, _, _ = sample_torso(zp)
-            x_outer = min(rx_z * 0.94, 0.252)
-            orow, irow = [], []
-            for iu in range(nu_p):
-                uu = iu / (nu_p - 1)
-                xp = sx * (x_inner + uu * (x_outer - x_inner))
-                yp = torso_front_y(xp, zp, shrink=1.005) - 0.015
-                orow.append(bm_pnl.verts.new((xp, yp, zp)))
-                irow.append(bm_pnl.verts.new((xp, yp + 0.016, zp)))
-            p_out.append(orow)
-            p_in.append(irow)
-        for iv in range(nv_p - 1):
-            for iu in range(nu_p - 1):
-                if sx > 0:
-                    bm_pnl.faces.new((p_out[iv][iu], p_out[iv][iu + 1], p_out[iv + 1][iu + 1], p_out[iv + 1][iu]))
-                    bm_pnl.faces.new((p_in[iv][iu], p_in[iv + 1][iu], p_in[iv + 1][iu + 1], p_in[iv][iu + 1]))
-                else:
-                    bm_pnl.faces.new((p_out[iv][iu], p_out[iv + 1][iu], p_out[iv + 1][iu + 1], p_out[iv][iu + 1]))
-                    bm_pnl.faces.new((p_in[iv][iu], p_in[iv][iu + 1], p_in[iv + 1][iu + 1], p_in[iv + 1][iu]))
-        for iu in range(nu_p - 1):
-            bm_pnl.faces.new((p_out[0][iu], p_in[0][iu], p_in[0][iu + 1], p_out[0][iu + 1]))
-            bm_pnl.faces.new((p_out[-1][iu], p_out[-1][iu + 1], p_in[-1][iu + 1], p_in[-1][iu]))
-        for iv in range(nv_p - 1):
-            bm_pnl.faces.new((p_out[iv][0], p_out[iv + 1][0], p_in[iv + 1][0], p_in[iv][0]))
-            bm_pnl.faces.new((p_out[iv][-1], p_in[iv][-1], p_in[iv + 1][-1], p_out[iv + 1][-1]))
-        b._add_prop_bm(bm_pnl, m_suit, torso_w, subsurf=1, smooth=True)
-
-        # (c) Crisp flat sculpted tailored notched suit lapels flush along inner front edge!
-        bm_lap = bmesh.new()
-        n_lv = 9
-        lo_g, li_g = [], []
-        for iv in range(n_lv):
-            t = iv / (n_lv - 1)
-            zl = 1.00 + t * 0.445
-            x_in = sx * (0.080 + 0.036 * smoothstep(0.45, 1.0, t))
-            # Classic notched lapel flare widening cleanly across mid-chest!
-            lap_w = 0.022 + 0.052 * math.sin(t * math.pi * 0.88)
-            x_out = sx * (abs(x_in) + lap_w)
-            y_in = torso_front_y(x_in, zl, shrink=1.005) - 0.023
-            y_out = torso_front_y(x_out, zl, shrink=1.005) - 0.022
-            th = 0.012
-            if sx > 0:
-                orow = [bm_lap.verts.new((x_in, y_in, zl)), bm_lap.verts.new((x_out, y_out, zl))]
-                irow = [bm_lap.verts.new((x_in, y_in + th, zl)), bm_lap.verts.new((x_out, y_out + th, zl))]
-            else:
-                orow = [bm_lap.verts.new((x_out, y_out, zl)), bm_lap.verts.new((x_in, y_in, zl))]
-                irow = [bm_lap.verts.new((x_out, y_out + th, zl)), bm_lap.verts.new((x_in, y_in + th, zl))]
-            lo_g.append(orow)
-            li_g.append(irow)
-        for iv in range(n_lv - 1):
-            bm_lap.faces.new((lo_g[iv][0], lo_g[iv][1], lo_g[iv + 1][1], lo_g[iv + 1][0]))
-            bm_lap.faces.new((li_g[iv][0], li_g[iv + 1][0], li_g[iv + 1][1], li_g[iv][1]))
-            bm_lap.faces.new((lo_g[iv][0], li_g[iv][0], li_g[iv + 1][0], lo_g[iv + 1][0]))
-            bm_lap.faces.new((lo_g[iv][1], lo_g[iv + 1][1], li_g[iv + 1][1], li_g[iv][1]))
-        bm_lap.faces.new((lo_g[0][0], li_g[0][0], li_g[0][1], lo_g[0][1]))
-        bm_lap.faces.new((lo_g[-1][0], lo_g[-1][1], li_g[-1][1], li_g[-1][0]))
-        b._add_prop_bm(bm_lap, m_lapel, torso_w, subsurf=1, smooth=True)
-
-        # Tailored lower suit coat flap pockets hugging front panels flush!
-        zp_f = 0.875
-        xp_f = sx * 0.145
-        yp_f = torso_front_y(xp_f, zp_f, shrink=1.005) - 0.018
-        b.prop_box(Vector((xp_f, yp_f, zp_f)), (0.088, 0.014, 0.026), m_lapel, torso_w, rot=(0.0, 0.0, -sx * 0.52), bevel=0.004, subsurf=1)
-
-        # Two gleaming gold suit buttons on front coat edges!
-        for zb in (0.98, 1.07):
-            xb = sx * 0.092
-            yb = torso_front_y(xb, zb, shrink=1.005) - 0.024
-            b.prop_cone(Vector((xb, yb, zb)), 0.013, 0.013, 0.008, m_gold_frame, torso_w, segs=12, rot=(math.pi * 0.5, 0.0, -sx * 0.18), subsurf=0)
-
-    # Rear tailored burgundy suit collar wrapping cleanly behind neck
-    rear_col_pts = []
-    for i in range(11):
-        a = math.radians(-15.0 + i * 21.0)
-        rear_col_pts.append(Vector((math.cos(a) * 0.148, -0.020 + math.sin(a) * 0.142, 1.454)))
-    b.prop_tube(rear_col_pts, [0.020] * 11, m_lapel, "Chest", segs=10, subsurf=1)
-
-    # Rear suit hem tail wrapping back of hips flush (bound to Hips)
-    bm_bh = bmesh.new()
-    n_bh = 16
-    bh_rows = [(0.735, 0.242, 0.198, -0.044), (0.810, 0.252, 0.208, -0.048)]
-    bho, bhi = [], []
-    for zb_h, rxb, ryb, yob in bh_rows:
-        orow, irow = [], []
-        for k in range(n_bh):
-            a = math.radians(4.0 + (172.0 * k) / (n_bh - 1))
-            ca, sa = math.cos(a), math.sin(a)
-            orow.append(bm_bh.verts.new((ca * rxb, yob + sa * ryb, zb_h)))
-            irow.append(bm_bh.verts.new((ca * (rxb - 0.016), yob + sa * (ryb - 0.016), zb_h)))
-        bho.append(orow)
-        bhi.append(irow)
-    for k in range(n_bh - 1):
-        bm_bh.faces.new((bho[0][k], bho[0][k + 1], bho[1][k + 1], bho[1][k]))
-        bm_bh.faces.new((bhi[0][k], bhi[1][k], bhi[1][k + 1], bhi[0][k + 1]))
-        bm_bh.faces.new((bho[0][k], bhi[0][k], bhi[0][k + 1], bho[0][k + 1]))
-        bm_bh.faces.new((bho[1][k], bho[1][k + 1], bhi[1][k + 1], bhi[1][k]))
-    b._add_prop_bm(bm_bh, m_suit, "Hips", subsurf=1, smooth=True)
-
-    # Crisp white folded breast pocket square on left chest (+X)!
-    yp_sq = torso_front_y(0.155, 1.245, shrink=1.01) - 0.023
-    b.prop_box(Vector((0.155, yp_sq, 1.236)), (0.068, 0.012, 0.016), m_lapel, torso_w, rot=(0.0, 0.0, -0.35), bevel=0.004, subsurf=0)
-    b.prop_box(Vector((0.155, yp_sq - 0.002, 1.254)), (0.050, 0.010, 0.026), m_pocket, torso_w, rot=(0.0, 0.14, -0.35), bevel=0.004, subsurf=0)
-
-    # Boss leather belt + gleaming gold buckle peeking right between the open suit panels!
-    y_bkl = torso_front_y(0.0, 0.845, shrink=1.00) - 0.012
-    b.prop_box(Vector((0.0, y_bkl, 0.845)), (0.165, 0.022, 0.042), m_belt, torso_w, bevel=0.006, subsurf=1)
-    b.prop_box(Vector((0.0, y_bkl - 0.008, 0.845)), (0.068, 0.020, 0.048), m_gold_frame, torso_w, bevel=0.006, subsurf=1)
-
-    # 8) SIGNATURE CHUNKY CUBAN-LINK BIG GOLD CHAIN + HEAVY GOLD BOSS MEDALLION ("胸前大金链子")!
-    # 23 interlocking thick metallic gold links draping in a proud U-catenary over open chest!
-    n_links = 23
-    chain_pts = []
-    for i in range(n_links):
-        t = i / (n_links - 1)  # 0 (left neck) -> 0.5 (mid chest bottom) -> 1 (right neck)
-        s = (t - 0.5) * 2.0    # -1 .. +1
-        xc = s * 0.118
-        zc = 1.195 + 0.250 * (s * s)
-        yc = torso_front_y(xc, zc, shrink=1.01) - 0.020 - 0.010 * (1.0 - s * s)
-        chain_pts.append(Vector((xc, yc, zc)))
-    for i in range(n_links):
-        p_c = chain_pts[i]
-        if i == 0:
-            tang = (chain_pts[1] - chain_pts[0]).normalized()
-        elif i == n_links - 1:
-            tang = (chain_pts[-1] - chain_pts[-2]).normalized()
-        else:
-            tang = (chain_pts[i + 1] - chain_pts[i - 1]).normalized()
-        ang_y = math.atan2(tang.z, tang.x)
-        twist = 0.52 if (i % 2 == 0) else -0.52
-        b.prop_torus(
-            p_c, 0.0165, 0.0078, m_gold_chain, torso_w,
-            maj_s=14, min_s=8,
-            rot=(math.pi * 0.5 + twist, ang_y, 0.0),
-            scale=(1.25, 0.86, 1.0),
-        )
-    # Heavy gleaming octagonal/round gold boss medallion hanging right at center-chest!
-    p_med = chain_pts[n_links // 2] + Vector((0.0, -0.010, -0.036))
-    b.prop_cone(p_med, 0.036, 0.034, 0.014, m_gold_chain, torso_w, segs=8, rot=(math.pi * 0.5, 0.0, 0.0), subsurf=0)
-    b.prop_torus(p_med + Vector((0.0, -0.006, 0.0)), 0.028, 0.006, m_gold_frame, torso_w, maj_s=16, min_s=8, rot=(math.pi * 0.5, 0.0, 0.0))
-
-    # 9) TAILORED SLEEVE CUFFS + LEFT-WRIST CHUNKY GOLD BOSS WRISTWATCH ("金色大腕表")!
-    for sx, side in ((1.0, "L"), (-1.0, "R")):
-        p_wr = anc[f"Hand.{side}"]
-        b.prop_cone(p_wr + Vector((-sx * 0.056, 0.0, 0.0)), 0.068, 0.062, 0.058, m_suit, f"LowerArm.{side}", segs=16, rot=(0.0, sx * math.pi * 0.5, 0.0), subsurf=1)
-        b.prop_cone(p_wr + Vector((-sx * 0.022, 0.0, 0.0)), 0.056, 0.054, 0.028, m_cuff, f"LowerArm.{side}", segs=16, rot=(0.0, sx * math.pi * 0.5, 0.0), subsurf=0)
-    # Gold boss watch on LEFT wrist (LowerArm.L)
-    p_w = anc["Hand.L"] + Vector((-0.020, 0.0, 0.0))
-    b.prop_torus(p_w, 0.058, 0.011, m_gold_watch, "LowerArm.L", maj_s=20, min_s=8, rot=(0.0, math.pi * 0.5, 0.0), scale=(1.0, 1.0, 1.05))
-    b.prop_cone(p_w + Vector((0.0, 0.0, 0.060)), 0.028, 0.026, 0.016, m_gold_watch, "LowerArm.L", segs=16, subsurf=0)
-    b.prop_cone(p_w + Vector((0.0, 0.0, 0.068)), 0.021, 0.021, 0.005, m_watch_dial, "LowerArm.L", segs=16, subsurf=0)
-
-    # 10) POLISHED BLACK LEATHER DRESS SHOES (Foot.L / Foot.R, grounded cleanly at Z=0.0!)
-    for sgn, side in ((1.0, "L"), (-1.0, "R")):
-        p_ft = anc[f"Foot.{side}"]
-        sx_c = p_ft.x + sgn * 0.008
-        sy_b = p_ft.y + 0.088
-        sy_f = p_ft.y - 0.228  # sleek dress-shoe silhouette!
-        # Flat leather sole & low stacked dress heel
-        bm_sole = make_shoe_loft(sx_c, [
-            (0.000, 0.074, sy_f + 0.006, sy_b - 0.004),
-            (0.018, 0.078, sy_f,         sy_b),
-        ], n_s=16, toe_taper=-0.18)
-        b._add_prop_bm(bm_sole, m_sole, f"Foot.{side}", subsurf=1, smooth=True)
-        # Sleek glossy polished leather upper
-        bm_up = make_shoe_loft(sx_c, [
-            (0.016, 0.076, sy_f + 0.004, sy_b - 0.004),
-            (0.052, 0.074, sy_f + 0.014, sy_b - 0.008),
-            (0.084, 0.066, sy_f + 0.078, sy_b - 0.012),
-            (0.116, 0.060, sy_f + 0.134, sy_b - 0.018),
-        ], n_s=16, toe_taper=-0.22)
-        b._add_prop_bm(bm_up, m_shoe, f"Foot.{side}", subsurf=1, smooth=True)
-        # Sleek gold loafer horsebit buckle across instep!
-        b.prop_box(Vector((sx_c, p_ft.y - 0.095, 0.092)), (0.064, 0.016, 0.010), m_gold_frame, f"Foot.{side}", rot=(0.32, 0.0, 0.0), bevel=0.003, subsurf=0)
-
-    b.finish("Avatar10_FanDebiao", paint_fdb_body, voxel_size=0.015, smooth_iters=10, decimate_ratio=0.44, roughness=0.76, coat=0.06)
-    return export_avatar_glb("avatar_10.glb")
+def fit_sweatshirt_texture(body, sample_torso, hem, cuff):
+    mat = make_mat("fdb_sweatshirt_screenprint", 0xFFFFFF, roughness=0.92)
+    nodes = mat.node_tree.nodes
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(SKULL_PRINT, check_existing=True)
+    tex.image.pack()
+    tex.image.filepath = "//sweatshirt.png"
+    tex.extension = "EXTEND"
+    mat.node_tree.links.new(tex.outputs["Color"], nodes.get("Principled BSDF").inputs["Base Color"])
+    # Fine jersey grain is local to Blender; the color atlas works through the web game as-is.
+    noise, bump = nodes.new("ShaderNodeTexNoise"), nodes.new("ShaderNodeBump")
+    noise.inputs["Scale"].default_value = 430
+    noise.inputs["Detail"].default_value = 1.5
+    bump.inputs["Strength"].default_value = 0.16
+    bump.inputs["Distance"].default_value = 0.00055
+    mat.node_tree.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    mat.node_tree.links.new(bump.outputs["Normal"], nodes.get("Principled BSDF").inputs["Normal"])
+    mesh = body.data
+    mesh.materials.append(mat)
+    uv = mesh.uv_layers.new(name="Sweatshirt")
+    transform = body.parent.matrix_world
+    inv = transform.inverted()
+    coords = [transform @ v.co for v in mesh.vertices]
+    for i, p in enumerate(coords):
+        x, y, z = p
+        _, _, cy = sample_torso(z)
+        if 0.848 < z < 1.42 and abs(x) < 0.255:
+            fullness = (1 - smoothstep(0.86, 0.90, z)) * 0.46
+            fullness += 0.52 * gauss(abs(x) - 0.172, z - 1.10, 0.049, 0.18)
+            fullness += 0.52 * gauss(abs(x) - 0.047, z - 0.928, 0.086, 0.056)
+            wave = math.sin(106 * z + 20 * x + 1.6 * math.sin(15 * x))
+            p.y += math.copysign(1, y - cy) * 0.0053 * fullness * wave * smoothstep(0.045, 0.116, abs(y - cy))
+            mesh.vertices[i].co = inv @ p
+    for poly in mesh.polygons:
+        points = [coords[i] for i in poly.vertices]
+        center = sum(points, Vector()) / len(points)
+        ax = abs(center.x)
+        if center.z < hem or ax > cuff:
+            continue
+        poly.material_index = 1
+        # Planar reference fit for the chest; the other faces sample the clean strip.
+        front = center.y < -0.115 and ax < 0.232
+        for loop_i, p in zip(poly.loop_indices, points):
+            sleeve = smoothstep(0.235, 0.322, abs(p.x))
+            # A linear cross-arm mapping keeps both color seams straight after triangulation.
+            sleeve_y = 0.332 + (abs(p.x) - 0.340) * 5.68
+            row = (1.472 - p.z) / (1.472 - hem)
+            row += (sleeve_y - row) * sleeve
+            u = 0.444 + p.x * 1.82 if front else 0.950
+            uv.data[loop_i].uv = (u, 1.0 - clamp01(row))
+    mesh.update()
 
 
 # =============================================================================
@@ -2250,45 +2222,136 @@ def setup_dual_showcase_and_render(preview_path: str) -> str:
     return preview_path
 
 
-res_10 = build_avatar_10_fandebiao()
-res_11 = build_avatar_11_madashuai()
-preview_saved = setup_dual_showcase_and_render(PREVIEW_PATH)
+def save_fandebiao_showcase():
+    # This scene is staged after the GLB, so none of its pose or studio objects ship in the game.
+    scene = bpy.context.scene
+    scene.name = "范德彪 · 骷髅卫衣"
+    arm = next(o for o in scene.objects if o.type == "ARMATURE")
+    for side, s in (("L", 1), ("R", -1)):
+        for joint, direction in (("UpperArm", (s * 0.43, -0.065, -0.89)),
+                                 ("LowerArm", (s * 0.14, -0.145, -0.97))):
+            bone = arm.pose.bones[f"{joint}.{side}"]
+            world_to_local = (arm.matrix_world @ bone.matrix).to_quaternion().inverted()
+            bone.rotation_mode = "QUATERNION"
+            bone.rotation_quaternion = Vector((0, 1, 0)).rotation_difference(world_to_local @ Vector(direction).normalized())
+            bpy.context.view_layer.update()
+    for obj in scene.objects:
+        if obj.type == "MESH" and obj.data.shape_keys:
+            for key in ("Grip.L", "Grip.R"):
+                obj.data.shape_keys.key_blocks[key].value = 0.30
 
-result = {
-    "avatar_10": res_10,
-    "avatar_11": res_11,
-    "preview": preview_saved,
-}
+    studio = bpy.data.collections.new("Studio · preview only")
+    scene.collection.children.link(studio)
+
+    def aim(obj, point):
+        obj.rotation_euler = (Vector(point) - obj.location).to_track_quat("-Z", "Y").to_euler()
+
+    floor_mesh = bpy.data.meshes.new("Backdrop")
+    floor_mesh.from_pydata([(-200, -200, 0), (200, -200, 0), (200, 200, 0), (-200, 200, 0)], [], [(0, 1, 2, 3)])
+    floor_mesh.materials.append(make_mat("Studio · warm grey", 0x696B70, roughness=0.94))
+    studio.objects.link(bpy.data.objects.new("Backdrop", floor_mesh))
+
+    for name, loc, target, power, size, color in (
+        ("Softbox", (-2.7, -3.5, 3.8), (0, 0, 1.12), 510, 2.2, (1.0, 0.94, 0.86)),
+        ("Fill", (2.1, -2.7, 2.0), (0, 0, 1.17), 170, 2.4, (0.82, 0.89, 1.0)),
+        ("Shoulder light", (0.5, 1.6, 2.7), (0, 0, 1.13), 280, 1.65, (0.91, 0.95, 1.0)),
+        ("Lens strip", (-0.46, -1.6, 2.38), (0, -0.1, 1.69), 13, 0.23, (1, 1, 1)),
+    ):
+        light = bpy.data.lights.new(name, "AREA")
+        light.energy, light.size, light.color = power, size, color
+        obj = bpy.data.objects.new(name, light)
+        obj.location = loc
+        studio.objects.link(obj)
+        aim(obj, target)
+
+    def camera(name, loc, target, scale):
+        data = bpy.data.cameras.new(name)
+        data.type, data.ortho_scale = "ORTHO", scale
+        obj = bpy.data.objects.new(name, data)
+        studio.objects.link(obj)
+        obj.location = loc
+        aim(obj, target)
+        return obj
+
+    scene.camera = camera("Full outfit · ¾", (0.99, -4.2, 1.28), (0, -0.045, 0.905), 1.995)
+    portrait_target = (0, -0.067, 1.574)
+    camera("Portrait · front", (0.0, -3.4, 1.61), portrait_target, 0.445)
+    camera("Portrait · reference angle", (2.15, -2.72, 1.61), portrait_target, 0.445)
+    scene.world = bpy.data.worlds.new("Studio ambient")
+    scene.world.use_nodes = True
+    scene.world.node_tree.nodes.get("Background").inputs["Color"].default_value = (0.31, 0.34, 0.41, 1)
+    scene.world.node_tree.nodes.get("Background").inputs["Strength"].default_value = 0.34
+    scene.view_settings.view_transform = "Khronos PBR Neutral"
+    scene.view_settings.exposure = -0.44
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.render.resolution_x = 840
+    scene.render.resolution_y = 1120
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    for screen in bpy.data.screens:
+        for area in screen.areas:
+            if area.type == "VIEW_3D":
+                area.spaces.active.region_3d.view_perspective = "CAMERA"
+                area.spaces.active.overlay.show_overlays = False
+                area.spaces.active.shading.type = "MATERIAL"
+    if BLEND_PATH:
+        os.makedirs(os.path.dirname(BLEND_PATH), exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=BLEND_PATH, compress=True)
+    if PREVIEW_PATH:
+        os.makedirs(os.path.dirname(PREVIEW_PATH), exist_ok=True)
+        scene.render.filepath = PREVIEW_PATH
+        bpy.ops.render.render(write_still=True)
+
+
+result = {"avatar_10": build_avatar_10_fandebiao()}
+if ONLY_FAN:
+    if BLEND_PATH or PREVIEW_PATH:
+        save_fandebiao_showcase()
+        result.update(blend=BLEND_PATH, preview=PREVIEW_PATH)
+else:
+    result["avatar_11"] = build_avatar_11_madashuai()
+    result["preview"] = setup_dual_showcase_and_render(PREVIEW_PATH)
 '''
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Fan Debiao & Ma Dashuai via Blender MCP")
+    in_blender = "bpy" in sys.modules
+    argv = (sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []) if in_blender else sys.argv[1:]
+    parser = argparse.ArgumentParser(description="Build Fan Debiao & Ma Dashuai in Blender")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument(
-        "--preview",
-        default=os.path.join(REPO_ROOT, "fandebiao_madashuai_preview.png"),
-        help="Absolute path to save the Blender studio preview PNG",
-    )
-    args = parser.parse_args()
-
-    if not os.path.exists(TEMPLATE_GLB):
-        print(f"ERROR: Template GLB not found: {TEMPLATE_GLB}", file=sys.stderr)
-        return 1
-
+    parser.add_argument("--only", choices=("both", "fandebiao"), default="both")
+    parser.add_argument("--out-dir", default=OUT_DIR, help="Directory for generated game GLBs")
+    parser.add_argument("--preview", help="Path for the Blender render PNG")
+    parser.add_argument("--blend", help="Path for the editable Fan Debiao scene (single-character build)")
+    args = parser.parse_args(argv)
+    only_fan = args.only == "fandebiao"
+    if args.blend and not only_fan:
+        parser.error("--blend requires --only fandebiao")
+    out_dir = os.path.abspath(args.out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    preview = args.preview or (None if only_fan else os.path.join(REPO_ROOT, "fandebiao_madashuai_preview.png"))
     code = (
         BLENDER_BUILD_CODE
-        .replace("__OUT_DIR__", repr(OUT_DIR))
+        .replace("__OUT_DIR__", repr(out_dir))
         .replace("__TEMPLATE_GLB__", repr(TEMPLATE_GLB))
-        .replace("__PREVIEW_PATH__", repr(os.path.abspath(args.preview)))
+        .replace("__PREVIEW_PATH__", repr(os.path.abspath(preview) if preview else None))
+        .replace("__BLEND_PATH__", repr(os.path.abspath(args.blend) if args.blend else None))
+        .replace("__SKULL_PRINT__", repr(os.path.join(REPO_ROOT, "art", "fandebiao", "sweatshirt.png")))
+        .replace("__HEAD_MPFB_BLEND__", repr(os.path.join(REPO_ROOT, "art", "fandebiao", "head_mpfb2.blend")))
+        .replace("__ONLY_FAN__", repr(only_fan))
     )
-
-    print(f"Connecting to Blender MCP at {args.host}:{args.port} ...")
-    resp = send_blender_mcp(code, host=args.host, port=args.port, timeout=180.0)
-    if resp.get("stdout"):
-        print(resp["stdout"].rstrip())
-    print(json.dumps(resp.get("result"), indent=2, ensure_ascii=False))
+    if in_blender:
+        ns = {}
+        exec(compile(code, __file__, "exec"), ns)
+        result = ns["result"]
+    else:
+        print(f"Connecting to Blender MCP at {args.host}:{args.port} ...")
+        resp = send_blender_mcp(code, host=args.host, port=args.port, timeout=180.0)
+        if resp.get("stdout"):
+            print(resp["stdout"].rstrip())
+        result = resp.get("result")
+    print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
 
