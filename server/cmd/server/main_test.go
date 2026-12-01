@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -762,6 +763,43 @@ func TestV2TeleportMarkersIntrudersAndAvatars(t *testing.T) {
 	}
 }
 
+func TestNewGarageWeaponPurchases(t *testing.T) {
+	for _, tc := range []struct{ id, price int }{{8, 160}, {9, 280}, {10, 240}} {
+		t.Run(fmt.Sprint(tc.id), func(t *testing.T) {
+			ts, _, _, _ := setupTestServer(t)
+			resp, reg := doJSON(t, http.MethodPost, ts.URL+"/api/auth/register", "", map[string]any{
+				"username": "weaponbuyer", "password": "pass1234", "displayName": "Rider",
+			})
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("register: %v", reg)
+			}
+			token := reg["token"].(string)
+			resp, bought := doJSON(t, http.MethodPost, ts.URL+"/api/economy/garage/weapon", token, map[string]any{"weaponId": tc.id})
+			if resp.StatusCode != http.StatusOK || int(bought["coins"].(float64)) != 500-tc.price {
+				t.Fatalf("purchase: %v", bought)
+			}
+			resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/economy/garage/weapon", token, map[string]any{"weaponId": tc.id})
+			if resp.StatusCode == http.StatusOK {
+				t.Fatal("duplicate purchase succeeded")
+			}
+			resp, state := doJSON(t, http.MethodGet, ts.URL+"/api/economy/state", token, nil)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("state: %v", state)
+			}
+			weapons := state["garage"].(map[string]any)["unlockedWeapons"].([]any)
+			want := []int{0, 1, 2, 7, tc.id}
+			if len(weapons) != len(want) {
+				t.Fatalf("weapons: %v", weapons)
+			}
+			for i, id := range want {
+				if int(weapons[i].(float64)) != id {
+					t.Fatalf("weapons: %v", weapons)
+				}
+			}
+		})
+	}
+}
+
 func TestGarageSyncAndBuildingIncome(t *testing.T) {
 	ts, accounts, worlds, _ := setupTestServer(t)
 
@@ -900,7 +938,7 @@ func TestFingerprintGuestPersistenceAndMigration(t *testing.T) {
 			"teleportCards": 4,
 			"garage": map[string]any{
 				"mods":            map[string]int{"engine": 2, "nitroTank": 1, "crashBar": 0, "tires": 1},
-				"unlockedWeapons": []int{0, 1, 2, 5},
+				"unlockedWeapons": []int{0, 1, 2, 5, 8, 9, 10, 11},
 			},
 			"blueprints": []map[string]any{
 				{"id": "gbp_1", "name": "小木屋", "sizeX": 2, "sizeY": 2, "sizeZ": 2, "blocks": []map[string]any{{"dx": 0, "dy": 0, "dz": 0, "b": 3}}},
@@ -959,7 +997,7 @@ func TestFingerprintGuestPersistenceAndMigration(t *testing.T) {
 		t.Fatalf("preview migrate failed: %d %+v", resp.StatusCode, prevBody)
 	}
 	prev := prevBody["preview"].(map[string]any)
-	if prev["hasData"] != true || int(prev["extraCoins"].(float64)) != 1350 || int(prev["ownedWorldBlocks"].(float64)) != 2 || int(prev["newWeapons"].(float64)) != 1 {
+	if prev["hasData"] != true || int(prev["extraCoins"].(float64)) != 1350 || int(prev["ownedWorldBlocks"].(float64)) != 2 || int(prev["newWeapons"].(float64)) != 4 {
 		t.Fatalf("unexpected migration preview: %+v", prev)
 	}
 
@@ -976,6 +1014,17 @@ func TestFingerprintGuestPersistenceAndMigration(t *testing.T) {
 	migRes := migBody["result"].(map[string]any)
 	if migRes["migrated"] != true || int(migRes["ownedWorldBlocks"].(float64)) != 2 || int(migRes["blueprints"].(float64)) != 1 || int(migRes["customAvatars"].(float64)) != 1 {
 		t.Fatalf("unexpected migration result: %+v", migRes)
+	}
+	_, migratedState := doJSON(t, http.MethodGet, ts.URL+"/api/economy/state", token, nil)
+	weapons := migratedState["garage"].(map[string]any)["unlockedWeapons"].([]any)
+	wantWeapons := []int{0, 1, 2, 5, 7, 8, 9, 10}
+	if len(weapons) != len(wantWeapons) {
+		t.Fatalf("migrated weapons: %v", weapons)
+	}
+	for i, id := range wantWeapons {
+		if int(weapons[i].(float64)) != id {
+			t.Fatalf("migrated weapons: %v", weapons)
+		}
 	}
 	if worlds.CountByOwnerAllRooms(accID) != 2 || worlds.CountByOwnerAllRooms(fp) != 0 {
 		t.Fatalf("expected block ownership transferred to %s, got acc=%d fp=%d", accID, worlds.CountByOwnerAllRooms(accID), worlds.CountByOwnerAllRooms(fp))

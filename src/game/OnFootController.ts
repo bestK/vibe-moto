@@ -69,7 +69,8 @@ export interface OnFootState {
   supportY: number;
   walkPhase: number;
   moveSpeed: number;
-  swingTimer: number; // > 0 when breaking/placing block
+  swingTimer: number; // > 0 during melee and building animations
+  swingUsesPalmFan: boolean;
   firstPerson: boolean;
   cameraMode: OnFootCameraMode;
   selectedBlock: BlockType;
@@ -83,6 +84,8 @@ export interface OnFootState {
   wandHitStacks: number;
   knockStunTimer: number;
 }
+
+export const ON_FOOT_SWING_SEC = 0.24;
 
 const WALK_SPEED = 6.4;
 const SPRINT_SPEED = 9.8;
@@ -130,6 +133,7 @@ export class OnFootController {
     walkPhase: 0,
     moveSpeed: 0,
     swingTimer: 0,
+    swingUsesPalmFan: false,
     firstPerson: true,
     cameraMode: 0,
     selectedBlock: 3, // Oak planks default
@@ -816,9 +820,10 @@ export class OnFootController {
     st.distToBike = Math.hypot(st.wx - bx, st.wy - by, signedTrackDelta(st.ws, bs));
   }
 
-  triggerSwing(): void {
+  triggerSwing(usesPalmFan = false): void {
     if (this.wandCollapseTimer > 0) return;
-    this.state.swingTimer = 0.24;
+    this.state.swingUsesPalmFan = usesPalmFan;
+    this.state.swingTimer = ON_FOOT_SWING_SEC;
   }
 
   /**

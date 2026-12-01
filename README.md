@@ -9,7 +9,7 @@ Private Room / 自定义房间: `https://bestk.github.io/vibe-moto/?room=<name>`
 
 ## English
 
-Cel-shaded open-world 3D multiplayer Road Rash on a 2400m cyclic Chinese national highway — featuring instant **HD Cel-Shaded ↔ Retro Pixel** switching, **Bike Garage Upgrades**, **7 Highway Melee Weapons**, **10 GLSL Fantasy Skills**, **Co-op Relic Defense Roguelite**, and **On-Foot Voxel Building with Roadside Passive Income**. Built with Three.js, a zero-dependency native WebSocket MQTT 3.1.1 client, and an optional Go persistence server.
+Cel-shaded open-world 3D multiplayer Road Rash on a 2400m cyclic Chinese national highway — featuring instant **HD Cel-Shaded ↔ Retro Pixel** switching, **Bike Garage Upgrades**, **11 Highway Melee Weapons**, **10 GLSL Fantasy Skills**, **Co-op Relic Defense Roguelite**, and **On-Foot Voxel Building with Roadside Passive Income**. Built with Three.js, a zero-dependency native WebSocket MQTT 3.1.1 client, and an optional Go persistence server.
 
 ### Screenshots
 
@@ -31,11 +31,14 @@ Cel-shaded open-world 3D multiplayer Road Rash on a 2400m cyclic Chinese nationa
   - ⚡ **Nitro Tank** (`-14%` drain / `+18%` regen per level)
   - 🛡️ **Crash Guard** (`+25` Max HP / `-15%` damage taken / `-15%` wipeout recovery + visible 3D side crash bars)
   - 🏍️ **Racing Tires** (`+10%` grip / `+12%` off-road speed / weather slip resistance)
-- **7 Highway Melee Weapons (3 Starter + 4 Unlockable Comedy Weapons)** — Start with **Fist**, **Spiked Bat**, and **Steel Chain**, then unlock and swing 4 Chinese highway classics (all with custom 3D models, pixel icons, unique audio, and MQTT sync):
-  - 🥬 **Shandong Scallion** (`4.15m` longest reach, `0.31s` fast whip)
-  - 🪑 **Folding Stool** (`44` DMG, `19.5` massive side knockback)
-  - 🍳 **Cast-Iron Frying Pan** (`42` DMG, crispy metallic `CLANG!` resonance, `+6` bonus N2O on hit)
-  - 📦 **Insulated Delivery Box** (`52` highest burst DMG heavy slam)
+- **11 Highway Melee Weapons (4 Starter + 7 Unlockable)** — Start with **Fist**, **Spiked Bat**, **Steel Chain**, and **Magic Wand**. Unlock gear in `B` → Garage and switch weapons with `Tab`, riding or on foot:
+  - **Shandong Scallion** (`4.15m` longest reach, `0.31s` fast whip)
+  - **Folding Stool** (`44` DMG, `19.5` side knockback)
+  - **Cast-Iron Frying Pan** (`42` DMG, metallic clang, `+6` bonus N2O on hit)
+  - **Insulated Delivery Box** (`52` highest burst DMG)
+  - **Feather Duster** (`160` coins; fast `0.26s` cooldown)
+  - **Soup Ladle** (`280` coins; `40` DMG with a steel clang)
+  - **Palm Fan** (`240` coins; `17.5` side knockback)
 - **10 GLSL Skills & Nitro-Melee Combat Loop (`1–9/0`, `F`, Middle-Click)** — Cast 10 custom-shader abilities (Rift Sever, Solar Phoenix, Gravity Singularity, Worldroot Bloom, Frost Lance, Storm Lance, Cinder Fall, Nova Beam, Voltaic Snare, Glacial Crown). On the highway, casting skills consumes Nitro so close-quarters melee hits, near misses, and wheelie slams fuel your ultimates; in Relic Defense and On-Foot modes, skills are free to cast.
 - **Co-op Relic: Last Stand Roguelite (`L`)** — Press `L` anytime to summon an ancient Relic Crystal onto the nearest off-road grass meadow (safe from highway traffic), fend off escalating monster waves with 3-choice roguelite upgrade cards, and broadcast one-click teleport co-op invites to everyone in the room.
 - **On-Foot Open-World Building, AI Builder & Roadside Passive Income (`G`)** — Ride off the shoulder into 360° open terrain or press `G` to dismount in 1st/3rd person, mine wild resource nodes, place destructible voxels (glass shatters on impact, asphalt acts as speed ramps), save/rebuild blueprints, generate structures with AI Builder, and earn **automatic passive coins every 60s** from your roadside blocks and named service areas (`+25%` bonus while Build Shield is active).
@@ -90,7 +93,7 @@ go run ./cmd/server
 
 ## 简体中文
 
-基于 Three.js、零依赖原生 WebSocket MQTT 3.1.1 客户端与可选 Go 持久化服务端打造的 2400 米中国国道开放世界 3D 多人《暴力摩托》——支持 **塞尔达卡通高清 ↔ 复古像素** 无缝热切换、**摩托改装车库**、**7 把含国风搞笑彩蛋的近战武器**、**10 种 GLSL 奇幻技能**、**遗迹守卫多人肉鸽** 以及 **下车体素建造与路边服务区被动收益**。
+基于 Three.js、零依赖原生 WebSocket MQTT 3.1.1 客户端与可选 Go 持久化服务端打造的 2400 米中国国道开放世界 3D 多人《暴力摩托》——支持 **塞尔达卡通高清 ↔ 复古像素** 无缝热切换、**摩托改装车库**、**11 把含国风搞笑彩蛋的近战武器**、**10 种 GLSL 奇幻技能**、**遗迹守卫多人肉鸽** 以及 **下车体素建造与路边服务区被动收益**。
 
 ### 在线试玩
 
@@ -105,11 +108,14 @@ go run ./cmd/server
   - ⚡ **氮气钢瓶**（每级氮气消耗 `-14%`、自然与动作回气 `+18%`）
   - 🛡️ **防摔护杠**（每级最大血量 `+25 HP`、受伤减免 `15%`、翻车速起 `15%`，车身两侧实时装上 **3D 实体防摔护杠**）
   - 🏍️ **竞速轮胎**（每级转向抓地 `+10%`、越野极速 `+12%`、雨雪防打滑）
-- **7 把近战武器（3 基础 + 4 把可解锁国风搞笑武器）** — 初始拥有**拳脚 / 狼牙棒 / 铁链**，车库还可解锁 4 把专属 3D 建模、像素图标、专属音效与联机同步的国道神兵：
-  - 🥬 **山东大葱**（`4.15m` 全场最长攻距 · `0.31s` 极速连抽）
-  - 🪑 **折叠凳**（`44` 高伤 · `19.5` 暴力击飞拍进路肩，七大武器之首）
-  - 🍳 **平底锅**（`42` 伤害 · 清脆金属“铛！”共鸣音效 · 命中额外 `+6` 氮气）
-  - 📦 **外卖箱**（`52` 全场最高单发重击，两下放倒对手）
+- **11 把近战武器（4 把基础 + 7 把可解锁）** — 初始拥有**拳脚 / 狼牙棒 / 铁链 / AV棒**。按 `B` → 改装用金币解锁，骑车和徒步时均可按 `Tab` 切换：
+  - **山东大葱**（`4.15m` 最长攻距 · `0.31s` 连抽）
+  - **折叠凳**（`44` 伤害 · `19.5` 击退）
+  - **平底锅**（`42` 伤害 · 金属敲击声 · 命中额外 `+6` 氮气）
+  - **外卖箱**（`52` 最高单发伤害）
+  - **鸡毛掸子**（`160` 金币 · `0.26s` 短冷却）
+  - **汤勺**（`280` 金币 · `40` 伤害 · 清脆钢勺敲击声）
+  - **蒲扇**（`240` 金币 · `17.5` 击退）
 - **10 种 GLSL 奇幻技能与公路氮气博弈（`1–9/0`、`F`、中键）** — 包含虚空裂隙、烈日凤凰、引力奇点、世界树绽放、寒冰枪阵、雷霆之枪、焚天陨石、新星光束、雷电牢笼、冰霜之冠。常规公路骑行施法消耗氮气，形成“贴身近战 / 擦车 / 翘头猛压攒氮气 → 放终极技能”的正循环；遗迹守卫与徒步建造模式保持免费畅快施法。
 - **开放世界遗迹守卫肉鸽（`L`）** — 按 `L` 自动在最近的路外平坦草地召唤古代遗迹水晶（避开公路车流），抵御多词缀魔物潮并抽取 3 选 1 肉鸽强化卡牌，同时向同房间玩家发出协防邀请与一键传送。
 - **360° 自由漫游、下车建造与路边建筑被动金币收益（`G`）** — 冲出路肩自由越野或按 `G` 下车进入第一/第三人称建造，采集野外资源点、放置可破坏物理方块（玻璃可高速撞碎、赛道砖可当加速坡道）、保存/复建蓝图或使用 AI 建造；在路边放置 `≥4` 块自建方块或命名服务区建筑，每 **60 秒自动结算被动金币收益**（开启建筑防护盾收益额外 `+25%`），打通“盖路边服务区 → 买盾护收益 → 赚币改摩托买武器”闭环。

@@ -23,9 +23,9 @@ const (
 )
 
 var (
-	ErrInvalidItem       = errors.New("无效的商品或道具")
-	ErrInsufficientCoins = errors.New("金币不足")
-	ErrInsufficientStock = errors.New("材料库存不足")
+	ErrInvalidItem        = errors.New("无效的商品或道具")
+	ErrInsufficientCoins  = errors.New("金币不足")
+	ErrInsufficientStock  = errors.New("材料库存不足")
 	ErrCapExceeded        = errors.New("已达该材料携带上限")
 	ErrBagNotOwned        = errors.New("请先在世界商店购买道具袋")
 	ErrBagFull            = errors.New("道具袋已满")
@@ -679,10 +679,13 @@ var garageModPrices = map[string][3]int{
 }
 
 var garageWeaponPrices = map[int]int{
-	3: 260, // 折叠凳
-	4: 320, // 平底锅
-	5: 180, // 山东大葱
-	6: 420, // 外卖箱
+	3:  260, // 折叠凳
+	4:  320, // 平底锅
+	5:  180, // 山东大葱
+	6:  420, // 外卖箱
+	8:  160, // 鸡毛掸子
+	9:  280, // 汤勺
+	10: 240, // 蒲扇
 }
 
 const (

@@ -1,4 +1,4 @@
-import { WEAPONS, type WeaponType } from './types';
+import { isWeaponType, type WeaponType } from './types';
 
 export type BikeModId = 'engine' | 'nitroTank' | 'crashBar' | 'tires';
 
@@ -98,7 +98,7 @@ export const UNLOCKABLE_WEAPONS: readonly UnlockableWeaponMeta[] = [
   {
     id: 3,
     price: 260,
-    zhTag: '七大武器之首',
+    zhTag: '强力击退',
     enTag: 'MEGA KNOCK',
     zhDesc: '44 高伤 · 19.5 暴力击飞拍进路肩',
     enDesc: '44 DMG · 19.5 massive side knockback',
@@ -121,6 +121,33 @@ export const UNLOCKABLE_WEAPONS: readonly UnlockableWeaponMeta[] = [
     zhDesc: '52 全场最高单发伤害 · 两下放倒对手',
     enDesc: '52 highest burst DMG · heavy delivery slam',
     accent: '#ffd166',
+  },
+  {
+    id: 8,
+    price: 160,
+    zhTag: '轻快连抽',
+    enTag: 'QUICK WHIP',
+    zhDesc: '挥动轻快，适合连续出手',
+    enDesc: 'Light, quick swings for repeated strikes',
+    accent: '#e29360',
+  },
+  {
+    id: 9,
+    price: 280,
+    zhTag: '钢勺重击',
+    enTag: 'STEEL CLANG',
+    zhDesc: '钢勺敲击，伤害与击退兼顾',
+    enDesc: 'A steel strike with solid damage and knockback',
+    accent: '#83cdc2',
+  },
+  {
+    id: 10,
+    price: 240,
+    zhTag: '扇面横扫',
+    enTag: 'SWEEPING FAN',
+    zhDesc: '伤害不高，擅长把对手扇开',
+    enDesc: 'Modest damage with strong knockback',
+    accent: '#dfb76a',
   },
 ] as const;
 
@@ -182,9 +209,7 @@ export function normalizeGarageState(raw: unknown): GarageState {
   if (Array.isArray(obj.unlockedWeapons)) {
     for (const w of obj.unlockedWeapons) {
       const id = Number(w);
-      if (Number.isInteger(id) && id >= 0 && id < WEAPONS.length) {
-        unlockedSet.add(id as WeaponType);
-      }
+      if (isWeaponType(id)) unlockedSet.add(id);
     }
   }
   const unlockedWeapons = Array.from(unlockedSet).sort((a, b) => a - b);

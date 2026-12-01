@@ -79,6 +79,21 @@ import {
   type NightSkyHandle,
   type SnowballMeshHandle,
 } from './snowball/snowballModels';
+import {
+  SNOW_FACES,
+  SNOW_HATS,
+  SNOW_SKINS,
+  decodeCosmeticsFromColor,
+  encodeCosmeticsIntoColor,
+  getSkinSpec,
+  loadSavedSnowCosmetics,
+  pickBotCosmetics,
+  saveSnowCosmetics,
+  type SnowCosmeticLoadout,
+  type SnowFaceId,
+  type SnowHatId,
+  type SnowSkinId,
+} from './snowball/snowballCosmetics';
 import { SnowballAudioEngine } from './snowball/snowballAudio';
 
 // ============================================================================
@@ -205,7 +220,8 @@ export class SnowballArenaGame implements ArcadeGameSession {
   private readonly callbacks: ArcadeSessionCallbacks;
   private readonly net?: ArcadeNetBridge;
   private readonly localId: string;
-  private readonly localColor: string;
+  private localColor: string;
+  private localCosmetics: SnowCosmeticLoadout;
   private readonly roomSeed: number;
   private readonly tuning: RoomGameplayTuning;
   private readonly tiers: readonly TierUnlockSpec[];
@@ -246,6 +262,9 @@ export class SnowballArenaGame implements ArcadeGameSession {
   private iceWarnEl: HTMLDivElement | null = null;
   private radarCanvas: HTMLCanvasElement | null = null;
   private radarCtx: CanvasRenderingContext2D | null = null;
+  private wardrobePanelEl: HTMLDivElement | null = null;
+  private wardrobeBtnEl: HTMLButtonElement | null = null;
+  private wardrobeOpen = false;
   private shoutTimer = 0;
   private bannerTimer = 0;
   private lastMassBumpVal = START_MASS;
@@ -361,7 +380,8 @@ export class SnowballArenaGame implements ArcadeGameSession {
     this.callbacks = callbacks;
     this.net = callbacks.net;
     this.localId = this.net?.localId || `local-${hashString32(this.playerName).toString(16)}`;
-    this.localColor = SNOWBALL_SCARF_COLORS[hashString32(this.localId) % SNOWBALL_SCARF_COLORS.length];
+    this.localCosmetics = loadSavedSnowCosmetics();
+    this.localColor = getSkinSpec(this.localCosmetics.skin).accentHex;
     this.roomSeed = this.net ? this.net.getRoomSeed(room.id) : hashString32(`vmoto-snow3d-${room.id}`);
     this.tuning = getRoomTuning(room.id);
     this.tiers = getTiersForMode(this.tuning.mapMode);
@@ -686,21 +706,48 @@ export class SnowballArenaGame implements ArcadeGameSession {
 
       <div class="vm-sb3d-icewarn" style="position:absolute;bottom:118px;left:50%;transform:translateX(-50%);opacity:0;transition:opacity .18s;padding:7px 16px;border-radius:8px;background:rgba(165,24,42,0.85);border:1px solid rgba(255,150,165,0.7);font-size:13px;font-weight:800;letter-spacing:.4px;color:#fff2f4;white-space:nowrap;"></div>
 
-      <div style="position:absolute;left:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;min-width:228px;padding:12px 14px;border-radius:12px;background:linear-gradient(155deg,rgba(10,20,40,0.78),rgba(14,28,54,0.64));border:1px solid rgba(143,232,255,0.28);backdrop-filter:blur(6px);box-shadow:0 10px 26px rgba(0,0,0,0.35);">
-        <div style="display:flex;align-items:baseline;gap:6px;line-height:1;">
-          <span class="vm-sb3d-mass" style="font-size:38px;font-weight:900;font-style:italic;letter-spacing:-1px;font-variant-numeric:tabular-nums;color:#ffffff;text-shadow:0 2px 12px rgba(96,216,255,0.4);transition:transform .14s;">12</span>
-          <span style="font-size:14px;font-weight:800;color:#8fe8ff;letter-spacing:.8px;">KG</span>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          <span class="vm-sb3d-next" style="font-size:11px;font-weight:700;color:#b8d7f5;letter-spacing:.35px;">下一个目标: 木栅栏与路灯 · 30 kg</span>
-          <div style="height:6px;width:100%;border-radius:99px;background:rgba(255,255,255,0.14);overflow:hidden;">
-            <div class="vm-sb3d-nextfill" style="height:100%;width:40%;border-radius:99px;background:linear-gradient(90deg,#38d9ff,#49f2b0);transition:width .16s;"></div>
+      <div style="position:absolute;left:18px;bottom:18px;display:flex;align-items:flex-end;gap:10px;">
+        <div style="display:flex;flex-direction:column;gap:8px;min-width:228px;padding:12px 14px;border-radius:12px;background:linear-gradient(155deg,rgba(10,20,40,0.78),rgba(14,28,54,0.64));border:1px solid rgba(143,232,255,0.28);backdrop-filter:blur(6px);box-shadow:0 10px 26px rgba(0,0,0,0.35);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:baseline;gap:6px;line-height:1;">
+              <span class="vm-sb3d-mass" style="font-size:38px;font-weight:900;font-style:italic;letter-spacing:-1px;font-variant-numeric:tabular-nums;color:#ffffff;text-shadow:0 2px 12px rgba(96,216,255,0.4);transition:transform .14s;">12</span>
+              <span style="font-size:14px;font-weight:800;color:#8fe8ff;letter-spacing:.8px;">KG</span>
+            </div>
+            <button type="button" class="vm-sb3d-wardrobe-btn" style="pointer-events:auto;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:8px;border:1px solid rgba(143,232,255,0.42);background:rgba(20,44,82,0.82);color:#e6f7ff;font-size:11px;font-weight:800;letter-spacing:.4px;transition:all .16s;">
+              <span>外观</span>
+              <kbd style="font-size:10px;padding:1px 4px;border-radius:4px;background:rgba(255,255,255,0.14);color:#ffd27a;font-family:monospace;">B</kbd>
+            </button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <span class="vm-sb3d-next" style="font-size:11px;font-weight:700;color:#b8d7f5;letter-spacing:.35px;">下一个目标: 木栅栏与路灯 · 30 kg</span>
+            <div style="height:6px;width:100%;border-radius:99px;background:rgba(255,255,255,0.14);overflow:hidden;">
+              <div class="vm-sb3d-nextfill" style="height:100%;width:40%;border-radius:99px;background:linear-gradient(90deg,#38d9ff,#49f2b0);transition:width .16s;"></div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:2px;">
+            <span class="vm-sb3d-flaretxt" style="font-size:10px;font-weight:800;letter-spacing:.6px;color:#ffd27a;min-width:58px;">FLARE</span>
+            <div style="flex:1;height:5px;border-radius:99px;background:rgba(255,255,255,0.12);overflow:hidden;">
+              <div class="vm-sb3d-flarefill" style="height:100%;width:100%;border-radius:99px;background:linear-gradient(90deg,#ffb04a,#ffe08a);box-shadow:0 0 8px rgba(255,190,90,0.6);"></div>
+            </div>
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;margin-top:2px;">
-          <span class="vm-sb3d-flaretxt" style="font-size:10px;font-weight:800;letter-spacing:.6px;color:#ffd27a;min-width:58px;">FLARE</span>
-          <div style="flex:1;height:5px;border-radius:99px;background:rgba(255,255,255,0.12);overflow:hidden;">
-            <div class="vm-sb3d-flarefill" style="height:100%;width:100%;border-radius:99px;background:linear-gradient(90deg,#ffb04a,#ffe08a);box-shadow:0 0 8px rgba(255,190,90,0.6);"></div>
+
+        <div class="vm-sb3d-wardrobe-panel" style="display:none;pointer-events:auto;width:308px;padding:12px 13px;border-radius:12px;background:linear-gradient(160deg,rgba(10,19,38,0.92),rgba(16,30,58,0.88));border:1px solid rgba(143,232,255,0.38);backdrop-filter:blur(10px);box-shadow:0 14px 36px rgba(0,0,0,0.52);flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span style="font-size:12px;font-weight:800;letter-spacing:.6px;color:#8fe8ff;">雪球外观衣橱 // STYLE</span>
+            <button type="button" class="vm-sb3d-wardrobe-close" style="cursor:pointer;border:0;background:rgba(255,255,255,0.1);color:#cfe4ff;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;">收起</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <span style="font-size:10px;font-weight:800;color:#9bbbe0;letter-spacing:.5px;">皮肤 SKINS (8)</span>
+            <div class="vm-sb3d-skin-list" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <span style="font-size:10px;font-weight:800;color:#9bbbe0;letter-spacing:.5px;">帽子 HATS (10)</span>
+            <div class="vm-sb3d-hat-list" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <span style="font-size:10px;font-weight:800;color:#9bbbe0;letter-spacing:.5px;">表情 FACES (6)</span>
+            <div class="vm-sb3d-face-list" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
           </div>
         </div>
       </div>
@@ -722,6 +769,128 @@ export class SnowballArenaGame implements ArcadeGameSession {
     this.iceWarnEl = el.querySelector('.vm-sb3d-icewarn');
     this.radarCanvas = el.querySelector('.vm-sb3d-radar');
     this.radarCtx = this.radarCanvas?.getContext('2d') ?? null;
+    this.wardrobePanelEl = el.querySelector('.vm-sb3d-wardrobe-panel');
+    this.wardrobeBtnEl = el.querySelector('.vm-sb3d-wardrobe-btn');
+
+    this.wardrobeBtnEl?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.toggleWardrobe();
+    });
+    el.querySelector('.vm-sb3d-wardrobe-close')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.toggleWardrobe(false);
+    });
+    this.wardrobePanelEl?.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    this.buildWardrobeButtons();
+    this.syncWardrobeActiveStates();
+  }
+
+  private buildWardrobeButtons(): void {
+    if (!this.wardrobePanelEl) return;
+    const skinWrap = this.wardrobePanelEl.querySelector('.vm-sb3d-skin-list');
+    const hatWrap = this.wardrobePanelEl.querySelector('.vm-sb3d-hat-list');
+    const faceWrap = this.wardrobePanelEl.querySelector('.vm-sb3d-face-list');
+
+    if (skinWrap) {
+      skinWrap.innerHTML = '';
+      for (const s of SNOW_SKINS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.skinId = s.id;
+        btn.style.cssText =
+          'cursor:pointer;display:flex;align-items:center;gap:5px;padding:4px 6px;border-radius:7px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#e6f4ff;font-size:10.5px;font-weight:700;transition:all .14s;white-space:nowrap;';
+        btn.innerHTML = `<span style="width:12px;height:12px;border-radius:50%;flex-shrink:0;background:${s.swatch};border:1px solid rgba(255,255,255,0.55);"></span><span>${s.nameZh}</span>`;
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.setLocalCosmetics({ skin: s.id });
+        });
+        skinWrap.appendChild(btn);
+      }
+    }
+
+    if (hatWrap) {
+      hatWrap.innerHTML = '';
+      for (const h of SNOW_HATS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.hatId = h.id;
+        btn.style.cssText =
+          'cursor:pointer;display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:999px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#e6f4ff;font-size:10.5px;font-weight:700;transition:all .14s;';
+        btn.innerHTML = `<span style="width:8px;height:8px;border-radius:50%;background:${h.swatch};"></span><span>${h.nameZh}</span>`;
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.setLocalCosmetics({ hat: h.id });
+        });
+        hatWrap.appendChild(btn);
+      }
+    }
+
+    if (faceWrap) {
+      faceWrap.innerHTML = '';
+      for (const f of SNOW_FACES) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.faceId = f.id;
+        btn.style.cssText =
+          'cursor:pointer;padding:4px 8px;border-radius:999px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#e6f4ff;font-size:10.5px;font-weight:700;transition:all .14s;';
+        btn.textContent = f.nameZh;
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.setLocalCosmetics({ face: f.id });
+        });
+        faceWrap.appendChild(btn);
+      }
+    }
+  }
+
+  private syncWardrobeActiveStates(): void {
+    if (!this.wardrobePanelEl) return;
+    const styleBtn = (btn: HTMLButtonElement, active: boolean) => {
+      btn.style.borderColor = active ? '#49f2b0' : 'rgba(255,255,255,0.14)';
+      btn.style.background = active ? 'rgba(73,242,176,0.22)' : 'rgba(255,255,255,0.06)';
+      btn.style.color = active ? '#ffffff' : '#cfe4ff';
+    };
+    this.wardrobePanelEl.querySelectorAll<HTMLButtonElement>('[data-skin-id]').forEach((b) => {
+      styleBtn(b, b.dataset.skinId === this.localCosmetics.skin);
+    });
+    this.wardrobePanelEl.querySelectorAll<HTMLButtonElement>('[data-hat-id]').forEach((b) => {
+      styleBtn(b, b.dataset.hatId === this.localCosmetics.hat);
+    });
+    this.wardrobePanelEl.querySelectorAll<HTMLButtonElement>('[data-face-id]').forEach((b) => {
+      styleBtn(b, b.dataset.faceId === this.localCosmetics.face);
+    });
+  }
+
+  public toggleWardrobe(force?: boolean): void {
+    this.wardrobeOpen = force !== undefined ? force : !this.wardrobeOpen;
+    if (this.wardrobePanelEl) {
+      this.wardrobePanelEl.style.display = this.wardrobeOpen ? 'flex' : 'none';
+    }
+    if (this.wardrobeBtnEl) {
+      this.wardrobeBtnEl.style.borderColor = this.wardrobeOpen
+        ? '#49f2b0'
+        : 'rgba(143,232,255,0.42)';
+      this.wardrobeBtnEl.style.background = this.wardrobeOpen
+        ? 'rgba(46,230,214,0.28)'
+        : 'rgba(20,44,82,0.82)';
+    }
+  }
+
+  public setLocalCosmetics(patch: {
+    skin?: SnowSkinId;
+    hat?: SnowHatId;
+    face?: SnowFaceId;
+  }): void {
+    this.localCosmetics = { ...this.localCosmetics, ...patch };
+    saveSnowCosmetics(this.localCosmetics);
+    this.localColor = getSkinSpec(this.localCosmetics.skin).accentHex;
+    if (this.localBall) {
+      this.localBall.color = this.localColor;
+      this.localBall.visual.applyCosmetics(this.localCosmetics, this.localColor);
+    }
+    this.syncWardrobeActiveStates();
+    this.publishLocalNetState();
+    this.audio.playPickup();
   }
 
   private showShout(text: string, color = '#fff2c2', duration = 1.15): void {
@@ -946,18 +1115,28 @@ export class SnowballArenaGame implements ArcadeGameSession {
       }
     }
 
-    // Spawn Local Player
-    this.localBall = this.createBall(this.localId, this.playerName, 'local', this.localColor);
+    // Spawn Local Player with saved cosmetics
+    this.localCosmetics = loadSavedSnowCosmetics();
+    this.localColor = getSkinSpec(this.localCosmetics.skin).accentHex;
+    this.localBall = this.createBall(
+      this.localId,
+      this.playerName,
+      'local',
+      this.localColor,
+      this.localCosmetics
+    );
     this.spawnBall(this.localBall, START_MASS, 0);
     this.snapCameraBehindSpawn(this.localBall);
+    this.syncWardrobeActiveStates();
 
-    // Spawn AI Bots
+    // Spawn AI Bots with varied skins, hats, and faces
     const rng = mulberry32(this.roomSeed ^ 0x4207);
     for (let i = 0; i < this.tuning.botCount; i++) {
       const botId = `bot-${i}`;
       const botName = BOT_NAMES[i % BOT_NAMES.length];
+      const botCosmetics = pickBotCosmetics(i + (this.roomSeed & 7));
       const botColor = SNOWBALL_SCARF_COLORS[(i + 2) % SNOWBALL_SCARF_COLORS.length];
-      const bot = this.createBall(botId, botName, 'bot', botColor);
+      const bot = this.createBall(botId, botName, 'bot', botColor, botCosmetics);
       const startMass = START_MASS + (i % 4) * 4;
       this.spawnBall(bot, startMass, (i + 1) % this.layout.spawns.length);
       bot.aiWanderAngle = rng() * Math.PI * 2;
@@ -976,9 +1155,10 @@ export class SnowballArenaGame implements ArcadeGameSession {
     id: string,
     name: string,
     kind: 'local' | 'bot' | 'remote',
-    color: string
+    color: string,
+    cosmetics: SnowCosmeticLoadout
   ): BallEntity {
-    const visual = createSnowballVisual(color, kind === 'local', name, kind !== 'bot');
+    const visual = createSnowballVisual(color, kind === 'local', name, kind !== 'bot', cosmetics);
     this.scene.add(visual.root);
     const ball: BallEntity = {
       id,
@@ -2371,6 +2551,7 @@ export class SnowballArenaGame implements ArcadeGameSession {
     v.root.position.set(ball.x, ball.y, ball.z);
     v.root.scale.setScalar(ball.radius);
     v.spinGroup.quaternion.copy(ball.quat);
+    v.updateHatAnimation(this.simTime, ball.vx, ball.vz);
 
     // Flare ring pulse
     const flareMat = v.flareRing.material as THREE.MeshBasicMaterial;
@@ -2622,7 +2803,7 @@ export class SnowballArenaGame implements ArcadeGameSession {
       gameId: 'snowball',
       snow: {
         alive: this.localBall.alive,
-        color: this.localColor,
+        color: encodeCosmeticsIntoColor(this.localColor, this.localCosmetics),
         kills: this.localBall.kills,
         totalMass: Math.round(this.localBall.mass),
         cells: this.localBall.alive
@@ -2661,8 +2842,8 @@ export class SnowballArenaGame implements ArcadeGameSession {
       const sampleKey = pkt.cts && pkt.cts > 0 ? pkt.cts : pkt.ts;
 
       if (!tracker) {
-        const color = pkt.snow.color || SNOWBALL_SCARF_COLORS[hashString32(pkt.id) % SNOWBALL_SCARF_COLORS.length];
-        const ball = this.createBall(pkt.id, pkt.name || 'Player', 'remote', color);
+        const decoded = decodeCosmeticsFromColor(pkt.snow.color, hashString32(pkt.id) % 12);
+        const ball = this.createBall(pkt.id, pkt.name || 'Player', 'remote', decoded.accentHex, decoded.loadout);
         ball.x = rx;
         ball.z = rz;
         ball.mass = mass;
@@ -2678,6 +2859,9 @@ export class SnowballArenaGame implements ArcadeGameSession {
         tracker = { ball, clock, buf, lastSeenMs: nowLocal, lastSampleKey: sampleKey };
         this.remoteTrackers.set(pkt.id, tracker);
       } else {
+        const decoded = decodeCosmeticsFromColor(pkt.snow.color, hashString32(pkt.id) % 12);
+        tracker.ball.color = decoded.accentHex;
+        tracker.ball.visual.applyCosmetics(decoded.loadout, decoded.accentHex);
         tracker.ball.name = (pkt.name || tracker.ball.name).slice(0, 14);
         tracker.ball.alive = pkt.snow.alive;
         tracker.ball.kills = pkt.snow.kills;
@@ -2831,6 +3015,8 @@ export class SnowballArenaGame implements ArcadeGameSession {
     this.keys.add(e.code);
     if (e.code === 'KeyC') {
       this.triggerSecondaryAction();
+    } else if (e.code === 'KeyB') {
+      this.toggleWardrobe();
     }
   }
 

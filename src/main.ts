@@ -69,6 +69,7 @@ import {
   ItemType,
   NamedBuildingVisual,
   NavTargetVisual,
+  PALM_FAN_WEAPON_ID,
   RiderRenderState,
   TrafficCar,
   VoxelNetEvent,
@@ -1093,6 +1094,7 @@ function syncLocalOnFootToPlayerState(): void {
     player.state.footWalkPhase = onFoot.state.walkPhase;
     player.state.footBlock = onFoot.state.selectedBlock;
     player.state.footSwing = onFoot.state.swingTimer;
+    player.state.footFanSwing = onFoot.state.swingUsesPalmFan && onFoot.state.swingTimer > 0;
     player.state.wandSlow = onFoot.state.wandSlow;
     player.state.wandCollapse = onFoot.state.wandCollapse;
     player.state.wandCollapseElapsed = onFoot.state.wandCollapseElapsed;
@@ -1103,6 +1105,7 @@ function syncLocalOnFootToPlayerState(): void {
     player.state.footVy = 0;
     player.state.footVs = 0;
     player.state.footGrounded = true;
+    player.state.footFanSwing = false;
   }
 }
 
@@ -1428,13 +1431,13 @@ function teleportToArcadeEntrance(): Promise<void> {
 }
 
 async function refreshEconomyAndBlueprints(): Promise<void> {
-  const [eco, bpsRes, markers, intruders, avatarRes, blds] = await Promise.all([
-    serverClient.getEconomyState(),
+  const [bpsRes, markers, intruders, avatarRes, blds] = await Promise.all([
     serverClient.getBlueprints(),
     serverClient.getMapMarkers(),
     serverClient.getIntruderRecords(mqtt.displayRoom),
     serverClient.getCustomAvatars(),
     serverClient.getNamedBuildings(mqtt.displayRoom),
+    serverClient.getEconomyState(),
   ]);
   savedBlueprints = bpsRes.blueprints;
   mapMarkers = markers;
@@ -1442,7 +1445,7 @@ async function refreshEconomyAndBlueprints(): Promise<void> {
   savedCustomAvatars = avatarRes.avatars;
   activeCustomAvatarId = avatarRes.activeId;
   namedBuildings = blds;
-  syncEconomyUi(eco);
+  syncEconomyUi(serverClient.getCachedEconomyState());
   syncIntruderVisuals();
   syncNamedBuildingVisuals();
 
@@ -1760,7 +1763,7 @@ function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
   }
 
   onFootMeleeCooldown = spec.cooldown;
-  onFoot.triggerSwing();
+  onFoot.triggerSwing(weapon === PALM_FAN_WEAPON_ID);
   guideMeleeCount++;
   audio.playSwing(weapon);
   if (weapon !== 7) {

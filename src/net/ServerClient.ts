@@ -1129,7 +1129,7 @@ export class ServerClient {
     if (mods.engine > 0 || mods.nitroTank > 0 || mods.crashBar > 0 || mods.tires > 0) {
       return true;
     }
-    if (snap.garage.unlockedWeapons.some((w) => w > 2)) {
+    if (UNLOCKABLE_WEAPONS.some(({ id }) => snap.garage.unlockedWeapons.includes(id))) {
       return true;
     }
     for (let bt = 1; bt <= 10; bt++) {
@@ -1446,38 +1446,31 @@ export class ServerClient {
   }
 
   async getEconomyState(): Promise<EconomyState> {
-    if (!this.token) {
-      const local = loadGuestEconomyState();
-      this.lastEconomyState = local;
-      // Still try to fetch shop catalog from server if reachable
-      try {
-        const res = await fetch(`${this.serverUrl}/api/economy/state`, { method: 'GET' });
-        if (res.ok) {
-          const data = (await res.json()) as Record<string, unknown>;
-          const remote = normalizeEconomyState(data);
-          local.shop = remote.shop;
-          local.caps = remote.caps;
-          this.lastEconomyState = local;
-        }
-      } catch {
-        // Offline guest fallback
-      }
-      return this.lastEconomyState;
-    }
-
+    const token = this.token;
+    const cachedAtStart = this.lastEconomyState;
+    let remote: EconomyState | undefined;
     try {
       const res = await fetch(`${this.serverUrl}/api/economy/state`, {
-        method: 'GET',
-        headers: this.authHeaders(false),
+        headers: token ? this.authHeaders(false) : undefined,
       });
-      if (res.ok) {
-        const data = (await res.json()) as Record<string, unknown>;
-        const state = normalizeEconomyState(data);
-        this.lastEconomyState = state;
-        return state;
-      }
+      if (res.ok) remote = normalizeEconomyState(await res.json());
     } catch {
-      // Fall back to cached state
+      // Keep local progress if the server is offline.
+    }
+
+    // A shop refresh may finish after a purchase; never restore its pre-purchase state.
+    if (token !== this.token || cachedAtStart !== this.lastEconomyState) {
+      return this.lastEconomyState;
+    }
+    if (!token) {
+      const local = loadGuestEconomyState();
+      if (remote) {
+        local.shop = remote.shop;
+        local.caps = remote.caps;
+      }
+      this.lastEconomyState = local;
+    } else if (remote) {
+      this.lastEconomyState = remote;
     }
     return this.lastEconomyState;
   }

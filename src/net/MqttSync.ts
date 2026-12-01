@@ -6,6 +6,7 @@ import {
   WAND_SLOW_DURATION,
   WAND_STACK_THRESHOLD,
   WAND_STACK_WINDOW,
+  isWeaponType,
   type CombatHitEvent,
   type ItemNetEvent,
   type ItemType,
@@ -40,6 +41,7 @@ import {
   type WeatherId,
 } from '../game/WeatherSystem';
 import { resolveRealtimeWsUrl } from './ServerClient';
+import { packRiderGear, unpackRiderGear } from './RiderGear';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -224,6 +226,7 @@ interface OpenWorldPose {
   wp?: number;
   fb?: number;
   sw?: number;
+  fanSwing?: boolean;
   wslow?: number;
   wcol?: number;
   wstk?: number;
@@ -611,6 +614,7 @@ export class MqttSync {
   private prevLocalFootYaw = Number.NaN;
   private prevLocalFootBlock = -1;
   private prevLocalFootSwing = 0;
+  private prevLocalFootFanSwing = false;
   private prevLocalWandSlow = false;
   private prevLocalWandCollapse = false;
   private prevLocalWandStacks = 0;
@@ -1022,10 +1026,12 @@ export class MqttSync {
       const fyaw = local.footYaw ?? 0;
       const fb = local.footBlock ?? 3;
       const sw = local.footSwing ?? 0;
+      const fanSwing = owOnFoot && Boolean(local.footFanSwing);
       const fGrounded = local.footGrounded ?? true;
 
       const modeChanged = !this.prevLocalOwActive || owOnFoot !== this.prevLocalOnFoot;
-      const swingEdge = sw > 0.12 && this.prevLocalFootSwing <= 0.12;
+      const swingEdge =
+        (sw > 0.12 && this.prevLocalFootSwing <= 0.12) || fanSwing !== this.prevLocalFootFanSwing;
       const blockChanged = owOnFoot && fb !== this.prevLocalFootBlock;
       const groundChanged = owOnFoot && fGrounded !== this.prevLocalFootGrounded;
       const wandSlowActive = (local.wandSlow ?? 0) > 0.01;
@@ -1108,6 +1114,7 @@ export class MqttSync {
           this.prevLocalFootYaw = fyaw;
           this.prevLocalFootBlock = fb;
           this.prevLocalFootSwing = sw;
+          this.prevLocalFootFanSwing = fanSwing;
           this.prevLocalWandSlow = wandSlowActive;
           this.prevLocalWandCollapse = wandColActive;
           this.prevLocalWandStacks = wandStacks;
@@ -1123,6 +1130,7 @@ export class MqttSync {
       this.prevLocalOwFootMoving = false;
       this.prevLocalFootGrounded = true;
       this.prevLocalFootSwing = 0;
+      this.prevLocalFootFanSwing = false;
       this.prevLocalWandStacks = 0;
     }
   }
@@ -1734,8 +1742,9 @@ export class MqttSync {
     const leanScaled = clamp(Math.round(local.lean * 1000), -32768, 32767);
     const hpByte = clamp(Math.round(local.hp), 0, 100);
 
-    let flags = 0;
-    flags |= local.weapon & 0x03;
+    const heldCode = local.heldItem && isValidItemType(local.heldItem) ? ITEM_BY_ID[local.heldItem].idx + 1 : 0;
+    const gear = packRiderGear(local.weapon, heldCode);
+    let flags = gear & 3;
     flags |= (local.attackSide & 0x03) << 2;
     if (local.nitroActive) flags |= 1 << 4;
     if (local.wheelie > 0.15) flags |= 1 << 5;
@@ -1744,14 +1753,10 @@ export class MqttSync {
 
     const attackPhaseByte = clamp(Math.round(local.attackPhase * 255), 0, 255);
     const wheelieChargeByte = clamp(Math.round(local.wheelieCharge * 255), 0, 255);
-    let itemBits = 0;
-    if (local.heldItem && isValidItemType(local.heldItem)) {
-      itemBits |= (ITEM_BY_ID[local.heldItem].idx + 1) & 0x0f;
-    }
+    let itemBits = (gear >> 3) | ((gear & 4) << 5);
     if (local.magnetTimer > 0) itemBits |= 1 << 4;
     if (local.turboShieldTimer > 0) itemBits |= 1 << 5;
     if (local.spinOutTimer > 0) itemBits |= 1 << 6;
-    if ((local.weapon & 0x04) !== 0) itemBits |= 1 << 7;
 
     view.setFloat64(0, local.s, true);
     view.setFloat32(8, local.x, true);
@@ -1861,6 +1866,7 @@ export class MqttSync {
       }
       if (local.footSwing !== undefined && Number.isFinite(local.footSwing) && local.footSwing > 0.005) {
         body.sw = round3(clamp(local.footSwing, 0, 1));
+        if (local.footFanSwing) body.fan = 1;
       }
     }
 
@@ -2508,7 +2514,6 @@ export class MqttSync {
     const lean = view.getInt16(22, true) / 1000;
     const hp = clamp(view.getUint8(24), 0, 100);
     const flags = view.getUint8(25);
-    let weaponRaw = flags & 0x03;
     const attackSideRaw = (flags >> 2) & 0x03;
     const attackSide: 0 | 1 | 2 = attackSideRaw === 1 || attackSideRaw === 2 ? attackSideRaw : 0;
     const nitroActive = (flags & (1 << 4)) !== 0;
@@ -2520,27 +2525,15 @@ export class MqttSync {
     const sentTs = view.getUint32(28, true);
     const arrivalMs = monotonicNow();
 
-    let wheelieCharge = wheelie ? 0.65 : 0;
-    let heldItem: ItemType | null = null;
-    let magnetActive = false;
-    let turboShield = false;
-    let spinOut = false;
-    if (payload.byteLength >= STATE_PACKET_BYTES) {
-      wheelieCharge = view.getUint8(32) / 255;
-      const itemBits = view.getUint8(33);
-      const heldCode = itemBits & 0x0f;
-      if (heldCode >= 1 && heldCode <= ITEMS.length) {
-        heldItem = ITEMS[heldCode - 1].id;
-      }
-      magnetActive = (itemBits & (1 << 4)) !== 0;
-      turboShield = (itemBits & (1 << 5)) !== 0;
-      spinOut = (itemBits & (1 << 6)) !== 0;
-      if ((itemBits & (1 << 7)) !== 0) {
-        weaponRaw |= 0x04;
-      }
-    }
-    const weapon: WeaponType =
-      weaponRaw >= 0 && weaponRaw <= 7 ? (weaponRaw as WeaponType) : 0;
+    const hasItemBits = payload.byteLength >= STATE_PACKET_BYTES;
+    const wheelieCharge = hasItemBits ? view.getUint8(32) / 255 : wheelie ? 0.65 : 0;
+    const itemBits = hasItemBits ? view.getUint8(33) : 0;
+    const { weapon: weaponRaw, heldCode } = unpackRiderGear(flags, itemBits);
+    const weapon = isWeaponType(weaponRaw) ? weaponRaw : 0;
+    const heldItem = ITEMS[heldCode - 1]?.id ?? null;
+    const magnetActive = (itemBits & (1 << 4)) !== 0;
+    const turboShield = (itemBits & (1 << 5)) !== 0;
+    const spinOut = (itemBits & (1 << 6)) !== 0;
 
     const cx = clamp(x, -100000, 100000);
     const cy = clamp(y, -64, 256);
@@ -2833,6 +2826,7 @@ export class MqttSync {
     r.footWalkPhase = undefined;
     r.footBlock = undefined;
     r.footSwing = undefined;
+    r.footFanSwing = undefined;
   }
 
   private handleOpenWorldObject(peerId: string, obj: Record<string, unknown>): void {
@@ -2880,6 +2874,7 @@ export class MqttSync {
           ? clamp(Math.trunc(obj.fb), 1, 10)
           : undefined,
       sw: num(obj.sw, 0, 1),
+      fanSwing: onFoot && obj.fan === 1,
       wslow: num(obj.wslow, 0, 1),
       wcol: num(obj.wcol, 0, WAND_COLLAPSE_DURATION),
       wstk:
@@ -3079,10 +3074,7 @@ export class MqttSync {
       if (typeof obj.to !== 'string' || obj.to.length === 0) return;
 
       const rawWeapon = Number(obj.weapon);
-      const weapon: WeaponType =
-        Number.isInteger(rawWeapon) && rawWeapon >= 0 && rawWeapon <= 7
-          ? (rawWeapon as WeaponType)
-          : 0;
+      const weapon = isWeaponType(rawWeapon) ? rawWeapon : 0;
       const wandStacks =
         typeof obj.wandStacks === 'number' && Number.isFinite(obj.wandStacks)
           ? clamp(Math.trunc(obj.wandStacks), 0, WAND_STACK_THRESHOLD)
@@ -3507,6 +3499,7 @@ export class MqttSync {
     this.prevLocalFootYaw = Number.NaN;
     this.prevLocalFootBlock = -1;
     this.prevLocalFootSwing = 0;
+    this.prevLocalFootFanSwing = false;
     this.prevLocalWandSlow = false;
     this.prevLocalWandCollapse = false;
     this.prevLocalWandStacks = 0;
@@ -4139,6 +4132,7 @@ export class MqttSync {
         if ((r.footSwing ?? 0) > 0) {
           r.footSwing = Math.max(0, (r.footSwing ?? 0) - dt);
         }
+        r.footFanSwing = ow.fanSwing && (r.footSwing ?? 0) > 0;
       } else if (!ow.onFoot) {
         r.footWx = undefined;
         r.footWy = undefined;
@@ -4151,6 +4145,7 @@ export class MqttSync {
         r.footWalkPhase = undefined;
         r.footBlock = undefined;
         r.footSwing = undefined;
+        r.footFanSwing = undefined;
       }
     } else if (r.freeRoam || r.onFoot) {
       this.clearPeerOpenWorld(peer);

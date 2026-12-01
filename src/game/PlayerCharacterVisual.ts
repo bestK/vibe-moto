@@ -12,14 +12,15 @@ import {
   cloneCustomWeaponMesh,
   cloneHqHumanCharacter,
   createWandCollapseEnvelope,
+  CUSTOM_WEAPON_VISUALS,
   ensureHqAvatarLoaded,
   evaluateWandCollapseEnvelope,
   getHqHumanHeadLocalPos,
   poseHqHumanWalking,
+  setCustomWeaponVisible,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
   WandDizzyEffect,
-  type CustomWeaponKind,
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
@@ -285,16 +286,9 @@ export class PlayerCharacterVisual {
     this.pixelChainMesh.visible = false;
     this.rightArmPivot.add(this.pixelChainMesh);
 
-    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind; scale?: number }[] = [
-      { id: 3, kind: 'stool' },
-      { id: 4, kind: 'pan' },
-      { id: 5, kind: 'scallion' },
-      { id: 6, kind: 'deliverybox' },
-      { id: 7, kind: 'wand', scale: 1.08 },
-    ];
-    for (const def of customDefs) {
+    for (const def of CUSTOM_WEAPON_VISUALS) {
       const m3p = cloneCustomWeaponMesh(def.kind);
-      if (def.scale) m3p.scale.setScalar(def.scale);
+      m3p.scale.setScalar(def.scale);
       m3p.position.set(0.02, -0.5, -0.08);
       m3p.rotation.set(-Math.PI * 0.42, 0, 0);
       m3p.visible = false;
@@ -362,17 +356,10 @@ export class PlayerCharacterVisual {
     this.fpChainGroup.visible = false;
     this.fpHandGroup.add(this.fpChainGroup);
 
-    const fpCustomDefs: readonly { id: WeaponType; kind: CustomWeaponKind; scale: number }[] = [
-      { id: 3, kind: 'stool', scale: 0.72 },
-      { id: 4, kind: 'pan', scale: 0.78 },
-      { id: 5, kind: 'scallion', scale: 0.74 },
-      { id: 6, kind: 'deliverybox', scale: 0.68 },
-      { id: 7, kind: 'wand', scale: 0.86 },
-    ];
-    for (const def of fpCustomDefs) {
+    for (const def of CUSTOM_WEAPON_VISUALS) {
       const grp = new THREE.Group();
       const mesh = cloneCustomWeaponMesh(def.kind);
-      mesh.scale.setScalar(def.scale);
+      mesh.scale.setScalar(def.viewScale);
       grp.add(mesh);
       if (def.id === 7) {
         // Angle AV棒 naturally in right hand so player clearly sees glowing cyan LCD, chrome button, ribbed neck & dome head!
@@ -475,11 +462,9 @@ export class PlayerCharacterVisual {
     this.fpBatGroup.visible = showBat;
     this.fpChainGroup.visible = showChain;
 
-    for (const k of [3, 4, 5, 6, 7] as const) {
-      const pm = this.pixelCustomMeshes[k];
-      if (pm) pm.visible = !activeHq && w === k;
-      const fg = this.fpCustomGroups[k];
-      if (fg) fg.visible = w === k;
+    for (const { id } of CUSTOM_WEAPON_VISUALS) {
+      setCustomWeaponVisible(this.pixelCustomMeshes[id], !activeHq && w === id);
+      setCustomWeaponVisible(this.fpCustomGroups[id], w === id);
     }
 
     for (const child of this.fpBatGroup.children) {
@@ -1088,10 +1073,9 @@ export class PlayerCharacterVisual {
           0.18 + actionPunch * 0.95
         );
       }
-      for (const k of [3, 4, 5, 6, 7] as const) {
-        const grp = this.fpCustomGroups[k];
-        if (!grp || !grp.visible) continue;
-        if (k === 7) {
+      const grp = this.fpCustomGroups[this.currentWeapon];
+      if (grp?.visible) {
+        if (this.currentWeapon === 7) {
           const buzzJitter = swingTimer > 0 ? Math.sin(timeSec * 155.0) * 0.008 * (0.4 + actionPunch) : 0;
           grp.position.set(
             0.34 + fpBobX - actionPunch * 0.22 + buzzJitter,
@@ -1124,8 +1108,9 @@ export class PlayerCharacterVisual {
     animateWandVibration(this.fpCustomGroups[7], firstPerson && wandBuzzing, timeSec, buzzIntensity);
     animateWandVibration(this.pixelCustomMeshes[7], !hqActive && wandBuzzing, timeSec, buzzIntensity);
     if (this.hqHumanRig) {
-      animateWandVibration(this.hqHumanRig.weapons.rightWand, hqActive && wandBuzzing, timeSec, buzzIntensity);
-      animateWandVibration(this.hqHumanRig.weapons.leftWand, false, timeSec, 0);
+      const wand = this.hqHumanRig.weapons.custom[7];
+      animateWandVibration(wand?.right, hqActive && wandBuzzing, timeSec, buzzIntensity);
+      animateWandVibration(wand?.left, false, timeSec, 0);
     }
   }
 

@@ -163,7 +163,7 @@ func DefaultGarageData() GarageData {
 			"crashBar":  0,
 			"tires":     0,
 		},
-		UnlockedWeapons: []int{0, 1, 2},
+		UnlockedWeapons: []int{0, 1, 2, 7},
 	}
 }
 
@@ -181,14 +181,14 @@ func CloneGarageData(src GarageData) GarageData {
 			out.Mods[k] = v
 		}
 	}
-	seen := map[int]bool{0: true, 1: true, 2: true}
+	seen := map[int]bool{0: true, 1: true, 2: true, 7: true}
 	for _, w := range src.UnlockedWeapons {
-		if w >= 0 && w <= 6 {
+		if w >= 0 && w <= 10 {
 			seen[w] = true
 		}
 	}
 	weapons := make([]int, 0, len(seen))
-	for w := 0; w <= 6; w++ {
+	for w := 0; w <= 10; w++ {
 		if seen[w] {
 			weapons = append(weapons, w)
 		}

@@ -4,6 +4,14 @@ import {
   type PropType,
   type SnowMapMode,
 } from './snowballConfig';
+import {
+  DEFAULT_COSMETICS,
+  getSkinSpec,
+  type SnowCosmeticLoadout,
+  type SnowFaceId,
+  type SnowHatId,
+  type SnowSkinId,
+} from './snowballCosmetics';
 import { type SnowWorldLayout, type WorldProp } from './snowballLayout';
 
 // ============================================================================
@@ -364,45 +372,547 @@ export function createTerrainMesh(layout: SnowWorldLayout): {
 export interface SnowballMeshHandle {
   root: THREE.Group;
   spinGroup: THREE.Group;
+  hatAnchor: THREE.Group;
   flareRing: THREE.Mesh;
   crownGroup: THREE.Group;
   shieldRing: THREE.Mesh;
   bountyBeam: THREE.Mesh;
   nameSprite: THREE.Sprite | null;
+  applyCosmetics: (loadout: SnowCosmeticLoadout, accentHex?: string) => void;
+  updateHatAnimation: (timeSec: number, vx: number, vz: number) => void;
   updateTag: (name: string, massText: string, accentHex: string, isHuman: boolean) => void;
   dispose: () => void;
 }
 
-let sharedSnowTex: THREE.CanvasTexture | null = null;
-function getSharedSnowTex(): THREE.CanvasTexture {
-  if (!sharedSnowTex) {
-    sharedSnowTex = createSnowAlbedoTexture();
-    sharedSnowTex.repeat.set(2, 2);
+const skinTexCache = new Map<SnowSkinId, THREE.CanvasTexture>();
+
+function getSkinTexture(skinId: SnowSkinId): THREE.CanvasTexture {
+  const cached = skinTexCache.get(skinId);
+  if (cached) return cached;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    if (skinId === 'classic') {
+      ctx.fillStyle = '#ecf4ff';
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 1400; i++) {
+        const px = Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1) * size;
+        const py = Math.abs((Math.sin(i * 78.233 + 1.7) * 43758.5453) % 1) * size;
+        ctx.fillStyle = i % 6 === 0 ? 'rgba(255,255,255,0.92)' : 'rgba(175,204,238,0.25)';
+        ctx.beginPath();
+        ctx.arc(px, py, i % 6 === 0 ? 1.6 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (skinId === 'aurora') {
+      const grad = ctx.createLinearGradient(0, 0, size, size);
+      grad.addColorStop(0, '#c8fff0');
+      grad.addColorStop(0.35, '#49f2b0');
+      grad.addColorStop(0.7, '#8a6bff');
+      grad.addColorStop(1, '#7ce8ff');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+      for (let w = 0; w < 6; w++) {
+        ctx.strokeStyle = w % 2 === 0 ? 'rgba(255,255,255,0.42)' : 'rgba(126,247,212,0.52)';
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        for (let x = 0; x <= size; x += 16) {
+          const y = (w * 42 + Math.sin(x * 0.04 + w) * 18) % size;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+    } else if (skinId === 'candy') {
+      ctx.fillStyle = '#fff8f8';
+      ctx.fillRect(0, 0, size, size);
+      ctx.save();
+      ctx.translate(size / 2, size / 2);
+      ctx.rotate(-Math.PI / 5);
+      for (let x = -size; x < size; x += 42) {
+        ctx.fillStyle = '#e63946';
+        ctx.fillRect(x, -size, 18, size * 2);
+        ctx.fillStyle = '#ff94a1';
+        ctx.fillRect(x + 21, -size, 5, size * 2);
+      }
+      ctx.restore();
+    } else if (skinId === 'glacier') {
+      const grad = ctx.createLinearGradient(0, 0, 0, size);
+      grad.addColorStop(0, '#e3fbff');
+      grad.addColorStop(0.5, '#7ad8ff');
+      grad.addColorStop(1, '#3692db');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+      ctx.strokeStyle = 'rgba(255,255,255,0.68)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 26; i++) {
+        const x0 = Math.abs((Math.sin(i * 19.3) * 43758.5) % 1) * size;
+        const y0 = Math.abs((Math.cos(i * 31.7) * 29173.1) % 1) * size;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x0 + 36, y0 + 22);
+        ctx.lineTo(x0 + 12, y0 + 52);
+        ctx.closePath();
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(18,74,132,0.16)';
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (skinId === 'knit') {
+      ctx.fillStyle = '#c92a3e';
+      ctx.fillRect(0, 0, size, size);
+      // Cream Nordic stripe bands
+      ctx.fillStyle = '#f8ecd8';
+      ctx.fillRect(0, 44, size, 48);
+      ctx.fillRect(0, 168, size, 48);
+      // Festive pine green accent stitches
+      ctx.fillStyle = '#1f5e43';
+      ctx.fillRect(0, 38, size, 8);
+      ctx.fillRect(0, 90, size, 8);
+      ctx.fillRect(0, 162, size, 8);
+      ctx.fillRect(0, 214, size, 8);
+      // Diamond snowflake motifs
+      for (let y of [68, 192]) {
+        for (let x = 16; x < size; x += 32) {
+          ctx.fillStyle = '#c92a3e';
+          ctx.beginPath();
+          ctx.moveTo(x, y - 12);
+          ctx.lineTo(x + 10, y);
+          ctx.lineTo(x, y + 12);
+          ctx.lineTo(x - 10, y);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    } else if (skinId === 'kintsugi') {
+      ctx.fillStyle = '#dce9fa';
+      ctx.fillRect(0, 0, size, size);
+      // Porcelain shading
+      for (let i = 0; i < 600; i++) {
+        const px = Math.abs((Math.sin(i * 15.1) * 43758.5) % 1) * size;
+        const py = Math.abs((Math.cos(i * 42.9) * 43758.5) % 1) * size;
+        ctx.fillStyle = 'rgba(130,164,208,0.18)';
+        ctx.fillRect(px, py, 5, 5);
+      }
+      // Shimmering gold veins
+      ctx.strokeStyle = '#ffcf52';
+      ctx.shadowColor = '#ffa800';
+      ctx.shadowBlur = 4;
+      for (let v = 0; v < 9; v++) {
+        ctx.lineWidth = v % 3 === 0 ? 4.2 : 2.4;
+        ctx.beginPath();
+        let x = (v * 33) % size;
+        let y = 0;
+        ctx.moveTo(x, y);
+        for (let step = 1; step <= 8; step++) {
+          x += Math.sin(v * 2.1 + step * 1.4) * 28;
+          y = (step / 8) * size;
+          ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0;
+    } else if (skinId === 'ember') {
+      ctx.fillStyle = '#242942';
+      ctx.fillRect(0, 0, size, size);
+      ctx.strokeStyle = '#ff7b24';
+      ctx.shadowColor = '#ff521b';
+      ctx.shadowBlur = 8;
+      for (let v = 0; v < 12; v++) {
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        let x = (v * 24) % size;
+        let y = 0;
+        ctx.moveTo(x, y);
+        for (let step = 1; step <= 7; step++) {
+          x += Math.cos(v * 3.1 + step * 1.7) * 24;
+          y = (step / 7) * size;
+          ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0;
+      for (let i = 0; i < 90; i++) {
+        const px = Math.abs((Math.sin(i * 22.7) * 43758.5) % 1) * size;
+        const py = Math.abs((Math.cos(i * 61.3) * 43758.5) % 1) * size;
+        ctx.fillStyle = i % 2 === 0 ? '#ffd166' : '#ff6b2b';
+        ctx.beginPath();
+        ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (skinId === 'gold') {
+      const grad = ctx.createLinearGradient(0, 0, size, size);
+      grad.addColorStop(0, '#fff7c2');
+      grad.addColorStop(0.5, '#ffd24c');
+      grad.addColorStop(1, '#d98f18');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      for (let i = 0; i < 80; i++) {
+        const px = Math.abs((Math.sin(i * 11.7) * 43758.5) % 1) * size;
+        const py = Math.abs((Math.cos(i * 29.1) * 43758.5) % 1) * size;
+        ctx.beginPath();
+        ctx.arc(px, py, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
-  return sharedSnowTex;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 1.5);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  skinTexCache.set(skinId, tex);
+  return tex;
+}
+
+function disposeGroupResources(group: THREE.Group): void {
+  const seenGeo = new Set<THREE.BufferGeometry>();
+  const seenMat = new Set<THREE.Material>();
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      if (mesh.geometry && !seenGeo.has(mesh.geometry)) {
+        seenGeo.add(mesh.geometry);
+        mesh.geometry.dispose();
+      }
+      if (mesh.material) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!seenMat.has(m)) {
+            seenMat.add(m);
+            m.dispose();
+          }
+        }
+      }
+    }
+  });
+}
+
+function buildFaceGroup(faceId: SnowFaceId): THREE.Group {
+  const g = new THREE.Group();
+  const coalMat = new THREE.MeshStandardMaterial({ color: 0x1a1c24, roughness: 0.9 });
+  const carrotMat = new THREE.MeshStandardMaterial({
+    color: 0xf2761d,
+    roughness: 0.56,
+    emissive: 0x3a1400,
+    emissiveIntensity: 0.25,
+  });
+
+  const addCarrot = (scale = 1, y = 0.04) => {
+    const geo = new THREE.ConeGeometry(0.115 * scale, 0.54 * scale, 8);
+    geo.rotateX(Math.PI / 2);
+    const nose = new THREE.Mesh(geo, carrotMat);
+    nose.position.set(0, y, 1.13);
+    g.add(nose);
+  };
+
+  if (faceId === 'jolly') {
+    const eyeGeo = new THREE.DodecahedronGeometry(0.115, 0);
+    const eL = new THREE.Mesh(eyeGeo, coalMat);
+    eL.position.set(-0.3, 0.25, 0.91);
+    const eR = new THREE.Mesh(eyeGeo, coalMat);
+    eR.position.set(0.3, 0.25, 0.91);
+    g.add(eL, eR);
+    addCarrot(1, 0.05);
+    const smileGeo = new THREE.SphereGeometry(0.068, 7, 6);
+    for (let i = -2; i <= 2; i++) {
+      const a = i * 0.22;
+      const p = new THREE.Mesh(smileGeo, coalMat);
+      p.position.set(Math.sin(a) * 0.95, -0.22 + i * i * 0.032, Math.cos(a) * 0.95);
+      g.add(p);
+    }
+  } else if (faceId === 'cool') {
+    // Sleek dark reflective sunglasses + confident smirk
+    const lensMat = new THREE.MeshStandardMaterial({
+      color: 0x0b1020,
+      emissive: 0x1b4e78,
+      emissiveIntensity: 0.5,
+      metalness: 0.85,
+      roughness: 0.12,
+    });
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x1e222e, roughness: 0.35, metalness: 0.5 });
+    const lensGeo = new THREE.BoxGeometry(0.34, 0.22, 0.09);
+    const lL = new THREE.Mesh(lensGeo, lensMat);
+    lL.position.set(-0.24, 0.24, 0.96);
+    lL.rotation.y = -0.18;
+    const lR = new THREE.Mesh(lensGeo, lensMat);
+    lR.position.set(0.24, 0.24, 0.96);
+    lR.rotation.y = 0.18;
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.08), frameMat);
+    bridge.position.set(0, 0.27, 0.99);
+    g.add(lL, lR, bridge);
+    addCarrot(0.92, 0.02);
+    const smileGeo = new THREE.SphereGeometry(0.062, 7, 6);
+    for (let i = -1; i <= 2; i++) {
+      const a = i * 0.2;
+      const p = new THREE.Mesh(smileGeo, coalMat);
+      p.position.set(Math.sin(a) * 0.95, -0.22 + (i > 0 ? i * 0.05 : 0), Math.cos(a) * 0.95);
+      g.add(p);
+    }
+  } else if (faceId === 'grump') {
+    const eyeGeo = new THREE.DodecahedronGeometry(0.115, 0);
+    const eL = new THREE.Mesh(eyeGeo, coalMat);
+    eL.position.set(-0.28, 0.2, 0.92);
+    const eR = new THREE.Mesh(eyeGeo, coalMat);
+    eR.position.set(0.28, 0.2, 0.92);
+    const browGeo = new THREE.BoxGeometry(0.3, 0.09, 0.1);
+    const bL = new THREE.Mesh(browGeo, coalMat);
+    bL.position.set(-0.28, 0.36, 0.9);
+    bL.rotation.z = -0.38;
+    const bR = new THREE.Mesh(browGeo, coalMat);
+    bR.position.set(0.28, 0.36, 0.9);
+    bR.rotation.z = 0.38;
+    g.add(eL, eR, bL, bR);
+    addCarrot(1.12, 0.02);
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.08), coalMat);
+    mouth.position.set(0, -0.22, 0.96);
+    g.add(mouth);
+  } else if (faceId === 'cyclops') {
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x385878, emissiveIntensity: 0.3, roughness: 0.25 });
+    const irisMat = new THREE.MeshStandardMaterial({ color: 0x20d6c7, emissive: 0x168078, emissiveIntensity: 0.65, roughness: 0.2 });
+    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), whiteMat);
+    sclera.scale.set(1, 1, 0.55);
+    sclera.position.set(0, 0.2, 0.91);
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), irisMat);
+    iris.scale.set(1, 1, 0.5);
+    iris.position.set(0, 0.2, 1.0);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), coalMat);
+    pupil.position.set(0, 0.2, 1.05);
+    g.add(sclera, iris, pupil);
+    const smileGeo = new THREE.SphereGeometry(0.072, 7, 6);
+    for (let i = -2; i <= 2; i++) {
+      const a = i * 0.24;
+      const p = new THREE.Mesh(smileGeo, coalMat);
+      p.position.set(Math.sin(a) * 0.94, -0.24 + i * i * 0.036, Math.cos(a) * 0.94);
+      g.add(p);
+    }
+  } else if (faceId === 'button') {
+    const redBtnMat = new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.45 });
+    const blueBtnMat = new THREE.MeshStandardMaterial({ color: 0x3a86ff, roughness: 0.45 });
+    const blushMat = new THREE.MeshBasicMaterial({ color: 0xff8fab });
+    const btnGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.07, 12);
+    btnGeo.rotateX(Math.PI / 2);
+    const bL = new THREE.Mesh(btnGeo, redBtnMat);
+    bL.position.set(-0.3, 0.24, 0.92);
+    bL.rotation.y = -0.22;
+    const bR = new THREE.Mesh(btnGeo, blueBtnMat);
+    bR.position.set(0.3, 0.24, 0.92);
+    bR.rotation.y = 0.22;
+    const blushGeo = new THREE.SphereGeometry(0.085, 7, 6);
+    const cL = new THREE.Mesh(blushGeo, blushMat);
+    cL.scale.set(1.2, 0.7, 0.45);
+    cL.position.set(-0.46, 0.02, 0.87);
+    const cR = new THREE.Mesh(blushGeo, blushMat);
+    cR.scale.set(1.2, 0.7, 0.45);
+    cR.position.set(0.46, 0.02, 0.87);
+    g.add(bL, bR, cL, cR);
+    addCarrot(0.7, 0.05);
+    const smileGeo = new THREE.SphereGeometry(0.055, 6, 5);
+    for (let i = -2; i <= 2; i++) {
+      const a = i * 0.17;
+      const p = new THREE.Mesh(smileGeo, coalMat);
+      p.position.set(Math.sin(a) * 0.96, -0.18 + i * i * 0.028, Math.cos(a) * 0.96);
+      g.add(p);
+    }
+  } else if (faceId === 'fang') {
+    const glowEyeMat = new THREE.MeshBasicMaterial({ color: 0x6beeff });
+    const fangMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x8fe8ff, emissiveIntensity: 0.35 });
+    const eyeGeo = new THREE.ConeGeometry(0.12, 0.22, 4);
+    eyeGeo.rotateX(Math.PI / 2);
+    const eL = new THREE.Mesh(eyeGeo, glowEyeMat);
+    eL.position.set(-0.3, 0.24, 0.94);
+    eL.rotation.z = 0.35;
+    const eR = new THREE.Mesh(eyeGeo, glowEyeMat);
+    eR.position.set(0.3, 0.24, 0.94);
+    eR.rotation.z = -0.35;
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.12, 0.08), coalMat);
+    mouth.position.set(0, -0.18, 0.95);
+    const fangGeo = new THREE.ConeGeometry(0.055, 0.16, 5);
+    fangGeo.rotateX(Math.PI);
+    const fL = new THREE.Mesh(fangGeo, fangMat);
+    fL.position.set(-0.18, -0.24, 0.98);
+    const fR = new THREE.Mesh(fangGeo, fangMat);
+    fR.position.set(0.18, -0.24, 0.98);
+    g.add(eL, eR, mouth, fL, fR);
+  }
+
+  return g;
+}
+
+function buildHatGroup(hatId: SnowHatId): { group: THREE.Group; spinOrbiter: THREE.Group | null } {
+  const g = new THREE.Group();
+  let spinOrbiter: THREE.Group | null = null;
+  if (hatId === 'none') return { group: g, spinOrbiter: null };
+
+  const whiteFurMat = new THREE.MeshStandardMaterial({ color: 0xf7fbff, roughness: 0.85 });
+  const redVelvetMat = new THREE.MeshStandardMaterial({ color: 0xd92638, roughness: 0.65, emissive: 0x2b050a, emissiveIntensity: 0.22 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd24c, emissive: 0x6b4300, emissiveIntensity: 0.45, metalness: 0.78, roughness: 0.2 });
+
+  if (hatId === 'santa') {
+    const brim = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.13, 8, 18), whiteFurMat);
+    brim.rotation.x = Math.PI / 2;
+    brim.position.y = 0.06;
+    const baseCone = new THREE.Mesh(new THREE.ConeGeometry(0.54, 0.85, 12), redVelvetMat);
+    baseCone.position.set(0, 0.48, 0);
+    baseCone.rotation.z = -0.22;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.56, 10), redVelvetMat);
+    tip.position.set(0.28, 0.82, 0);
+    tip.rotation.z = -1.08;
+    const pom = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 7), whiteFurMat);
+    pom.position.set(0.54, 0.72, 0);
+    g.add(brim, baseCone, tip, pom);
+  } else if (hatId === 'top') {
+    const blackMat = new THREE.MeshStandardMaterial({ color: 0x1c202c, roughness: 0.72 });
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.74, 0.74, 0.08, 16), blackMat);
+    brim.position.y = 0.04;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.44, 0.72, 14), blackMat);
+    crown.position.y = 0.42;
+    const ribbon = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.45, 0.14, 14), redVelvetMat);
+    ribbon.position.y = 0.16;
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.06), goldMat);
+    buckle.position.set(0, 0.16, 0.46);
+    g.add(brim, crown, ribbon, buckle);
+  } else if (hatId === 'crown') {
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.44, 0.24, 12), goldMat);
+    ring.position.y = 0.14;
+    g.add(ring);
+    const spikeGeo = new THREE.ConeGeometry(0.12, 0.34, 5);
+    const gemRed = new THREE.MeshBasicMaterial({ color: 0xff4d6d });
+    const gemIce = new THREE.MeshBasicMaterial({ color: 0x6beeff });
+    const gemGeo = new THREE.OctahedronGeometry(0.075, 0);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const sp = new THREE.Mesh(spikeGeo, goldMat);
+      sp.position.set(Math.sin(a) * 0.46, 0.38, Math.cos(a) * 0.46);
+      const gem = new THREE.Mesh(gemGeo, i % 2 === 0 ? gemIce : gemRed);
+      gem.position.set(Math.sin(a) * 0.52, 0.16, Math.cos(a) * 0.52);
+      g.add(sp, gem);
+    }
+  } else if (hatId === 'witch') {
+    const purpleMat = new THREE.MeshStandardMaterial({ color: 0x4b2a7b, emissive: 0x1a0b38, emissiveIntensity: 0.3, roughness: 0.7 });
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.9, 0.06, 16), purpleMat);
+    brim.position.y = 0.03;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.48, 0.98, 12), purpleMat);
+    cone.position.y = 0.5;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.44, 8), purpleMat);
+    tip.position.set(0.12, 0.95, 0);
+    tip.rotation.z = -0.55;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.48, 0.12, 12), goldMat);
+    band.position.y = 0.12;
+    g.add(brim, cone, tip, band);
+  } else if (hatId === 'party') {
+    const cyanMat = new THREE.MeshStandardMaterial({ color: 0x2ee6d6, emissive: 0x0d5c5a, emissiveIntensity: 0.35, roughness: 0.4 });
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.98, 12), cyanMat);
+    cone.position.y = 0.48;
+    const stripe = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.045, 6, 14), goldMat);
+    stripe.rotation.x = Math.PI / 2;
+    stripe.position.y = 0.34;
+    const pom = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 7), redVelvetMat);
+    pom.position.y = 0.98;
+    g.add(cone, stripe, pom);
+  } else if (hatId === 'horns') {
+    const hornMat = new THREE.MeshStandardMaterial({ color: 0xc81d25, emissive: 0x420509, emissiveIntensity: 0.45, roughness: 0.38 });
+    const hornGeo = new THREE.ConeGeometry(0.17, 0.68, 8);
+    const hL = new THREE.Mesh(hornGeo, hornMat);
+    hL.position.set(-0.42, 0.24, 0.05);
+    hL.rotation.z = 0.58;
+    hL.rotation.x = 0.15;
+    const hR = new THREE.Mesh(hornGeo, hornMat);
+    hR.position.set(0.42, 0.24, 0.05);
+    hR.rotation.z = -0.58;
+    hR.rotation.x = 0.15;
+    g.add(hL, hR);
+  } else if (hatId === 'shroom') {
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.84, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), redVelvetMat);
+    cap.scale.set(1, 0.72, 1);
+    cap.position.y = -0.02;
+    const underside = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.42, 0.14, 14), whiteFurMat);
+    underside.position.y = 0.02;
+    g.add(cap, underside);
+    const spotGeo = new THREE.SphereGeometry(0.13, 7, 6);
+    const spots: Array<[number, number, number]> = [
+      [0, 0.56, 0],
+      [0.44, 0.36, 0.34],
+      [-0.48, 0.34, 0.26],
+      [0.32, 0.34, -0.46],
+      [-0.36, 0.35, -0.42],
+      [0, 0.26, 0.64],
+    ];
+    for (const [sx, sy, sz] of spots) {
+      const sp = new THREE.Mesh(spotGeo, whiteFurMat);
+      sp.scale.set(1, 0.55, 1);
+      sp.position.set(sx, sy, sz);
+      g.add(sp);
+    }
+  } else if (hatId === 'kabuto') {
+    const navyMat = new THREE.MeshStandardMaterial({ color: 0x203258, metalness: 0.55, roughness: 0.35 });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.66, 12, 9, 0, Math.PI * 2, 0, Math.PI * 0.58), navyMat);
+    dome.position.y = -0.04;
+    const guardL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.56), navyMat);
+    guardL.position.set(-0.62, 0.04, -0.06);
+    guardL.rotation.z = 0.35;
+    const guardR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.56), navyMat);
+    guardR.position.set(0.62, 0.04, -0.06);
+    guardR.rotation.z = -0.35;
+    // Golden crescent maedate crest
+    const hornGeo = new THREE.ConeGeometry(0.08, 0.62, 6);
+    const cL = new THREE.Mesh(hornGeo, goldMat);
+    cL.position.set(-0.24, 0.52, 0.48);
+    cL.rotation.z = 0.58;
+    const cR = new THREE.Mesh(hornGeo, goldMat);
+    cR.position.set(0.24, 0.52, 0.48);
+    cR.rotation.z = -0.58;
+    const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), goldMat);
+    emblem.position.set(0, 0.34, 0.56);
+    g.add(dome, guardL, guardR, cL, cR, emblem);
+  } else if (hatId === 'wisps') {
+    spinOrbiter = new THREE.Group();
+    const wispColors = [0x56f0ff, 0x49f2b0, 0xc38cff];
+    const wGeo = new THREE.OctahedronGeometry(0.17, 0);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const wMat = new THREE.MeshBasicMaterial({ color: wispColors[i] });
+      const orb = new THREE.Mesh(wGeo, wMat);
+      orb.position.set(Math.sin(a) * 0.72, 0.38 + (i % 2) * 0.14, Math.cos(a) * 0.72);
+      spinOrbiter.add(orb);
+    }
+    g.add(spinOrbiter);
+  }
+
+  return { group: g, spinOrbiter };
 }
 
 export function createSnowballVisual(
   accentHex: string,
   isLocal: boolean,
   initialName: string,
-  isHuman: boolean
+  isHuman: boolean,
+  initialLoadout: SnowCosmeticLoadout = DEFAULT_COSMETICS
 ): SnowballMeshHandle {
   const root = new THREE.Group();
   const spinGroup = new THREE.Group();
   root.add(spinGroup);
 
+  const hatAnchor = new THREE.Group();
+  hatAnchor.position.set(0, 0.92, 0);
+  root.add(hatAnchor);
+
   const disposables: Array<{ dispose: () => void }> = [];
 
   // Main snow sphere (radius = 1, scaled dynamically to ball.radius)
+  const skinSpec = getSkinSpec(initialLoadout.skin);
   const sphereGeo = new THREE.IcosahedronGeometry(1, 3);
   const sphereMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f9ff,
-    map: getSharedSnowTex(),
-    roughness: 0.72,
-    metalness: 0.03,
-    emissive: new THREE.Color(0x132642),
-    emissiveIntensity: 0.22,
+    color: skinSpec.baseHex,
+    map: getSkinTexture(initialLoadout.skin),
+    roughness: skinSpec.roughness,
+    metalness: skinSpec.metalness,
+    emissive: new THREE.Color(skinSpec.emissiveHex),
+    emissiveIntensity: skinSpec.emissiveIntensity,
   });
   const sphere = new THREE.Mesh(sphereGeo, sphereMat);
   sphere.castShadow = true;
@@ -410,47 +920,7 @@ export function createSnowballVisual(
   spinGroup.add(sphere);
   disposables.push(sphereGeo, sphereMat);
 
-  // Coal Eyes (2 lumps on +Z face)
-  const coalGeo = new THREE.DodecahedronGeometry(0.115, 0);
-  const coalMat = new THREE.MeshStandardMaterial({ color: 0x1a1c24, roughness: 0.9 });
-  disposables.push(coalGeo, coalMat);
-
-  const leftEye = new THREE.Mesh(coalGeo, coalMat);
-  leftEye.position.set(-0.3, 0.25, 0.91);
-  spinGroup.add(leftEye);
-
-  const rightEye = new THREE.Mesh(coalGeo, coalMat);
-  rightEye.position.set(0.3, 0.25, 0.91);
-  spinGroup.add(rightEye);
-
-  // Iconic Orange Carrot Nose (pointing out +Z)
-  const carrotGeo = new THREE.ConeGeometry(0.12, 0.56, 8);
-  carrotGeo.rotateX(Math.PI / 2);
-  const carrotMat = new THREE.MeshStandardMaterial({
-    color: 0xf2761d,
-    roughness: 0.58,
-    emissive: 0x3a1400,
-    emissiveIntensity: 0.25,
-  });
-  const carrot = new THREE.Mesh(carrotGeo, carrotMat);
-  carrot.position.set(0, 0.05, 1.15);
-  spinGroup.add(carrot);
-  disposables.push(carrotGeo, carrotMat);
-
-  // 5 Coal Smile Pebbles
-  const smileGeo = new THREE.SphereGeometry(0.068, 7, 6);
-  disposables.push(smileGeo);
-  for (let i = -2; i <= 2; i++) {
-    const a = i * 0.22;
-    const pebble = new THREE.Mesh(smileGeo, coalMat);
-    const py = -0.22 + i * i * 0.032;
-    const px = Math.sin(a) * 0.95;
-    const pz = Math.cos(a) * 0.95;
-    pebble.position.set(px, py, pz);
-    spinGroup.add(pebble);
-  }
-
-  // Colored Fairy-Light Garland / Scarf Band around equator (player color identity!)
+  // Colored Fairy-Light Garland / Scarf Band around equator
   const bandGeo = new THREE.TorusGeometry(0.99, 0.045, 6, 20);
   bandGeo.rotateX(Math.PI / 2);
   const bandMat = new THREE.MeshStandardMaterial({
@@ -478,6 +948,59 @@ export function createSnowballVisual(
     spinGroup.add(bulb);
   }
 
+  // Dynamic Face & Hat containers (hot-swappable without recreating ball)
+  let currentFaceGroup: THREE.Group | null = null;
+  let currentHatGroup: THREE.Group | null = null;
+  let hatOrbiter: THREE.Group | null = null;
+  let activeSkin: SnowSkinId | null = null;
+  let activeHat: SnowHatId | null = null;
+  let activeFace: SnowFaceId | null = null;
+
+  const applyCosmetics = (loadout: SnowCosmeticLoadout, nextAccent?: string) => {
+    if (loadout.skin !== activeSkin) {
+      activeSkin = loadout.skin;
+      const spec = getSkinSpec(loadout.skin);
+      sphereMat.color.setHex(spec.baseHex);
+      sphereMat.map = getSkinTexture(loadout.skin);
+      sphereMat.roughness = spec.roughness;
+      sphereMat.metalness = spec.metalness;
+      sphereMat.emissive.setHex(spec.emissiveHex);
+      sphereMat.emissiveIntensity = spec.emissiveIntensity;
+      sphereMat.needsUpdate = true;
+
+      const resolvedAccent = nextAccent ?? spec.accentHex;
+      bandMat.color.set(resolvedAccent);
+      bandMat.emissive.set(resolvedAccent);
+    } else if (nextAccent) {
+      bandMat.color.set(nextAccent);
+      bandMat.emissive.set(nextAccent);
+    }
+
+    if (loadout.face !== activeFace) {
+      activeFace = loadout.face;
+      if (currentFaceGroup) {
+        spinGroup.remove(currentFaceGroup);
+        disposeGroupResources(currentFaceGroup);
+      }
+      currentFaceGroup = buildFaceGroup(loadout.face);
+      spinGroup.add(currentFaceGroup);
+    }
+
+    if (loadout.hat !== activeHat) {
+      activeHat = loadout.hat;
+      if (currentHatGroup) {
+        hatAnchor.remove(currentHatGroup);
+        disposeGroupResources(currentHatGroup);
+      }
+      const built = buildHatGroup(loadout.hat);
+      currentHatGroup = built.group;
+      hatOrbiter = built.spinOrbiter;
+      hatAnchor.add(currentHatGroup);
+    }
+  };
+
+  applyCosmetics(initialLoadout, accentHex);
+
   // Flare Boost Halo Ring (non-spinning, lives on root)
   const flareGeo = new THREE.RingGeometry(1.06, 1.42, 28);
   flareGeo.rotateX(-Math.PI / 2);
@@ -494,7 +1017,7 @@ export function createSnowballVisual(
   root.add(flareRing);
   disposables.push(flareGeo, flareMat);
 
-  // Safe Spawn Shield Ring (clean glowing frost ground ring instead of wireframe sphere)
+  // Safe Spawn Shield Ring (clean glowing frost ground ring)
   const shieldGeo = new THREE.RingGeometry(1.12, 1.32, 28);
   shieldGeo.rotateX(-Math.PI / 2);
   const shieldMat = new THREE.MeshBasicMaterial({
@@ -510,9 +1033,9 @@ export function createSnowballVisual(
   root.add(shieldRing);
   disposables.push(shieldGeo, shieldMat);
 
-  // Leader Golden Crown (floats above #1 player)
+  // Leader Golden Crown (floats above hat when #1)
   const crownGroup = new THREE.Group();
-  const crownGeo = new THREE.CylinderGeometry(0.45, 0.34, 0.34, 6, 1, true);
+  const crownGeo = new THREE.CylinderGeometry(0.42, 0.32, 0.3, 6, 1, true);
   const crownMat = new THREE.MeshStandardMaterial({
     color: 0xffd24c,
     emissive: 0xff9e1a,
@@ -523,12 +1046,12 @@ export function createSnowballVisual(
   });
   const crownMesh = new THREE.Mesh(crownGeo, crownMat);
   crownGroup.add(crownMesh);
-  crownGroup.position.y = 1.48;
+  crownGroup.position.y = 1.98;
   crownGroup.visible = false;
   root.add(crownGroup);
   disposables.push(crownGeo, crownMat);
 
-  // Aurora Bounty Light Beam (visible during Aurora Omen on the marked leader)
+  // Aurora Bounty Light Beam
   const beamGeo = new THREE.CylinderGeometry(0.55, 1.35, 65, 12, 1, true);
   const beamMat = new THREE.MeshBasicMaterial({
     color: WINTER_PALETTE.auroraGreen,
@@ -559,7 +1082,7 @@ export function createSnowballVisual(
       depthWrite: false,
     });
     nameSprite = new THREE.Sprite(tagMat);
-    nameSprite.position.set(0, 1.65, 0);
+    nameSprite.position.set(0, 2.05, 0);
     nameSprite.scale.set(2.2, 0.62, 1);
     root.add(nameSprite);
   }
@@ -567,11 +1090,26 @@ export function createSnowballVisual(
   return {
     root,
     spinGroup,
+    hatAnchor,
     flareRing,
     crownGroup,
     shieldRing,
     bountyBeam,
     nameSprite,
+    applyCosmetics,
+    updateHatAnimation(timeSec: number, vx: number, vz: number) {
+      const speed = Math.hypot(vx, vz);
+      if (speed > 0.35) {
+        const heading = Math.atan2(vx, vz);
+        hatAnchor.rotation.y = heading;
+        hatAnchor.rotation.x = Math.min(0.24, speed * 0.012) + Math.sin(timeSec * 8) * 0.03;
+      } else {
+        hatAnchor.rotation.x *= 0.9;
+      }
+      if (hatOrbiter) {
+        hatOrbiter.rotation.y = timeSec * 2.4;
+      }
+    },
     updateTag(name: string, massText: string, hex: string, human: boolean) {
       if (!nameSprite || !tagMat) return;
       const key = `${name}|${massText}|${human ? 1 : 0}`;
@@ -585,6 +1123,8 @@ export function createSnowballVisual(
     },
     dispose() {
       for (const d of disposables) d.dispose();
+      if (currentFaceGroup) disposeGroupResources(currentFaceGroup);
+      if (currentHatGroup) disposeGroupResources(currentHatGroup);
       tagTex?.dispose();
       tagMat?.dispose();
     },

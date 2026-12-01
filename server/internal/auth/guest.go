@@ -333,7 +333,7 @@ func guestHasProgress(g GuestProfile) bool {
 		}
 	}
 	for _, w := range g.Garage.UnlockedWeapons {
-		if w > 2 {
+		if w > 2 && w != 7 {
 			return true
 		}
 	}
@@ -396,7 +396,7 @@ func mergeGuestSources(serverP *GuestProfile, clientP *GuestProfile, fp string) 
 		wSet[w] = true
 	}
 	base.Garage.UnlockedWeapons = base.Garage.UnlockedWeapons[:0]
-	for w := 0; w <= 6; w++ {
+	for w := 0; w <= 10; w++ {
 		if wSet[w] {
 			base.Garage.UnlockedWeapons = append(base.Garage.UnlockedWeapons, w)
 		}
@@ -573,7 +573,7 @@ func computeMigrationDelta(acc *Account, src GuestProfile, ownedBlocks, ownedBui
 		accWeapons[w] = true
 	}
 	for _, w := range src.Garage.UnlockedWeapons {
-		if w > 2 && !accWeapons[w] {
+		if w > 2 && w != 7 && !accWeapons[w] {
 			prev.NewWeapons++
 		}
 	}
@@ -760,17 +760,17 @@ func (s *Store) MigrateGuestToAccount(
 			acc.Garage.Mods[k] = min(3, lv)
 		}
 	}
-	wSet := map[int]bool{0: true, 1: true, 2: true}
+	wSet := map[int]bool{0: true, 1: true, 2: true, 7: true}
 	for _, w := range acc.Garage.UnlockedWeapons {
 		wSet[w] = true
 	}
 	for _, w := range src.Garage.UnlockedWeapons {
-		if w >= 0 && w <= 6 {
+		if w >= 0 && w <= 10 {
 			wSet[w] = true
 		}
 	}
 	acc.Garage.UnlockedWeapons = acc.Garage.UnlockedWeapons[:0]
-	for w := 0; w <= 6; w++ {
+	for w := 0; w <= 10; w++ {
 		if wSet[w] {
 			acc.Garage.UnlockedWeapons = append(acc.Garage.UnlockedWeapons, w)
 		}

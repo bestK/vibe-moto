@@ -51,7 +51,7 @@ import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
 import { getPeerCustomSkin } from './CustomAvatarSystem';
 import { ItemVisuals } from './ItemSystem';
-import { OnFootState } from './OnFootController';
+import { ON_FOOT_SWING_SEC, type OnFootState } from './OnFootController';
 import { PlayerCharacterVisual } from './PlayerCharacterVisual';
 import type { ResourceNode } from './ResourceNodes';
 import { getLang } from '../i18n';
@@ -62,6 +62,7 @@ import {
   IntruderSiteVisual,
   NamedBuildingVisual,
   NavTargetVisual,
+  PALM_FAN_WEAPON_ID,
   RiderRenderState,
   TrafficCar,
 } from './types';
@@ -77,6 +78,7 @@ import {
   type ItemRocketTrailInput,
 } from '../vfx/core/ItemGlslVfx';
 import { LightPool } from '../vfx/core/LightPool';
+import { PalmFanGusts } from '../vfx/core/PalmFanGusts';
 import { ParticleEngine } from '../vfx/core/ParticleEngine';
 import {
   PerformanceQualityController,
@@ -614,6 +616,7 @@ export class WorldRenderer {
   private readonly dustMotes: DustMotes;
   private readonly particleEngine: ParticleEngine;
   private readonly groundDecals: GroundDecals;
+  private readonly palmFanGusts = new PalmFanGusts();
   private readonly aimIndicator: AimIndicator;
   private readonly zoneIndicator: ZoneIndicator;
   private readonly perfQuality: PerformanceQualityController;
@@ -2185,7 +2188,7 @@ export class WorldRenderer {
 
     // Floating-origin VFX world root & full GPU VFX + Post-Processing pipeline
     this.vfxWorldRoot.name = 'VfxWorldRoot';
-    this.scene.add(this.vfxWorldRoot);
+    this.scene.add(this.vfxWorldRoot, this.palmFanGusts.group);
 
     this.scene.onAfterRender = () => {
       this.lastSceneDrawCalls = this.renderer.info.render.calls;
@@ -6209,6 +6212,7 @@ export class WorldRenderer {
     activeIds.clear();
     const activeFootIds = this.activeRemoteFootIds;
     activeFootIds.clear();
+    this.palmFanGusts.beginFrame();
     const f = this._f;
     const pos = this._v1;
 
@@ -6254,6 +6258,26 @@ export class WorldRenderer {
           this.setRoadBasisQuaternion(f, vis.root.quaternion);
         }
         vis.updateVisuals(r, timeSec);
+        if (!r.onFoot && !r.crashed && r.weapon === PALM_FAN_WEAPON_ID && r.attackSide !== 0) {
+          this.palmFanGusts.show(
+            vis.root.position,
+            vis.root.quaternion,
+            r.attackPhase,
+            r.attackSide,
+            useWorldBikePos ? 0 : r.y
+          );
+        }
+      }
+
+      const footSwing = r.footSwing ?? 0;
+      if (
+        r.onFoot && r.footFanSwing && footSwing > 0 &&
+        r.footWx !== undefined && r.footWy !== undefined && r.footWs !== undefined
+      ) {
+        worldAbsToLocal(r.footWx, r.footWy, r.footWs, originS, originX, originY, pos);
+        this._euler.set(0, r.footYaw ?? 0, 0);
+        this._q.setFromEuler(this._euler);
+        this.palmFanGusts.show(pos, this._q, 1 - footSwing / ON_FOOT_SWING_SEC, 0);
       }
 
       // Remote player & AI bot on-foot walking/building character visual + floating nameplate
@@ -6379,6 +6403,8 @@ export class WorldRenderer {
         }
       }
     }
+
+    this.palmFanGusts.endFrame();
 
     // Cleanup disconnected riders
     for (const [id, vis] of this.bikeMap) {

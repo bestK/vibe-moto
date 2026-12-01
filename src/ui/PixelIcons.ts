@@ -24,6 +24,9 @@ export type TacticalIconId =
   | 'ctl_build_mode'
   | 'ctl_clear'
   | 'weapon_wand'
+  | 'weapon_feather_duster'
+  | 'weapon_soup_ladle'
+  | 'weapon_palm_fan'
   | 'ticket'
   | 'target'
   | 'arcade'
@@ -277,6 +280,23 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
     '<rect x="11.2" y="14.9" width="1.6" height="1.1" rx="0.3" fill="#38e2d4"/>' +
     '<circle cx="12" cy="18.5" r="0.9" fill="#ff3b8d"/>' +
     '</g>',
+
+  weapon_feather_duster:
+    '<path d="M5 21l7-9.9" stroke="#d59b62" stroke-width="2.8" stroke-linecap="round"/>' +
+    '<path d="M10.3 13C6 10 7.8 5.7 12.9 2.5c-.6 2 .1 4 .4 5.4C15 4.6 17.9 3 21 2.7c-.8 4-2.3 6.4-4.6 7.4 1.6-.1 2.7-.1 3.8-.5-2.8 4.1-6.6 5.6-9.9 3.4Z" fill="#c77550" stroke="#f0b784" stroke-width="1.2" stroke-linejoin="round"/>' +
+    '<path d="M11.3 12.8l6.5-7.3" stroke="#f0b784" stroke-linecap="round"/>' +
+    '<path d="M8.9 15.6l-1.2-.9" stroke="#c6493e" stroke-width="2" stroke-linecap="round"/>',
+
+  weapon_soup_ladle:
+    '<path d="M6 21.5l5.6-8.7c.6-.8 1.5-1.2 2.7-1.2" stroke="#c3d7df" stroke-width="2.5" stroke-linecap="round"/>' +
+    '<path d="M5.7 21l3.4-5.2" stroke="#64b9a9" stroke-width="3.3" stroke-linecap="round"/>' +
+    '<ellipse cx="15.5" cy="7.9" rx="6.1" ry="4.9" transform="rotate(-26 15.5 7.9)" fill="#738fa5" stroke="#dce9f1" stroke-width="1.7"/>' +
+    '<path d="M12.7 6.8c.9-1.2 2.5-1.8 3.8-1.7" stroke="#edf6fc" stroke-width="1.3" stroke-linecap="round"/>',
+
+  weapon_palm_fan:
+    '<path d="M12 21.6l.2-7.2" stroke="#b5824d" stroke-width="2.7" stroke-linecap="round"/>' +
+    '<path d="M12.1 17.1C9.9 15.3 3.2 12.6 3.2 7.9 3.2 4 7.8 2.5 12 3.4c4.6-1.3 9 .7 9 4.6 0 4.6-6.4 7.2-8.9 9.1Z" fill="#e5c27c" stroke="#bd5143" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M12.1 15.8 7.3 6.6m4.8 9.2.1-10.6m-.1 10.6 4.7-9.2" stroke="#a37b38" stroke-width="1.15" stroke-linecap="round"/>',
 
   // Teleport / transit ticket stub with side notches & perforation
   ticket:
@@ -1145,6 +1165,9 @@ export const WEAPON_ICON_MAP: Readonly<Record<WeaponType, PixelIconId>> = {
   5: 'weapon_scallion',
   6: 'weapon_deliverybox',
   7: 'weapon_wand',
+  8: 'weapon_feather_duster',
+  9: 'weapon_soup_ladle',
+  10: 'weapon_palm_fan',
 };
 
 export const WEATHER_ICON_MAP: Readonly<Record<WeatherId, PixelIconId>> = {

@@ -2448,11 +2448,11 @@ export class RetroAudio {
       return;
     }
 
-    // Signature metallic CLANG resonance for Frying Pan (weapon 4)
-    if (weapon === 4) {
+    // The deeper pan and smaller steel ladle resonate at different pitches.
+    if (weapon === 4 || weapon === 9) {
       const ctx = this.ctx;
       const now = ctx.currentTime;
-      const freqs = ko ? [980, 1520, 2340] : [1120, 1740, 2680];
+      const freqs = weapon === 9 ? [1460, 2240, 3180] : ko ? [980, 1520, 2340] : [1120, 1740, 2680];
       for (let i = 0; i < freqs.length; i++) {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -2469,15 +2469,16 @@ export class RetroAudio {
       this.playSubPunch(ko ? 160 : 135, 42, 0.14, ko ? 0.4 : 0.26);
     }
 
+    const softHit = weapon === 8 || weapon === 10;
     const key: SfxKey =
-      weapon === 0
+      weapon === 0 || softHit
         ? 'hit_punch'
         : weapon === 1 || weapon === 3 || weapon === 6
           ? 'hit_bat'
           : 'hit_chain';
-    const sampleVol =
-      weapon === 6 ? 0.92 : weapon === 3 ? 0.88 : weapon === 5 ? 0.72 : weapon === 0 ? 0.78 : 0.84;
-    const baseRate =
+    const sampleVol = softHit ? 0.63 : weapon === 6 ? 0.92 : weapon === 3 ? 0.88 :
+      weapon === 5 ? 0.72 : weapon === 0 ? 0.78 : 0.84;
+    const baseRate = weapon === 8 ? 1.32 : weapon === 10 ? 0.91 : weapon === 9 ? 1.35 :
       weapon === 5 ? 1.24 : weapon === 6 ? 0.82 : weapon === 3 ? 0.88 : weapon === 4 ? 1.18 : 1.0;
     const played = this.playSample(key, {
       volume: ko ? Math.min(0.96, sampleVol * 1.1) : sampleVol,

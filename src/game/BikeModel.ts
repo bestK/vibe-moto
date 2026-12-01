@@ -26,15 +26,16 @@ import {
   cloneHqHumanCharacter,
   cloneHqSuperbike,
   createWandCollapseEnvelope,
+  CUSTOM_WEAPON_VISUALS,
   ensureHqAvatarLoaded,
   evaluateWandCollapseEnvelope,
   getHqContactShadowTexture,
   getHqRadialGlowTexture,
   poseHqHumanRiding,
+  setCustomWeaponVisible,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
   WandDizzyEffect,
-  type CustomWeaponKind,
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
@@ -865,17 +866,10 @@ export class BikeVisual {
     this.rightChain.visible = false;
     this.rightArmPivot.add(this.rightChain);
 
-    // Procedural custom comedy weapons for pixel mode (3: stool, 4: pan, 5: scallion, 6: deliverybox, 7: wand)
-    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind; scale?: number }[] = [
-      { id: 3, kind: 'stool' },
-      { id: 4, kind: 'pan' },
-      { id: 5, kind: 'scallion' },
-      { id: 6, kind: 'deliverybox' },
-      { id: 7, kind: 'wand', scale: 1.08 },
-    ];
-    for (const def of customDefs) {
+    // Handheld models for the lightweight rider rig.
+    for (const def of CUSTOM_WEAPON_VISUALS) {
       const wL = cloneCustomWeaponMesh(def.kind);
-      if (def.scale) wL.scale.setScalar(def.scale);
+      wL.scale.setScalar(def.scale);
       wL.position.set(-0.04, -0.32, -0.32);
       wL.rotation.x = Math.PI * 0.58;
       wL.visible = false;
@@ -883,7 +877,7 @@ export class BikeVisual {
       this.leftCustomWeapons[def.id] = wL;
 
       const wR = cloneCustomWeaponMesh(def.kind);
-      if (def.scale) wR.scale.setScalar(def.scale);
+      wR.scale.setScalar(def.scale);
       wR.position.set(0.04, -0.32, -0.32);
       wR.rotation.x = Math.PI * 0.58;
       wR.visible = false;
@@ -1545,11 +1539,9 @@ export class BikeVisual {
       this.rightBat.visible = false;
       this.leftChain.visible = false;
       this.rightChain.visible = false;
-      for (const k of [3, 4, 5, 6, 7] as const) {
-        const wl = this.leftCustomWeapons[k];
-        const wr = this.rightCustomWeapons[k];
-        if (wl) wl.visible = false;
-        if (wr) wr.visible = false;
+      for (const { id } of CUSTOM_WEAPON_VISUALS) {
+        setCustomWeaponVisible(this.leftCustomWeapons[id], false);
+        setCustomWeaponVisible(this.rightCustomWeapons[id], false);
       }
       this.bikePivot.position.set(0, 0, 0);
       this.bikePivot.rotation.set(0, 0, -0.18);
@@ -1884,12 +1876,10 @@ export class BikeVisual {
     this.rightBat.visible = showBat && attackSide !== 1;
     this.leftChain.visible = showChain && attackSide === 1;
     this.rightChain.visible = showChain && attackSide !== 1;
-    for (const k of [3, 4, 5, 6, 7] as const) {
-      const showCustom = !hqOn && weapon === k;
-      const wl = this.leftCustomWeapons[k];
-      const wr = this.rightCustomWeapons[k];
-      if (wl) wl.visible = showCustom && attackSide === 1;
-      if (wr) wr.visible = showCustom && attackSide !== 1;
+    for (const { id } of CUSTOM_WEAPON_VISUALS) {
+      const showCustom = !hqOn && weapon === id;
+      setCustomWeaponVisible(this.leftCustomWeapons[id], showCustom && attackSide === 1);
+      setCustomWeaponVisible(this.rightCustomWeapons[id], showCustom && attackSide !== 1);
     }
 
     if (hqOn && this.hqHumanRig) {
@@ -1904,13 +1894,13 @@ export class BikeVisual {
     const buzzIntensity = wandBuzzing ? 0.65 + 0.65 * Math.sin(phase * Math.PI) : 0;
     if (this.hqHumanRig) {
       animateWandVibration(
-        this.hqHumanRig.weapons.leftWand,
+        this.hqHumanRig.weapons.custom[7]?.left,
         wandBuzzing && attackSide === 1,
         timeSec,
         buzzIntensity
       );
       animateWandVibration(
-        this.hqHumanRig.weapons.rightWand,
+        this.hqHumanRig.weapons.custom[7]?.right,
         wandBuzzing && attackSide !== 1,
         timeSec,
         buzzIntensity

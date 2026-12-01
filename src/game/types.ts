@@ -1,6 +1,8 @@
 import type { PixelIconId } from '../ui/PixelIcons';
 
-export type WeaponType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7; // 0: Fist, 1: Bat, 2: Chain, 3: Folding Stool, 4: Frying Pan, 5: Scallion, 6: Delivery Box, 7: Magic Wand (AV棒)
+// IDs are stable across garage saves and multiplayer snapshots.
+export type WeaponType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export const PALM_FAN_WEAPON_ID = 10;
 
 export type BotPersonality = 'kind' | 'violent' | 'timid' | 'builder';
 
@@ -100,7 +102,14 @@ export const WEAPONS: readonly WeaponSpec[] = [
   { id: 5, code: 'SCALLION', damage: 28, reach: 4.15, knockback: 10.5, cooldown: 0.31, duration: 0.24, unlockPrice: 180 },
   { id: 6, code: 'DELIVERY', damage: 52, reach: 3.35, knockback: 17.5, cooldown: 0.62, duration: 0.36, unlockPrice: 420 },
   { id: 7, code: 'WAND', damage: 0, reach: 3.35, knockback: 4.5, cooldown: 0.34, duration: 0.26 },
+  { id: 8, code: 'FEATHER_DUSTER', damage: 24, reach: 3.55, knockback: 8.5, cooldown: 0.26, duration: 0.21, unlockPrice: 160 },
+  { id: 9, code: 'SOUP_LADLE', damage: 40, reach: 3.25, knockback: 15.5, cooldown: 0.43, duration: 0.29, unlockPrice: 280 },
+  { id: PALM_FAN_WEAPON_ID, code: 'PALM_FAN', damage: 27, reach: 3.45, knockback: 17.5, cooldown: 0.43, duration: 0.30, unlockPrice: 240 },
 ] as const;
+
+export function isWeaponType(value: number): value is WeaponType {
+  return Number.isInteger(value) && value >= 0 && value < WEAPONS.length;
+}
 
 export const WAND_SLOW_DURATION = 1.0;
 export const WAND_COLLAPSE_DURATION = 3.0;
@@ -206,6 +215,7 @@ export interface RiderRenderState {
   footWalkPhase?: number;
   footBlock?: number;
   footSwing?: number;
+  footFanSwing?: boolean; // melee only, not a block placement/break animation
   wandSlow?: number; // 0..1 remaining slow intensity/ratio during 1.0s slow
   wandCollapse?: number; // 0..1 (> 0 while collapsed on ground; 0 when normal)
   wandCollapseElapsed?: number; // 0..3.0s elapsed into 3.0s limp collapse

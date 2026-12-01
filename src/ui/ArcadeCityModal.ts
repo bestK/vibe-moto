@@ -12,6 +12,14 @@ import {
   type ArcadeRoomSpec,
 } from '../gameplay/arcade/arcadeTypes';
 import { SnowballArenaGame } from '../gameplay/arcade/SnowballArenaGame';
+import {
+  SNOW_FACES,
+  SNOW_HATS,
+  SNOW_SKINS,
+  loadSavedSnowCosmetics,
+  saveSnowCosmetics,
+  type SnowCosmeticLoadout,
+} from '../gameplay/arcade/snowball/snowballCosmetics';
 import { Cs16ArenaGame } from '../gameplay/arcade/Cs16ArenaGame';
 import { ArcadeMqttSync } from '../net/ArcadeMqttSync';
 import { getLang, onLangChange, t, type Lang } from '../i18n';
@@ -257,6 +265,8 @@ export class ArcadeCityModal {
   private readonly showcaseDescEl: HTMLParagraphElement;
   private readonly schematicEl: HTMLDivElement;
   private readonly keyguideEl: HTMLDivElement;
+  private readonly snowWardrobeEl: HTMLDivElement;
+  private snowCosmetics: SnowCosmeticLoadout = loadSavedSnowCosmetics();
   private readonly quickMatchBtn: HTMLButtonElement;
 
   // Lobby Right Room List DOM refs
@@ -506,6 +516,9 @@ export class ArcadeCityModal {
     this.keyguideEl = document.createElement('div');
     this.keyguideEl.className = 'vm-ac-keyguide';
 
+    this.snowWardrobeEl = document.createElement('div');
+    this.snowWardrobeEl.className = 'vm-ac-snow-wardrobe';
+
     this.quickMatchBtn = document.createElement('button');
     this.quickMatchBtn.type = 'button';
     this.quickMatchBtn.className = 'vm-ac-quick-btn';
@@ -517,6 +530,7 @@ export class ArcadeCityModal {
       this.showcaseDescEl,
       this.schematicEl,
       this.keyguideEl,
+      this.snowWardrobeEl,
       this.quickMatchBtn
     );
 
@@ -1374,7 +1388,11 @@ export class ArcadeCityModal {
           <div class="vm-ac-keyitem"><kbd class="vm-ac-keycap">DRAG / WHEEL</kbd><span>Orbit & Zoom</span></div>
         `;
       this.roomsHeadingEl.textContent = zh ? '雪球大作战房间 // 03' : 'SNOWBALL ROOMS // 03';
+      this.snowWardrobeEl.classList.remove('is-hidden');
+      this.snowCosmetics = loadSavedSnowCosmetics();
+      this.renderLobbySnowWardrobe(zh);
     } else {
+      this.snowWardrobeEl.classList.add('is-hidden');
       this.showcaseTagEl.textContent = 'MODE 02 // CLASSIC FPS';
       this.showcaseMetaEl.textContent = zh ? '第一人称射击 · CT vs T' : 'FIRST-PERSON · CT VS T';
       this.showcaseTitleEl.textContent = zh ? 'CS 1.6 竞技场' : 'CS 1.6 TACTICAL ARENA';
@@ -1406,6 +1424,72 @@ export class ArcadeCityModal {
 
     this.renderQuickMatchButton();
     this.renderRoomRows();
+  }
+
+  private renderLobbySnowWardrobe(zh: boolean): void {
+    const cur = this.snowCosmetics;
+    const activeSkin = SNOW_SKINS.find((s) => s.id === cur.skin) ?? SNOW_SKINS[0];
+    const activeHat = SNOW_HATS.find((h) => h.id === cur.hat) ?? SNOW_HATS[0];
+    const activeFace = SNOW_FACES.find((f) => f.id === cur.face) ?? SNOW_FACES[0];
+
+    const skinHtml = SNOW_SKINS.map(
+      (s) =>
+        `<button type="button" class="vm-ac-sw-dot ${s.id === cur.skin ? 'is-active' : ''}" data-sw-skin="${s.id}" title="${escapeHtml(zh ? s.nameZh : s.nameEn)}" style="background:${s.swatch}"></button>`
+    ).join('');
+
+    const hatHtml = SNOW_HATS.map(
+      (h) =>
+        `<button type="button" class="vm-ac-sw-pill ${h.id === cur.hat ? 'is-active' : ''}" data-sw-hat="${h.id}"><span class="vm-ac-sw-pip" style="background:${h.swatch}"></span>${escapeHtml(zh ? h.nameZh : h.nameEn)}</button>`
+    ).join('');
+
+    const faceHtml = SNOW_FACES.map(
+      (f) =>
+        `<button type="button" class="vm-ac-sw-pill ${f.id === cur.face ? 'is-active' : ''}" data-sw-face="${f.id}">${escapeHtml(zh ? f.nameZh : f.nameEn)}</button>`
+    ).join('');
+
+    this.snowWardrobeEl.innerHTML = `
+      <div class="vm-ac-sw-head">
+        <span>${zh ? '雪球装扮 // 皮肤 · 帽子 · 表情' : 'SNOWBALL STYLE // SKIN · HAT · FACE'}</span>
+        <span class="vm-ac-sw-summary">${escapeHtml(zh ? `${activeSkin.nameZh} · ${activeHat.nameZh} · ${activeFace.nameZh}` : `${activeSkin.nameEn} · ${activeHat.nameEn}`)}</span>
+      </div>
+      <div class="vm-ac-sw-row">
+        <span class="vm-ac-sw-lbl">${zh ? '皮肤' : 'SKIN'}</span>
+        <div class="vm-ac-sw-dots">${skinHtml}</div>
+      </div>
+      <div class="vm-ac-sw-row">
+        <span class="vm-ac-sw-lbl">${zh ? '帽子' : 'HAT'}</span>
+        <div class="vm-ac-sw-pills">${hatHtml}</div>
+      </div>
+      <div class="vm-ac-sw-row">
+        <span class="vm-ac-sw-lbl">${zh ? '表情' : 'FACE'}</span>
+        <div class="vm-ac-sw-pills">${faceHtml}</div>
+      </div>
+    `;
+
+    this.snowWardrobeEl.querySelectorAll<HTMLButtonElement>('[data-sw-skin]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.swSkin as SnowCosmeticLoadout['skin'];
+        this.snowCosmetics = { ...this.snowCosmetics, skin: id };
+        saveSnowCosmetics(this.snowCosmetics);
+        this.renderLobbySnowWardrobe(zh);
+      });
+    });
+    this.snowWardrobeEl.querySelectorAll<HTMLButtonElement>('[data-sw-hat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.swHat as SnowCosmeticLoadout['hat'];
+        this.snowCosmetics = { ...this.snowCosmetics, hat: id };
+        saveSnowCosmetics(this.snowCosmetics);
+        this.renderLobbySnowWardrobe(zh);
+      });
+    });
+    this.snowWardrobeEl.querySelectorAll<HTMLButtonElement>('[data-sw-face]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.swFace as SnowCosmeticLoadout['face'];
+        this.snowCosmetics = { ...this.snowCosmetics, face: id };
+        saveSnowCosmetics(this.snowCosmetics);
+        this.renderLobbySnowWardrobe(zh);
+      });
+    });
   }
 
   private renderQuickMatchButton(): void {
@@ -1570,11 +1654,13 @@ export class ArcadeCityModal {
           <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">WASD</kbd><span>滚动</span></span>
           <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE / 左键</kbd><span>极光冲刺</span></span>
           <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">拖拽 / C</kbd><span>视角 / 回正</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">B</kbd><span>雪球外观</span></span>
         `
         : `
           <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">WASD</kbd><span>Roll</span></span>
           <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="split" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">SPACE / LMB</kbd><span>Flare Boost</span></span>
           <span class="vm-ac-hint-chip vm-ac-hint-chip--action" data-hint="eject" data-ready="false"><span class="vm-ac-ready-dot"></span><kbd class="vm-ac-keycap">DRAG / C</kbd><span>Orbit / Center</span></span>
+          <span class="vm-ac-hint-chip"><kbd class="vm-ac-keycap">B</kbd><span>Style</span></span>
         `;
       this.snowSplitHintChip = this.controlsKeysEl.querySelector<HTMLSpanElement>('[data-hint="split"]');
       this.snowEjectHintChip = this.controlsKeysEl.querySelector<HTMLSpanElement>('[data-hint="eject"]');

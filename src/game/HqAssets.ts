@@ -83,19 +83,30 @@ export interface HqWeaponSlots {
   rightBat: THREE.Object3D | null;
   leftChain: THREE.Object3D | null;
   rightChain: THREE.Object3D | null;
-  leftStool: THREE.Object3D | null;
-  rightStool: THREE.Object3D | null;
-  leftPan: THREE.Object3D | null;
-  rightPan: THREE.Object3D | null;
-  leftScallion: THREE.Object3D | null;
-  rightScallion: THREE.Object3D | null;
-  leftDeliveryBox: THREE.Object3D | null;
-  rightDeliveryBox: THREE.Object3D | null;
-  leftWand: THREE.Object3D | null;
-  rightWand: THREE.Object3D | null;
+  custom: Partial<Record<CustomWeaponId, { left: THREE.Object3D | null; right: THREE.Object3D | null }>>;
 }
 
-export type CustomWeaponKind = 'stool' | 'pan' | 'scallion' | 'deliverybox' | 'wand';
+export const CUSTOM_WEAPON_VISUALS = [
+  { id: 3, kind: 'stool', scale: 1, viewScale: 0.72 },
+  { id: 4, kind: 'pan', scale: 1, viewScale: 0.78 },
+  { id: 5, kind: 'scallion', scale: 1, viewScale: 0.74 },
+  { id: 6, kind: 'deliverybox', scale: 1, viewScale: 0.68 },
+  { id: 7, kind: 'wand', scale: 1.08, viewScale: 0.86 },
+  { id: 8, kind: 'feather_duster', scale: 0.86, viewScale: 0.68 },
+  { id: 9, kind: 'soup_ladle', scale: 0.90, viewScale: 0.76 },
+  { id: 10, kind: 'palm_fan', scale: 0.86, viewScale: 0.62 },
+] as const;
+
+type CustomWeaponId = (typeof CUSTOM_WEAPON_VISUALS)[number]['id'];
+type CustomWeaponKind = (typeof CUSTOM_WEAPON_VISUALS)[number]['kind'];
+const HOUSEHOLD_WEAPON_FILES = {
+  feather_duster: 'weapon_feather_duster.glb',
+  soup_ladle: 'weapon_soup_ladle.glb',
+  palm_fan: 'weapon_palm_fan.glb',
+} as const;
+type HouseholdWeaponKind = keyof typeof HOUSEHOLD_WEAPON_FILES;
+const pendingHouseholdWeapons = new WeakMap<THREE.Object3D, HouseholdWeaponKind>();
+const householdWeaponLoads = new Map<HouseholdWeaponKind, Promise<THREE.Group | null>>();
 
 let _customWeaponMasters: Record<CustomWeaponKind, THREE.Group> | null = null;
 let _wandGlbMaster: THREE.Group | null = null;
@@ -111,11 +122,48 @@ function makeWeaponToonMat(color: number, specular = 0.28): THREE.MeshStandardMa
   });
 }
 
-/**
- * Procedural cel-shaded 3D models for unlockable Chinese highway comedy weapons
- * (handle anchored at origin, weapon body extending along +Y to match GLB bat/chain grip).
- */
-export function getCustomWeaponMaster(kind: CustomWeaponKind): THREE.Group {
+function makeHouseholdFallback(kind: HouseholdWeaponKind): THREE.Group {
+  const group = new THREE.Group();
+  const isLadle = kind === 'soup_ladle';
+  const isDuster = kind === 'feather_duster';
+  const grip = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.022, 0.025, isDuster ? 0.60 : 0.34, 10),
+    makeWeaponToonMat(isLadle ? 0x39756e : 0xac6738, 0.15)
+  );
+  grip.position.y = isDuster ? 0.15 : 0.03;
+  group.add(grip);
+  const headGeo = new THREE.SphereGeometry(1, 12, 8);
+  if (isDuster) {
+    const colors = [0xa45131, 0x77402e, 0xbd8251];
+    for (let i = 0; i < 3; i++) {
+      const feather = new THREE.Mesh(headGeo, makeWeaponToonMat(colors[i], 0.10));
+      feather.scale.set(0.066, i === 1 ? 0.256 : 0.218, 0.046);
+      feather.position.set((i - 1) * 0.088, i === 1 ? 0.68 : 0.64, 0);
+      feather.rotation.z = (1 - i) * 0.44;
+      group.add(feather);
+    }
+  } else if (isLadle) {
+    const steel = makeWeaponToonMat(0xc1ccd1, 0.58);
+    const shank = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.017, 0.30, 8), steel);
+    shank.position.y = 0.265;
+    const cup = new THREE.Mesh(headGeo, steel);
+    cup.scale.set(0.175, 0.195, 0.080);
+    cup.position.y = 0.56;
+    group.add(shank, cup);
+  } else {
+    const rim = new THREE.Mesh(headGeo, makeWeaponToonMat(0x993f31, 0.13));
+    rim.scale.set(0.298, 0.301, 0.024);
+    rim.position.y = 0.455;
+    const leaf = new THREE.Mesh(headGeo, makeWeaponToonMat(0xd6af63, 0.10));
+    leaf.scale.set(0.282, 0.286, 0.026);
+    leaf.position.y = 0.455;
+    group.add(rim, leaf);
+  }
+  return group;
+}
+
+/** Procedural weapons and fallbacks share the same palm origin and +Y blade axis. */
+function getCustomWeaponMaster(kind: CustomWeaponKind): THREE.Group {
   if (!_customWeaponMasters) {
     // 1. Folding Stool (折凳 — 红色凳面 + 银色交叉金属折叠腿)
     const stool = new THREE.Group();
@@ -398,7 +446,12 @@ export function getCustomWeaponMaster(kind: CustomWeaponKind): THREE.Group {
       }
     });
 
-    _customWeaponMasters = { stool, pan, scallion, deliverybox, wand };
+    _customWeaponMasters = {
+      stool, pan, scallion, deliverybox, wand,
+      feather_duster: makeHouseholdFallback('feather_duster'),
+      soup_ladle: makeHouseholdFallback('soup_ladle'),
+      palm_fan: makeHouseholdFallback('palm_fan'),
+    };
   }
   return _customWeaponMasters[kind];
 }
@@ -548,7 +601,37 @@ export function cloneCustomWeaponMesh(kind: CustomWeaponKind): THREE.Group {
     }
     return wrapper;
   }
+  if (kind === 'feather_duster' || kind === 'soup_ladle' || kind === 'palm_fan') {
+    const wrapper = new THREE.Group();
+    wrapper.name = `custom_weapon_${kind}`;
+    pendingHouseholdWeapons.set(wrapper, kind);
+    return wrapper;
+  }
   return getCustomWeaponMaster(kind).clone(true);
+}
+
+export function setCustomWeaponVisible(slot: THREE.Object3D | null | undefined, visible: boolean): void {
+  if (!slot || slot.visible === visible) return;
+  slot.visible = visible;
+  if (!visible) return;
+
+  // Pixel rigs use the model group directly; viewmodels and bone rigs wrap it once.
+  const wrapper = pendingHouseholdWeapons.has(slot) ? slot : slot.children[0];
+  const kind = wrapper && pendingHouseholdWeapons.get(wrapper);
+  if (!kind) return;
+  pendingHouseholdWeapons.delete(wrapper);
+  wrapper.add(getCustomWeaponMaster(kind).clone(true));
+  let load = householdWeaponLoads.get(kind);
+  if (!load) {
+    const loader = _sharedAvatarLoader ?? (_sharedAvatarLoader = new GLTFLoader());
+    load = loadOptionalGlbScene(loader, HOUSEHOLD_WEAPON_FILES[kind]).then((scene) =>
+      scene ? prepareWeaponMaster(scene) : null
+    );
+    householdWeaponLoads.set(kind, load);
+  }
+  void load.then((master) => {
+    if (master) wrapper.clear().add(master.clone(true));
+  });
 }
 
 /**
@@ -2388,16 +2471,19 @@ export function cloneHqHumanCharacter(
   root.updateMatrixWorld(true);
   const attachHandWeapon = (
     bone: THREE.Bone | undefined,
-    src: THREE.Group | null,
     sideSign: 1 | -1,
-    kind: 'fist' | 'bat' | 'chain' | CustomWeaponKind
+    kind: 'fist' | 'bat' | 'chain' | CustomWeaponKind,
+    src?: THREE.Group | null
   ): THREE.Object3D | null => {
-    if (!bone || !src) return null;
+    if (!bone) return null;
+    const wMesh = kind === 'fist' || kind === 'bat' || kind === 'chain'
+      ? src?.clone(true)
+      : cloneCustomWeaponMesh(kind);
+    if (!wMesh) return null;
     const wScale = new THREE.Vector3();
     bone.getWorldScale(wScale);
     const invS = 1 / Math.max(0.01, wScale.x);
     const holder = new THREE.Group();
-    const wMesh = kind === 'wand' ? cloneCustomWeaponMesh('wand') : src.clone(true);
     if (kind === 'fist') {
       // Brass knuckles: 4 finger rings align along bone X, spikes extend outward along +Y, back-of-hand armor sits on +Z
       holder.scale.setScalar(invS);
@@ -2430,24 +2516,23 @@ export function cloneHqHumanCharacter(
     return holder;
   };
 
+  const leftHand = bones['handl'];
+  const rightHand = bones['handr'];
   const weapons: HqWeaponSlots = {
-    leftFist: attachHandWeapon(bones['handl'], bank.weaponFistScene, 1, 'fist'),
-    rightFist: attachHandWeapon(bones['handr'], bank.weaponFistScene, -1, 'fist'),
-    leftBat: attachHandWeapon(bones['handl'], bank.weaponBatScene, 1, 'bat'),
-    rightBat: attachHandWeapon(bones['handr'], bank.weaponBatScene, -1, 'bat'),
-    leftChain: attachHandWeapon(bones['handl'], bank.weaponChainScene, 1, 'chain'),
-    rightChain: attachHandWeapon(bones['handr'], bank.weaponChainScene, -1, 'chain'),
-    leftStool: attachHandWeapon(bones['handl'], getCustomWeaponMaster('stool'), 1, 'stool'),
-    rightStool: attachHandWeapon(bones['handr'], getCustomWeaponMaster('stool'), -1, 'stool'),
-    leftPan: attachHandWeapon(bones['handl'], getCustomWeaponMaster('pan'), 1, 'pan'),
-    rightPan: attachHandWeapon(bones['handr'], getCustomWeaponMaster('pan'), -1, 'pan'),
-    leftScallion: attachHandWeapon(bones['handl'], getCustomWeaponMaster('scallion'), 1, 'scallion'),
-    rightScallion: attachHandWeapon(bones['handr'], getCustomWeaponMaster('scallion'), -1, 'scallion'),
-    leftDeliveryBox: attachHandWeapon(bones['handl'], getCustomWeaponMaster('deliverybox'), 1, 'deliverybox'),
-    rightDeliveryBox: attachHandWeapon(bones['handr'], getCustomWeaponMaster('deliverybox'), -1, 'deliverybox'),
-    leftWand: attachHandWeapon(bones['handl'], getCustomWeaponMaster('wand'), 1, 'wand'),
-    rightWand: attachHandWeapon(bones['handr'], getCustomWeaponMaster('wand'), -1, 'wand'),
+    leftFist: attachHandWeapon(leftHand, 1, 'fist', bank.weaponFistScene),
+    rightFist: attachHandWeapon(rightHand, -1, 'fist', bank.weaponFistScene),
+    leftBat: attachHandWeapon(leftHand, 1, 'bat', bank.weaponBatScene),
+    rightBat: attachHandWeapon(rightHand, -1, 'bat', bank.weaponBatScene),
+    leftChain: attachHandWeapon(leftHand, 1, 'chain', bank.weaponChainScene),
+    rightChain: attachHandWeapon(rightHand, -1, 'chain', bank.weaponChainScene),
+    custom: {},
   };
+  for (const { id, kind } of CUSTOM_WEAPON_VISUALS) {
+    weapons.custom[id] = {
+      left: attachHandWeapon(leftHand, 1, kind),
+      right: attachHandWeapon(rightHand, -1, kind),
+    };
+  }
 
   const gripMorphMeshes: THREE.Mesh[] = [];
   model.traverse((obj) => {
@@ -2505,27 +2590,18 @@ export function setHqHumanWeaponVisual(
   const isFist = visible && weapon === 0;
   const isBat = visible && weapon === 1;
   const isChain = visible && weapon === 2;
-  const isStool = visible && weapon === 3;
-  const isPan = visible && weapon === 4;
-  const isScallion = visible && weapon === 5;
-  const isDeliveryBox = visible && weapon === 6;
-  const isWand = visible && weapon === 7;
   if (w.leftFist) w.leftFist.visible = isFist && (attackSide === 1 || attackSide === 0);
   if (w.rightFist) w.rightFist.visible = isFist && (attackSide === 2 || attackSide === 0);
   if (w.leftBat) w.leftBat.visible = isBat && attackSide === 1;
   if (w.rightBat) w.rightBat.visible = isBat && attackSide !== 1;
   if (w.leftChain) w.leftChain.visible = isChain && attackSide === 1;
   if (w.rightChain) w.rightChain.visible = isChain && attackSide !== 1;
-  if (w.leftStool) w.leftStool.visible = isStool && attackSide === 1;
-  if (w.rightStool) w.rightStool.visible = isStool && attackSide !== 1;
-  if (w.leftPan) w.leftPan.visible = isPan && attackSide === 1;
-  if (w.rightPan) w.rightPan.visible = isPan && attackSide !== 1;
-  if (w.leftScallion) w.leftScallion.visible = isScallion && attackSide === 1;
-  if (w.rightScallion) w.rightScallion.visible = isScallion && attackSide !== 1;
-  if (w.leftDeliveryBox) w.leftDeliveryBox.visible = isDeliveryBox && attackSide === 1;
-  if (w.rightDeliveryBox) w.rightDeliveryBox.visible = isDeliveryBox && attackSide !== 1;
-  if (w.leftWand) w.leftWand.visible = isWand && attackSide === 1;
-  if (w.rightWand) w.rightWand.visible = isWand && attackSide !== 1;
+  for (const { id } of CUSTOM_WEAPON_VISUALS) {
+    const slots = w.custom[id];
+    const show = visible && weapon === id;
+    setCustomWeaponVisible(slots?.left, show && attackSide === 1);
+    setCustomWeaponVisible(slots?.right, show && attackSide !== 1);
+  }
 }
 
 const _tmpDeltaQ = new THREE.Quaternion();

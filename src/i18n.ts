@@ -576,6 +576,9 @@ const WEAPON_NAMES: Readonly<Record<Lang, Readonly<Record<WeaponType, string>>>>
     5: '山东大葱',
     6: '外卖箱',
     7: 'AV棒',
+    8: '鸡毛掸子',
+    9: '汤勺',
+    10: '蒲扇',
   },
   en: {
     0: 'FIST',
@@ -586,6 +589,9 @@ const WEAPON_NAMES: Readonly<Record<Lang, Readonly<Record<WeaponType, string>>>>
     5: 'SCALLION',
     6: 'BOX',
     7: 'MAGIC WAND',
+    8: 'FEATHER DUSTER',
+    9: 'SOUP LADLE',
+    10: 'PALM FAN',
   },
 };
 
