@@ -23,7 +23,25 @@ export type TacticalIconId =
   | 'ctl_skill_cast'
   | 'ctl_build_mode'
   | 'ctl_clear'
-  | 'weapon_wand';
+  | 'weapon_wand'
+  | 'ticket'
+  | 'target'
+  | 'arcade'
+  | 'temple'
+  | 'compass'
+  | 'handshake'
+  | 'gear'
+  | 'crown'
+  | 'meteor'
+  | 'vortex'
+  | 'gem'
+  | 'ice'
+  | 'brick'
+  | 'trophy'
+  | 'sword'
+  | 'orb'
+  | 'star'
+  | 'pushpin';
 
 type LegacyPixelIconId =
   | 'edit'
@@ -259,6 +277,115 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
     '<rect x="11.2" y="14.9" width="1.6" height="1.1" rx="0.3" fill="#38e2d4"/>' +
     '<circle cx="12" cy="18.5" r="0.9" fill="#ff3b8d"/>' +
     '</g>',
+
+  // Teleport / transit ticket stub with side notches & perforation
+  ticket:
+    '<path d="M3 7.2a1.8 1.8 0 0 1 1.8-1.8h14.4A1.8 1.8 0 0 1 21 7.2v2.4a2.4 2.4 0 0 0 0 4.8v2.4a1.8 1.8 0 0 1-1.8 1.8H4.8A1.8 1.8 0 0 1 3 16.8v-2.4a2.4 2.4 0 0 0 0-4.8V7.2Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="currentColor" fill-opacity="0.16"/>' +
+    '<path d="M9.4 6.2v2.1M9.4 10.9v2.2M9.4 15.7v2.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.72"/>' +
+    '<path d="M14.8 9.2l.8 1.9 2 .2-1.5 1.3.4 2-1.7-1-1.7 1 .4-2-1.5-1.3 2-.2.8-1.9Z" fill="currentColor"/>',
+
+  // Center-on-self tactical target reticle
+  target:
+    '<circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.12"/>' +
+    '<circle cx="12" cy="12" r="3.4" stroke="currentColor" stroke-width="1.7"/>' +
+    '<circle cx="12" cy="12" r="1.4" fill="currentColor"/>' +
+    '<path d="M12 2.2v3M12 18.8v3M2.2 12h3M18.8 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+
+  // Arcade / slot cabinet silhouette with 3 reel pips & lever
+  arcade:
+    '<rect x="3.5" y="4" width="14.5" height="16" rx="2.4" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/>' +
+    '<rect x="6" y="7" width="9.5" height="5.2" rx="1" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.22"/>' +
+    '<path d="M9.2 7v5.2M12.3 7v5.2" stroke="currentColor" stroke-width="1.3" opacity="0.75"/>' +
+    '<path d="M7.2 15.6h7.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+    '<path d="M18 11.5h2.2V7.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<circle cx="20.2" cy="6.6" r="1.5" fill="currentColor"/>',
+
+  // Classical sanctuary / relic temple with pediment & 3 columns
+  temple:
+    '<path d="M3.2 9.2L12 3.4l8.8 5.8H3.2Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="currentColor" fill-opacity="0.24"/>' +
+    '<path d="M6.4 9.5v8M12 9.5v8M17.6 9.5v8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>' +
+    '<path d="M3.2 17.8h17.6M2.2 20.4h19.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>',
+
+  // Navigation compass with cardinal bezel & NE/SW needle
+  compass:
+    '<circle cx="12" cy="12" r="8.6" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.12"/>' +
+    '<polygon points="15.8,8.2 13.4,13.4 8.2,15.8 10.6,10.6" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="currentColor" fill-opacity="0.28"/>' +
+    '<polygon points="15.8,8.2 13.4,13.4 10.6,10.6" fill="currentColor"/>' +
+    '<circle cx="12" cy="12" r="1.2" fill="currentColor"/>',
+
+  // Co-op handshake / linked pair emblem
+  handshake:
+    '<path d="M2.6 10.4l3.5-3.5a2.1 2.1 0 0 1 2.8-.1l2.5 2.1h2.4a2 2 0 0 1 1.4.6l3.2 3.2a1.7 1.7 0 0 1-2.4 2.4l-1.5-1.5" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="currentColor" fill-opacity="0.14"/>' +
+    '<path d="M21.4 10.4l-3.5-3.5a2.1 2.1 0 0 0-2.8-.1l-2.3 1.9" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M5.4 13.2l3.8 3.8a1.9 1.9 0 0 0 2.7 0l3.7-3.7" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M9.6 15.2l1.6 1.6M12.2 13.9l1.6 1.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.8"/>',
+
+  // Precision 8-tooth settings cogwheel
+  gear:
+    '<circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="2"/>' +
+    '<path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>' +
+    '<circle cx="12" cy="12" r="6.4" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/>',
+
+  // 3-peak royal crown with jewel pips
+  crown:
+    '<path d="M3.2 17.6L4.4 7.8l4.4 4.1L12 5.4l3.2 6.5 4.4-4.1 1.2 9.8H3.2Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="currentColor" fill-opacity="0.24"/>' +
+    '<path d="M4.2 20h15.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>' +
+    '<circle cx="12" cy="14.2" r="1.2" fill="currentColor"/>',
+
+  // Blazing diagonal meteor core with speed trails
+  meteor:
+    '<circle cx="8.6" cy="15.4" r="4.4" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.28"/>' +
+    '<circle cx="8" cy="16" r="1.6" fill="currentColor"/>' +
+    '<path d="M12 11.4l8.6-8.2M8.2 9.2l6.2-5.9M14.8 15.8l5.9-6.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+    '<path d="M11.6 14.2l5.2-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.65"/>',
+
+  // Arcane vortex spiral swirl
+  vortex:
+    '<path d="M12 12c0-1.6 1.5-2.6 2.9-2.2 2 .6 2.8 3 1.9 5-1.2 2.6-4.5 3.7-7.2 2.4-3.3-1.6-4.6-5.7-2.9-9.1 1.9-3.9 6.8-5.4 10.8-3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+    '<path d="M12 12c0 1.6-1.5 2.6-2.9 2.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity="0.8"/>' +
+    '<circle cx="12" cy="12" r="1.5" fill="currentColor"/>',
+
+  // Faceted cut crystal gem
+  gem:
+    '<polygon points="6.4,4.2 17.6,4.2 21,9.4 12,20.2 3,9.4" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="currentColor" fill-opacity="0.18"/>' +
+    '<path d="M3.4 9.4h17.2M8.5 4.4l-1.3 5 4.8 10.6M15.5 4.4l1.3 5L12 20" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" opacity="0.85"/>',
+
+  // Hexagonal frost / ice crystal
+  ice:
+    '<path d="M12 2.5v19M3.8 7.25l16.4 9.5M20.2 7.25l-16.4 9.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>' +
+    '<path d="M9.6 4.8L12 7l2.4-2.2M9.6 19.2L12 17l2.4 2.2M4.6 10.4L7.6 9.5 6.8 6.5M19.4 13.6l-3 .9.8 3M19.4 10.4l-3-.9.8-3M4.6 13.6l3 .9-.8 3" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>',
+
+  // Staggered masonry brick block (build mode)
+  brick:
+    '<rect x="2.8" y="4.5" width="18.4" height="15" rx="1.8" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.16"/>' +
+    '<path d="M2.8 9.5h18.4M2.8 14.5h18.4M9 4.5v5M15.2 9.5v5M9 14.5v5" stroke="currentColor" stroke-width="1.75"/>',
+
+  // Championship trophy cup
+  trophy:
+    '<path d="M7 4h10v5.5a5 5 0 0 1-10 0V4Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="currentColor" fill-opacity="0.22"/>' +
+    '<path d="M7 5.8H4.2a1.5 1.5 0 0 0-1.5 1.5v1.2a3.3 3.3 0 0 0 3.3 3.3H7M17 5.8h2.8a1.5 1.5 0 0 1 1.5 1.5v1.2a3.3 3.3 0 0 1-3.3 3.3H17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M12 14.5v4.5M8.2 19.8h7.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>',
+
+  // Crossed tactical swords / combat blade
+  sword:
+    '<path d="M14.5 3.6l5.9-.2-.2 5.9-8.8 8.8-5.7-5.7 8.8-8.8Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" fill="currentColor" fill-opacity="0.22"/>' +
+    '<path d="M4.2 14.8l5 5M6.7 17.3L3.4 20.6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>' +
+    '<path d="M11.6 9.8l5.2-3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.72"/>',
+
+  // Arcane crystal orb on pedestal
+  orb:
+    '<circle cx="12" cy="10.2" r="6.6" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.2"/>' +
+    '<path d="M8.8 8.4a3.8 3.8 0 0 1 4.2-1.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.88"/>' +
+    '<circle cx="13.8" cy="11.2" r="1.3" fill="currentColor"/>' +
+    '<path d="M7.6 19.6h8.8M9.2 17.1l1 2.5M14.8 17.1l-1 2.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>',
+
+  // Celestial 4-point crit burst star
+  star:
+    '<path d="M12 2.4l2.4 6.6 6.8.6-5.2 4.3 1.7 6.7-5.7-3.7-5.7 3.7 1.7-6.7-5.2-4.3 6.8-.6L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" fill="currentColor" fill-opacity="0.24"/>',
+
+  // Angled pushpin / marker tack
+  pushpin:
+    '<path d="M14.4 3.4l6.2 6.2-1.8 1.8-1.4-.6-3.7 3.7.8 2.4-1.6 1.6-4.2-4.2-5.1 5.1-1.2-1.2 5.1-5.1-4.2-4.2 1.6-1.6 2.4.8 3.7-3.7-.6-1.4 1.8-1.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="currentColor" fill-opacity="0.24"/>',
 };
 
 /**

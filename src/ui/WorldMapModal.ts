@@ -6,7 +6,27 @@ import {
   type MapMarker,
   type NamedBuilding,
 } from '../net/ServerClient';
-import { getPixelIconSvg } from './PixelIcons';
+import { getPixelIconSvg, type PixelIconId } from './PixelIcons';
+
+function setIconLabel(
+  el: HTMLElement,
+  iconId: PixelIconId,
+  label: string,
+  iconClass = 'vm-icon-xs'
+): void {
+  el.innerHTML = getPixelIconSvg(iconId, iconClass);
+  const textSpan = document.createElement('span');
+  textSpan.textContent = label;
+  el.appendChild(textSpan);
+}
+
+function setIconOnly(
+  el: HTMLElement,
+  iconId: PixelIconId,
+  iconClass = 'vm-icon-xs'
+): void {
+  el.innerHTML = getPixelIconSvg(iconId, iconClass);
+}
 
 export type WorldMapTab = 'markers' | 'buildings' | 'intruders' | 'players';
 
@@ -380,7 +400,7 @@ export class WorldMapModal {
     this.cancelNavBtn.type = 'button';
     this.cancelNavBtn.className = 'vm-home-room-pill vm-map-nav-cancel';
     this.cancelNavBtn.style.display = 'none';
-    this.cancelNavBtn.textContent = '🧭 取消';
+    setIconLabel(this.cancelNavBtn, 'compass', '取消');
     this.cancelNavBtn.addEventListener('click', () => {
       this.cb.onCancelNavigation?.();
     });
@@ -399,7 +419,7 @@ export class WorldMapModal {
     statusWrap.append(this.cancelNavBtn, this.tpPillEl, closeBtn);
     head.append(titleWrap, statusWrap);
 
-    // Mobile top 2-button pill switcher: 🗺️ 地图 | 📍 地点
+    // Mobile top 2-button pill switcher: Map | Places
     const mobileSwitch = document.createElement('div');
     mobileSwitch.className = 'vm-map-mobile-switch';
     mobileSwitch.setAttribute('role', 'tablist');
@@ -408,14 +428,14 @@ export class WorldMapModal {
     this.mobileMapTabBtn.type = 'button';
     this.mobileMapTabBtn.className = 'vm-map-mobile-switch-btn';
     this.mobileMapTabBtn.dataset.view = 'map';
-    this.mobileMapTabBtn.textContent = '🗺️ 地图';
+    setIconLabel(this.mobileMapTabBtn, 'map', '地图');
     this.mobileMapTabBtn.addEventListener('click', () => this.setMobileView('map'));
 
     this.mobilePanelTabBtn = document.createElement('button');
     this.mobilePanelTabBtn.type = 'button';
     this.mobilePanelTabBtn.className = 'vm-map-mobile-switch-btn';
     this.mobilePanelTabBtn.dataset.view = 'panel';
-    this.mobilePanelTabBtn.textContent = '📍 地点';
+    setIconLabel(this.mobilePanelTabBtn, 'pin', '地点');
     this.mobilePanelTabBtn.addEventListener('click', () => this.setMobileView('panel'));
 
     mobileSwitch.append(this.mobileMapTabBtn, this.mobilePanelTabBtn);
@@ -481,6 +501,9 @@ export class WorldMapModal {
 
     this.selCoordEl = document.createElement('span');
     this.selCoordEl.className = 'vm-map-sel-coord';
+    this.selCoordEl.style.display = 'inline-flex';
+    this.selCoordEl.style.alignItems = 'center';
+    this.selCoordEl.style.gap = '4px';
 
     const selTpBtn = document.createElement('button');
     selTpBtn.type = 'button';
@@ -597,7 +620,7 @@ export class WorldMapModal {
     const quickCenterBtn = document.createElement('button');
     quickCenterBtn.type = 'button';
     quickCenterBtn.className = 'vm-home-btn vm-map-quick-btn';
-    quickCenterBtn.textContent = '🎯 回自己';
+    setIconLabel(quickCenterBtn, 'target', '回自己');
     quickCenterBtn.addEventListener('click', () => {
       this.metersPerPx = DEFAULT_METERS_PER_PX;
       this.centerOnPlayer();
@@ -606,7 +629,7 @@ export class WorldMapModal {
     this.quickMarkBtn = document.createElement('button');
     this.quickMarkBtn.type = 'button';
     this.quickMarkBtn.className = 'vm-home-btn vm-home-btn-public vm-map-quick-btn';
-    this.quickMarkBtn.textContent = '📌 标记选点';
+    setIconLabel(this.quickMarkBtn, 'pushpin', '标记选点');
     this.quickMarkBtn.addEventListener('click', () => {
       const hasSel = this.selectedWx !== null && this.selectedWs !== null;
       const wx = hasSel ? this.selectedWx! : this.snapshot.playerWx;
@@ -621,7 +644,7 @@ export class WorldMapModal {
     this.coordToggleBtn = document.createElement('button');
     this.coordToggleBtn.type = 'button';
     this.coordToggleBtn.className = 'vm-home-btn vm-map-quick-btn';
-    this.coordToggleBtn.textContent = '🧭 坐标';
+    setIconLabel(this.coordToggleBtn, 'compass', '坐标');
     this.coordToggleBtn.addEventListener('click', () => {
       this.setCoordBarOpen(!this.coordBarOpen);
     });
@@ -636,7 +659,7 @@ export class WorldMapModal {
       '<span style="color:#38e2ff">● 玩家</span>' +
       '<span style="color:#5fe3a0">◆ 资源</span>' +
       '<span style="color:#78b4f8">■ 建筑</span>' +
-      '<span style="color:#ff6b6b">⚠ 入侵</span>';
+      `<span style="color:#ff6b6b;display:inline-flex;align-items:center;gap:3px">${getPixelIconSvg('warning', 'vm-icon-xs')}<span>入侵</span></span>`;
 
     mapCol.append(mapToolbar, canvasWrap, this.selBarEl, this.coordBarEl, quickBar, legend);
 
@@ -885,7 +908,7 @@ export class WorldMapModal {
 
     if (tp > 0 || intruderCount > 0) {
       this.tpPillEl.style.display = 'inline-flex';
-      this.tpPillEl.textContent = `🎫 ${tp}`;
+      setIconLabel(this.tpPillEl, 'ticket', String(tp));
       this.tpPillEl.title = isZh ? `传送卡 ${tp} 张` : `Teleport cards: ${tp}`;
     } else {
       this.tpPillEl.style.display = 'none';
@@ -895,7 +918,7 @@ export class WorldMapModal {
     if (nav) {
       this.cancelNavBtn.style.display = 'inline-flex';
       this.cancelNavBtn.title = isZh ? `取消导航：${nav.name}` : `Cancel nav: ${nav.name}`;
-      this.cancelNavBtn.textContent = isZh ? '🧭 取消导航' : '🧭 STOP NAV';
+      setIconLabel(this.cancelNavBtn, 'compass', isZh ? '取消导航' : 'STOP NAV');
     } else {
       this.cancelNavBtn.style.display = 'none';
     }
@@ -926,12 +949,9 @@ export class WorldMapModal {
       }
     }
 
-    // Crisp 2-button mobile switcher: 🗺️ 地图 | 📍 地点 (never mentions 玩家!)
-    this.mobileMapTabBtn.textContent = isZh ? '🗺️ 地图' : '🗺️ MAP';
-    this.mobilePanelTabBtn.textContent = '';
-    const panelLbl = document.createElement('span');
-    panelLbl.textContent = isZh ? '📍 地点' : '📍 PLACES';
-    this.mobilePanelTabBtn.appendChild(panelLbl);
+    // Crisp 2-button mobile switcher: Map | Places (never mentions 玩家!)
+    setIconLabel(this.mobileMapTabBtn, 'map', isZh ? '地图' : 'MAP');
+    setIconLabel(this.mobilePanelTabBtn, 'pin', isZh ? '地点' : 'PLACES');
     if (intruderCount > 0) {
       const alertDot = document.createElement('span');
       alertDot.className = 'vm-map-tab-badge';
@@ -956,16 +976,16 @@ export class WorldMapModal {
       const rz = Math.round(this.selectedWs);
       this.coordBadgeEl.textContent = isZh ? `选点 X:${rx} Z:${rz}` : `PIN X:${rx} Z:${rz}`;
       this.coordBadgeEl.classList.add('is-selected');
-      this.selCoordEl.textContent = `📍 (${rx}, ${rz})`;
+      setIconLabel(this.selCoordEl, 'pin', `(${rx}, ${rz})`);
       this.selBarEl.classList.add('is-open');
-      this.quickMarkBtn.textContent = isZh ? '📌 标记选点' : '📌 PIN POINT';
+      setIconLabel(this.quickMarkBtn, 'pushpin', isZh ? '标记选点' : 'PIN POINT');
     } else {
       const px = Math.round(this.snapshot.playerWx);
       const pz = Math.round(wrapTrackS(this.snapshot.playerWs));
       this.coordBadgeEl.textContent = `X:${px} Z:${pz}`;
       this.coordBadgeEl.classList.remove('is-selected');
       this.selBarEl.classList.remove('is-open');
-      this.quickMarkBtn.textContent = isZh ? '📌 标记选点' : '📌 PIN HERE';
+      setIconLabel(this.quickMarkBtn, 'pushpin', isZh ? '标记选点' : 'PIN HERE');
     }
   }
 
@@ -1318,7 +1338,7 @@ export class WorldMapModal {
         ctx.lineWidth = 1.5;
         ctx.strokeRect(p.sx - 5, p.sy - 5, 10, 10);
         pendingLabels.push({
-          text: `🏠 ${nb.name}`,
+          text: nb.name,
           x: p.sx + 9,
           y: p.sy,
           textColor: '#ffe4b5',
@@ -1444,7 +1464,7 @@ export class WorldMapModal {
         ctx.restore();
 
         pendingLabels.push({
-          text: `⚠ ${rec.intruderName}${rec.online ? '' : '(离线)'}`,
+          text: `! ${rec.intruderName}${rec.online ? '' : '(离线)'}`,
           x: lp.sx + 10,
           y: lp.sy - 2,
           textColor: '#ffb8be',
@@ -1506,7 +1526,7 @@ export class WorldMapModal {
         ctx.restore();
 
         pendingLabels.push({
-          text: `🧭 ${navTarget.name}`,
+          text: `${getLang() === 'zh' ? '导航' : 'NAV'}: ${navTarget.name}`,
           x: nt.sx + 12,
           y: nt.sy,
           textColor: '#ffe0b2',
@@ -1553,7 +1573,7 @@ export class WorldMapModal {
       ctx.restore();
 
       pendingLabels.push({
-        text: `🏛️ 联机遗迹 W${activeRelic.wave} · ${activeRelic.coopCount}人 (${hpPct}%)`,
+        text: `联机遗迹 W${activeRelic.wave} · ${activeRelic.coopCount}人 (${hpPct}%)`,
         x: rp.sx + 13,
         y: rp.sy - 2,
         textColor: '#b5f3ff',
@@ -1773,6 +1793,7 @@ export class WorldMapModal {
 
   private createPlaceItemCard(opts: {
     title: string;
+    icon?: PixelIconId;
     coords: string;
     dotColor?: string;
     titleAccent?: 'gold' | 'default';
@@ -1801,7 +1822,11 @@ export class WorldMapModal {
     const title = document.createElement('span');
     title.className =
       opts.titleAccent === 'gold' ? 'vm-map-item-title is-gold' : 'vm-map-item-title';
-    title.textContent = opts.title;
+    if (opts.icon) {
+      setIconLabel(title, opts.icon, opts.title);
+    } else {
+      title.textContent = opts.title;
+    }
     left.appendChild(title);
 
     const coord = document.createElement('span');
@@ -1828,7 +1853,7 @@ export class WorldMapModal {
     const locBtn = document.createElement('button');
     locBtn.type = 'button';
     locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
-    locBtn.textContent = '📍';
+    setIconOnly(locBtn, 'pin');
     locBtn.title = isZh ? '在地图定位' : 'Locate on map';
     locBtn.setAttribute('aria-label', locBtn.title);
     locBtn.addEventListener('click', opts.onLocate);
@@ -1864,7 +1889,7 @@ export class WorldMapModal {
 
       const title = document.createElement('div');
       title.className = 'vm-map-shortcut-title';
-      title.textContent = `🏛️ 联机遗迹 W${activeRelic.wave}`;
+      setIconLabel(title, 'temple', `联机遗迹 W${activeRelic.wave}`);
 
       const meta = document.createElement('div');
       meta.className = 'vm-map-shortcut-meta';
@@ -1899,7 +1924,7 @@ export class WorldMapModal {
       const locBtn = document.createElement('button');
       locBtn.type = 'button';
       locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
-      locBtn.textContent = '📍';
+      setIconOnly(locBtn, 'pin');
       locBtn.title = isZh ? '定位' : 'Locate';
       locBtn.setAttribute('aria-label', locBtn.title);
       locBtn.addEventListener('click', () => {
@@ -1923,7 +1948,7 @@ export class WorldMapModal {
 
       const title = document.createElement('div');
       title.className = 'vm-map-shortcut-title';
-      title.textContent = `🎰 ${arcadeLabel}`;
+      setIconLabel(title, 'arcade', arcadeLabel);
 
       const actions = document.createElement('div');
       actions.className = 'vm-map-shortcut-actions';
@@ -2248,7 +2273,8 @@ export class WorldMapModal {
     const named = this.snapshot.namedBuildings ?? [];
     for (const nb of named) {
       const card = this.createPlaceItemCard({
-        title: `🏠 ${nb.name}`,
+        icon: 'home',
+        title: nb.name,
         coords: `(${nb.gx}, ${nb.gz})`,
         titleAccent: 'gold',
         onTeleport: () => {
@@ -2383,7 +2409,7 @@ export class WorldMapModal {
         const locBtn = document.createElement('button');
         locBtn.type = 'button';
         locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
-        locBtn.textContent = '📍';
+        setIconOnly(locBtn, 'pin');
         locBtn.title = isZh ? '在地图定位' : 'Locate on map';
         locBtn.setAttribute('aria-label', locBtn.title);
         locBtn.addEventListener('click', () => this.focusPoint(c.wx, c.ws, true));
@@ -2416,7 +2442,7 @@ export class WorldMapModal {
     const countEl = document.createElement('span');
     countEl.className = 'vm-map-shortcut-title';
     countEl.style.color = cards > 0 ? 'var(--vm-cyan)' : 'var(--vm-crimson)';
-    countEl.textContent = isZh ? `🎫 传送卡: ${cards}` : `🎫 Cards: ${cards}`;
+    setIconLabel(countEl, 'ticket', isZh ? `传送卡: ${cards}` : `Cards: ${cards}`);
     bar.appendChild(countEl);
 
     if (this.cb.onOpenShop) {
@@ -2464,7 +2490,7 @@ export class WorldMapModal {
       const nameEl = document.createElement('span');
       nameEl.className = 'vm-map-item-title';
       nameEl.style.color = 'var(--vm-crimson)';
-      nameEl.textContent = `⚠ ${rec.intruderName}`;
+      setIconLabel(nameEl, 'warning', rec.intruderName);
 
       const statusTag = document.createElement('span');
       statusTag.className = 'vm-map-badge';
@@ -2530,7 +2556,7 @@ export class WorldMapModal {
       const locBtn = document.createElement('button');
       locBtn.type = 'button';
       locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
-      locBtn.textContent = '📍';
+      setIconOnly(locBtn, 'pin');
       locBtn.title = isZh ? '定位' : 'Locate';
       locBtn.setAttribute('aria-label', locBtn.title);
       locBtn.addEventListener('click', () => {

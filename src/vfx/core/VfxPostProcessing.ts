@@ -274,6 +274,8 @@ export class VfxPostProcessing {
   private width: number;
   private height: number;
   private dpr: number;
+  private bufWidth: number;
+  private bufHeight: number;
 
   private elapsed = 0;
   private flashStrength = 0;
@@ -294,38 +296,39 @@ export class VfxPostProcessing {
     this.quality = initialQuality;
 
     const size = renderer.getSize(new THREE.Vector2());
-    this.width = Math.max(1, size.x);
-    this.height = Math.max(1, size.y);
-    this.dpr = renderer.getPixelRatio();
+    this.width = Math.max(1, Math.floor(size.x));
+    this.height = Math.max(1, Math.floor(size.y));
+    this.dpr = Math.max(0.5, renderer.getPixelRatio());
+    this.bufWidth = Math.max(2, Math.floor(this.width * this.dpr));
+    this.bufHeight = Math.max(2, Math.floor(this.height * this.dpr));
 
     // Explicit non-MSAA HalfFloat render target avoids expensive WebGL2 4x MSAA full-screen resolves
-    const rt = new THREE.WebGLRenderTarget(
-      Math.max(2, Math.floor(this.width * this.dpr)),
-      Math.max(2, Math.floor(this.height * this.dpr)),
-      {
-        type: THREE.HalfFloatType,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        samples: 0,
-      }
-    );
+    // while keeping 1:1 texel alignment with the renderer's high-DPI backing buffer.
+    const rt = new THREE.WebGLRenderTarget(this.bufWidth, this.bufHeight, {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      samples: 0,
+    });
     this.composer = new EffectComposer(renderer, rt);
-    this.composer.setPixelRatio(this.dpr);
-    this.composer.setSize(this.width, this.height);
+    // Drive EffectComposer with exact integer drawing-buffer pixels (pixelRatio=1) so RT1/RT2 match
+    // WebGLRenderer's Math.floor(w * dpr) backing buffer 1:1 with zero fractional bilinear softening.
+    this.composer.setPixelRatio(1);
+    this.composer.setSize(this.bufWidth, this.bufHeight);
 
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
 
-    // Reduced-res bloom (0.40x high / 0.32x medium: ~36% less fill-rate than 0.5x & silkier optical glow)
-    const initBloomScale = this.quality === 'high' ? 0.4 : 0.32;
+    // High-DPI-aware selective bloom (scaled from backing buffer, never 1x-only CSS pixels)
+    const initBloomScale = this.quality === 'high' ? 0.5 : 0.4;
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(
-        Math.max(2, Math.floor(this.width * initBloomScale)),
-        Math.max(2, Math.floor(this.height * initBloomScale))
+        Math.max(2, Math.floor(this.bufWidth * initBloomScale)),
+        Math.max(2, Math.floor(this.bufHeight * initBloomScale))
       ),
-      0.3,
-      0.4,
-      0.95
+      0.22,
+      0.32,
+      1.08
     );
     // Swap the hard luminosity cut for a selective soft-knee pre-filter (see SOFT_KNEE_HIGHPASS_FRAG)
     this.bloomPass.materialHighPassFilter.fragmentShader = SOFT_KNEE_HIGHPASS_FRAG;
@@ -400,20 +403,34 @@ export class VfxPostProcessing {
     this.speedIntensity = THREE.MathUtils.clamp(intensity01, 0, 1);
   }
 
+  getBufferSize(): { width: number; height: number; dpr: number } {
+    return {
+      width: this.bufWidth,
+      height: this.bufHeight,
+      dpr: this.dpr,
+    };
+  }
+
   resize(w: number, h: number, dpr?: number): void {
     this.width = Math.max(1, Math.floor(w));
     this.height = Math.max(1, Math.floor(h));
     if (dpr !== undefined) {
       this.dpr = Math.max(0.5, dpr);
+    } else {
+      this.dpr = Math.max(0.5, this.renderer.getPixelRatio());
     }
 
-    this.composer.setPixelRatio(this.dpr);
-    this.composer.setSize(this.width, this.height);
+    // Match WebGLRenderer's backing buffer dimensions (Math.floor(w * dpr)) 1:1
+    this.bufWidth = Math.max(2, Math.floor(this.width * this.dpr));
+    this.bufHeight = Math.max(2, Math.floor(this.height * this.dpr));
 
-    const bloomScale = this.quality === 'high' ? 0.4 : 0.32;
+    // Composer runs at pixelRatio = 1 with exact integer backing pixels so RT1/RT2 never drift by subpixels
+    this.composer.setSize(this.bufWidth, this.bufHeight);
+
+    const bloomScale = this.quality === 'high' ? 0.5 : 0.4;
     this.bloomPass.setSize(
-      Math.max(2, Math.floor(this.width * bloomScale)),
-      Math.max(2, Math.floor(this.height * bloomScale))
+      Math.max(2, Math.floor(this.bufWidth * bloomScale)),
+      Math.max(2, Math.floor(this.bufHeight * bloomScale))
     );
     this.updateTexelUniforms();
   }
@@ -460,8 +477,8 @@ export class VfxPostProcessing {
   private updateTexelUniforms(): void {
     const u = this.gradePass.uniforms;
     (u.uTexelSize.value as THREE.Vector2).set(
-      1 / Math.max(1, this.width * this.dpr),
-      1 / Math.max(1, this.height * this.dpr)
+      1 / Math.max(1, this.bufWidth),
+      1 / Math.max(1, this.bufHeight)
     );
     u.uAspect.value = this.width / Math.max(1, this.height);
   }
@@ -474,16 +491,16 @@ export class VfxPostProcessing {
     // Golden-hour weight peaks at sunset (~0.52) and fades toward full noon / deep night
     const golden = 1.0 - Math.min(1, Math.abs(day - 0.55) / 0.45);
 
-    // Selective soft-knee bloom: only sun disc/glints, LED head/tail-lights, nitro plasma, boost pads & neon.
-    // Daytime threshold 1.04 keeps bright white cloud crowns (<=1.08 linear) razor crisp with zero milky veil.
+    // Selective soft-knee bloom: subtle & crisp so bright daylight roads/sky/UI never haze over,
+    // while LED head/tail-lights, nitro plasma, ability impacts & neon glow cleanly.
     const strengthMul = isMedium ? 0.9 : 1.0;
-    this.bloomPass.threshold = o.bloomThreshold ?? THREE.MathUtils.lerp(0.88, 1.04, day);
-    this.bloomPass.strength = (o.bloomStrength ?? THREE.MathUtils.lerp(0.34, 0.28, day)) * strengthMul;
-    this.bloomPass.radius = o.bloomRadius ?? THREE.MathUtils.lerp(0.5, 0.38, day);
+    this.bloomPass.threshold = o.bloomThreshold ?? THREE.MathUtils.lerp(0.9, 1.08, day);
+    this.bloomPass.strength = (o.bloomStrength ?? THREE.MathUtils.lerp(0.3, 0.22, day)) * strengthMul;
+    this.bloomPass.radius = o.bloomRadius ?? THREE.MathUtils.lerp(0.44, 0.3, day);
     const hp = this.bloomPass.highPassUniforms as Record<string, { value: unknown }>;
     if (hp.smoothWidth) {
-      // Tight knee: broad bright regions sitting just under the threshold (sky, clouds) add zero veil
-      hp.smoothWidth.value = o.bloomKnee ?? THREE.MathUtils.lerp(0.2, 0.12, day);
+      // Tight knee: broad bright regions sitting under threshold add zero milky haze
+      hp.smoothWidth.value = o.bloomKnee ?? THREE.MathUtils.lerp(0.16, 0.09, day);
     }
     this.bloomPass.enabled = this.quality !== 'low';
 
@@ -506,9 +523,9 @@ export class VfxPostProcessing {
       1.0,
       1.0 - 0.015 * day - golden * 0.035
     );
-    u.uGrain.value = isHigh ? 0.008 : 0.0;
+    u.uGrain.value = isHigh ? 0.005 : 0.0;
     u.uDither.value = 1.0;
-    u.uSharpen.value = isHigh ? 0.2 : isMedium ? 0.1 : 0.0;
+    u.uSharpen.value = isHigh ? 0.22 : isMedium ? 0.18 : 0.0;
     u.uSpeedLens.value = isHigh ? 1.0 : 0.75;
     u.uRadialTaps.value = isHigh ? 3 : 2;
     u.uSpeedLines.value = isHigh ? 0.1 : 0.0;

@@ -1,6 +1,10 @@
 import {
+  RoadFrame,
   openWorldGroundY,
+  roadForwardYaw,
   roadX,
+  roadY,
+  sampleRoadFrame,
   signedTrackDelta,
   wrapTrackS,
 } from './RoadMath';
@@ -12,6 +16,8 @@ import {
   WAND_SLOW_SPEED_MULT,
   WAND_STACK_THRESHOLD,
   WAND_STACK_WINDOW,
+  type RiderRenderState,
+  type TrafficCar,
   type WandHitResult,
 } from './types';
 import type { FootSurface } from '../audio/RetroAudio';
@@ -20,6 +26,14 @@ export interface OnFootActionCallbacks {
   onFootstep?: (sprinting: boolean, surface: FootSurface) => void;
   onJump?: (sprinting: boolean) => void;
   onLand?: (impactSpeed: number, surface: FootSurface) => void;
+  onHitByCar?: (car: TrafficCar, impactSpeed: number, dirX: number, dirS: number) => void;
+}
+
+export interface OnFootCollisionContext {
+  trafficCars?: readonly TrafficCar[];
+  otherRiders?: readonly RiderRenderState[];
+  staticObstacles?: readonly StaticObstacle[];
+  onHitByCar?: (car: TrafficCar, impactSpeed: number, dirX: number, dirS: number) => void;
 }
 
 export interface OnFootInput {
@@ -67,6 +81,7 @@ export interface OnFootState {
   wandCollapse: number;
   wandCollapseElapsed: number;
   wandHitStacks: number;
+  knockStunTimer: number;
 }
 
 const WALK_SPEED = 6.4;
@@ -126,6 +141,7 @@ export class OnFootController {
     wandCollapse: 0,
     wandCollapseElapsed: 0,
     wandHitStacks: 0,
+    knockStunTimer: 0,
   };
 
   private prevJump = false;
@@ -134,6 +150,8 @@ export class OnFootController {
   private lastStepIndex = 0;
   private footstepCooldown = 0;
   private knockbackTimer = 0;
+  private knockStunTimer = 0;
+  private carHitInvulnTimer = 0;
   private peakFallSpeed = 0;
   private speedMultiplier = 1.0;
   private wandSlowTimer = 0;
@@ -142,6 +160,23 @@ export class OnFootController {
   private wandHitStacks = 0;
   private wandStackDecayTimer = 0;
   private readonly _nearbyObs: StaticObstacle[] = [];
+  private readonly _carFrame: RoadFrame = {
+    x: 0,
+    y: 0,
+    z: 0,
+    tx: 0,
+    ty: 0,
+    tz: -1,
+    rx: 1,
+    ry: 0,
+    rz: 0,
+    ux: 0,
+    uy: 1,
+    uz: 0,
+    curvature: 0,
+    tangentLen: 1,
+    bank: 0,
+  };
 
   setSpeedMultiplier(mul: number): void {
     this.speedMultiplier = Number.isFinite(mul) ? clamp(mul, 0.5, 2.5) : 1.0;
@@ -265,14 +300,14 @@ export class OnFootController {
     return distFromRoad <= 7.8 ? 'stone' : 'grass';
   }
 
-  private overlapsStaticObstacles(
+  private overlapsObstacleList(
+    obs: readonly StaticObstacle[],
     wx: number,
     wy: number,
     ws: number,
     halfW: number,
     height: number
   ): boolean {
-    const obs = this._nearbyObs;
     for (let i = 0; i < obs.length; i++) {
       const o = obs[i];
       if (wy + 0.08 >= o.wy + o.height || wy + height <= o.wy) continue;
@@ -288,9 +323,23 @@ export class OnFootController {
     return false;
   }
 
-  private pushOutOfStaticObstacles(): void {
+  private overlapsStaticObstacles(
+    wx: number,
+    wy: number,
+    ws: number,
+    halfW: number,
+    height: number,
+    extraObs?: readonly StaticObstacle[]
+  ): boolean {
+    if (this.overlapsObstacleList(this._nearbyObs, wx, wy, ws, halfW, height)) return true;
+    if (extraObs && extraObs !== this._nearbyObs && extraObs.length > 0) {
+      return this.overlapsObstacleList(extraObs, wx, wy, ws, halfW, height);
+    }
+    return false;
+  }
+
+  private pushOutOfObstacleList(obs: readonly StaticObstacle[]): void {
     const st = this.state;
-    const obs = this._nearbyObs;
     for (let i = 0; i < obs.length; i++) {
       const o = obs[i];
       if (st.wy + 0.08 >= o.wy + o.height || st.wy + PLAYER_HEIGHT <= o.wy) continue;
@@ -308,6 +357,269 @@ export class OnFootController {
           st.ws += (ds >= 0 ? 1 : -1) * (penS + 0.01);
           st.vs = 0;
         }
+      }
+    }
+  }
+
+  private pushOutOfStaticObstacles(extraObs?: readonly StaticObstacle[]): void {
+    this.pushOutOfObstacleList(this._nearbyObs);
+    if (extraObs && extraObs !== this._nearbyObs && extraObs.length > 0) {
+      this.pushOutOfObstacleList(extraObs);
+    }
+  }
+
+  /**
+   * Resolves horizontal solid OBB collision against an oriented motorcycle (parked or riding).
+   * Returns true if an overlap was pushed out.
+   */
+  private pushOutOfBikeOBB(
+    bikeWx: number,
+    bikeWy: number,
+    bikeWs: number,
+    bikeYaw: number,
+    halfW: number,
+    halfL: number,
+    height: number,
+    shoveSpeed = 0
+  ): boolean {
+    const st = this.state;
+    if (st.wy >= bikeWy + height - 0.14 || st.wy + PLAYER_HEIGHT <= bikeWy + 0.05) {
+      return false;
+    }
+    const dx = st.wx - bikeWx;
+    const ds = signedTrackDelta(st.ws, bikeWs);
+    const maxR = halfL + PLAYER_HALF_W + 0.5;
+    if (Math.abs(dx) > maxR || Math.abs(ds) > maxR) return false;
+
+    const ufx = -Math.sin(bikeYaw);
+    const ufs = Math.cos(bikeYaw);
+    const urx = Math.cos(bikeYaw);
+    const urs = Math.sin(bikeYaw);
+
+    const localRight = dx * urx + ds * urs;
+    const localFwd = dx * ufx + ds * ufs;
+    const penW = halfW + PLAYER_HALF_W - Math.abs(localRight);
+    const penL = halfL + PLAYER_HALF_W - Math.abs(localFwd);
+    if (penW <= 0 || penL <= 0) return false;
+
+    let nx: number;
+    let ns: number;
+    let pen: number;
+    if (penW < penL) {
+      const sgn = localRight >= 0 ? 1 : -1;
+      nx = urx * sgn;
+      ns = urs * sgn;
+      pen = penW + 0.015;
+    } else {
+      const sgn = localFwd >= 0 ? 1 : -1;
+      nx = ufx * sgn;
+      ns = ufs * sgn;
+      pen = penL + 0.015;
+    }
+
+    st.wx += nx * pen;
+    st.ws += ns * pen;
+
+    const vn = st.vx * nx + st.vs * ns;
+    if (vn < 0) {
+      st.vx -= nx * vn;
+      st.vs -= ns * vn;
+    }
+
+    if (shoveSpeed >= 8.0) {
+      const shove = clamp(shoveSpeed * 0.28, 3.5, 9.0);
+      st.vx = clamp(st.vx + nx * shove, -16, 16);
+      st.vs = clamp(st.vs + ns * shove, -16, 16);
+      this.knockbackTimer = Math.max(this.knockbackTimer, 0.25);
+    }
+    return true;
+  }
+
+  /**
+   * Resolves on-foot collisions against moving & stopped highway traffic cars:
+   * - Moving cars (>= 4.5 m/s): realistic bumper knockback launch + knock-stun + callback!
+   * - Stopped / slow cars (< 4.5 m/s): solid horizontal push-out + walkable roof support!
+   * - Cleanly skips body hit when the player jumps OVER the car roof!
+   * Returns highest walkable car roof Y if standing above a slow/stopped car, else -Infinity.
+   */
+  private resolveTrafficCarCollisions(
+    trafficCars: readonly TrafficCar[],
+    prevWy: number,
+    onHitByCar?: (car: TrafficCar, impactSpeed: number, dirX: number, dirS: number) => void
+  ): number {
+    const st = this.state;
+    let carRoofSupport = -Infinity;
+
+    for (let i = 0; i < trafficCars.length; i++) {
+      const car = trafficCars[i];
+      const carY = car.y ?? 0;
+      // Skip cars flying well overhead
+      if ((car.wreckedTimer ?? 0) > 0 && carY > 2.4) continue;
+
+      const isTruck = car.type === 4;
+      const halfW = isTruck ? 1.28 : 1.08;
+      const halfL = isTruck ? 3.65 : 2.35;
+      const height = isTruck ? 2.65 : 1.75;
+
+      const carLat = car.x + car.bumpOffset;
+      const carWx = roadX(car.s) + carLat;
+      const carWs = car.s;
+      const ds = signedTrackDelta(st.ws, carWs);
+      if (Math.abs(ds) > halfL + PLAYER_HALF_W + 2.2) continue;
+      const dx = st.wx - carWx;
+      if (Math.abs(dx) > halfW + PLAYER_HALF_W + 2.2) continue;
+
+      sampleRoadFrame(car.s, this._carFrame);
+      const fLen = Math.hypot(this._carFrame.tx, -this._carFrame.tz) || 1;
+      const ufx = this._carFrame.tx / fLen;
+      const ufs = -this._carFrame.tz / fLen;
+      const urx = ufs;
+      const urs = -ufx;
+
+      const localRight = dx * urx + ds * urs;
+      const localFwd = dx * ufx + ds * ufs;
+      const penW = halfW + PLAYER_HALF_W - Math.abs(localRight);
+      const penL = halfL + PLAYER_HALF_W - Math.abs(localFwd);
+      if (penW <= 0 || penL <= 0) continue;
+
+      const carBaseY = roadY(car.s) + carY;
+      const carTopY = carBaseY + height;
+      const carSpeed =
+        (car.wreckedTimer ?? 0) > 0 ? Math.hypot(car.vx ?? 0, car.vs ?? 0) : car.speed;
+
+      // Player jumped cleanly OVER the car roof — skip body hit, allow standing on slow/stopped roof!
+      if (st.wy >= carTopY - 0.22) {
+        if (carSpeed < 4.5 && carTopY <= prevWy + 0.35 && carTopY > carRoofSupport) {
+          carRoofSupport = carTopY;
+        }
+        continue;
+      }
+
+      // Player is cleanly underneath a lifted/airborne car
+      if (st.wy + PLAYER_HEIGHT <= carBaseY + 0.08) continue;
+
+      // Horizontal penetration resolution so player NEVER clips inside car body
+      let pushNx: number;
+      let pushNs: number;
+      let pushDist: number;
+      if (penW < penL) {
+        const sgn = localRight >= 0 ? 1 : -1;
+        pushNx = urx * sgn;
+        pushNs = urs * sgn;
+        pushDist = penW + 0.04;
+      } else {
+        const sgn = localFwd >= 0 ? 1 : -1;
+        pushNx = ufx * sgn;
+        pushNs = ufs * sgn;
+        pushDist = penL + 0.04;
+      }
+
+      st.wx += pushNx * pushDist;
+      st.ws += pushNs * pushDist;
+
+      if (carSpeed >= 4.5) {
+        if (this.carHitInvulnTimer <= 0) {
+          // Moving car bumper hit: realistic forward + lateral throw + upward launch + knock-stun!
+          const latSign = localRight >= 0 ? 1 : -1;
+          const rawDirX = ufx * 0.78 + urx * (latSign * 0.62);
+          const rawDirS = ufs * 0.78 + urs * (latSign * 0.62);
+          const dirLen = Math.hypot(rawDirX, rawDirS) || 1;
+          const dirX = rawDirX / dirLen;
+          const dirS = rawDirS / dirLen;
+
+          const knockHoriz = clamp(8.5 + carSpeed * 0.42, 10.5, 22.0);
+          st.vx = dirX * knockHoriz;
+          st.vs = dirS * knockHoriz;
+          st.vy = Math.max(st.vy, clamp(4.5 + carSpeed * 0.14, 5.0, 9.5));
+          st.grounded = false;
+          this.coyoteTimer = 0;
+          this.jumpBufferTimer = 0;
+          this.knockStunTimer = 0.75;
+          st.knockStunTimer = 0.75;
+          this.knockbackTimer = Math.max(this.knockbackTimer, 0.75);
+          this.carHitInvulnTimer = 1.2;
+
+          // Subtle physical reaction on the car itself
+          car.bumpVel = clamp(car.bumpVel - latSign * 1.6, -8.5, 8.5);
+          car.hornFlashTimer = Math.max(car.hornFlashTimer ?? 0, 0.45);
+          car.honked = true;
+
+          onHitByCar?.(car, carSpeed, dirX, dirS);
+        } else {
+          // During invuln recovery, ensure velocity doesn't carry player back inside the car
+          const vn = st.vx * pushNx + st.vs * pushNs;
+          if (vn < 0) {
+            st.vx -= pushNx * vn;
+            st.vs -= pushNs * vn;
+          }
+        }
+      } else {
+        // Stopped / very slow car: solid horizontal collision (cannot walk through)
+        const vn = st.vx * pushNx + st.vs * pushNs;
+        if (vn < 0) {
+          st.vx -= pushNx * vn;
+          st.vs -= pushNs * vn;
+        }
+      }
+    }
+
+    return carRoofSupport;
+  }
+
+  /**
+   * Resolves solid collisions against local parked motorcycle and other riders (bikes & on-foot avatars).
+   */
+  private resolveBikeAndRiderCollisions(otherRiders?: readonly RiderRenderState[]): void {
+    const st = this.state;
+
+    // 1. Local parked motorcycle
+    const pb = st.parkedBike;
+    this.pushOutOfBikeOBB(pb.wx, pb.wy, pb.ws, pb.yaw, 0.46, 1.05, 1.25, 0);
+
+    // 2. Other players & AI bots (riding or on foot)
+    if (!otherRiders || otherRiders.length === 0) return;
+    for (let i = 0; i < otherRiders.length; i++) {
+      const r = otherRiders[i];
+      if (r.isLocal) continue;
+
+      if (r.onFoot) {
+        // Other on-foot character: smooth circle separation
+        if (r.footWx !== undefined && r.footWs !== undefined) {
+          const rWy = r.footWy ?? openWorldGroundY(r.footWx, r.footWs);
+          if (st.wy < rWy + PLAYER_HEIGHT - 0.1 && st.wy + PLAYER_HEIGHT > rWy + 0.05) {
+            const dx = st.wx - r.footWx;
+            const ds = signedTrackDelta(st.ws, r.footWs);
+            const minR = PLAYER_HALF_W + 0.36;
+            const dSq = dx * dx + ds * ds;
+            if (dSq < minR * minR) {
+              const d = Math.sqrt(dSq);
+              const nx = d > 1e-4 ? dx / d : 1;
+              const ns = d > 1e-4 ? ds / d : 0;
+              const pen = minR - d + 0.01;
+              st.wx += nx * pen;
+              st.ws += ns * pen;
+              const vn = st.vx * nx + st.vs * ns;
+              if (vn < 0) {
+                st.vx -= nx * vn;
+                st.vs -= ns * vn;
+              }
+            }
+          }
+        }
+        // Also collide against their parked motorcycle if present
+        if (r.worldX !== undefined && r.worldS !== undefined) {
+          const bWy = r.worldY ?? openWorldGroundY(r.worldX, r.worldS);
+          this.pushOutOfBikeOBB(r.worldX, bWy, r.worldS, r.heading ?? 0, 0.46, 1.05, 1.25, 0);
+        }
+      } else if (!r.crashed) {
+        const rWs = r.freeRoam && r.worldS !== undefined ? r.worldS : r.s;
+        const rWx = r.freeRoam && r.worldX !== undefined ? r.worldX : roadX(rWs) + r.x;
+        const rWy =
+          r.freeRoam && r.worldY !== undefined
+            ? r.worldY
+            : openWorldGroundY(rWx, rWs) + r.y;
+        const rYaw = r.freeRoam && r.heading !== undefined ? r.heading : roadForwardYaw(rWs);
+        this.pushOutOfBikeOBB(rWx, rWy, rWs, rYaw, 0.48, 1.08, 1.4, Math.abs(r.speed));
       }
     }
   }
@@ -371,6 +683,9 @@ export class OnFootController {
     this.lastStepIndex = 0;
     this.footstepCooldown = 0;
     this.knockbackTimer = 0;
+    this.knockStunTimer = 0;
+    this.carHitInvulnTimer = 0;
+    st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
     this.clearWandEffects();
   }
@@ -382,6 +697,9 @@ export class OnFootController {
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
     this.knockbackTimer = 0;
+    this.knockStunTimer = 0;
+    this.carHitInvulnTimer = 0;
+    st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
     this.clearWandEffects();
     return { ...st.parkedBike };
@@ -470,6 +788,9 @@ export class OnFootController {
     this.lastStepIndex = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
     this.footstepCooldown = 0;
     this.knockbackTimer = 0;
+    this.knockStunTimer = 0;
+    this.carHitInvulnTimer = 0;
+    st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
     this.clearWandEffects();
 
@@ -681,7 +1002,8 @@ export class OnFootController {
     dt: number,
     input: OnFootInput,
     voxels: VoxelWorld,
-    callbacks?: OnFootActionCallbacks | (() => void)
+    callbacks?: OnFootActionCallbacks | (() => void),
+    collisions?: OnFootCollisionContext
   ): void {
     const st = this.state;
     if (!st.active) return;
@@ -702,18 +1024,28 @@ export class OnFootController {
     if (this.knockbackTimer > 0) {
       this.knockbackTimer = Math.max(0, this.knockbackTimer - step);
     }
+    if (this.knockStunTimer > 0) {
+      this.knockStunTimer = Math.max(0, this.knockStunTimer - step);
+    }
+    if (this.carHitInvulnTimer > 0) {
+      this.carHitInvulnTimer = Math.max(0, this.carHitInvulnTimer - step);
+    }
+    st.knockStunTimer = this.knockStunTimer;
+
     this.stepWandTimers(step);
     const isWandCollapsed = this.wandCollapseTimer > 0;
+    const isKnockStunned = this.knockStunTimer > 0;
+    const controlsLocked = isWandCollapsed || isKnockStunned;
     const isWandSlowed = !isWandCollapsed && this.wandSlowTimer > 0;
 
-    // 2. Horizontal movement relative to camera yaw (locked to 0 while collapsed on ground)
+    // 2. Horizontal movement relative to camera yaw (locked while collapsed or car-hit stunned)
     const fwdX = -Math.sin(st.yaw);
     const fwdS = Math.cos(st.yaw);
     const rightX = Math.cos(st.yaw);
     const rightS = Math.sin(st.yaw);
 
-    let moveX = isWandCollapsed ? 0 : fwdX * input.forward + rightX * input.strafe;
-    let moveS = isWandCollapsed ? 0 : fwdS * input.forward + rightS * input.strafe;
+    let moveX = controlsLocked ? 0 : fwdX * input.forward + rightX * input.strafe;
+    let moveS = controlsLocked ? 0 : fwdS * input.forward + rightS * input.strafe;
     const moveLen = Math.hypot(moveX, moveS);
     if (moveLen > 1) {
       moveX /= moveLen;
@@ -723,16 +1055,19 @@ export class OnFootController {
     const spdMul = this.speedMultiplier * (isWandSlowed ? WAND_SLOW_SPEED_MULT : 1.0);
     const effWalkSpeed = WALK_SPEED * spdMul;
     const effSprintSpeed = SPRINT_SPEED * spdMul;
-    const wantsSprint = !isWandCollapsed && input.sprint;
+    const wantsSprint = !controlsLocked && input.sprint;
     const maxSpd = wantsSprint ? effSprintSpeed : effWalkSpeed;
     const inKnockback = this.knockbackTimer > 0;
-    const hasMoveInput = !isWandCollapsed && moveLen >= 0.02;
+    const hasMoveInput = !controlsLocked && moveLen >= 0.02;
     const targetVx = hasMoveInput ? moveX * maxSpd : 0;
     const targetVs = hasMoveInput ? moveS * maxSpd : 0;
 
     // Smooth high-traction ground accel/decel & controllable Zelda-style air-strafe
     let accelRate: number;
-    if (inKnockback) {
+    if (isKnockStunned) {
+      // Realistic skid-to-stop momentum after being hit by a moving traffic car
+      accelRate = st.grounded ? 8.5 : 1.6;
+    } else if (inKnockback) {
       accelRate = st.grounded ? (hasMoveInput ? 14.0 : 18.0) : hasMoveInput ? 7.0 : 3.0;
     } else if (st.grounded) {
       if (hasMoveInput) {
@@ -765,9 +1100,9 @@ export class OnFootController {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - step);
     }
 
-    const jumpPressed = !isWandCollapsed && input.jump && !this.prevJump;
-    this.prevJump = !isWandCollapsed && input.jump;
-    if (isWandCollapsed) {
+    const jumpPressed = !controlsLocked && input.jump && !this.prevJump;
+    this.prevJump = !controlsLocked && input.jump;
+    if (controlsLocked) {
       this.jumpBufferTimer = 0;
     } else if (jumpPressed) {
       this.jumpBufferTimer = JUMP_BUFFER_TIME;
@@ -775,7 +1110,7 @@ export class OnFootController {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - step);
     }
 
-    if (!isWandCollapsed && this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
+    if (!controlsLocked && this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
       st.vy = JUMP_VEL;
       st.grounded = false;
       this.coyoteTimer = 0;
@@ -792,15 +1127,17 @@ export class OnFootController {
       this.peakFallSpeed = Math.max(this.peakFallSpeed, -st.vy);
     }
 
-    // 5. Axis-separated AABB collision resolution (X -> S -> Y) against voxels + static world obstacles
+    // 5. Axis-separated AABB collision resolution (X -> S -> Y) against voxels + static world obstacles + bikes + traffic
     collectNearbyStaticObstacles(st.wx, st.ws, 16, this._nearbyObs);
+    const extraStaticObs = collisions?.staticObstacles;
 
     const prevWx = st.wx;
     const prevWs = st.ws;
+    const prevWy = st.wy;
     const nextWx = st.wx + st.vx * step;
     if (
       !voxels.overlapsBox(nextWx, st.wy + 0.08, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT - 0.08, PLAYER_HALF_W) &&
-      !this.overlapsStaticObstacles(nextWx, st.wy, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT)
+      !this.overlapsStaticObstacles(nextWx, st.wy, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT, extraStaticObs)
     ) {
       st.wx = nextWx;
     } else {
@@ -810,7 +1147,7 @@ export class OnFootController {
     const nextWs = st.ws + st.vs * step;
     if (
       !voxels.overlapsBox(st.wx, st.wy + 0.08, nextWs, PLAYER_HALF_W, PLAYER_HEIGHT - 0.08, PLAYER_HALF_W) &&
-      !this.overlapsStaticObstacles(st.wx, st.wy, nextWs, PLAYER_HALF_W, PLAYER_HEIGHT)
+      !this.overlapsStaticObstacles(st.wx, st.wy, nextWs, PLAYER_HALF_W, PLAYER_HEIGHT, extraStaticObs)
     ) {
       st.ws = nextWs;
     } else {
@@ -818,29 +1155,47 @@ export class OnFootController {
     }
 
     // Safety push-out if already overlapping a static obstacle (e.g. after dismount/teleport)
-    this.pushOutOfStaticObstacles();
+    this.pushOutOfStaticObstacles(extraStaticObs);
+
+    // Solid collisions against parked bike & other riders (bikes and on-foot players)
+    this.resolveBikeAndRiderCollisions(collisions?.otherRiders);
+
+    // Moving & stopped highway traffic car collisions (knockback launch + solid push-out + walkable roof)
+    let carRoofSupport = -Infinity;
+    if (collisions?.trafficCars && collisions.trafficCars.length > 0) {
+      carRoofSupport = this.resolveTrafficCarCollisions(
+        collisions.trafficCars,
+        prevWy,
+        collisions.onHitByCar ?? cb.onHitByCar
+      );
+    }
 
     // Infinite open world: zero lateral walls!
-    // Vertical resolution (blocks + static obstacle tops + natural open-world ground)
-    const prevWy = st.wy;
+    // Vertical resolution (blocks + static obstacle tops + stopped car roofs + natural open-world ground)
     let nextWy = st.wy + st.vy * step;
     const groundY = openWorldGroundY(st.wx, st.ws);
     const horizStep = Math.hypot(st.wx - prevWx, signedTrackDelta(st.ws, prevWs));
 
-    let staticSupport = groundY;
-    for (let i = 0; i < this._nearbyObs.length; i++) {
-      const o = this._nearbyObs[i];
-      const effHalfX = o.kind === 'pole' ? o.halfX * 0.72 : o.halfX;
-      const effHalfZ = o.kind === 'pole' ? o.halfZ * 0.72 : o.halfZ;
-      if (
-        Math.abs(st.wx - o.wx) < effHalfX + PLAYER_HALF_W - 0.02 &&
-        Math.abs(signedTrackDelta(st.ws, o.ws)) < effHalfZ + PLAYER_HALF_W - 0.02
-      ) {
-        const top = o.wy + o.height;
-        if (top > staticSupport && top <= prevWy + 0.25) {
-          staticSupport = top;
+    let staticSupport = Math.max(groundY, carRoofSupport);
+    const checkSupportList = (obs: readonly StaticObstacle[]): void => {
+      for (let i = 0; i < obs.length; i++) {
+        const o = obs[i];
+        const effHalfX = o.kind === 'pole' ? o.halfX * 0.72 : o.halfX;
+        const effHalfZ = o.kind === 'pole' ? o.halfZ * 0.72 : o.halfZ;
+        if (
+          Math.abs(st.wx - o.wx) < effHalfX + PLAYER_HALF_W - 0.02 &&
+          Math.abs(signedTrackDelta(st.ws, o.ws)) < effHalfZ + PLAYER_HALF_W - 0.02
+        ) {
+          const top = o.wy + o.height;
+          if (top > staticSupport && top <= prevWy + 0.25) {
+            staticSupport = top;
+          }
         }
       }
+    };
+    checkSupportList(this._nearbyObs);
+    if (extraStaticObs && extraStaticObs !== this._nearbyObs && extraStaticObs.length > 0) {
+      checkSupportList(extraStaticObs);
     }
     const supportY = Math.max(
       staticSupport,
@@ -887,7 +1242,7 @@ export class OnFootController {
       }
       this.peakFallSpeed = 0;
       this.coyoteTimer = COYOTE_TIME;
-      if (!isWandCollapsed && this.jumpBufferTimer > 0) {
+      if (!controlsLocked && this.jumpBufferTimer > 0) {
         // Effortless buffered landing-jump combo immediately on touchdown!
         st.vy = JUMP_VEL;
         st.grounded = false;
@@ -905,7 +1260,7 @@ export class OnFootController {
     }
 
     st.moveSpeed = Math.hypot(st.vx, st.vs);
-    if (!isWandCollapsed && st.grounded && st.moveSpeed > 0.35) {
+    if (!controlsLocked && st.grounded && st.moveSpeed > 0.35) {
       const sprintT = clamp(
         (st.moveSpeed - effWalkSpeed * 0.95) / Math.max(0.5, effSprintSpeed - effWalkSpeed * 0.95),
         0,

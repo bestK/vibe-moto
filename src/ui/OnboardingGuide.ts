@@ -181,13 +181,13 @@ const STEPS: readonly StepDefinition[] = [
     zh: {
       title: '释放技能或氮气',
       desktopHint: '按 [[F]] 释放技能，或按 [[R]] 激活氮气/道具',
-      touchHint: '点击底部 [[⚡ 技能]] 栏，或右摇杆释放道具',
+      touchHint: '点击底部 [[icon:bolt 技能]] 栏，或右摇杆释放道具',
       waitingLabel: '释放任意技能或氮气',
     },
     en: {
       title: 'Unleash Skill or Nitro',
       desktopHint: 'Press [[F]] for a skill, or [[R]] for nitro/item',
-      touchHint: 'Tap bottom [[⚡ Skills]] or Right Stick item',
+      touchHint: 'Tap bottom [[icon:bolt Skills]] or Right Stick item',
       waitingLabel: 'Cast a skill or trigger nitro',
     },
   },
@@ -257,7 +257,14 @@ function escapeHtml(raw: string): string {
 /** Converts `[[KEY]]` tokens into crisp arcade `<kbd class="vm-guide-kbd">` elements. */
 function formatHintHtml(template: string): string {
   const escaped = escapeHtml(template);
-  return escaped.replace(/\[\[([^\]]+)\]\]/g, '<kbd class="vm-guide-kbd">$1</kbd>');
+  return escaped.replace(/\[\[([^\]]+)\]\]/g, (_match, raw: string) => {
+    const iconMatch = /^icon:([a-zA-Z0-9_]+)\s+(.+)$/.exec(raw);
+    if (iconMatch) {
+      const iconSvg = getPixelIconSvg(iconMatch[1] as PixelIconId, 'vm-icon-xs');
+      return `<kbd class="vm-guide-kbd" style="display:inline-flex;align-items:center;gap:3px;vertical-align:middle">${iconSvg}<span>${iconMatch[2]}</span></kbd>`;
+    }
+    return `<kbd class="vm-guide-kbd">${raw}</kbd>`;
+  });
 }
 
 function detectTouchDevice(): boolean {

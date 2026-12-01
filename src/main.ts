@@ -48,7 +48,12 @@ import {
 } from './game/RoadMath';
 import { StaticObstacle, collectNearbyStaticObstacles } from './game/WorldObstacles';
 import { getArcadeCityLocation } from './game/ArcadeCityLandmark';
-import { CarItemEffectKind, TrafficSystem } from './game/TrafficSystem';
+import {
+  CarItemEffectKind,
+  TrafficHazardTarget,
+  TrafficSkillEffect,
+  TrafficSystem,
+} from './game/TrafficSystem';
 import {
   BLOCK_SPEC_BY_ID,
   BlockType,
@@ -125,7 +130,7 @@ import { DamageNumbers } from './ui/DamageNumbers';
 import { OnboardingGuide, type OnboardingTelemetry } from './ui/OnboardingGuide';
 import type { RadialWheelAim } from './ui/RadialWheelOverlay';
 import { VfxCombatHud } from './ui/VfxCombatHud';
-import { AbilitySystem } from './vfx/abilities/AbilitySystem';
+import { AbilitySystem, type AbilityTrafficQuery } from './vfx/abilities/AbilitySystem';
 import { ABILITY_BY_ID, ABILITY_SPECS } from './vfx/abilities/AbilitySpecs';
 import type {
   AbilityHitZone,
@@ -938,7 +943,7 @@ async function handleUpgradeBikeMod(modId: BikeModId): Promise<boolean> {
   syncEconomyUi(res.state);
   audio.playShopBuy();
   const newLv = res.level ?? garageState.mods[modId];
-  hud.showToast(`🏍️ ${spec.zhName} 升级至 LV.${newLv}！`, 'gold', spec.icon);
+  hud.showToast(`${spec.zhName} 升级至 LV.${newLv}！`, 'gold', spec.icon);
   return true;
 }
 
@@ -973,7 +978,7 @@ async function handleBuyOrEquipWeapon(weaponId: WeaponType): Promise<boolean> {
   player.cycleWeapon(weaponId);
   syncEconomyUi(res.state);
   audio.playShopBuy();
-  hud.showToast(`⚔️ 已解锁并装备：${weaponName(weaponId)}！`, 'gold', WEAPON_ICON_MAP[weaponId]);
+  hud.showToast(`已解锁并装备：${weaponName(weaponId)}！`, 'gold', WEAPON_ICON_MAP[weaponId]);
   return true;
 }
 
@@ -1009,7 +1014,7 @@ async function handleClaimBuildingIncome(isAuto = false): Promise<number> {
     audio.playFuelChime();
     const shieldTag = summary.shieldActive ? ' · 护盾+25%' : '';
     hud.showToast(
-      `🛣️ 路边建筑收益 +${res.earnedCoins} 金币${shieldTag}`,
+      `路边建筑收益 +${res.earnedCoins} 金币${shieldTag}`,
       'gold',
       'coin'
     );
@@ -2474,9 +2479,10 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     hud.setBuildHotbarSkillFocus(skillModeEnabled);
     hud.showToast(
       skillModeEnabled
-        ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
-        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
-      skillModeEnabled ? 'cyan' : 'gold'
+        ? '徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
+        : '徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
+      skillModeEnabled ? 'cyan' : 'gold',
+      skillModeEnabled ? 'bolt' : 'brick'
     );
     syncHudState();
   },
@@ -2505,6 +2511,10 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
   onWheelTick(layer: number, isLayerSwitch: boolean) {
     audio.unlock();
     audio.playWheelTick(layer, isLayerSwitch);
+  },
+  onWheelLock() {
+    audio.unlock();
+    audio.playWheelLock();
   },
   onWheelConfirm() {
     audio.unlock();
@@ -3550,6 +3560,9 @@ const playerCallbacks: PlayerCallbacks = {
     hud.showToast(t('nearMiss'), 'cyan', 'bolt');
     awardRaceCoins('nearmiss', 15);
   },
+  onCarHorn(car: TrafficCar, distM: number) {
+    handleTrafficCarHorn(car, distM, true);
+  },
   onCrash() {
     audio.playCrash();
     world.triggerShake(0.66, 0.4);
@@ -3830,9 +3843,191 @@ function testPointInHitZone(pos: THREE.Vector3, zone: AbilityHitZone): boolean {
   return d2 <= r * r;
 }
 
+let trafficHornCount = 0;
+let lastTrafficHornSfxMs = 0;
+let lastSkillTrafficSfxMs = 0;
+let lastSkillPullSparkMs = 0;
+const _trafficSkillAbsTmp = { wx: 0, wy: 0, ws: 0 };
+const _trafficSkillVfxTmp = new THREE.Vector3();
+
+function handleTrafficCarHorn(car: TrafficCar, distM: number, isLocalHazard: boolean): void {
+  const carWx = roadX(car.s) + car.x + car.bumpOffset;
+  const localDist = getDistToLocalPlayer(carWx, car.s);
+  if (localDist > 34 && (!isLocalHazard || distM > 34)) return;
+  trafficHornCount++;
+  const nowMs = performance.now();
+  if (nowMs - lastTrafficHornSfxMs >= 420) {
+    lastTrafficHornSfxMs = nowMs;
+    audio.playHorn();
+  }
+}
+
+function handleLocalFootHitByCar(
+  _car: TrafficCar,
+  impactSpeed: number,
+  _dirX: number,
+  _dirS: number
+): void {
+  const nowMs = performance.now();
+  audio.playCrash();
+  audio.playHorn();
+  trafficHornCount++;
+  lastTrafficHornSfxMs = nowMs;
+
+  const safeSpeed = Math.max(4.5, Number.isFinite(impactSpeed) ? impactSpeed : 12);
+  world.triggerShake(Math.min(0.75, 0.36 + safeSpeed * 0.016), 0.32);
+  world.triggerFlash(0xff2a54, 0.34);
+  world.triggerChromaticPulse(0.48);
+
+  const footS = onFoot.state.ws;
+  const footLat = onFoot.state.wx - roadX(footS);
+  spawnParticlePreset('crash', footS, footLat, 0.9, safeSpeed * 0.25);
+
+  const playerVfx = world.worldAbsToVfxLocal(
+    onFoot.state.wx,
+    onFoot.state.wy + 0.9,
+    footS,
+    _vfxOriginTmp
+  );
+  world.getVfxContext().particles.emitBurst('spark', playerVfx, 20, {
+    color: 0xffd166,
+    colorAlt: 0xff4d4d,
+    speedMin: 5,
+    speedMax: 14,
+    upBias: 0.55,
+    spread: 0.65,
+    lifeMin: 0.22,
+    lifeMax: 0.55,
+    sizeMin: 0.16,
+    sizeMax: 0.36,
+    gravity: -14,
+  });
+
+  const dmg = Math.round(Math.max(10, Math.min(32, safeSpeed * 0.9)));
+  const nextHp = player.state.hp - dmg;
+  const causedKo = nextHp <= 0;
+  player.state.hp = causedKo ? Math.round(player.getMaxHp() * 0.5) : nextHp;
+  audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
+  damageNumbers.spawnPlayerHit(playerVfx, dmg);
+  hud.showToast('被马路车辆撞飞了!', 'red', 'warning');
+}
+
 damageNumbers = new DamageNumbers(world.getVfxCamera());
 damageNumbers.setWorldRoot(world.vfxWorldRoot);
 abilitySystem = new AbilitySystem(world.getVfxContext());
+abilitySystem.onTrafficEffect = (query: AbilityTrafficQuery): number => {
+  const absCenter = world.vfxLocalToWorldAbs(query.center);
+  const effect: TrafficSkillEffect = {
+    kind: query.kind,
+    force: query.force,
+    lift: query.lift,
+    duration: query.duration,
+    dt: query.dt,
+  };
+
+  let affected = 0;
+  if (query.shape === 'beam' && query.end) {
+    const absEnd = world.vfxLocalToWorldAbs(query.end);
+    const dirX = absEnd.wx - absCenter.wx;
+    const dirS = signedTrackDelta(absEnd.ws, absCenter.ws);
+    const length = Math.hypot(dirX, dirS);
+    if (length > 0.2) {
+      affected = traffic.applySkillToCarsAlongBeam(
+        absCenter.wx,
+        absCenter.ws,
+        dirX,
+        dirS,
+        length,
+        query.radius,
+        effect
+      );
+    }
+  } else {
+    affected = traffic.applySkillToCarsInRadius(
+      absCenter.wx,
+      absCenter.ws,
+      query.radius,
+      effect
+    );
+  }
+
+  if (affected <= 0) return 0;
+
+  const nowMs = performance.now();
+  const isPullTick = query.kind === 'pull';
+  if (isPullTick && nowMs - lastSkillPullSparkMs < 140) {
+    return affected;
+  }
+  if (isPullTick) {
+    lastSkillPullSparkMs = nowMs;
+  }
+
+  const particles = world.getVfxContext().particles;
+  const primaryColor =
+    query.kind === 'freeze'
+      ? query.abilityId === 'voltaic_snare'
+        ? 0xc084fc
+        : 0x67e8f9
+      : query.kind === 'lift'
+        ? 0x4ade80
+        : query.kind === 'pull'
+          ? 0x818cf8
+          : 0xff8c24;
+  const altColor =
+    query.kind === 'freeze'
+      ? 0xe0f2fe
+      : query.kind === 'lift'
+        ? 0xfde047
+        : query.accentHex;
+
+  // Emit localized sparks on affected traffic cars near the skill zone
+  const cars = traffic.getCars();
+  const maxSparkCars = isPullTick ? 3 : 6;
+  let sparked = 0;
+  for (let i = 0; i < cars.length && sparked < maxSparkCars; i++) {
+    const car = cars[i];
+    const isAffectedCar =
+      query.kind === 'freeze'
+        ? (car.frozenTimer ?? 0) > 0.1
+        : query.kind === 'launch' || query.kind === 'lift'
+          ? (car.wreckedTimer ?? 0) > 0.1 || (car.y ?? 0) > 0.08
+          : true;
+    if (!isAffectedCar) continue;
+    roadToWorldAbs(car.s, car.x + car.bumpOffset, (car.y ?? 0) + 1.0, _trafficSkillAbsTmp);
+    const dx = _trafficSkillAbsTmp.wx - absCenter.wx;
+    const ds = signedTrackDelta(_trafficSkillAbsTmp.ws, absCenter.ws);
+    const maxCheckR = query.shape === 'beam' ? 42 : query.radius + 8;
+    if (dx * dx + ds * ds > maxCheckR * maxCheckR) continue;
+
+    world.worldAbsToVfxLocal(
+      _trafficSkillAbsTmp.wx,
+      _trafficSkillAbsTmp.wy,
+      _trafficSkillAbsTmp.ws,
+      _trafficSkillVfxTmp
+    );
+    particles.emitBurst('spark', _trafficSkillVfxTmp, isPullTick ? 7 : 16, {
+      color: primaryColor,
+      colorAlt: altColor,
+      speedMin: isPullTick ? 2.5 : 5.5,
+      speedMax: isPullTick ? 7.5 : 15.5,
+      upBias: query.kind === 'lift' ? 0.85 : 0.55,
+      spread: 0.65,
+      lifeMin: 0.22,
+      lifeMax: isPullTick ? 0.42 : 0.6,
+      sizeMin: 0.16,
+      sizeMax: 0.36,
+      gravity: query.kind === 'lift' ? -6 : -14,
+    });
+    sparked++;
+  }
+
+  if (query.kind === 'launch' && nowMs - lastSkillTrafficSfxMs >= 220) {
+    lastSkillTrafficSfxMs = nowMs;
+    audio.playExplosion();
+    world.triggerShake(Math.min(0.65, 0.26 + affected * 0.08), 0.24);
+  }
+  return affected;
+};
 
 function awardRelicCoins(amount: number): void {
   if (amount <= 0) return;
@@ -4214,7 +4409,7 @@ function joinPendingCoopRelic(): boolean {
   if (!audio.playSkillSfx('relic_start')) {
     audio.playSpawnChime();
   }
-  hud.showToast(`🤝 已传送至 ${inv.hostName} 的联机遗迹 (W${inv.wave}) · 按 1-0 协同作战！`, 'cyan', 'bolt');
+  hud.showToast(`已传送至 ${inv.hostName} 的联机遗迹 (W${inv.wave}) · 按 1-0 协同作战！`, 'cyan', 'handshake');
   syncHudState();
   return true;
 }
@@ -4361,7 +4556,7 @@ function startRelicMode(): void {
     audio.playSpawnChime();
   }
   const sideText = site.side > 0 ? '右侧草地空地' : '左侧草地空地';
-  hud.showToast(`🏛️ 遗迹水晶已召唤至路外${sideText} · 队友可协防 · L 退出`, 'cyan', 'bolt');
+  hud.showToast(`遗迹水晶已召唤至路外${sideText} · 队友可协防 · L 退出`, 'cyan', 'temple');
   syncHudState();
 }
 
@@ -4395,7 +4590,7 @@ vfxHud = new VfxCombatHud({
   },
   onToggleSkillMode() {
     if (!onFoot.state.active) {
-      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan');
+      hud.showToast('骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan', 'bike');
       return;
     }
     skillModeEnabled = !skillModeEnabled;
@@ -4403,9 +4598,10 @@ vfxHud = new VfxCombatHud({
     hud.setBuildHotbarSkillFocus(skillModeEnabled);
     hud.showToast(
       skillModeEnabled
-        ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
-        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
-      skillModeEnabled ? 'cyan' : 'gold'
+        ? '徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
+        : '徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
+      skillModeEnabled ? 'cyan' : 'gold',
+      skillModeEnabled ? 'bolt' : 'brick'
     );
   },
   onQuickCast() {
@@ -4516,7 +4712,7 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
         player.state.kos += 1;
         player.state.nitro = Math.min(100, player.state.nitro + 15);
         awardRaceCoins('ko', 60);
-        hud.showToast(`⚡ ${spec?.zhName ?? '技能'} 击倒 ${target.name}!`, 'gold', 'skull');
+        hud.showToast(`${spec?.zhName ?? '技能'} 击倒 ${target.name}!`, 'gold', 'skull');
         vfxHud.announce({
           key: `skill-ko-${target.id}`,
           eyebrow: spec?.enName.toUpperCase() ?? 'ABILITY KO',
@@ -4568,17 +4764,8 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
     });
   }
 
-  // 4. Traffic Cars & Crossing Animals (dramatic scatter on primary bursts)
+  // 4. Crossing Animals scatter on primary bursts (traffic cars handled by abilitySystem.onTrafficEffect)
   if (!zone.isDot) {
-    for (let i = 0; i < currentTraffic.length; i++) {
-      const car = currentTraffic[i];
-      roadToWorldAbs(car.s, car.x + car.bumpOffset, 0.85, _vfxAbsTmp);
-      world.worldAbsToVfxLocal(_vfxAbsTmp.wx, _vfxAbsTmp.wy, _vfxAbsTmp.ws, _vfxEntityTmp);
-      if (!testPointInHitZone(_vfxEntityTmp, zone)) continue;
-      const dirX = _vfxEntityTmp.x >= zone.center.x ? 1 : -1;
-      itemCallbacks.onAffectTraffic?.(car, zone.slowFactor ? 'trap' : 'blast', dirX);
-    }
-
     for (let i = 0; i < currentAnimals.length; i++) {
       const animal = currentAnimals[i];
       if (!animal.active) continue;
@@ -4723,8 +4910,8 @@ handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
     damageNumbers.spawnPlayerHit(playerVfx, dmg);
     hud.showToast(
       isKo
-        ? `💀 被 ${ev.fromName} 的「${spec.zhName}」击倒！`
-        : `⚡ 被 ${ev.fromName} 的「${spec.zhName}」命中 (-${dmg})`,
+        ? `被 ${ev.fromName} 的「${spec.zhName}」击倒！`
+        : `被 ${ev.fromName} 的「${spec.zhName}」命中 (-${dmg})`,
       'red',
       isKo ? 'skull' : 'blast'
     );
@@ -4769,7 +4956,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   // Toggle On-Foot Skill vs Build Hotbar (KeyZ) — Riding always has 1-9/0 dedicated to the 10 skills!
   if (e.code === 'KeyZ') {
     if (!onFoot.state.active) {
-      hud.showToast('🏍️ 骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan');
+      hud.showToast('骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan', 'bike');
       return;
     }
     skillModeEnabled = !skillModeEnabled;
@@ -4777,9 +4964,10 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     hud.setBuildHotbarSkillFocus(skillModeEnabled);
     hud.showToast(
       skillModeEnabled
-        ? '⚡ 徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
-        : '🧱 徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
-      skillModeEnabled ? 'cyan' : 'gold'
+        ? '徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
+        : '徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
+      skillModeEnabled ? 'cyan' : 'gold',
+      skillModeEnabled ? 'bolt' : 'brick'
     );
     return;
   }
@@ -5519,6 +5707,71 @@ const perfSnapshot: PerfSnapshot = {
       forceBotBuildNearPlayer: () => BotSummary[];
       getBotStates: () => BotSummary[];
       getVoxelCount: () => number;
+      getCanvasResolutionInfo: () => {
+        cssW: number;
+        cssH: number;
+        bufW: number;
+        bufH: number;
+        dpr: number;
+        effectiveDpr: number;
+        pixelScale: number;
+      };
+      spawnCarTowardPlayer: (
+        distBehindM?: number,
+        speed?: number
+      ) => {
+        id: number;
+        lane: number;
+        s: number;
+        x: number;
+        speed: number;
+        targetWx: number;
+        targetWs: number;
+      } | null;
+      getTrafficCarStates: () => Array<{
+        id: number;
+        lane: number;
+        type: number;
+        s: number;
+        x: number;
+        wx: number;
+        y: number;
+        speed: number;
+        vx: number;
+        vy: number;
+        vs: number;
+        pitch: number;
+        roll: number;
+        yawOffset: number;
+        wreckedTimer: number;
+        frozenTimer: number;
+        hornCooldown: number;
+        hornFlashTimer: number;
+      }>;
+      getHornCount: () => number;
+      castAbilityNow: (
+        id: AbilityId,
+        aim?: RadialWheelAim | { wx: number; ws: number } | { aheadDist?: number } | null
+      ) => {
+        ok: boolean;
+        id: AbilityId;
+        origin?: { wx: number; wy: number; ws: number };
+        target?: { wx: number; wy: number; ws: number };
+      };
+      getLocalPlayerState: () => {
+        onFoot: boolean;
+        freeRoam: boolean;
+        hp: number;
+        maxHp: number;
+        wx: number;
+        wy: number;
+        ws: number;
+        vx: number;
+        vy: number;
+        vs: number;
+        speed: number;
+        knockStunTimer: number;
+      };
     };
   }
 ).__vmDebug = {
@@ -5660,6 +5913,227 @@ const perfSnapshot: PerfSnapshot = {
   },
   getVoxelCount() {
     return voxels.getBlockCount();
+  },
+  getCanvasResolutionInfo() {
+    const metrics = world.getViewportMetrics();
+    const dpr = Number((window.devicePixelRatio || 1).toFixed(3));
+    const effectiveDpr = Number((metrics.bufW / Math.max(1, metrics.cssW)).toFixed(3));
+    return {
+      cssW: metrics.cssW,
+      cssH: metrics.cssH,
+      bufW: metrics.bufW,
+      bufH: metrics.bufH,
+      dpr,
+      effectiveDpr,
+      pixelScale: world.pixelScale,
+    };
+  },
+  spawnCarTowardPlayer(distBehindM = 20, speed = 22) {
+    const pose = onFoot.state.active
+      ? { wx: onFoot.state.wx, ws: onFoot.state.ws }
+      : player.getWorldPose();
+    const car = traffic.spawnHazardCarToward(pose.wx, pose.ws, distBehindM, speed);
+    if (!car) return null;
+    currentTraffic = traffic.getCars() as TrafficCar[];
+    return {
+      id: car.id,
+      lane: car.lane,
+      s: Number(car.s.toFixed(2)),
+      x: Number(car.x.toFixed(2)),
+      speed: Number(car.speed.toFixed(2)),
+      targetWx: Number(pose.wx.toFixed(2)),
+      targetWs: Number(pose.ws.toFixed(2)),
+    };
+  },
+  getTrafficCarStates() {
+    return traffic.getCars().map((c) => {
+      const wx = roadX(c.s) + c.x + c.bumpOffset;
+      return {
+        id: c.id,
+        lane: c.lane,
+        type: c.type,
+        s: Number(c.s.toFixed(2)),
+        x: Number(c.x.toFixed(2)),
+        wx: Number(wx.toFixed(2)),
+        y: Number((c.y ?? 0).toFixed(3)),
+        speed: Number(c.speed.toFixed(2)),
+        vx: Number((c.vx ?? 0).toFixed(2)),
+        vy: Number((c.vy ?? 0).toFixed(2)),
+        vs: Number((c.vs ?? 0).toFixed(2)),
+        pitch: Number((c.pitch ?? 0).toFixed(3)),
+        roll: Number((c.roll ?? 0).toFixed(3)),
+        yawOffset: Number((c.yawOffset ?? 0).toFixed(3)),
+        wreckedTimer: Number((c.wreckedTimer ?? 0).toFixed(3)),
+        frozenTimer: Number((c.frozenTimer ?? 0).toFixed(3)),
+        hornCooldown: Number((c.hornCooldown ?? 0).toFixed(3)),
+        hornFlashTimer: Number((c.hornFlashTimer ?? 0).toFixed(3)),
+      };
+    });
+  },
+  getHornCount() {
+    return trafficHornCount;
+  },
+  castAbilityNow(id, aim) {
+    const spec = ABILITY_BY_ID[id];
+    if (!spec) return { ok: false, id };
+    audio.unlock();
+    abilitySystem.resetCooldowns();
+
+    const pose = getLocalPoseForVfx();
+    // 1. Explicit RadialWheelAim
+    if (aim && 'angleRad' in aim && typeof aim.angleRad === 'number') {
+      const ok = castLocalAbility(id, {
+        aim,
+        resetCooldown: true,
+        ignoreNitroCost: true,
+      });
+      const resolved = getRadialAimTargetVfx(id, aim);
+      return {
+        ok,
+        id,
+        origin: world.vfxLocalToWorldAbs(resolved.origin),
+        target: world.vfxLocalToWorldAbs(resolved.target),
+      };
+    }
+
+    // 2. Explicit world target { wx, ws }
+    if (aim && 'wx' in aim && 'ws' in aim) {
+      const origin = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp).clone();
+      origin.y = world.getVfxGroundY(origin.x, origin.z) + 1.05;
+      const targetWy = openWorldGroundY(aim.wx, aim.ws);
+      const target = world.worldAbsToVfxLocal(aim.wx, targetWy, aim.ws, _vfxTargetTmp).clone();
+      target.y = world.getVfxGroundY(target.x, target.z);
+      const castParams = abilitySystem.castLocal(
+        id,
+        origin,
+        target,
+        mqtt.clientId,
+        player.state.name
+      );
+      if (!castParams) return { ok: false, id };
+      return {
+        ok: true,
+        id,
+        origin: world.vfxLocalToWorldAbs(castParams.origin),
+        target: world.vfxLocalToWorldAbs(castParams.target),
+      };
+    }
+
+    // 3. Explicit aheadDist
+    if (aim && 'aheadDist' in aim && typeof aim.aheadDist === 'number') {
+      const ok = castLocalAbility(id, {
+        forceAheadDist: aim.aheadDist,
+        resetCooldown: true,
+        ignoreNitroCost: true,
+      });
+      const resolved = getAimTargetVfx(id, aim.aheadDist);
+      return {
+        ok,
+        id,
+        origin: world.vfxLocalToWorldAbs(resolved.origin),
+        target: world.vfxLocalToWorldAbs(resolved.target),
+      };
+    }
+
+    // 4. Default: aim directly at the nearest active traffic car within range (or straight ahead)
+    let bestCar: TrafficCar | null = null;
+    let bestDistSq = spec.range * spec.range;
+    const cars = traffic.getCars();
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      if ((c.wreckedTimer ?? 0) > 0.2) continue;
+      const carWx = roadX(c.s) + c.x + c.bumpOffset;
+      const dx = carWx - pose.wx;
+      const ds = signedTrackDelta(c.s, pose.ws);
+      const d2 = dx * dx + ds * ds;
+      if (d2 < bestDistSq && d2 > 1.0) {
+        bestDistSq = d2;
+        bestCar = c;
+      }
+    }
+
+    if (bestCar) {
+      const leadSec =
+        spec.id === 'cinder_fall'
+          ? 0.45
+          : spec.id === 'solar_phoenix'
+            ? 0.65
+            : spec.id === 'gravity_singularity'
+              ? 0.35
+              : spec.id === 'voltaic_snare'
+                ? 0.35
+                : spec.aimMode === 'line'
+                  ? 0.12
+                  : 0.18;
+      const carWs = wrapTrackS(bestCar.s + bestCar.speed * leadSec);
+      const carWx = roadX(carWs) + bestCar.x + bestCar.bumpOffset;
+      const carWy = openWorldGroundY(carWx, carWs);
+      const origin = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp).clone();
+      origin.y = world.getVfxGroundY(origin.x, origin.z) + 1.05;
+      const target = world.worldAbsToVfxLocal(carWx, carWy, carWs, _vfxTargetTmp).clone();
+      target.y = world.getVfxGroundY(target.x, target.z);
+      const castParams = abilitySystem.castLocal(
+        id,
+        origin,
+        target,
+        mqtt.clientId,
+        player.state.name
+      );
+      if (!castParams) return { ok: false, id };
+      return {
+        ok: true,
+        id,
+        origin: world.vfxLocalToWorldAbs(castParams.origin),
+        target: world.vfxLocalToWorldAbs(castParams.target),
+      };
+    }
+
+    const fallbackDist = spec.aimMode === 'line' ? spec.range * 0.85 : Math.min(14, spec.range * 0.65);
+    const ok = castLocalAbility(id, {
+      forceAheadDist: fallbackDist,
+      resetCooldown: true,
+      ignoreNitroCost: true,
+    });
+    const resolved = getAimTargetVfx(id, fallbackDist);
+    return {
+      ok,
+      id,
+      origin: world.vfxLocalToWorldAbs(resolved.origin),
+      target: world.vfxLocalToWorldAbs(resolved.target),
+    };
+  },
+  getLocalPlayerState() {
+    const pose = onFoot.state.active
+      ? {
+          wx: onFoot.state.wx,
+          wy: onFoot.state.wy,
+          ws: onFoot.state.ws,
+          vx: onFoot.state.vx,
+          vy: onFoot.state.vy,
+          vs: onFoot.state.vs,
+          speed: onFoot.state.moveSpeed,
+        }
+      : {
+          ...player.getWorldPose(),
+          vx: player.state.vx,
+          vy: 0,
+          vs: player.state.speed,
+          speed: player.state.speed,
+        };
+    return {
+      onFoot: onFoot.state.active,
+      freeRoam: Boolean(player.state.freeRoam),
+      hp: player.state.hp,
+      maxHp: player.getMaxHp(),
+      wx: Number(pose.wx.toFixed(3)),
+      wy: Number(pose.wy.toFixed(3)),
+      ws: Number(pose.ws.toFixed(3)),
+      vx: Number(pose.vx.toFixed(3)),
+      vy: Number(pose.vy.toFixed(3)),
+      vs: Number(pose.vs.toFixed(3)),
+      speed: Number(pose.speed.toFixed(3)),
+      knockStunTimer: Number(onFoot.state.knockStunTimer.toFixed(3)),
+    };
   },
 };
 
@@ -6038,6 +6512,9 @@ let prevPerfMs = performance.now();
 let perfWindowStartMs = prevPerfMs;
 let perfFrameCount = 0;
 const INITIAL_SPAWN_S = player.state.s;
+const trafficHazardsBuf: TrafficHazardTarget[] = [];
+const nearbyRideObsBuf: StaticObstacle[] = [];
+const nearbyFootObsBuf: StaticObstacle[] = [];
 
 const onboardingTelemetryBuf: OnboardingTelemetry = {
   speed: 0,
@@ -6244,12 +6721,56 @@ function frame(nowPerfMs: number): void {
     mqtt.publishLocal(player.state, nowPerfMs);
   } else {
     const simOriginS = onFoot.state.active ? onFoot.state.ws : player.state.s;
+
+    // Collect pedestrian & slow-rider hazards for natural highway car horns & caution braking
+    trafficHazardsBuf.length = 0;
+    if (onFoot.state.active) {
+      trafficHazardsBuf.push({
+        wx: onFoot.state.wx,
+        ws: onFoot.state.ws,
+        isLocal: true,
+        speed: onFoot.state.moveSpeed,
+      });
+    } else if (!player.state.crashed && Math.abs(player.state.speed) < 6.0) {
+      const pPose = player.getWorldPose();
+      trafficHazardsBuf.push({
+        wx: pPose.wx,
+        ws: pPose.ws,
+        isLocal: true,
+        speed: Math.abs(player.state.speed),
+      });
+    }
+    for (let i = 0; i < currentBots.length; i++) {
+      const b = currentBots[i];
+      if (b.onFoot && b.footWx !== undefined && b.footWs !== undefined) {
+        trafficHazardsBuf.push({
+          wx: b.footWx,
+          ws: b.footWs,
+          isLocal: false,
+          speed: 0,
+        });
+      }
+    }
+    for (let i = 0; i < remoteRiders.length; i++) {
+      const r = remoteRiders[i];
+      if (r.onFoot && r.footWx !== undefined && r.footWs !== undefined) {
+        trafficHazardsBuf.push({
+          wx: r.footWx,
+          ws: r.footWs,
+          isLocal: false,
+          speed: 0,
+        });
+      }
+    }
+
     currentTraffic = traffic.update(
       simOriginS,
       nowUtcSec,
       dt,
       voxels,
-      handleVehicleVoxelImpact
+      handleVehicleVoxelImpact,
+      trafficHazardsBuf,
+      handleTrafficCarHorn
     );
     currentBots = ai.update(
       dt,
@@ -6271,6 +6792,13 @@ function frame(nowPerfMs: number): void {
       combatTargets.push(currentBots[i]);
     }
 
+    if (!onFoot.state.active && player.state.freeRoam) {
+      const bikePose = player.getWorldPose();
+      collectNearbyStaticObstacles(bikePose.wx, bikePose.ws, 24, nearbyRideObsBuf);
+    } else {
+      nearbyRideObsBuf.length = 0;
+    }
+
     player.update(
       dt,
       combatTargets,
@@ -6278,7 +6806,8 @@ function frame(nowPerfMs: number): void {
       playerCallbacks,
       traffic.getFallenCargo(),
       weather.physics,
-      voxels
+      voxels,
+      nearbyRideObsBuf
     );
 
     // Step Minecraft-style On-Foot movement & raycasting when dismounted
@@ -6319,12 +6848,24 @@ function frame(nowPerfMs: number): void {
       pendingLookYaw = 0;
       pendingLookPitch = 0;
 
-      onFoot.update(dt, footInputBuf, voxels, {
-        onFootstep: (sprinting, surface) => audio.playFootstep(sprinting, surface),
-        onJump: (sprinting) => audio.playJump(sprinting),
-        onLand: (impactSpeed, surface) =>
-          audio.playLand(impactSpeed, surface, getLocalVoiceAvatarIdx()),
-      });
+      collectNearbyStaticObstacles(onFoot.state.wx, onFoot.state.ws, 18, nearbyFootObsBuf);
+      onFoot.update(
+        dt,
+        footInputBuf,
+        voxels,
+        {
+          onFootstep: (sprinting, surface) => audio.playFootstep(sprinting, surface),
+          onJump: (sprinting) => audio.playJump(sprinting),
+          onLand: (impactSpeed, surface) =>
+            audio.playLand(impactSpeed, surface, getLocalVoiceAvatarIdx()),
+        },
+        {
+          trafficCars: traffic.getCars(),
+          otherRiders: combatTargets,
+          staticObstacles: nearbyFootObsBuf,
+          onHitByCar: handleLocalFootHitByCar,
+        }
+      );
     } else {
       pendingLookYaw = 0;
       pendingLookPitch = 0;
@@ -6371,7 +6912,7 @@ function frame(nowPerfMs: number): void {
       lastLap = curLap;
       audio.playLapComplete();
       const lapLabel = t('lapToast', { lap: curLap });
-      hud.showToast(`${lapLabel} +200💰`, 'gold', 'flag');
+      hud.showToast(`${lapLabel} +200 金币`, 'gold', 'flag');
       hud.pushBroadcast(`${player.state.name} ${lapLabel}`, 'gold', 'flag');
       awardRaceCoins('lap', 200);
     }

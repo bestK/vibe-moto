@@ -701,7 +701,7 @@ export class RelicLastStandManager {
         this.upgradeChoices = this.upgrades.rollChoices(3, clearedWave);
         this.callbacks.onAnnouncement?.({
           key: `coop-clear-${clearedWave}`,
-          eyebrow: `+${bonus} 🪙 CO-OP BONUS`,
+          eyebrow: `+${bonus}G CO-OP BONUS`,
           main: 'WAVE CLEARED',
           zh: `联机第 ${clearedWave} 波肃清 · 请选择你的强化卡牌！`,
           tone: 'clear',
@@ -1490,7 +1490,7 @@ export class RelicLastStandManager {
 
     this.callbacks.onAnnouncement?.({
       key: `wave-clear-${this.wave}`,
-      eyebrow: `+${clearBonusCoins} 🪙 BONUS`,
+      eyebrow: `+${clearBonusCoins}G BONUS`,
       main: 'WAVE CLEARED',
       zh: `第 ${this.wave} 波肃清 · 请选择强化卡牌`,
       tone: 'clear',

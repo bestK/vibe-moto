@@ -27,6 +27,23 @@ interface TrafficSlot {
   avoidOffset: number;
   voxelHitCooldown: number;
   blockedByVoxel: boolean;
+  forcedLaneOffsetTimer: number;
+  skillPullTimer: number;
+}
+
+export interface TrafficHazardTarget {
+  wx: number;
+  ws: number;
+  isLocal?: boolean;
+  speed?: number;
+}
+
+export interface TrafficSkillEffect {
+  kind: 'launch' | 'pull' | 'freeze' | 'lift';
+  force: number;
+  lift?: number;
+  duration?: number;
+  dt?: number;
 }
 
 interface CarBodySpec {
@@ -90,6 +107,8 @@ export class TrafficSystem {
   private readonly laneShifts = new Float64Array(4);
   private roomSeed = hashRoomSeed('global');
   private stamp = 0;
+  private lastNowSec = 0;
+  private lastOnCarHorn?: (car: TrafficCar, distM: number, isLocalHazard: boolean) => void;
 
   constructor(initialRoom = 'global') {
     this.roomSeed = hashRoomSeed(initialRoom);
@@ -102,6 +121,8 @@ export class TrafficSystem {
         avoidOffset: 0,
         voxelHitCooldown: 0,
         blockedByVoxel: false,
+        forcedLaneOffsetTimer: 0,
+        skillPullTimer: 0,
         car: {
           id: 0,
           lane: 0,
@@ -119,6 +140,21 @@ export class TrafficSystem {
           slowTimer: 0,
           hitTilt: 0,
           cargoDropped: false,
+          y: 0,
+          vx: 0,
+          vy: 0,
+          vs: 0,
+          pitch: 0,
+          roll: 0,
+          yawOffset: 0,
+          spinPitch: 0,
+          spinRoll: 0,
+          spinYaw: 0,
+          wreckedTimer: 0,
+          frozenTimer: 0,
+          hornCooldown: 0,
+          hornFlashTimer: 0,
+          baseSpeed: 20,
         },
       });
     }
@@ -157,6 +193,9 @@ export class TrafficSystem {
       slot.avoidOffset = 0;
       slot.voxelHitCooldown = 0;
       slot.blockedByVoxel = false;
+      slot.forcedLaneOffsetTimer = 0;
+      slot.skillPullTimer = 0;
+      this.resetCarPhysicsFields(slot.car, LANE_SPEEDS[slot.car.lane] ?? 20);
       this.freeList.push(slot);
     }
     this.activeSlots.length = 0;
@@ -166,8 +205,135 @@ export class TrafficSystem {
     }
   }
 
+  getCars(): readonly TrafficCar[] {
+    return this.activeCars;
+  }
+
   getFallenCargo(): readonly FallenCargo[] {
     return this.fallenCargo;
+  }
+
+  private resetCarPhysicsFields(c: TrafficCar, baseSpeed: number): void {
+    c.bumpOffset = 0;
+    c.bumpVel = 0;
+    c.honked = false;
+    c.nearMissed = false;
+    c.spinTimer = 0;
+    c.slowTimer = 0;
+    c.hitTilt = 0;
+    c.cargoDropped = false;
+    c.y = 0;
+    c.vx = 0;
+    c.vy = 0;
+    c.vs = 0;
+    c.pitch = 0;
+    c.roll = 0;
+    c.yawOffset = 0;
+    c.spinPitch = 0;
+    c.spinRoll = 0;
+    c.spinYaw = 0;
+    c.wreckedTimer = 0;
+    c.frozenTimer = 0;
+    c.hornCooldown = 0;
+    c.hornFlashTimer = 0;
+    c.baseSpeed = baseSpeed;
+  }
+
+  /**
+   * Deterministic test/debug helper: positions an active highway car behind `(targetWx, targetWs)`
+   * driving straight toward that lane position so pedestrian horn & collision can be reliably exercised.
+   */
+  spawnHazardCarToward(
+    targetWx: number,
+    targetWs: number,
+    distBehindM = 20,
+    speed = 22
+  ): TrafficCar | null {
+    const wrappedTargetS = wrapTrackS(targetWs);
+    const targetLat = targetWx - roadX(wrappedTargetS);
+    const desiredLat = clamp(targetLat, -ROAD_HALF_WIDTH + 1.15, ROAD_HALF_WIDTH - 1.15);
+
+    // Pick closest lane to desiredLat
+    let lane = 0;
+    let bestLaneDist = Infinity;
+    for (let l = 0; l < LANE_CENTERS.length; l++) {
+      const d = Math.abs(LANE_CENTERS[l] - desiredLat);
+      if (d < bestLaneDist) {
+        bestLaneDist = d;
+        lane = l;
+      }
+    }
+
+    const laneX = LANE_CENTERS[lane];
+    const baseSpeed = LANE_SPEEDS[lane];
+    const slotCount = LANE_SLOT_COUNT[lane];
+    const nowSec = this.lastNowSec > 0 ? this.lastNowSec : Date.now() * 0.001;
+    const cycleSec = TRACK_LENGTH / baseSpeed;
+    const phaseSec = ((nowSec % cycleSec) + cycleSec) % cycleSec;
+    const shiftS = wrapTrackS(phaseSec * baseSpeed);
+    const spawnS = wrapTrackS(wrappedTargetS - clamp(distBehindM, 6, 36));
+    const safeSpeed = clamp(speed, 10, 34);
+
+    // Reuse an existing active slot in this lane, or find any spawned slot k in this lane
+    let chosenSlot: TrafficSlot | undefined;
+    let chosenBaseS = spawnS;
+    for (let i = 0; i < this.activeSlots.length; i++) {
+      const s = this.activeSlots[i];
+      if (s.car.lane === lane) {
+        chosenSlot = s;
+        const k = Math.floor(s.car.id / 4);
+        chosenBaseS = this.getSlotBaseS(lane, k, shiftS);
+        break;
+      }
+    }
+
+    if (!chosenSlot) {
+      let chosenK = -1;
+      for (let k = 0; k < slotCount; k++) {
+        if (this.isSlotSpawned(lane, k)) {
+          chosenK = k;
+          break;
+        }
+      }
+      if (chosenK < 0) return null;
+      const carId = chosenK * 4 + lane;
+      chosenBaseS = this.getSlotBaseS(lane, chosenK, shiftS);
+      chosenSlot = this.byId.get(carId);
+      if (!chosenSlot) {
+        chosenSlot = this.acquireSlot(wrappedTargetS);
+        if (!chosenSlot) return null;
+        chosenSlot.car.id = carId;
+        chosenSlot.car.lane = lane;
+        chosenSlot.car.type = 0;
+        chosenSlot.car.colorIdx = 1;
+        chosenSlot.car.cargoStyle = 0;
+        this.byId.set(carId, chosenSlot);
+        this.activeSlots.push(chosenSlot);
+      }
+    }
+
+    const c = chosenSlot.car;
+    this.resetCarPhysicsFields(c, safeSpeed);
+    c.type = c.type === 4 ? 0 : c.type;
+    c.s = spawnS;
+    c.x = desiredLat;
+    c.speed = safeSpeed;
+    c.baseSpeed = safeSpeed;
+
+    chosenSlot.sLag = signedTrackDelta(spawnS, chosenBaseS);
+    chosenSlot.prevS = spawnS;
+    chosenSlot.hasPrevS = true;
+    chosenSlot.avoidOffset = desiredLat - laneX;
+    chosenSlot.forcedLaneOffsetTimer = 3.0;
+    chosenSlot.skillPullTimer = 0;
+    chosenSlot.voxelHitCooldown = 0;
+    chosenSlot.blockedByVoxel = false;
+    chosenSlot.seenStamp = this.stamp;
+
+    if (!this.activeCars.includes(c)) {
+      this.activeCars.push(c);
+    }
+    return c;
   }
 
   private getSlotBaseS(lane: number, k: number, shiftS: number): number {
@@ -190,14 +356,19 @@ export class TrafficSystem {
     nowSec = Date.now() * 0.001,
     dt = 0,
     voxels?: VoxelWorld,
-    onVoxelImpact?: (ev: VoxelVehicleImpact) => void
+    onVoxelImpact?: (ev: VoxelVehicleImpact) => void,
+    pedestrians?: readonly TrafficHazardTarget[],
+    onCarHorn?: (car: TrafficCar, distM: number, isLocalHazard: boolean) => void
   ): TrafficCar[] {
     const step = dt > 0.05 ? 0.05 : dt < 0 ? 0 : dt;
     this.stamp++;
     this.activeCars.length = 0;
 
     const wrappedOrigin = wrapTrackS(originS);
+    this.lastNowSec = nowSec;
+    this.lastOnCarHorn = onCarHorn;
     const hasVoxels = Boolean(voxels && voxels.getBlockCount() > 0);
+    const hasPedestrians = Boolean(pedestrians && pedestrians.length > 0);
 
     // Precompute precision-safe cyclic lane shifts from shared UTC clock
     for (let lane = 0; lane < 4; lane++) {
@@ -226,7 +397,7 @@ export class TrafficSystem {
         if (ds < -VIEW_BEHIND || ds > VIEW_AHEAD) continue;
 
         // Purely deterministic anti-wall safeguard on outer lane (independent of originS & local reactions!)
-        if (lane === 3 && this.wouldFormFourLaneWallDeterministic(baseCarS)) {
+        if (!slot && lane === 3 && this.wouldFormFourLaneWallDeterministic(baseCarS)) {
           continue;
         }
 
@@ -261,6 +432,8 @@ export class TrafficSystem {
           slot.avoidOffset = 0;
           slot.voxelHitCooldown = 0;
           slot.blockedByVoxel = false;
+          slot.forcedLaneOffsetTimer = 0;
+          slot.skillPullTimer = 0;
           const c = slot.car;
           c.id = carId;
           c.lane = lane;
@@ -269,15 +442,8 @@ export class TrafficSystem {
           c.speed = baseSpeed;
           c.type = carType;
           c.colorIdx = colorIdx;
-          c.bumpOffset = 0;
-          c.bumpVel = 0;
-          c.honked = false;
-          c.nearMissed = false;
           c.cargoStyle = cargoStyle;
-          c.spinTimer = 0;
-          c.slowTimer = 0;
-          c.hitTilt = 0;
-          c.cargoDropped = false;
+          this.resetCarPhysicsFields(c, baseSpeed);
 
           // Never spawn a car already intersecting a solid placed barricade
           if (hasVoxels && voxels) {
@@ -300,29 +466,244 @@ export class TrafficSystem {
         const c = slot.car;
         const body = getCarBodySpec(c.type);
         const prevS = slot.hasPrevS ? slot.prevS : c.s;
+        const cruiseSpeed = c.baseSpeed ?? baseSpeed;
+        if (c.baseSpeed === undefined) c.baseSpeed = baseSpeed;
 
         if (slot.voxelHitCooldown > 0) {
           slot.voxelHitCooldown = Math.max(0, slot.voxelHitCooldown - step);
         }
+        if (slot.forcedLaneOffsetTimer > 0) {
+          slot.forcedLaneOffsetTimer = Math.max(0, slot.forcedLaneOffsetTimer - step);
+        }
+        if (slot.skillPullTimer > 0) {
+          slot.skillPullTimer = Math.max(0, slot.skillPullTimer - step);
+        }
+        if ((c.hornCooldown ?? 0) > 0) {
+          c.hornCooldown = Math.max(0, (c.hornCooldown ?? 0) - step);
+        }
+        if ((c.hornFlashTimer ?? 0) > 0) {
+          c.hornFlashTimer = Math.max(0, (c.hornFlashTimer ?? 0) - step);
+        }
 
+        // Branch 1: 3D Wreck / Launch Tumble Simulation
+        if ((c.wreckedTimer ?? 0) > 0) {
+          c.wreckedTimer = Math.max(0, (c.wreckedTimer ?? 0) - step);
+          c.vy = (c.vy ?? 0) - 26.0 * step;
+          c.y = (c.y ?? 0) + c.vy * step;
+          c.x = clamp(c.x + (c.vx ?? 0) * step, -MAX_LATERAL - 18.0, MAX_LATERAL + 18.0);
+          c.s = wrapTrackS(c.s + (c.vs ?? 0) * step);
+          slot.sLag = signedTrackDelta(c.s, baseCarS);
+
+          if ((c.y ?? 0) <= 0) {
+            c.y = 0;
+            if ((c.vy ?? 0) < -2.2) {
+              c.vy = Math.abs(c.vy ?? 0) * 0.38;
+              c.vx = (c.vx ?? 0) * 0.72;
+              c.vs = (c.vs ?? 0) * 0.72;
+              c.spinPitch = (c.spinPitch ?? 0) * 0.65;
+              c.spinRoll = (c.spinRoll ?? 0) * 0.65;
+              c.spinYaw = (c.spinYaw ?? 0) * 0.65;
+            } else {
+              c.vy = 0;
+              const groundFric = Math.exp(-4.2 * step);
+              c.vx = (c.vx ?? 0) * groundFric;
+              c.vs = (c.vs ?? 0) * groundFric;
+              const spinDamp = Math.exp(-5.0 * step);
+              c.spinPitch = (c.spinPitch ?? 0) * spinDamp;
+              c.spinRoll = (c.spinRoll ?? 0) * spinDamp;
+              c.spinYaw = (c.spinYaw ?? 0) * spinDamp;
+            }
+          }
+
+          c.pitch = (c.pitch ?? 0) + (c.spinPitch ?? 0) * step;
+          c.roll = (c.roll ?? 0) + (c.spinRoll ?? 0) * step;
+          c.yawOffset = (c.yawOffset ?? 0) + (c.spinYaw ?? 0) * step;
+          c.speed = Math.hypot(c.vx ?? 0, c.vs ?? 0);
+
+          // Cleanly recycle wrecked car far ahead on the highway once timer expires
+          if ((c.wreckedTimer ?? 0) <= 0) {
+            const respawnS = wrapTrackS(wrappedOrigin + 265 + (c.id % 5) * 8);
+            this.resetCarPhysicsFields(c, baseSpeed);
+            c.x = laneX;
+            c.s = respawnS;
+            c.speed = baseSpeed;
+            slot.sLag = signedTrackDelta(respawnS, baseCarS);
+            slot.prevS = respawnS;
+            slot.avoidOffset = 0;
+            slot.blockedByVoxel = false;
+            slot.forcedLaneOffsetTimer = 0;
+            slot.skillPullTimer = 0;
+          }
+
+          slot.prevS = c.s;
+          slot.hasPrevS = true;
+          slot.seenStamp = this.stamp;
+          this.activeCars.push(c);
+          continue;
+        }
+
+        // Branch 2: Frozen / Electric Snared State
+        if ((c.frozenTimer ?? 0) > 0) {
+          c.frozenTimer = Math.max(0, (c.frozenTimer ?? 0) - step);
+          c.speed = Math.max(0, c.speed - 48.0 * step);
+          c.s = wrapTrackS(prevS + c.speed * step);
+          slot.sLag = signedTrackDelta(c.s, baseCarS);
+
+          if ((c.y ?? 0) > 0 || (c.vy ?? 0) !== 0) {
+            c.vy = (c.vy ?? 0) - 26.0 * step;
+            c.y = (c.y ?? 0) + c.vy * step;
+            if (c.y <= 0) {
+              c.y = 0;
+              c.vy = 0;
+            }
+          }
+
+          const angleDecay = Math.exp(-5.0 * step);
+          if (c.pitch) c.pitch *= angleDecay;
+          if (c.roll) c.roll *= angleDecay;
+          if (c.yawOffset) c.yawOffset *= angleDecay;
+
+          slot.prevS = c.s;
+          slot.hasPrevS = true;
+          slot.seenStamp = this.stamp;
+          this.activeCars.push(c);
+          continue;
+        }
+
+        // Branch 3: Active Gravity Pull (Gravity Singularity hover & inward drift)
+        if (slot.skillPullTimer > 0) {
+          const pullDamp = Math.exp(-2.8 * step);
+          c.vx = (c.vx ?? 0) * pullDamp;
+          c.vs = (c.vs ?? 0) * pullDamp;
+          c.x = clamp(c.x + (c.vx ?? 0) * step, -MAX_LATERAL - 14.0, MAX_LATERAL + 14.0);
+          c.s = wrapTrackS(c.s + (c.vs ?? 0) * step);
+          slot.sLag = signedTrackDelta(c.s, baseCarS);
+          c.vy = (c.vy ?? 0) - 8.5 * step;
+          c.y = Math.max(0, (c.y ?? 0) + c.vy * step);
+          if (c.y === 0 && (c.vy ?? 0) < 0) c.vy = 0;
+          c.speed = Math.hypot(c.vx ?? 0, c.vs ?? 0);
+
+          slot.prevS = c.s;
+          slot.hasPrevS = true;
+          slot.seenStamp = this.stamp;
+          this.activeCars.push(c);
+          continue;
+        }
+
+        // Branch 4: Normal Driving + Natural Lift Recovery + Pedestrian Caution AI
         // Tick item reaction timers (spinout, tire blowout slowdown, tilt)
         if (c.spinTimer && c.spinTimer > 0) {
           c.spinTimer = Math.max(0, c.spinTimer - step);
         }
+        if (c.slowTimer && c.slowTimer > 0) {
+          c.slowTimer = Math.max(0, c.slowTimer - step);
+        }
+
+        // Vertical lift / bounce settling (e.g. after Worldroot Bloom lift or Singularity release)
+        const isAirborneLift = (c.y ?? 0) > 0.002 || (c.vy ?? 0) > 0.01;
+        if (isAirborneLift) {
+          c.vy = (c.vy ?? 0) - 26.0 * step;
+          c.y = (c.y ?? 0) + c.vy * step;
+          if ((c.vx ?? 0) !== 0) {
+            c.x = clamp(c.x + (c.vx ?? 0) * step, -MAX_LATERAL - 10.0, MAX_LATERAL + 10.0);
+            c.vx = (c.vx ?? 0) * Math.exp(-2.2 * step);
+          }
+          if ((c.y ?? 0) <= 0) {
+            c.y = 0;
+            if ((c.vy ?? 0) < -2.5) {
+              c.vy = Math.abs(c.vy ?? 0) * 0.28;
+            } else {
+              c.vy = 0;
+            }
+          }
+        } else {
+          c.y = 0;
+          c.vy = 0;
+          if ((c.vx ?? 0) !== 0) {
+            c.vx = (c.vx ?? 0) * Math.exp(-6.0 * step);
+            if (Math.abs(c.vx) < 0.02) c.vx = 0;
+          }
+        }
+
+        // Smoothly right tumble angles back to 0 when upright driving
+        const uprightDecay = Math.exp(-4.5 * step);
+        if (c.pitch) {
+          c.pitch *= uprightDecay;
+          if (Math.abs(c.pitch) < 0.002) c.pitch = 0;
+        }
+        if (c.roll) {
+          c.roll *= uprightDecay;
+          if (Math.abs(c.roll) < 0.002) c.roll = 0;
+        }
+        if (c.yawOffset) {
+          c.yawOffset *= uprightDecay;
+          if (Math.abs(c.yawOffset) < 0.002) c.yawOffset = 0;
+        }
+
+        // Pedestrian & slow-rider horn + realistic caution braking AI
+        let cautionTargetSpeed = cruiseSpeed;
+        if (hasPedestrians && pedestrians && !slot.blockedByVoxel && c.speed > 2.5) {
+          const curCarLat = c.x + c.bumpOffset;
+          const hornLatLimit = Math.max(2.6, body.halfW + 1.35);
+          for (let pIdx = 0; pIdx < pedestrians.length; pIdx++) {
+            const p = pedestrians[pIdx];
+            const aheadDs = signedTrackDelta(p.ws, c.s);
+            if (aheadDs < body.halfL * 0.3 || aheadDs > 26.0) continue;
+            // Ignore riders cruising faster than this car
+            if (p.speed !== undefined && p.speed > c.speed + 2.0) continue;
+            const pLat = p.wx - roadX(p.ws);
+            const latDiff = Math.abs(pLat - curCarLat);
+            if (latDiff >= hornLatLimit) continue;
+
+            const distM = Math.hypot(pLat - curCarLat, aheadDs);
+            if ((c.hornCooldown ?? 0) <= 0) {
+              c.hornCooldown = 2.4;
+              c.hornFlashTimer = 0.45;
+              c.honked = true;
+              onCarHorn?.(c, distM, Boolean(p.isLocal));
+            }
+
+            // Realistic reaction braking: slows somewhat as it closes in,
+            // while remaining fast enough (>= ~54% cruiseSpeed) to hit if pedestrian doesn't dodge
+            if (aheadDs < 18.0) {
+              const brakeT = clamp((18.0 - aheadDs) / 14.0, 0, 1);
+              const slowed = Math.max(cruiseSpeed * 0.54, cruiseSpeed * (1.0 - brakeT * 0.42));
+              if (slowed < cautionTargetSpeed) {
+                cautionTargetSpeed = slowed;
+              }
+            }
+          }
+        }
+
+        let targetSpeed = cautionTargetSpeed;
         if (slot.blockedByVoxel) {
-          // While blocked by a solid wall, hold behind wall and gently probe forward at creep speed
+          targetSpeed = 0;
+        } else if (c.slowTimer && c.slowTimer > 0) {
+          targetSpeed = Math.min(targetSpeed, cruiseSpeed * 0.52);
+        }
+
+        if (slot.blockedByVoxel) {
           slot.sLag -= baseSpeed * step;
           c.speed = 0;
-        } else if (c.slowTimer && c.slowTimer > 0) {
-          c.slowTimer = Math.max(0, c.slowTimer - step);
-          slot.sLag = Math.max(-18.0, slot.sLag - baseSpeed * 0.48 * step);
-          c.speed = baseSpeed * 0.52;
         } else {
-          if (slot.sLag < 0) {
-            slot.sLag = Math.min(0, slot.sLag + 4.5 * step);
+          if (c.speed > targetSpeed) {
+            c.speed = Math.max(targetSpeed, c.speed - 24.0 * step);
+          } else if (c.speed < targetSpeed) {
+            c.speed = Math.min(targetSpeed, c.speed + 12.5 * step);
           }
-          c.speed = baseSpeed;
+          slot.sLag += (c.speed - baseSpeed) * step;
+          // Gently close small negative lag only when cruising unobstructed at baseSpeed
+          if (
+            c.speed >= baseSpeed - 0.1 &&
+            cautionTargetSpeed >= baseSpeed - 0.1 &&
+            slot.forcedLaneOffsetTimer <= 0 &&
+            slot.sLag < 0 &&
+            slot.sLag > -18.0
+          ) {
+            slot.sLag = Math.min(0, slot.sLag + 2.5 * step);
+          }
         }
+
         if (c.hitTilt && Math.abs(c.hitTilt) > 0.001) {
           c.hitTilt *= Math.exp(-2.8 * step);
           if (Math.abs(c.hitTilt) < 0.002) c.hitTilt = 0;
@@ -340,29 +721,41 @@ export class TrafficSystem {
         }
 
         // Proactive lateral swerve around tough single-lane voxel roadblocks ahead
-        let targetAvoid = 0;
-        if (hasVoxels && voxels) {
+        let targetAvoid = slot.forcedLaneOffsetTimer > 0 ? slot.avoidOffset : 0;
+        if (slot.forcedLaneOffsetTimer <= 0 && hasVoxels && voxels) {
           const curSForLook = wrapTrackS(baseCarS + slot.sLag);
           const curLat = laneX + slot.avoidOffset;
           if (this.hasToughBlockAhead(voxels, curSForLook, curLat, body, baseSpeed)) {
             targetAvoid = this.chooseAvoidOffset(voxels, curSForLook, lane, laneX, body, baseSpeed);
           }
         }
-        const avoidMaxStep = 5.8 * step;
-        const avoidDiff = targetAvoid - slot.avoidOffset;
-        if (Math.abs(avoidDiff) <= avoidMaxStep) {
-          slot.avoidOffset = targetAvoid;
-        } else {
-          slot.avoidOffset += Math.sign(avoidDiff) * avoidMaxStep;
+        if (slot.forcedLaneOffsetTimer <= 0) {
+          const avoidMaxStep = 5.8 * step;
+          const avoidDiff = targetAvoid - slot.avoidOffset;
+          if (Math.abs(avoidDiff) <= avoidMaxStep) {
+            slot.avoidOffset = targetAvoid;
+          } else {
+            slot.avoidOffset += Math.sign(avoidDiff) * avoidMaxStep;
+          }
         }
 
         const candS = wrapTrackS(baseCarS + slot.sLag);
         const maxLat = ROAD_HALF_WIDTH - body.halfW - 0.25;
-        c.x = clamp(laneX + slot.avoidOffset, -maxLat, maxLat);
+        if (!isAirborneLift) {
+          const desiredX = clamp(laneX + slot.avoidOffset, -maxLat, maxLat);
+          // Smoothly steer back toward lane if previously displaced laterally by lift/pull
+          const latDelta = desiredX - c.x;
+          const maxLatStep = 7.5 * step;
+          if (Math.abs(latDelta) <= maxLatStep) {
+            c.x = desiredX;
+          } else {
+            c.x += Math.sign(latDelta) * maxLatStep;
+          }
+        }
         c.s = candS;
 
         // Swept voxel collision + material-based destruction (ZERO clipping!)
-        if (hasVoxels && voxels) {
+        if (hasVoxels && voxels && (c.y ?? 0) < 2.2) {
           this.resolveCarVoxels(
             slot,
             prevS,
@@ -384,10 +777,8 @@ export class TrafficSystem {
       }
     }
 
-    // Prevent trailing cars from clipping into a car that stopped in front of a solid barricade
-    if (hasVoxels) {
-      this.resolveStoppedTrafficQueue();
-    }
+    // Prevent trailing cars from ghosting through stopped, frozen, or wrecked cars ahead (with natural braking & horns!)
+    this.resolveStoppedTrafficQueue(step, onCarHorn);
 
     // Recycle cars outside the active window back to the free pool (zero allocations)
     for (let i = this.activeSlots.length - 1; i >= 0; i--) {
@@ -424,6 +815,202 @@ export class TrafficSystem {
     }
 
     return this.activeCars;
+  }
+
+  /**
+   * Applies a physical skill effect (`launch`, `pull`, `freeze`, `lift`) to all active highway cars
+   * within `radius` meters of world Euclidean position `(cx, cs)`. Returns number of cars affected.
+   */
+  applySkillToCarsInRadius(
+    cx: number,
+    cs: number,
+    radius: number,
+    effect: TrafficSkillEffect
+  ): number {
+    if (!Number.isFinite(cx) || !Number.isFinite(cs) || radius <= 0) return 0;
+    let affected = 0;
+    for (let i = 0; i < this.activeSlots.length; i++) {
+      const slot = this.activeSlots[i];
+      const c = slot.car;
+      const body = getCarBodySpec(c.type);
+      const carWx = roadX(c.s) + c.x + c.bumpOffset;
+      const dx = carWx - cx;
+      const ds = signedTrackDelta(c.s, cs);
+      const effectiveR = radius + Math.max(body.halfW, body.halfL * 0.65);
+      const distSq = dx * dx + ds * ds;
+      if (distSq > effectiveR * effectiveR) continue;
+      const dist = Math.sqrt(distSq);
+      this.applySkillEffectToSlot(slot, dx, ds, dist, effectiveR, effect);
+      affected++;
+    }
+    return affected;
+  }
+
+  /**
+   * Applies a physical skill effect (`launch`, `pull`, `freeze`, `lift`) to all active highway cars
+   * intersecting a world-space beam from `(ox, os)` along `(dirX, dirS)` with `length` and `halfWidth`.
+   * Returns number of cars affected.
+   */
+  applySkillToCarsAlongBeam(
+    ox: number,
+    os: number,
+    dirX: number,
+    dirS: number,
+    length: number,
+    halfWidth: number,
+    effect: TrafficSkillEffect
+  ): number {
+    if (!Number.isFinite(ox) || !Number.isFinite(os) || length <= 0 || halfWidth <= 0) return 0;
+    const dLen = Math.hypot(dirX, dirS);
+    if (dLen < 1e-5) return 0;
+    const ndx = dirX / dLen;
+    const nds = dirS / dLen;
+    // Perpendicular right unit vector to beam direction
+    const px = -nds;
+    const ps = ndx;
+
+    let affected = 0;
+    for (let i = 0; i < this.activeSlots.length; i++) {
+      const slot = this.activeSlots[i];
+      const c = slot.car;
+      const body = getCarBodySpec(c.type);
+      const carWx = roadX(c.s) + c.x + c.bumpOffset;
+      const relX = carWx - ox;
+      const relS = signedTrackDelta(c.s, os);
+      const proj = relX * ndx + relS * nds;
+      if (proj < -body.halfL || proj > length + body.halfL) continue;
+      const signedPerp = relX * px + relS * ps;
+      const absPerp = Math.abs(signedPerp);
+      const effHalfW = halfWidth + body.halfW;
+      if (absPerp > effHalfW) continue;
+
+      // Push outward laterally from beam axis + slightly forward along beam
+      const sideSign = signedPerp >= 0 ? 1 : -1;
+      const pushX = px * sideSign * 0.78 + ndx * 0.62;
+      const pushS = ps * sideSign * 0.78 + nds * 0.62;
+      this.applySkillEffectToSlot(slot, pushX, pushS, absPerp, effHalfW, effect);
+      affected++;
+    }
+    return affected;
+  }
+
+  private applySkillEffectToSlot(
+    slot: TrafficSlot,
+    dx: number,
+    ds: number,
+    dist: number,
+    maxDist: number,
+    effect: TrafficSkillEffect
+  ): void {
+    const c = slot.car;
+    const massScale = c.type === 4 ? 0.62 : 1.0;
+    const falloff = clamp(1.0 - dist / (maxDist + 1e-4), 0.38, 1.0);
+    const len = Math.hypot(dx, ds);
+    const ux = len > 0.05 ? dx / len : c.x >= 0 ? 1 : -1;
+    const us = len > 0.05 ? ds / len : 0.35;
+
+    switch (effect.kind) {
+      case 'launch': {
+        const force = Math.max(7.0, effect.force) * falloff * massScale;
+        const lift = Math.max(6.5, effect.lift ?? effect.force * 0.55) * (0.65 + 0.35 * falloff) * massScale;
+        c.vx = clamp((c.vx ?? 0) + ux * force, -34, 34);
+        c.vs = clamp((c.vs ?? c.speed * 0.35) + us * force, -34, 38);
+        c.vy = Math.max(c.vy ?? 0, clamp(lift, 6.2, 22.0));
+        c.y = Math.max(c.y ?? 0, 0.14);
+
+        const spinSign = ux >= 0 ? 1 : -1;
+        c.spinPitch = clamp((c.spinPitch ?? 0) + (2.6 + (c.id % 3) * 0.9) * massScale * (us >= 0 ? -1 : 1), -10, 10);
+        c.spinRoll = clamp((c.spinRoll ?? 0) + spinSign * (3.2 + (c.id % 4) * 0.85) * massScale, -12, 12);
+        c.spinYaw = clamp((c.spinYaw ?? 0) + spinSign * (2.0 + (c.id % 3) * 0.7) * massScale, -10, 10);
+
+        c.wreckedTimer = Math.max(c.wreckedTimer ?? 0, effect.duration ?? 3.5);
+        c.frozenTimer = 0;
+        slot.skillPullTimer = 0;
+        slot.blockedByVoxel = false;
+        slot.forcedLaneOffsetTimer = 0;
+
+        if (c.type === 4 && !c.cargoDropped) {
+          c.cargoDropped = true;
+          this.scatterCargo(c.s, c.x + c.bumpOffset, Math.max(c.speed, 12), c.cargoStyle ?? 0);
+        }
+
+        if ((c.hornCooldown ?? 0) <= 0.4) {
+          c.hornCooldown = 2.0;
+          c.hornFlashTimer = 0.55;
+          c.honked = true;
+          this.lastOnCarHorn?.(c, dist, false);
+        }
+        break;
+      }
+
+      case 'pull': {
+        const dtStep = clamp(effect.dt ?? 0.016, 0.004, 0.05);
+        const pullForce = Math.max(6.0, effect.force) * massScale;
+        // Pull smoothly inward toward center while orbiting slightly so cars swirl into singularity
+        if (dist > 1.6) {
+          const inX = -ux;
+          const inS = -us;
+          const swirlX = -inS * 0.25;
+          const swirlS = inX * 0.25;
+          c.vx = clamp((c.vx ?? 0) + (inX + swirlX) * pullForce * dtStep * 2.4, -22, 22);
+          c.vs = clamp((c.vs ?? 0) + (inS + swirlS) * pullForce * dtStep * 2.4, -22, 22);
+        } else {
+          c.vx = (c.vx ?? 0) * 0.82;
+          c.vs = (c.vs ?? 0) * 0.82;
+        }
+        const targetHover = clamp((effect.lift ?? 2.4) * massScale * (0.4 + 0.6 * falloff), 0.45, 4.5);
+        c.vy = clamp((targetHover - (c.y ?? 0)) * 5.2, -4.0, 10.5);
+        c.y = Math.max(c.y ?? 0, 0.08);
+        c.pitch = clamp((c.pitch ?? 0) + (us * 0.55 - (c.pitch ?? 0)) * dtStep * 4.0, -0.7, 0.7);
+        c.roll = clamp((c.roll ?? 0) + (-ux * 0.65 - (c.roll ?? 0)) * dtStep * 4.0, -0.7, 0.7);
+        c.yawOffset = (c.yawOffset ?? 0) + 1.8 * massScale * dtStep;
+        slot.skillPullTimer = Math.max(slot.skillPullTimer, 0.24);
+        slot.blockedByVoxel = false;
+        c.frozenTimer = 0;
+
+        if ((c.hornCooldown ?? 0) <= 0) {
+          c.hornCooldown = 2.4;
+          c.hornFlashTimer = 0.45;
+          c.honked = true;
+          this.lastOnCarHorn?.(c, dist, false);
+        }
+        break;
+      }
+
+      case 'freeze': {
+        const freezeDur = effect.duration ?? 3.0;
+        c.frozenTimer = Math.max(c.frozenTimer ?? 0, freezeDur);
+        c.speed *= 0.25;
+        c.vx = (c.vx ?? 0) * 0.2;
+        c.vs = (c.vs ?? 0) * 0.2;
+        slot.skillPullTimer = 0;
+        if ((c.hornCooldown ?? 0) <= 0) {
+          c.hornCooldown = 2.4;
+          c.hornFlashTimer = 0.45;
+          c.honked = true;
+          this.lastOnCarHorn?.(c, dist, false);
+        }
+        break;
+      }
+
+      case 'lift': {
+        const liftVy = clamp((effect.lift ?? effect.force ?? 11.0) * massScale * (0.7 + 0.3 * falloff), 5.5, 16.5);
+        c.vy = Math.max(c.vy ?? 0, liftVy);
+        c.y = Math.max(c.y ?? 0, 0.14);
+        c.vx = clamp((c.vx ?? 0) + ux * Math.max(3.0, effect.force * 0.28) * massScale, -12, 12);
+        c.pitch = clamp((c.pitch ?? 0) + 0.26 * massScale, -0.6, 0.6);
+        c.roll = clamp((c.roll ?? 0) + (ux >= 0 ? -0.24 : 0.24) * massScale, -0.6, 0.6);
+        c.slowTimer = Math.max(c.slowTimer ?? 0, effect.duration ?? 1.8);
+        slot.blockedByVoxel = false;
+        if ((c.hornCooldown ?? 0) <= 0) {
+          c.hornCooldown = 2.4;
+          c.hornFlashTimer = 0.45;
+          c.honked = true;
+          this.lastOnCarHorn?.(c, dist, false);
+        }
+        break;
+      }
+    }
   }
 
   bumpCar(carId: number, dirX: number): void {
@@ -842,13 +1429,24 @@ export class TrafficSystem {
     }
   }
 
-  private resolveStoppedTrafficQueue(): void {
-    // Two-pass queue spacing so multiple cars behind a blocked vehicle stop cleanly without clipping
+  private resolveStoppedTrafficQueue(
+    step: number,
+    onCarHorn?: (car: TrafficCar, distM: number, isLocalHazard: boolean) => void
+  ): void {
+    // Two-pass queue spacing so multiple cars behind a stopped, frozen, or wrecked vehicle
+    // brake smoothly, honk naturally, and stop cleanly without clipping
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < this.activeSlots.length; i++) {
         const leadSlot = this.activeSlots[i];
         const lead = leadSlot.car;
-        if (lead.speed > 3.0 && !leadSlot.blockedByVoxel) continue;
+        // Skip cars flying high overhead
+        if ((lead.y ?? 0) > 2.0) continue;
+        const leadHazard =
+          leadSlot.blockedByVoxel ||
+          (lead.frozenTimer ?? 0) > 0 ||
+          (lead.wreckedTimer ?? 0) > 0 ||
+          lead.speed <= 4.5;
+        if (!leadHazard) continue;
         const leadBody = getCarBodySpec(lead.type);
         const leadX = lead.x + lead.bumpOffset;
 
@@ -856,11 +1454,16 @@ export class TrafficSystem {
           if (i === j) continue;
           const trailSlot = this.activeSlots[j];
           const trail = trailSlot.car;
+          if ((trail.wreckedTimer ?? 0) > 0 || (trail.frozenTimer ?? 0) > 0 || trailSlot.skillPullTimer > 0) {
+            continue;
+          }
+          if ((trail.y ?? 0) > 2.0) continue;
+
           const trailX = trail.x + trail.bumpOffset;
           const trailBody = getCarBodySpec(trail.type);
-          if (Math.abs(leadX - trailX) >= leadBody.halfW + trailBody.halfW + 0.15) continue;
+          if (Math.abs(leadX - trailX) >= leadBody.halfW + trailBody.halfW + 0.28) continue;
 
-          const minGap = leadBody.halfL + trailBody.halfL + 1.4;
+          const minGap = leadBody.halfL + trailBody.halfL + 1.6;
           const gap = signedTrackDelta(lead.s, trail.s);
           if (gap > -1.0 && gap < minGap) {
             const clampedS = wrapTrackS(lead.s - minGap);
@@ -870,6 +1473,31 @@ export class TrafficSystem {
             trailSlot.prevS = clampedS;
             trail.speed = 0;
             trail.slowTimer = Math.max(trail.slowTimer ?? 0, 1.0);
+            if ((trail.hornCooldown ?? 0) <= 0) {
+              trail.hornCooldown = 2.4;
+              trail.hornFlashTimer = 0.45;
+              trail.honked = true;
+              onCarHorn?.(trail, Math.max(1, gap), false);
+            }
+          } else if (pass === 0 && gap >= minGap && gap < minGap + 22.0) {
+            // Smooth caution braking & honking as trailing car approaches frozen/wrecked car ahead
+            const distToStop = gap - minGap;
+            const trailBase = trail.baseSpeed ?? LANE_SPEEDS[trail.lane];
+            const desiredSpd = clamp((distToStop / 22.0) * trailBase, 0, trailBase);
+            if (trail.speed > desiredSpd) {
+              const prevSpd = trail.speed;
+              trail.speed = Math.max(desiredSpd, trail.speed - 28.0 * step);
+              const lostDist = (prevSpd - trail.speed) * step;
+              trailSlot.sLag -= lostDist;
+              trail.s = wrapTrackS(trail.s - lostDist);
+              trailSlot.prevS = trail.s;
+            }
+            if (distToStop < 16.0 && (trail.hornCooldown ?? 0) <= 0) {
+              trail.hornCooldown = 2.4;
+              trail.hornFlashTimer = 0.45;
+              trail.honked = true;
+              onCarHorn?.(trail, gap, false);
+            }
           }
         }
       }

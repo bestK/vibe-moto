@@ -314,7 +314,7 @@ export class AvatarStudioModal {
     apiSummary.style.fontSize = '11px';
     apiSummary.style.fontWeight = '700';
     apiSummary.style.color = 'var(--vm-cyan)';
-    apiSummary.textContent = '⚙ AI API 设置（支持 OpenAI 兼容多模态视觉接口 · 与 AI 建造共享配置）';
+    apiSummary.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;vertical-align:middle">${getPixelIconSvg('gear', 'vm-icon-xs')}<span>AI API 设置（支持 OpenAI 兼容多模态视觉接口 · 与 AI 建造共享配置）</span></span>`;
     apiDetails.appendChild(apiSummary);
 
     const apiInner = document.createElement('div');
@@ -491,7 +491,10 @@ export class AvatarStudioModal {
     uploadBtn.className = 'vm-home-recent-chip';
     uploadBtn.style.height = '26px';
     uploadBtn.style.padding = '0 8px';
-    uploadBtn.textContent = '📷 上传参考图 (提取配色 / Vision)';
+    uploadBtn.style.display = 'inline-flex';
+    uploadBtn.style.alignItems = 'center';
+    uploadBtn.style.gap = '5px';
+    uploadBtn.innerHTML = `${getPixelIconSvg('camera', 'vm-icon-xs')}<span>上传参考图 (提取配色 / Vision)</span>`;
     uploadBtn.addEventListener('click', () => {
       this.fileInputEl.value = '';
       this.fileInputEl.click();

@@ -322,6 +322,7 @@ export class RetroAudio {
   private lastWandCollapseIdx = -1;
   private lastWheelOpenMs = -1e9;
   private lastWheelTickMs = -1e9;
+  private lastWheelLockMs = -1e9;
   private lastWheelConfirmMs = -1e9;
   private lastWheelCloseMs = -1e9;
   private footstepParity = 1;
@@ -3973,6 +3974,81 @@ export class RetroAudio {
       hp.connect(ng);
       ng.connect(this.sfxBus);
       src.start(now, Math.random() * 1.4, 0.018);
+    }
+  }
+
+  /**
+   * Crisp crystalline power-up charge-lock ping (~0.125s) when a radial skill sector activates/locks.
+   */
+  playWheelLock(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    if (perfNow - this.lastWheelLockMs < 45) return;
+    this.lastWheelLockMs = perfNow;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Snappy magnetic charge-up octave sweep (~0.045s)
+    const snap = ctx.createOscillator();
+    const snapGain = ctx.createGain();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(660, now);
+    snap.frequency.exponentialRampToValueAtTime(1320, now + 0.036);
+    snapGain.gain.setValueAtTime(0.0001, now);
+    snapGain.gain.linearRampToValueAtTime(0.072, now + 0.003);
+    snapGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.046);
+    snap.connect(snapGain);
+    snapGain.connect(this.sfxBus);
+    snap.start(now);
+    snap.stop(now + 0.05);
+
+    // 2. Pure crystalline lock ping fundamental (E6 ~ 1318.5Hz)
+    const tPing = now + 0.012;
+    const ping = ctx.createOscillator();
+    const pingGain = ctx.createGain();
+    ping.type = 'sine';
+    ping.frequency.setValueAtTime(1318.5, tPing);
+    ping.frequency.exponentialRampToValueAtTime(1332, tPing + 0.105);
+    pingGain.gain.setValueAtTime(0.0001, tPing);
+    pingGain.gain.linearRampToValueAtTime(0.095, tPing + 0.005);
+    pingGain.gain.exponentialRampToValueAtTime(0.0001, tPing + 0.112);
+    ping.connect(pingGain);
+    pingGain.connect(this.sfxBus);
+    ping.start(tPing);
+    ping.stop(tPing + 0.118);
+
+    // 3. Delicate crystalline fifth/octave harmonic shimmer (B6 -> E7)
+    const tHarm = now + 0.018;
+    const harm = ctx.createOscillator();
+    const harmGain = ctx.createGain();
+    harm.type = 'sine';
+    harm.frequency.setValueAtTime(1975.5, tHarm);
+    harm.frequency.exponentialRampToValueAtTime(2637, tHarm + 0.055);
+    harmGain.gain.setValueAtTime(0.0001, tHarm);
+    harmGain.gain.linearRampToValueAtTime(0.042, tHarm + 0.006);
+    harmGain.gain.exponentialRampToValueAtTime(0.0001, tHarm + 0.104);
+    harm.connect(harmGain);
+    harmGain.connect(this.sfxBus);
+    harm.start(tHarm);
+    harm.stop(tHarm + 0.11);
+
+    // 4. Micro high-frequency crystal transient sparkle
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(4200, now);
+      bp.Q.value = 2.6;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.022, now + 0.002);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.sfxBus);
+      src.start(now, Math.random() * 1.4, 0.026);
     }
   }
 

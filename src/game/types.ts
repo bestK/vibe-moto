@@ -260,6 +260,22 @@ export interface TrafficCar {
   slowTimer?: number;
   hitTilt?: number;
   cargoDropped?: boolean;
+  // 3D skill reaction, wreck physics & horn fields
+  y?: number;
+  vx?: number;
+  vy?: number;
+  vs?: number;
+  pitch?: number;
+  roll?: number;
+  yawOffset?: number;
+  spinPitch?: number;
+  spinRoll?: number;
+  spinYaw?: number;
+  wreckedTimer?: number;
+  frozenTimer?: number;
+  hornCooldown?: number;
+  hornFlashTimer?: number;
+  baseSpeed?: number;
 }
 
 export interface FallenCargo {

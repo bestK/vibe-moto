@@ -75,6 +75,7 @@ export interface PlayerCallbacks {
   onWheelieFlip?(): void;
   onBoostPad(): void;
   onNearMiss(): void;
+  onCarHorn?(car: TrafficCar, distM: number): void;
   onCrash(): void;
   onLeaveTrack?(): void;
   onReturnTrack?(): void;
@@ -206,6 +207,23 @@ export class PlayerPhysics {
   private readonly _tmpAbs = { wx: 0, wy: 0, ws: 0 };
   private readonly _tmpPrevAbs = { wx: 0, wy: 0, ws: 0 };
   private readonly _nearbyObs: StaticObstacle[] = [];
+  private readonly _carFrame: RoadFrame = {
+    x: 0,
+    y: 0,
+    z: 0,
+    tx: 0,
+    ty: 0,
+    tz: -1,
+    rx: 1,
+    ry: 0,
+    rz: 0,
+    ux: 0,
+    uy: 1,
+    uz: 0,
+    curvature: 0,
+    tangentLen: 1,
+    bank: 0,
+  };
 
   constructor(id: string, name: string, colorIdx: number, avatarIdx = 0) {
     this.state = {
@@ -927,7 +945,8 @@ export class PlayerPhysics {
     cb: PlayerCallbacks,
     fallenCargo?: readonly FallenCargo[],
     weatherMod?: WeatherPhysicsMod,
-    voxels?: VoxelWorld
+    voxels?: VoxelWorld,
+    extraStaticObstacles?: readonly StaticObstacle[]
   ): void {
     const step = dt > 0.05 ? 0.05 : dt < 0.0001 ? 0.0001 : dt;
     const st = this.state;
@@ -958,7 +977,7 @@ export class PlayerPhysics {
     }
 
     if (st.freeRoam) {
-      this.updateFreeRoam(step, targets, cb, weatherMod, voxels);
+      this.updateFreeRoam(step, targets, traffic, cb, fallenCargo, weatherMod, voxels, extraStaticObstacles);
       return;
     }
 
@@ -1434,8 +1453,12 @@ export class PlayerPhysics {
     }
 
     // Check roadside static obstacles (shoulder posts, nearby trees/rocks/buildings if riding near/off shoulder)
-    if (Math.abs(st.x) > ROAD_HALF_WIDTH - 0.6 || Math.abs(prevX) > ROAD_HALF_WIDTH - 0.6) {
-      if (this.handleHighwayStaticObstacles(prevS, prevX, cb)) {
+    if (
+      Math.abs(st.x) > ROAD_HALF_WIDTH - 0.6 ||
+      Math.abs(prevX) > ROAD_HALF_WIDTH - 0.6 ||
+      (extraStaticObstacles && extraStaticObstacles.length > 0)
+    ) {
+      if (this.handleHighwayStaticObstacles(prevS, prevX, cb, extraStaticObstacles)) {
         return;
       }
     }
@@ -1470,8 +1493,12 @@ export class PlayerPhysics {
     // Traffic collisions & near-miss nitro refill (cyclic across 2400m seam, including long cargo trucks!)
     for (let i = 0; i < traffic.length; i++) {
       const car = traffic[i];
+      const carY = car.y ?? 0;
+      // Skip cars launched high overhead
+      if ((car.wreckedTimer ?? 0) > 0 && carY > 2.2) continue;
+
       const isTruck = car.type === 4;
-      const maxCheckDs = isTruck ? 6.2 : 4.2;
+      const maxCheckDs = isTruck ? 7.5 : 5.5;
       const ds = signedTrackDelta(car.s, st.s);
       if (ds < -maxCheckDs || ds > maxCheckDs) continue;
 
@@ -1485,7 +1512,7 @@ export class PlayerPhysics {
       const clearY = isTruck ? 2.8 : 1.12;
 
       if (absDs < hitLen && absDx < hitWid) {
-        if (st.y > clearY) {
+        if (st.y > carY + clearY) {
           // Hopped cleanly over the car!
           if (!car.nearMissed) {
             car.nearMissed = true;
@@ -1495,9 +1522,20 @@ export class PlayerPhysics {
           }
           continue;
         }
+        if (st.y + 1.45 < carY + 0.1) {
+          // Riding cleanly underneath a lifted car
+          continue;
+        }
 
         const relSpeed = st.speed - car.speed;
         const pushDir = dx >= 0 ? 1 : -1;
+
+        if ((car.hornCooldown ?? 0) <= 0) {
+          car.hornCooldown = 2.4;
+          car.hornFlashTimer = 0.45;
+          car.honked = true;
+          cb.onCarHorn?.(car, Math.hypot(dx, ds));
+        }
 
         // Turbo overdrive shield blasts traffic aside without slowing or crashing!
         if (st.turboShieldTimer > 0) {
@@ -1538,6 +1576,23 @@ export class PlayerPhysics {
           }
         }
         continue;
+      }
+
+      // Close cut-in front of a moving highway car triggers angry warning horn!
+      if (
+        car.speed > 6.0 &&
+        (car.frozenTimer ?? 0) <= 0 &&
+        (car.wreckedTimer ?? 0) <= 0 &&
+        ds < -0.4 &&
+        ds > -(isTruck ? 7.0 : 5.2) &&
+        absDx < hitWid + 1.05 &&
+        (Math.abs(st.vx) > 3.2 || Math.abs(st.speed - car.speed) > 10.0) &&
+        (car.hornCooldown ?? 0) <= 0
+      ) {
+        car.hornCooldown = 2.4;
+        car.hornFlashTimer = 0.45;
+        car.honked = true;
+        cb.onCarHorn?.(car, Math.hypot(dx, ds));
       }
 
       // Near-miss bonus: passing traffic within close clearance at >35 m/s
@@ -2129,13 +2184,19 @@ export class PlayerPhysics {
   private handleHighwayStaticObstacles(
     prevS: number,
     prevX: number,
-    cb: PlayerCallbacks
+    cb: PlayerCallbacks,
+    extraStaticObstacles?: readonly StaticObstacle[]
   ): boolean {
     const st = this.state;
     const abs = roadToWorldAbs(st.s, st.x, st.y, this._tmpAbs);
     const moveDist = Math.hypot(st.s - prevS, st.x - prevX);
     collectNearbyStaticObstacles(abs.wx, abs.ws, 14 + moveDist, this._nearbyObs);
-    if (this._nearbyObs.length === 0) return false;
+    const hasExtra = Boolean(
+      extraStaticObstacles &&
+        extraStaticObstacles !== this._nearbyObs &&
+        extraStaticObstacles.length > 0
+    );
+    if (this._nearbyObs.length === 0 && !hasExtra) return false;
 
     const totalDs = st.s - prevS;
     const totalDx = st.x - prevX;
@@ -2144,14 +2205,13 @@ export class PlayerPhysics {
     let curS = prevS;
     let curX = prevX;
 
-    for (let sub = 1; sub <= subSteps; sub++) {
-      const stepPrevS = curS;
-      curS = prevS + (totalDs * sub) / subSteps;
-      curX = prevX + (totalDx * sub) / subSteps;
-      const curAbs = roadToWorldAbs(curS, curX, st.y, this._tmpAbs);
-
-      for (let i = 0; i < this._nearbyObs.length; i++) {
-        const o = this._nearbyObs[i];
+    const testObstacleList = (
+      obsList: readonly StaticObstacle[],
+      curAbs: { wx: number; wy: number; ws: number },
+      stepPrevS: number
+    ): 'none' | 'hit' | 'crash' => {
+      for (let i = 0; i < obsList.length; i++) {
+        const o = obsList[i];
         if (curAbs.wy >= o.wy + o.height - 0.12 || curAbs.wy + 1.45 <= o.wy + 0.1) continue;
 
         const bikeHX = o.kind === 'pole' ? 0.34 : 0.52;
@@ -2175,7 +2235,7 @@ export class PlayerPhysics {
               this.startCrash(pushDir * 8.0);
               cb.onCrash();
               cb.onParticles('crash', st.s, st.x, st.y + 0.75, preSpeed * 0.3);
-              return true;
+              return 'crash';
             }
             st.speed = o.kind === 'pole' ? preSpeed * 0.45 : 0;
             st.vx = clamp(pushDir * Math.max(6.5, Math.abs(st.vx) + 4.0), -20, 20);
@@ -2192,8 +2252,25 @@ export class PlayerPhysics {
             this.blockHitCooldown = 0.32;
             cb.onParticles('spark', st.s, st.x, st.y + 0.55, preSpeed * 0.35);
           }
-          return false;
+          return 'hit';
         }
+      }
+      return 'none';
+    };
+
+    for (let sub = 1; sub <= subSteps; sub++) {
+      const stepPrevS = curS;
+      curS = prevS + (totalDs * sub) / subSteps;
+      curX = prevX + (totalDx * sub) / subSteps;
+      const curAbs = roadToWorldAbs(curS, curX, st.y, this._tmpAbs);
+
+      const res1 = testObstacleList(this._nearbyObs, curAbs, stepPrevS);
+      if (res1 === 'crash') return true;
+      if (res1 === 'hit') return false;
+      if (hasExtra && extraStaticObstacles) {
+        const res2 = testObstacleList(extraStaticObstacles, curAbs, stepPrevS);
+        if (res2 === 'crash') return true;
+        if (res2 === 'hit') return false;
       }
     }
 
@@ -2202,15 +2279,18 @@ export class PlayerPhysics {
 
   /**
    * Full 360° Open-World Off-Road Motorcycle Physics!
-   * Supports arbitrary heading, reversing, voxel ramp climbing, zero-clipping wall & static obstacle
-   * collisions, material physical effects, and seamless auto-rejoin onto the highway.
+   * Supports arbitrary heading, reversing, voxel ramp climbing, zero-clipping wall, traffic car,
+   * rider & static obstacle collisions, material physical effects, and seamless auto-rejoin onto the highway.
    */
   private updateFreeRoam(
     step: number,
     targets: RiderRenderState[],
+    traffic: TrafficCar[],
     cb: PlayerCallbacks,
+    fallenCargo?: readonly FallenCargo[],
     weatherMod?: WeatherPhysicsMod,
-    voxels?: VoxelWorld
+    voxels?: VoxelWorld,
+    extraStaticObstacles?: readonly StaticObstacle[]
   ): void {
     const st = this.state;
     const inp = this.input;
@@ -2611,26 +2691,35 @@ export class PlayerPhysics {
       }
 
       // 2. Resolve collisions against static world obstacles (trees, rocks, gas stations, diners, posts)
-      for (let i = 0; i < this._nearbyObs.length; i++) {
-        const o = this._nearbyObs[i];
-        if (this.freeWy >= o.wy + o.height - 0.12 || this.freeWy + 1.45 <= o.wy + 0.1) continue;
-        const bikeH = o.kind === 'pole' ? 0.36 : 0.55;
-        const odx = curWx - o.wx;
-        const ods = signedTrackDelta(curWs, o.ws);
-        const penX = o.halfX + bikeH - Math.abs(odx);
-        const penS = o.halfZ + bikeH - Math.abs(ods);
-        if (penX > 0 && penS > 0) {
-          if (penX < penS) {
-            const sgn = odx >= 0 ? 1 : -1;
-            curWx += sgn * (penX + 0.015);
-            obsHitNormalX = sgn;
-          } else {
-            const sgn = ods >= 0 ? 1 : -1;
-            curWs += sgn * (penS + 0.015);
-            obsHitNormalS = sgn;
+      const obsPassCount =
+        extraStaticObstacles &&
+        extraStaticObstacles !== this._nearbyObs &&
+        extraStaticObstacles.length > 0
+          ? 2
+          : 1;
+      for (let pass = 0; pass < obsPassCount; pass++) {
+        const obsList = pass === 0 ? this._nearbyObs : extraStaticObstacles!;
+        for (let i = 0; i < obsList.length; i++) {
+          const o = obsList[i];
+          if (this.freeWy >= o.wy + o.height - 0.12 || this.freeWy + 1.45 <= o.wy + 0.1) continue;
+          const bikeH = o.kind === 'pole' ? 0.36 : 0.55;
+          const odx = curWx - o.wx;
+          const ods = signedTrackDelta(curWs, o.ws);
+          const penX = o.halfX + bikeH - Math.abs(odx);
+          const penS = o.halfZ + bikeH - Math.abs(ods);
+          if (penX > 0 && penS > 0) {
+            if (penX < penS) {
+              const sgn = odx >= 0 ? 1 : -1;
+              curWx += sgn * (penX + 0.015);
+              obsHitNormalX = sgn;
+            } else {
+              const sgn = ods >= 0 ? 1 : -1;
+              curWs += sgn * (penS + 0.015);
+              obsHitNormalS = sgn;
+            }
+            obsCollided = true;
+            obsHitKind = o.kind;
           }
-          obsCollided = true;
-          obsHitKind = o.kind;
         }
       }
 
@@ -2774,6 +2863,200 @@ export class PlayerPhysics {
     // Commit resolved open-world coordinates
     this.freeWx = curWx;
     this.freeWs = curWs;
+
+    // 3. Resolve free-roam collisions against highway traffic cars (OBB deflection + close-cut horn!)
+    if (traffic.length > 0) {
+      const bikeR = 0.68;
+      for (let i = 0; i < traffic.length; i++) {
+        const car = traffic[i];
+        const carY = car.y ?? 0;
+        if ((car.wreckedTimer ?? 0) > 0 && carY > 2.2) continue;
+
+        const isTruck = car.type === 4;
+        const halfW = isTruck ? 1.32 : 1.06;
+        const halfL = isTruck ? 3.7 : 2.3;
+        const height = isTruck ? 2.65 : 1.65;
+
+        const carLat = car.x + car.bumpOffset;
+        const carWx = roadX(car.s) + carLat;
+        const carWs = car.s;
+        const dsCar = signedTrackDelta(this.freeWs, carWs);
+        if (Math.abs(dsCar) > halfL + 18.0) continue;
+        const dxCar = this.freeWx - carWx;
+        if (Math.abs(dxCar) > halfW + 6.0) continue;
+
+        sampleRoadFrame(car.s, this._carFrame);
+        const fLen = Math.hypot(this._carFrame.tx, -this._carFrame.tz) || 1;
+        const ufx = this._carFrame.tx / fLen;
+        const ufs = -this._carFrame.tz / fLen;
+        const urx = ufs;
+        const urs = -ufx;
+
+        const localRight = dxCar * urx + dsCar * urs;
+        const localFwd = dxCar * ufx + dsCar * ufs;
+        const penW = halfW + bikeR - Math.abs(localRight);
+        const penL = halfL + bikeR - Math.abs(localFwd);
+
+        if (penW > 0 && penL > 0) {
+          const carBaseY = roadY(car.s) + carY;
+          if (this.freeWy >= carBaseY + height - 0.18) {
+            if (!car.nearMissed) {
+              car.nearMissed = true;
+              st.nitro = Math.min(100, st.nitro + 16);
+              cb.onNearMiss();
+              cb.onParticles('spark', this.freeWs, this.freeWx - roadX(this.freeWs), Math.max(0.5, this.freeWy - openWorldGroundY(this.freeWx, this.freeWs)), Math.abs(st.speed) * 0.4);
+            }
+            continue;
+          }
+          if (this.freeWy + 1.45 <= carBaseY + 0.1) continue;
+
+          let nx: number;
+          let ns: number;
+          let pushDist: number;
+          if (penW < penL) {
+            const sgn = localRight >= 0 ? 1 : -1;
+            nx = urx * sgn;
+            ns = urs * sgn;
+            pushDist = penW + 0.04;
+          } else {
+            const sgn = localFwd >= 0 ? 1 : -1;
+            nx = ufx * sgn;
+            ns = ufs * sgn;
+            pushDist = penL + 0.04;
+          }
+
+          this.freeWx += nx * pushDist;
+          this.freeWs += ns * pushDist;
+
+          const latPushSign = localRight >= 0 ? 1 : -1;
+          if ((car.hornCooldown ?? 0) <= 0) {
+            car.hornCooldown = 2.4;
+            car.hornFlashTimer = 0.45;
+            car.honked = true;
+            cb.onCarHorn?.(car, 0);
+          }
+
+          const gFx = openWorldGroundY(this.freeWx, this.freeWs);
+          const fxLat = this.freeWx - roadX(this.freeWs);
+          const fxRelY = Math.max(0.45, this.freeWy - gFx + 0.45);
+
+          if (st.turboShieldTimer > 0) {
+            car.bumpVel = clamp(car.bumpVel - latPushSign * (isTruck ? 5.5 : 8.5), -10, 10);
+            cb.onParticles('spark', this.freeWs, fxLat, fxRelY, Math.abs(st.speed) * 0.5);
+            continue;
+          }
+
+          const bikeVx = fwdX * st.speed;
+          const bikeVs = fwdS * st.speed;
+          const carVx = ufx * car.speed;
+          const carVs = ufs * car.speed;
+          const relInto = -((bikeVx - carVx) * nx + (bikeVs - carVs) * ns);
+          car.bumpVel = clamp(car.bumpVel - latPushSign * (isTruck ? 1.8 : 3.2), -9, 9);
+          cb.onParticles('spark', this.freeWs, fxLat, fxRelY, Math.max(8, Math.abs(st.speed)) * 0.4);
+
+          if (relInto > 18.0 && st.invulnTimer <= 0) {
+            this.startCrash(nx * 8.0);
+            cb.onCrash();
+            cb.onParticles('crash', this.freeWs, fxLat, fxRelY + 0.25, Math.abs(st.speed) * 0.35);
+            return;
+          }
+
+          // Realistic deflection: damp speed and nudge heading away from car normal
+          st.speed *= relInto > 6 ? 0.42 : 0.65;
+          const cross = fwdX * ns - fwdS * nx;
+          this.freeYaw += clamp(cross * 0.38, -0.35, 0.35);
+
+          if (relInto > 10.0 && st.invulnTimer <= 0) {
+            st.hp = Math.max(0, st.hp - (isTruck ? 16 : 12));
+            if (st.hp <= 0) {
+              this.startCrash(nx * 7.5);
+              cb.onCrash();
+              cb.onParticles('crash', this.freeWs, fxLat, fxRelY + 0.25, Math.abs(st.speed) * 0.35);
+              return;
+            }
+          }
+        } else if (
+          car.speed > 6.0 &&
+          (car.frozenTimer ?? 0) <= 0 &&
+          (car.wreckedTimer ?? 0) <= 0 &&
+          localFwd > halfL &&
+          localFwd < halfL + 16.0 &&
+          Math.abs(localRight) < halfW + 1.45 &&
+          (car.hornCooldown ?? 0) <= 0
+        ) {
+          // Riding closely across/in front of a moving highway car triggers warning horn
+          car.hornCooldown = 2.4;
+          car.hornFlashTimer = 0.45;
+          car.honked = true;
+          cb.onCarHorn?.(car, Math.hypot(dxCar, dsCar));
+        }
+      }
+    }
+
+    // 4. Resolve free-roam collisions against scattered fallen truck cargo debris
+    if (fallenCargo && fallenCargo.length > 0) {
+      for (let i = 0; i < fallenCargo.length; i++) {
+        const box = fallenCargo[i];
+        if (!box.active || box.y > 1.2) continue;
+        const boxWx = roadX(box.s) + box.x;
+        const dsBox = signedTrackDelta(this.freeWs, box.s);
+        const dxBox = this.freeWx - boxWx;
+        if (Math.abs(dsBox) < 1.3 && Math.abs(dxBox) < 1.15) {
+          const boxBaseY = roadY(box.s);
+          if (this.freeWy > boxBaseY + 0.7) continue;
+          box.active = false;
+          cb.onParticles('spark', box.s, box.x, 0.5, Math.abs(st.speed) * 0.4);
+          if (st.turboShieldTimer <= 0 && st.invulnTimer <= 0) {
+            st.speed *= 0.75;
+            st.hp = Math.max(0, st.hp - 12);
+            if (st.hp <= 0) {
+              this.startCrash((dxBox >= 0 ? 1 : -1) * 7.0);
+              cb.onCrash();
+              cb.onParticles('crash', this.freeWs, this.freeWx - roadX(this.freeWs), 0.7, Math.abs(st.speed) * 0.35);
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Smooth horizontal separation from other riders / bots in free-roam
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      if (t.id === st.id || t.crashed) continue;
+      const tWs =
+        t.onFoot && t.footWs !== undefined
+          ? t.footWs
+          : t.freeRoam && t.worldS !== undefined
+            ? t.worldS
+            : t.s;
+      const tWx =
+        t.onFoot && t.footWx !== undefined
+          ? t.footWx
+          : t.freeRoam && t.worldX !== undefined
+            ? t.worldX
+            : roadX(tWs) + t.x;
+      const tWy =
+        t.onFoot && t.footWy !== undefined
+          ? t.footWy
+          : t.freeRoam && t.worldY !== undefined
+            ? t.worldY
+            : openWorldGroundY(tWx, tWs) + t.y;
+      if (Math.abs(tWy - this.freeWy) > 1.45) continue;
+
+      const rdx = this.freeWx - tWx;
+      const rds = signedTrackDelta(this.freeWs, tWs);
+      const minDist = t.onFoot ? 0.95 : 1.12;
+      const dSq = rdx * rdx + rds * rds;
+      if (dSq < minDist * minDist) {
+        const d = Math.sqrt(dSq);
+        const nx = d > 1e-4 ? rdx / d : 1;
+        const ns = d > 1e-4 ? rds / d : 0;
+        const pen = (minDist - d) * 0.65 + 0.01;
+        this.freeWx += nx * pen;
+        this.freeWs += ns * pen;
+      }
+    }
 
     // Vertical gravity & smooth terrain/block following (cresting hills launches cleanly!)
     const prevGround = openWorldGroundY(prevWx, prevWs);

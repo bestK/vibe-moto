@@ -26,8 +26,9 @@ const DEFAULT_START_ANGLE_DEG = 180;
 const DEFAULT_END_ANGLE_DEG = 295;
 const DEFAULT_CANCEL_TEXT = '回中心取消';
 const LIVE_REFRESH_INTERVAL_MS = 120;
-const AIM_ENTER_MARGIN_PX = 14;
-const AIM_EXIT_MARGIN_PX = 4;
+const DEFAULT_ACTIVATION_DWELL_MS = 200;
+const ACTIVATED_AIM_OUTWARD_PX = 14;
+const AIM_ENTER_MARGIN_PX = 10;
 const AIM_MAX_ARROW_EXTRA_PX = 95;
 const AIM_POWER_RANGE_PX = 90;
 const AIM_VIEWPORT_PAD_PX = 16;
@@ -136,6 +137,10 @@ export interface RadialWheelConfig {
   cancelText?: string;
   /** Enable outside-fan 360-degree directional aiming mode (default: false) */
   enableDirectionalAim?: boolean;
+  /** Dwell time in ms before locking/activating a hovered sector for directional aiming (default: 200) */
+  activationDwellMs?: number;
+  /** Optional status label shown when a sector is activated and ready to drag-aim */
+  lockText?: string;
   /** Optional status label suffix while aiming (defaults to '拖动瞄准' in ZH or 'AIM' in EN) */
   aimText?: string;
   /** Overlay mount container (default: document.body) */
@@ -148,6 +153,8 @@ export interface RadialWheelConfig {
   allowSelectDisabled?: boolean;
   /** Called when user releases on a valid slot (after persisting memory); `aim` is set when released in aiming mode */
   onSelect?: (selection: RadialWheelSelection, aim?: RadialWheelAim | null) => void;
+  /** Called when a skill sector completes activation lock (ready to drag-aim without switching skills) */
+  onActivate?: (selection: RadialWheelSelection) => void;
   /** Called live while aiming outside the fan, and called with `null` when exiting aiming mode */
   onAimChange?: (selection: RadialWheelSelection, aim: RadialWheelAim | null) => void;
   /** Called when wheel opens */
@@ -169,6 +176,10 @@ export interface RadialWheelController {
   selectByItemId(id: string): boolean;
   /** Whether this wheel overlay is currently open */
   isOpen(): boolean;
+  /** Whether a sector is currently activation-locked */
+  isActivated(): boolean;
+  /** Currently locked selection when activated or aiming, or null */
+  getLockedSelection(): RadialWheelSelection | null;
   /** Whether directional outside-fan aiming mode is currently active */
   isAiming(): boolean;
   /** Whether `pointerId` is currently owned by this wheel's active gesture */
@@ -303,6 +314,7 @@ export class RadialWheelOverlay implements RadialWheelController {
   private readonly endAngleDeg: number;
   private readonly cancelText: string;
   private readonly enableDirectionalAim: boolean;
+  private readonly activationDwellMs: number;
   private readonly allowSelectDisabled: boolean;
 
   private readonly overlayEl: HTMLDivElement;
@@ -311,6 +323,8 @@ export class RadialWheelOverlay implements RadialWheelController {
   private readonly statusLayerEl: HTMLSpanElement;
   private readonly statusDotEl: HTMLSpanElement;
   private readonly statusNameEl: HTMLSpanElement;
+  private readonly statusLockTagEl: HTMLSpanElement;
+  private readonly statusLockTextEl: HTMLSpanElement;
   private readonly statusAimTagEl: HTMLSpanElement;
   private readonly statusBadgeEl: HTMLSpanElement;
 
@@ -321,8 +335,12 @@ export class RadialWheelOverlay implements RadialWheelController {
   private activeBinding: TriggerBinding | null = null;
   private longPressTimer: number | null = null;
   private liveRefreshTimer: number | null = null;
+  private activationTimer: number | null = null;
+  private pendingActivationKey = '';
   private open = false;
   private valid = false;
+  private activated = false;
+  private lockedSelection: RadialWheelSelection | null = null;
   private aiming = false;
   private currentAim: RadialWheelAim | null = null;
   private pointerX = 0;
@@ -341,9 +359,13 @@ export class RadialWheelOverlay implements RadialWheelController {
   // Cached SVG dynamic nodes for flicker-free pointermove updates
   private backdropEl: SVGPathElement | null = null;
   private layersContainerEl: SVGGElement | null = null;
+  private pulseLayerEl: SVGGElement | null = null;
   private pointerRayEl: SVGLineElement | null = null;
   private pointerKnobEl: SVGCircleElement | null = null;
   private centerGroupEl: SVGGElement | null = null;
+  private centerLockRingEl: SVGCircleElement | null = null;
+  private activePulseRingEl: SVGCircleElement | null = null;
+  private activePulseCenterEl: SVGCircleElement | null = null;
   private layerGroupEls: SVGGElement[] = [];
   private sectorGroupEls: SVGGElement[][] = [];
 
@@ -384,11 +406,11 @@ export class RadialWheelOverlay implements RadialWheelController {
     }
 
     const shouldCommit = wasOpen && this.valid;
-    const committedSelection = shouldCommit ? this.getCurrentSelection() : null;
+    const committedSelection = shouldCommit ? this.getEffectiveSelection() : null;
     const committedAim =
       shouldCommit && this.aiming && this.currentAim ? { ...this.currentAim } : null;
     const wasAiming = this.aiming;
-    const prevAimSelection = wasAiming ? this.getCurrentSelection() : null;
+    const prevAimSelection = wasAiming ? this.getEffectiveSelection() : null;
     const canCommit =
       committedSelection !== null &&
       (this.allowSelectDisabled || !committedSelection.item.isDisabled);
@@ -444,6 +466,7 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.endAngleDeg = config.endAngleDeg ?? DEFAULT_END_ANGLE_DEG;
     this.cancelText = config.cancelText ?? DEFAULT_CANCEL_TEXT;
     this.enableDirectionalAim = config.enableDirectionalAim ?? false;
+    this.activationDwellMs = Math.max(40, config.activationDwellMs ?? DEFAULT_ACTIVATION_DWELL_MS);
     this.allowSelectDisabled = config.allowSelectDisabled ?? true;
 
     this.overlayEl = document.createElement('div');
@@ -485,6 +508,30 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.statusNameEl = document.createElement('span');
     this.statusNameEl.className = 'vm-radial-wheel-status-name';
 
+    this.statusLockTagEl = document.createElement('span');
+    this.statusLockTagEl.className = 'vm-radial-wheel-lock-tag';
+    this.statusLockTagEl.style.display = 'none';
+    const lockIconSvg = svgEl('svg', {
+      class: 'vm-radial-wheel-lock-icon',
+      viewBox: '0 0 16 16',
+      width: 12,
+      height: 12,
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 1.8,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    lockIconSvg.append(
+      svgEl('circle', { cx: 8, cy: 8, r: 4.8 }),
+      svgEl('circle', { cx: 8, cy: 8, r: 1.6, fill: 'currentColor', stroke: 'none' }),
+      svgEl('path', { d: 'M8 1.2v2.1M8 12.7v2.1M1.2 8h2.1M12.7 8h2.1' })
+    );
+    this.statusLockTextEl = document.createElement('span');
+    this.statusLockTextEl.className = 'vm-radial-wheel-lock-text';
+    this.statusLockTagEl.append(lockIconSvg, this.statusLockTextEl);
+
     this.statusAimTagEl = document.createElement('span');
     this.statusAimTagEl.className = 'vm-radial-wheel-aim-tag';
     this.statusAimTagEl.style.display = 'none';
@@ -496,6 +543,7 @@ export class RadialWheelOverlay implements RadialWheelController {
       this.statusLayerEl,
       this.statusDotEl,
       this.statusNameEl,
+      this.statusLockTagEl,
       this.statusAimTagEl,
       this.statusBadgeEl
     );
@@ -652,6 +700,15 @@ export class RadialWheelOverlay implements RadialWheelController {
     return this.open;
   }
 
+  public isActivated(): boolean {
+    return this.open && this.activated && this.lockedSelection !== null;
+  }
+
+  public getLockedSelection(): RadialWheelSelection | null {
+    if (!this.open || !this.lockedSelection) return null;
+    return this.refreshLockedSelectionReference();
+  }
+
   public isAiming(): boolean {
     return this.open && this.aiming;
   }
@@ -677,6 +734,9 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.layers = nextLayers;
     this.lastLayersSignature = sig;
     this.clampActiveIndices();
+    if (this.lockedSelection) {
+      this.lockedSelection = this.refreshLockedSelectionReference();
+    }
     this.renderFullSvg();
     const r = Math.hypot(this.pointerX - this.geom.cx, this.pointerY - this.geom.cy);
     this.updatePointerVisual(this.pointerX, this.pointerY, r);
@@ -686,7 +746,7 @@ export class RadialWheelOverlay implements RadialWheelController {
   public cancel(): void {
     const wasOpen = this.open;
     const wasAiming = this.aiming;
-    const prevAimSelection = wasAiming ? this.getCurrentSelection() : null;
+    const prevAimSelection = wasAiming ? this.getEffectiveSelection() : null;
     this.releaseGesture(true);
     if (wasOpen) {
       if (wasAiming && prevAimSelection) {
@@ -934,6 +994,9 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.geom = this.computeFanGeometry(binding.btn, layers.length, binding.options);
     this.open = true;
     this.valid = false;
+    this.activated = false;
+    this.lockedSelection = null;
+    this.clearActivationTimer();
     this.aiming = false;
     this.currentAim = null;
     this.lastHoverKey = 'cancel';
@@ -943,6 +1006,8 @@ export class RadialWheelOverlay implements RadialWheelController {
     binding.btn.classList.add('is-wheel-open');
 
     this.overlayEl.hidden = false;
+    this.overlayEl.dataset.activated = 'false';
+    this.overlayEl.dataset.lockedItemId = '';
     this.renderFullSvg();
     this.updateFromPointer(this.pointerX, this.pointerY);
 
@@ -957,6 +1022,9 @@ export class RadialWheelOverlay implements RadialWheelController {
     if (!this.open) return;
     this.open = false;
     this.valid = false;
+    this.activated = false;
+    this.lockedSelection = null;
+    this.clearActivationTimer();
     this.aiming = false;
     this.currentAim = null;
     this.geom = null;
@@ -966,17 +1034,23 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.stopLiveRefresh();
 
     RadialWheelOverlay.openInstances.delete(this);
-    this.overlayEl.classList.remove('is-open', 'is-cancel', 'is-aiming');
-    this.statusEl.classList.remove('is-cancel', 'is-aiming');
+    this.overlayEl.classList.remove('is-open', 'is-cancel', 'is-activated', 'is-aiming');
+    this.statusEl.classList.remove('is-cancel', 'is-activated', 'is-aiming');
+    this.overlayEl.dataset.activated = 'false';
+    this.overlayEl.dataset.lockedItemId = '';
     this.overlayEl.style.removeProperty('--vm-wheel-accent');
     this.overlayEl.setAttribute('aria-hidden', 'true');
     this.overlayEl.hidden = true;
     this.svgEl.innerHTML = '';
     this.backdropEl = null;
     this.layersContainerEl = null;
+    this.pulseLayerEl = null;
     this.pointerRayEl = null;
     this.pointerKnobEl = null;
     this.centerGroupEl = null;
+    this.centerLockRingEl = null;
+    this.activePulseRingEl = null;
+    this.activePulseCenterEl = null;
     this.layerGroupEls = [];
     this.sectorGroupEls = [];
     this.aimGroupEl = null;
@@ -1003,6 +1077,14 @@ export class RadialWheelOverlay implements RadialWheelController {
     }
   }
 
+  private clearActivationTimer(): void {
+    if (this.activationTimer !== null) {
+      window.clearTimeout(this.activationTimer);
+      this.activationTimer = null;
+    }
+    this.pendingActivationKey = '';
+  }
+
   private startLiveRefresh(): void {
     this.stopLiveRefresh();
     this.liveRefreshTimer = window.setInterval(() => {
@@ -1021,6 +1103,7 @@ export class RadialWheelOverlay implements RadialWheelController {
 
   private releaseGesture(releaseCapture: boolean): void {
     this.clearLongPressTimer();
+    this.clearActivationTimer();
 
     window.removeEventListener('pointermove', this.handleWindowPointerMove, { capture: true });
     window.removeEventListener('pointerup', this.handleWindowPointerUp, { capture: true });
@@ -1065,25 +1148,175 @@ export class RadialWheelOverlay implements RadialWheelController {
     };
   }
 
-  private resolveAimText(): string {
-    if (this.config.aimText) return this.config.aimText;
+  private getSelectionKey(sel: RadialWheelSelection): string {
+    return `${sel.layer}:${sel.slot}:${sel.item.id}`;
+  }
+
+  private cloneSelection(sel: RadialWheelSelection): RadialWheelSelection {
+    return {
+      layer: sel.layer,
+      slot: sel.slot,
+      slots: [...sel.slots],
+      item: sel.item,
+    };
+  }
+
+  private refreshLockedSelectionReference(): RadialWheelSelection | null {
+    const locked = this.lockedSelection;
+    if (!locked) return null;
+    const layerDef = this.layers[locked.layer];
+    const freshItem = layerDef?.items[locked.slot];
+    if (!freshItem) return this.cloneSelection(locked);
+    return {
+      layer: locked.layer,
+      slot: locked.slot,
+      slots: [...locked.slots],
+      item: freshItem,
+    };
+  }
+
+  private getEffectiveSelection(): RadialWheelSelection | null {
+    if ((this.aiming || this.activated) && this.lockedSelection) {
+      return this.refreshLockedSelectionReference();
+    }
+    return this.getCurrentSelection();
+  }
+
+  private isEnglishLocale(): boolean {
     try {
       const stored = window.localStorage.getItem('vibemoto_lang');
-      if (stored === 'en') return 'AIM';
-      if (stored === 'zh') return '拖动瞄准';
+      if (stored === 'en') return true;
+      if (stored === 'zh') return false;
     } catch {
       // Ignore storage access errors
     }
     const docLang = (document.documentElement.lang || '').toLowerCase();
-    if (docLang.startsWith('en')) return 'AIM';
-    return '拖动瞄准';
+    return docLang.startsWith('en');
   }
 
-  private buildAim(dx: number, dy: number, r: number, aimEnterR: number): RadialWheelAim {
+  private resolveAimText(): string {
+    if (this.config.aimText) return this.config.aimText;
+    return this.isEnglishLocale() ? 'AIM' : '拖动瞄准';
+  }
+
+  private resolveLockText(): string {
+    if (this.config.lockText) return this.config.lockText;
+    return this.isEnglishLocale() ? 'READY · DRAG AIM' : '已激活 · 拖出瞄准';
+  }
+
+  private scheduleActivationDwell(sel: RadialWheelSelection): void {
+    if (!this.enableDirectionalAim || !this.open || this.aiming) return;
+    const allowLock = this.allowSelectDisabled || !sel.item.isDisabled;
+    if (!allowLock) {
+      this.clearActivationTimer();
+      return;
+    }
+    const key = this.getSelectionKey(sel);
+    if (
+      this.activated &&
+      this.lockedSelection &&
+      this.getSelectionKey(this.lockedSelection) === key
+    ) {
+      return;
+    }
+    if (this.pendingActivationKey === key && this.activationTimer !== null) {
+      return;
+    }
+    this.clearActivationTimer();
+    this.pendingActivationKey = key;
+    this.activationTimer = window.setTimeout(() => {
+      this.activationTimer = null;
+      if (!this.open || this.aiming || !this.valid) return;
+      const current = this.getCurrentSelection();
+      if (!current || this.getSelectionKey(current) !== key) return;
+      this.triggerActivationLock(current);
+    }, this.activationDwellMs);
+  }
+
+  private triggerActivationLock(sel: RadialWheelSelection): void {
+    const key = this.getSelectionKey(sel);
+    if (
+      this.activated &&
+      this.lockedSelection &&
+      this.getSelectionKey(this.lockedSelection) === key
+    ) {
+      return;
+    }
+    this.clearActivationTimer();
+    this.activated = true;
+    this.lockedSelection = this.cloneSelection(sel);
+    this.layer = sel.layer;
+    this.slots[sel.layer] = sel.slot;
+
+    this.triggerActivationPulseVfx(this.lockedSelection);
+    this.updateActiveClassesAndStatus();
+    this.config.onActivate?.(this.cloneSelection(this.lockedSelection));
+  }
+
+  private unlockActivation(): void {
+    this.clearActivationTimer();
+    this.activated = false;
+    this.lockedSelection = null;
+  }
+
+  private getSectorCenterPoint(layerIdx: number, slotIdx: number): [number, number] | null {
+    const geom = this.geom;
+    const items = this.layers[layerIdx]?.items;
+    if (!geom || !items || items.length === 0) return null;
+    const span = geom.endAngle - geom.startAngle;
+    const step = span / items.length;
+    const aMid = geom.startAngle + (slotIdx + 0.5) * step;
+    const rIn = this.layerInner(layerIdx);
+    const rOut = this.layerOuter(layerIdx);
+    return polarToCartesian(geom.cx, geom.cy, (rIn + rOut) * 0.5, aMid);
+  }
+
+  private triggerActivationPulseVfx(sel: RadialWheelSelection): void {
+    const geom = this.geom;
+    const pulseLayer = this.pulseLayerEl;
+    if (!geom || !pulseLayer) return;
+
+    const accent = sel.item.accentColor ?? sel.item.swatchColor ?? '#78b4f8';
+    const centerPt = this.getSectorCenterPoint(sel.layer, sel.slot);
+
+    // Spawn transient expanding energy shockwave rings (auto-cleaned after animation)
+    if (centerPt) {
+      const [sx, sy] = centerPt;
+      const sectorBurst = svgEl('circle', {
+        class: 'vm-radial-wheel-activate-pulse vm-radial-wheel-activate-burst',
+        cx: sx.toFixed(2),
+        cy: sy.toFixed(2),
+        r: '15',
+        fill: 'none',
+        stroke: accent,
+        'stroke-width': 2.6,
+      });
+      sectorBurst.style.transformOrigin = `${sx.toFixed(2)}px ${sy.toFixed(2)}px`;
+      pulseLayer.appendChild(sectorBurst);
+      window.setTimeout(() => sectorBurst.remove(), 580);
+    }
+
+    const centerBurst = svgEl('circle', {
+      class: 'vm-radial-wheel-activate-pulse vm-radial-wheel-activate-burst vm-radial-wheel-activate-burst--center',
+      cx: geom.cx.toFixed(2),
+      cy: geom.cy.toFixed(2),
+      r: (geom.cancelR + 2).toFixed(2),
+      fill: 'none',
+      stroke: accent,
+      'stroke-width': 2.2,
+    });
+    centerBurst.style.transformOrigin = `${geom.cx.toFixed(2)}px ${geom.cy.toFixed(2)}px`;
+    pulseLayer.appendChild(centerBurst);
+    window.setTimeout(() => centerBurst.remove(), 580);
+  }
+
+  private buildAim(dx: number, dy: number, r: number, geom: ComputedFanGeometry): RadialWheelAim {
+    const originR = geom.cancelR + 10;
+    const powerSpan = Math.max(AIM_POWER_RANGE_PX, geom.outerR - geom.cancelR + 40);
     return {
       angleRad: Math.atan2(dx, -dy),
       screenAngleDeg: radToDeg(Math.atan2(dy, dx)),
-      power: clamp((r - aimEnterR) / AIM_POWER_RANGE_PX, 0.15, 1),
+      power: clamp((r - originR) / powerSpan, 0.15, 1),
       dx,
       dy,
     };
@@ -1114,8 +1347,14 @@ export class RadialWheelOverlay implements RadialWheelController {
   }
 
   /**
-   * Exact reference polar + hysteresis layer switching + layer-locked arc slot selection,
-   * plus optional outside-fan 360-degree directional aiming mode with 10px hysteresis.
+   * Polar + hysteresis layer switching + layer-locked arc slot selection,
+   * plus optional Activation Lock + Immutable 360-degree directional aiming mode:
+   * - Hovering any sector steadily (~200ms) activates & locks that skill with pulse VFX.
+   * - Once activated (even on inner L1!), moving outward past `currentLayerOuter + 14px`
+   *   (or `outerR + 10px` or out of fan angle) IMMEDIATELY enters immutable aiming without
+   *   ever accidentally switching into L2 or another sector.
+   * - While `aiming === true`, `lockedSelection` is 100% frozen everywhere outside `cancelR`.
+   * - The ONLY way to cancel/unlock during aiming is returning to center (`r < cancelR`).
    */
   private updateFromPointer(clientX: number, clientY: number): void {
     const geom = this.geom;
@@ -1131,41 +1370,85 @@ export class RadialWheelOverlay implements RadialWheelController {
       a <= geom.endAngle + this.angleToleranceDeg;
 
     const aimEnterR = geom.outerR + AIM_ENTER_MARGIN_PX;
-    const aimExitR = geom.outerR + AIM_EXIT_MARGIN_PX;
     const wasAiming = this.aiming;
     const wasValid = this.valid;
-    const prevSelectionBeforeMove = this.getCurrentSelection();
+    const prevSelectionBeforeMove = this.getEffectiveSelection();
 
     let exitedAim = false;
     let enteredAim = false;
 
     if (this.enableDirectionalAim && wasAiming) {
       if (r < geom.cancelR) {
-        // Dragged back to center: cancel cleanly
+        // ONLY way to cancel/unlock during aiming: drag back into center cancel zone
         this.aiming = false;
         this.currentAim = null;
         this.valid = false;
-        exitedAim = true;
-      } else if (r < aimExitR) {
-        // Dragged back inside the fan (10px hysteresis): exit aiming mode and resume fan selection
-        this.aiming = false;
-        this.currentAim = null;
+        this.unlockActivation();
         exitedAim = true;
       } else {
-        // Remain in 360-degree aiming mode with the locked skill
+        // Immutable lock: lockedSelection is 100% frozen everywhere outside cancelR
         this.valid = true;
-        this.currentAim = this.buildAim(dx, dy, r, aimEnterR);
+        if (this.lockedSelection) {
+          this.layer = this.lockedSelection.layer;
+          this.slots[this.lockedSelection.layer] = this.lockedSelection.slot;
+        }
+        this.currentAim = this.buildAim(dx, dy, r, geom);
       }
-    }
+    } else if (this.enableDirectionalAim && this.activated && this.lockedSelection) {
+      const locked = this.lockedSelection;
+      const lockedOuterR = this.layerOuter(locked.layer);
 
-    if (!this.aiming) {
-      const canEnterAim =
+      if (r < geom.cancelR) {
+        // Returned to center: cancel & unlock cleanly
+        this.valid = false;
+        this.currentAim = null;
+        this.unlockActivation();
+      } else if (
+        r > lockedOuterR + ACTIVATED_AIM_OUTWARD_PX ||
+        r > aimEnterR ||
+        !inFanAngle
+      ) {
+        // Pulled outward past locked layer (+14px) or outer fan (+10px) or sideways out of fan:
+        // Immediately lock into immutable directional aiming for `locked` (NEVER switches to L2!)
+        this.valid = true;
+        this.layer = locked.layer;
+        this.slots[locked.layer] = locked.slot;
+        this.aiming = true;
+        this.currentAim = this.buildAim(dx, dy, r, geom);
+        enteredAim = true;
+      } else if (r > lockedOuterR) {
+        // Protected outward pull buffer `[lockedOuterR, lockedOuterR + 14px]`:
+        // Hold lockedSelection steady so pulling out of L1 never clips into L2!
+        this.valid = true;
+        this.currentAim = null;
+        this.layer = locked.layer;
+        this.slots[locked.layer] = locked.slot;
+      } else {
+        // Still inside or inward of locked layer: allow intentional browsing to another sector
+        this.valid = true;
+        this.currentAim = null;
+        this.updateLayerAndSlot(r, a, geom);
+        const current = this.getCurrentSelection();
+        if (
+          !current ||
+          current.layer !== locked.layer ||
+          current.slot !== locked.slot
+        ) {
+          // User slid to a different sector before aiming -> unlock & restart 200ms dwell timer
+          this.unlockActivation();
+          if (current) {
+            this.scheduleActivationDwell(current);
+          }
+        }
+      }
+    } else {
+      const canQuickEnterAim =
         this.enableDirectionalAim &&
         r > aimEnterR &&
         (wasValid || inFanAngle);
 
-      if (canEnterAim) {
-        // Handle a fast single-frame flick straight across the fan rim
+      if (canQuickEnterAim) {
+        // Fast drag out before 200ms dwell finishes: lock onto sector at outer fan boundary
         if (!wasValid && inFanAngle) {
           this.updateLayerAndSlot(r, a, geom);
         }
@@ -1174,12 +1457,14 @@ export class RadialWheelOverlay implements RadialWheelController {
           lockSel !== null && (this.allowSelectDisabled || !lockSel.item.isDisabled);
         if (lockAllowed && lockSel) {
           this.valid = true;
+          this.triggerActivationLock(lockSel);
           this.aiming = true;
-          this.currentAim = this.buildAim(dx, dy, r, aimEnterR);
+          this.currentAim = this.buildAim(dx, dy, r, geom);
           enteredAim = true;
         } else {
           this.valid = false;
           this.currentAim = null;
+          this.clearActivationTimer();
         }
       } else {
         const valid = r >= geom.cancelR && inFanAngle;
@@ -1187,6 +1472,14 @@ export class RadialWheelOverlay implements RadialWheelController {
         this.currentAim = null;
         if (valid) {
           this.updateLayerAndSlot(r, a, geom);
+          if (this.enableDirectionalAim) {
+            const sel = this.getCurrentSelection();
+            if (sel) {
+              this.scheduleActivationDwell(sel);
+            }
+          }
+        } else {
+          this.clearActivationTimer();
         }
       }
     }
@@ -1194,7 +1487,7 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.updatePointerVisual(clientX, clientY, r);
     this.updateActiveClassesAndStatus();
 
-    const hoverSelection = this.valid ? this.getCurrentSelection() : null;
+    const hoverSelection = this.valid ? this.getEffectiveSelection() : null;
     const hoverKey = hoverSelection
       ? `${hoverSelection.layer}:${hoverSelection.slot}:${hoverSelection.item.id}${this.aiming ? ':aim' : ''}`
       : 'cancel';
@@ -1352,6 +1645,19 @@ export class RadialWheelOverlay implements RadialWheelController {
         });
         sectorG.appendChild(accentArc);
 
+        if (this.enableDirectionalAim) {
+          const lockHalo = svgEl('path', {
+            class: 'vm-radial-wheel-sector-lock-halo',
+            d: describeAnnularSector(geom.cx, geom.cy, rIn - 1.2, rOut + 1.2, a0 - 0.35, a1 + 0.35),
+            fill: 'none',
+            stroke: item.accentColor ?? '#78b4f8',
+            'stroke-width': 2.4,
+            opacity: 0,
+            filter: `url(#${aimGlowFilterId})`,
+          });
+          sectorG.appendChild(lockHalo);
+        }
+
         // Visual icon or material swatch centered in inner-mid portion of the sector
         const iconR = rIn + (rOut - rIn) * 0.42;
         const [ix, iy] = polarToCartesian(geom.cx, geom.cy, iconR, aMid);
@@ -1477,6 +1783,21 @@ export class RadialWheelOverlay implements RadialWheelController {
       'stroke-width': 1.5,
     });
 
+    const centerLockRing = this.enableDirectionalAim
+      ? svgEl('circle', {
+          class: 'vm-radial-wheel-center-lock-ring',
+          cx: geom.cx.toFixed(2),
+          cy: geom.cy.toFixed(2),
+          r: (geom.cancelR + 4.5).toFixed(2),
+          fill: 'none',
+          stroke: '#78b4f8',
+          'stroke-width': 2.2,
+          'stroke-dasharray': '6 4',
+          opacity: 0,
+          filter: `url(#${aimGlowFilterId})`,
+        })
+      : null;
+
     const centerDot = svgEl('circle', {
       class: 'vm-radial-wheel-center-dot',
       cx: geom.cx.toFixed(2),
@@ -1495,12 +1816,59 @@ export class RadialWheelOverlay implements RadialWheelController {
       'stroke-width': 1.5,
     });
 
-    centerG.append(pointerRay, centerRing, centerDot, pointerKnob);
+    if (centerLockRing) {
+      centerG.append(pointerRay, centerRing, centerLockRing, centerDot, pointerKnob);
+    } else {
+      centerG.append(pointerRay, centerRing, centerDot, pointerKnob);
+    }
     this.svgEl.appendChild(centerG);
 
     this.centerGroupEl = centerG;
+    this.centerLockRingEl = centerLockRing;
     this.pointerRayEl = pointerRay;
     this.pointerKnobEl = pointerKnob;
+
+    // Dedicated activation VFX pulse layer (continuous lock pulse + transient shockwave bursts)
+    this.pulseLayerEl = null;
+    this.activePulseRingEl = null;
+    this.activePulseCenterEl = null;
+    if (this.enableDirectionalAim) {
+      const pulseLayer = svgEl('g', {
+        class: 'vm-radial-wheel-pulse-layer',
+        filter: `url(#${aimGlowFilterId})`,
+      });
+      const activePulseRing = svgEl('circle', {
+        class: 'vm-radial-wheel-activate-pulse vm-radial-wheel-activate-pulse--steady',
+        cx: geom.cx.toFixed(2),
+        cy: geom.cy.toFixed(2),
+        r: '16',
+        fill: 'none',
+        stroke: '#78b4f8',
+        'stroke-width': 2.2,
+        opacity: 0,
+      });
+      activePulseRing.style.display = 'none';
+
+      const activePulseCenter = svgEl('circle', {
+        class: 'vm-radial-wheel-activate-pulse vm-radial-wheel-activate-pulse--center',
+        cx: geom.cx.toFixed(2),
+        cy: geom.cy.toFixed(2),
+        r: (geom.cancelR + 5).toFixed(2),
+        fill: 'none',
+        stroke: '#78b4f8',
+        'stroke-width': 1.8,
+        opacity: 0,
+      });
+      activePulseCenter.style.display = 'none';
+      activePulseCenter.style.transformOrigin = `${geom.cx.toFixed(2)}px ${geom.cy.toFixed(2)}px`;
+
+      pulseLayer.append(activePulseRing, activePulseCenter);
+      this.svgEl.appendChild(pulseLayer);
+
+      this.pulseLayerEl = pulseLayer;
+      this.activePulseRingEl = activePulseRing;
+      this.activePulseCenterEl = activePulseCenter;
+    }
 
     // Optional outside-fan 360-degree directional aiming arrow layer
     this.aimGroupEl = null;
@@ -1698,7 +2066,8 @@ export class RadialWheelOverlay implements RadialWheelController {
 
     const midDeg = (geom.startAngle + geom.endAngle) * 0.5;
     const anchorX = geom.cx + geom.outerR * 0.42 * Math.cos(degToRad(midDeg));
-    const clampedX = clamp(anchorX, 92, Math.max(92, geom.vw - 92));
+    const safeHalfW = Math.min(136, Math.max(92, geom.vw * 0.35));
+    const clampedX = clamp(anchorX, safeHalfW, Math.max(safeHalfW, geom.vw - safeHalfW));
     const topY = clamp(geom.cy - geom.outerR - 38, 10, Math.max(10, geom.vh - 46));
 
     this.statusEl.style.left = `${Math.round(clampedX)}px`;
@@ -1757,7 +2126,7 @@ export class RadialWheelOverlay implements RadialWheelController {
       return;
     }
 
-    const selection = this.getCurrentSelection();
+    const selection = this.getEffectiveSelection();
     const accent = selection?.item.accentColor ?? selection?.item.swatchColor ?? '#78b4f8';
 
     this.aimGroupEl.style.display = '';
@@ -1858,47 +2227,64 @@ export class RadialWheelOverlay implements RadialWheelController {
   private updateActiveClassesAndStatus(): void {
     const isCancel = !this.valid;
     const isAiming = this.aiming && !isCancel;
+    const locked = !isCancel && this.activated ? this.refreshLockedSelectionReference() : null;
+    const isActivated = locked !== null;
+    const activeLayerIdx = locked ? locked.layer : this.layer;
 
     this.overlayEl.classList.toggle('is-cancel', isCancel);
+    this.overlayEl.classList.toggle('is-activated', isActivated);
     this.overlayEl.classList.toggle('is-aiming', isAiming);
+    this.overlayEl.dataset.activated = isActivated ? 'true' : 'false';
+    this.overlayEl.dataset.lockedItemId = locked ? locked.item.id : '';
     this.statusEl.classList.toggle('is-cancel', isCancel);
+    this.statusEl.classList.toggle('is-activated', isActivated);
     this.statusEl.classList.toggle('is-aiming', isAiming);
     this.centerGroupEl?.classList.toggle('is-cancel', isCancel);
+    this.centerGroupEl?.classList.toggle('is-activated', isActivated);
     this.centerGroupEl?.classList.toggle('is-aiming', isAiming);
+    this.layersContainerEl?.classList.toggle('is-activated', isActivated);
     this.layersContainerEl?.classList.toggle('is-aiming', isAiming);
     this.backdropEl?.classList.toggle('is-aiming', isAiming);
 
     // Baseline soft dimming of fan sectors during aiming so 3D world visibility opens up
     if (this.layersContainerEl) {
-      this.layersContainerEl.setAttribute('opacity', isAiming ? '0.26' : '1');
+      this.layersContainerEl.setAttribute('opacity', isAiming ? '0.32' : '1');
     }
     if (this.backdropEl) {
       this.backdropEl.setAttribute('opacity', isAiming ? '0.22' : '1');
     }
 
     for (let l = 0; l < this.layerGroupEls.length; l++) {
-      const isLayerActive = !isCancel && l === this.layer;
-      const isLayerMuted = isCancel || l !== this.layer;
+      const isLayerActive = !isCancel && l === activeLayerIdx;
+      const isLayerMuted = isCancel || l !== activeLayerIdx;
       const layerG = this.layerGroupEls[l];
       layerG.classList.toggle('is-active', isLayerActive);
       layerG.classList.toggle('is-muted', isLayerMuted);
 
       const sectors = this.sectorGroupEls[l] ?? [];
-      const rememberedSlot = this.slots[l] ?? 0;
+      const rememberedSlot = locked && l === locked.layer ? locked.slot : (this.slots[l] ?? 0);
 
       for (let s = 0; s < sectors.length; s++) {
         const sectorG = sectors[s];
         const isSelected = isLayerActive && s === rememberedSlot;
+        const isSectorActivated = isActivated && locked !== null && l === locked.layer && s === locked.slot;
         const isRemembered = s === rememberedSlot;
         sectorG.classList.toggle('is-selected', isSelected);
+        sectorG.classList.toggle('is-activated', isSectorActivated);
         sectorG.classList.toggle('is-remembered', isRemembered);
 
         // Update presentation attributes as crisp baseline (CSS rules can freely override)
         const bg = sectorG.querySelector<SVGPathElement>('.vm-radial-wheel-sector-bg');
         const accent = sectorG.querySelector<SVGPathElement>('.vm-radial-wheel-sector-accent');
+        const lockHalo = sectorG.querySelector<SVGPathElement>('.vm-radial-wheel-sector-lock-halo');
         const item = this.layers[l]?.items[s];
+        const itemAccent = item?.accentColor ?? item?.swatchColor ?? '#78b4f8';
         if (bg) {
-          if (isSelected) {
+          if (isSectorActivated) {
+            bg.setAttribute('fill', 'rgba(235, 248, 255, 0.36)');
+            bg.setAttribute('stroke', itemAccent);
+            bg.setAttribute('stroke-width', '2.1');
+          } else if (isSelected) {
             bg.setAttribute('fill', 'rgba(235, 245, 255, 0.28)');
             bg.setAttribute('stroke', 'rgba(255, 255, 255, 0.72)');
             bg.setAttribute('stroke-width', '1.6');
@@ -1913,10 +2299,15 @@ export class RadialWheelOverlay implements RadialWheelController {
           }
         }
         if (accent) {
-          accent.setAttribute('opacity', isSelected ? '1' : isRemembered && !isCancel ? '0.45' : '0');
+          accent.setAttribute('opacity', isSectorActivated || isSelected ? '1' : isRemembered && !isCancel ? '0.45' : '0');
+          accent.setAttribute('stroke-width', isSectorActivated ? '3.4' : '2.5');
+        }
+        if (lockHalo) {
+          lockHalo.setAttribute('opacity', isSectorActivated ? '1' : '0');
+          lockHalo.setAttribute('stroke', itemAccent);
         }
         if (item) {
-          sectorG.style.color = isSelected
+          sectorG.style.color = isSelected || isSectorActivated
             ? '#ffffff'
             : item.isDisabled
               ? 'rgba(176, 192, 214, 0.48)'
@@ -1928,10 +2319,22 @@ export class RadialWheelOverlay implements RadialWheelController {
     }
 
     if (isCancel) {
+      if (this.centerLockRingEl) {
+        this.centerLockRingEl.setAttribute('opacity', '0');
+      }
+      if (this.activePulseRingEl) {
+        this.activePulseRingEl.style.display = 'none';
+        this.activePulseRingEl.setAttribute('opacity', '0');
+      }
+      if (this.activePulseCenterEl) {
+        this.activePulseCenterEl.style.display = 'none';
+        this.activePulseCenterEl.setAttribute('opacity', '0');
+      }
       this.statusLayerEl.textContent = '';
       this.statusLayerEl.style.display = 'none';
       this.statusDotEl.style.display = 'none';
       this.statusNameEl.textContent = this.cancelText;
+      this.statusLockTagEl.style.display = 'none';
       this.statusAimTagEl.textContent = '';
       this.statusAimTagEl.style.display = 'none';
       this.statusBadgeEl.textContent = '';
@@ -1941,7 +2344,7 @@ export class RadialWheelOverlay implements RadialWheelController {
       return;
     }
 
-    const selection = this.getCurrentSelection();
+    const selection = this.getEffectiveSelection();
     if (!selection) return;
 
     const layerLabel = this.layers[selection.layer]?.label ?? `L${selection.layer + 1}`;
@@ -1954,12 +2357,50 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.statusDotEl.style.backgroundColor = accent;
     this.statusDotEl.style.display = '';
 
+    // Center lock ring & continuous activation pulse ring VFX
+    if (this.centerLockRingEl) {
+      this.centerLockRingEl.setAttribute('stroke', accent);
+      this.centerLockRingEl.setAttribute('opacity', isActivated ? (isAiming ? '0.68' : '0.92') : '0');
+    }
+    if (this.activePulseRingEl) {
+      const pt = isActivated && locked ? this.getSectorCenterPoint(locked.layer, locked.slot) : null;
+      if (isActivated && !isAiming && pt) {
+        const [sx, sy] = pt;
+        this.activePulseRingEl.setAttribute('cx', sx.toFixed(2));
+        this.activePulseRingEl.setAttribute('cy', sy.toFixed(2));
+        this.activePulseRingEl.setAttribute('stroke', accent);
+        this.activePulseRingEl.setAttribute('opacity', '0.92');
+        this.activePulseRingEl.style.transformOrigin = `${sx.toFixed(2)}px ${sy.toFixed(2)}px`;
+        this.activePulseRingEl.style.display = '';
+      } else {
+        this.activePulseRingEl.style.display = 'none';
+        this.activePulseRingEl.setAttribute('opacity', '0');
+      }
+    }
+    if (this.activePulseCenterEl) {
+      if (isActivated && !isAiming) {
+        this.activePulseCenterEl.setAttribute('stroke', accent);
+        this.activePulseCenterEl.setAttribute('opacity', '0.78');
+        this.activePulseCenterEl.style.display = '';
+      } else {
+        this.activePulseCenterEl.style.display = 'none';
+        this.activePulseCenterEl.setAttribute('opacity', '0');
+      }
+    }
+
     this.statusNameEl.textContent = selection.item.label;
 
     if (isAiming) {
+      this.statusLockTagEl.style.display = 'none';
       this.statusAimTagEl.textContent = this.resolveAimText();
       this.statusAimTagEl.style.display = '';
+    } else if (isActivated) {
+      this.statusLockTextEl.textContent = this.resolveLockText();
+      this.statusLockTagEl.style.display = '';
+      this.statusAimTagEl.textContent = '';
+      this.statusAimTagEl.style.display = 'none';
     } else {
+      this.statusLockTagEl.style.display = 'none';
       this.statusAimTagEl.textContent = '';
       this.statusAimTagEl.style.display = 'none';
     }

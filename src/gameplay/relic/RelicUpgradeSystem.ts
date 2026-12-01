@@ -1,3 +1,4 @@
+import type { PixelIconId } from '../../ui/PixelIcons';
 import {
   DEFAULT_UPGRADE_MODIFIERS,
   type AbilityUpgradeModifiers,
@@ -28,7 +29,7 @@ export interface RelicUpgradeCard {
   descriptionZh: string;
   descriptionEn: string;
   rarity: UpgradeRarity;
-  icon: string;
+  icon: PixelIconId;
   accent: string;
   maxStacks: number;
   instantRelicHealRatio?: number;
@@ -64,7 +65,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '所有技能伤害 +25%',
     descriptionEn: '+25% Ability Damage',
     rarity: 'rare',
-    icon: '🔥',
+    icon: 'flame',
     accent: '#ff7b29',
     maxStacks: 6,
     applyToModifiers: (mods, stacks) => {
@@ -78,7 +79,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '技能范围与光束宽度 +20%',
     descriptionEn: '+20% Ability Radius',
     rarity: 'common',
-    icon: '🌀',
+    icon: 'vortex',
     accent: '#38bdf8',
     maxStacks: 5,
     applyToModifiers: (mods, stacks) => {
@@ -92,7 +93,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '全部技能冷却时间 -18%',
     descriptionEn: '-18% Skill Cooldown',
     rarity: 'rare',
-    icon: '⚡',
+    icon: 'bolt',
     accent: '#60a5fa',
     maxStacks: 4,
     applyToModifiers: (mods, stacks) => {
@@ -106,7 +107,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '技能额外触发 +1 次多重释放',
     descriptionEn: '+1 Extra Skill Echo Cast',
     rarity: 'epic',
-    icon: '✨',
+    icon: 'sparkle',
     accent: '#c084fc',
     maxStacks: 2,
     applyToModifiers: (mods, stacks) => {
@@ -120,7 +121,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '立刻恢复遗迹 40% 血量，并每秒回复 +6 血',
     descriptionEn: 'Restore 40% Relic HP & +6 HP/s',
     rarity: 'rare',
-    icon: '💎',
+    icon: 'gem',
     accent: '#22d3ee',
     maxStacks: 4,
     instantRelicHealRatio: 0.4,
@@ -135,7 +136,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '移速与载具极速 +15%，技能冷却 -5%',
     descriptionEn: '+15% Speed & -5% Cooldown',
     rarity: 'common',
-    icon: '🏎️',
+    icon: 'ctl_nitro',
     accent: '#4ade80',
     maxStacks: 4,
     applyToModifiers: (mods, stacks) => {
@@ -150,7 +151,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '击杀与清波金币收益 +35%',
     descriptionEn: '+35% Coin Rewards',
     rarity: 'common',
-    icon: '🪙',
+    icon: 'coin',
     accent: '#facc15',
     maxStacks: 5,
     applyToModifiers: (mods, stacks) => {
@@ -164,7 +165,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '玩家生命上限 +40，并立刻回满血量',
     descriptionEn: '+40 Max HP & Full Heal',
     rarity: 'common',
-    icon: '🛡️',
+    icon: 'shield',
     accent: '#94a3b8',
     maxStacks: 5,
     instantPlayerHealFull: true,
@@ -179,7 +180,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '技能暴击率 +14%，暴击倍率 +35%',
     descriptionEn: '+14% Crit Chance & +35% Crit DMG',
     rarity: 'rare',
-    icon: '🌟',
+    icon: 'star',
     accent: '#fde047',
     maxStacks: 4,
     critChanceBonus: 0.14,
@@ -193,7 +194,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '技能伤害 +12%，冰冻/减速控制时长 +35%',
     descriptionEn: '+12% DMG & +35% Slow Duration',
     rarity: 'common',
-    icon: '❄️',
+    icon: 'ice',
     accent: '#67e8f9',
     maxStacks: 4,
     controlDurationBonus: 0.35,
@@ -208,7 +209,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '遗迹最大血量 +250，并回复 25% 血量',
     descriptionEn: '+250 Relic Max HP & 25% Heal',
     rarity: 'rare',
-    icon: '🏛️',
+    icon: 'temple',
     accent: '#34d399',
     maxStacks: 4,
     relicMaxHpBonus: 250,
@@ -224,7 +225,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '伤害 +18%、范围 +15%、冷却 -12%',
     descriptionEn: '+18% DMG, +15% Radius, -12% CD',
     rarity: 'epic',
-    icon: '🔮',
+    icon: 'orb',
     accent: '#a855f7',
     maxStacks: 3,
     applyToModifiers: (mods, stacks) => {
@@ -240,7 +241,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '立刻获得 +180 金币，且后续金币收益 +20%',
     descriptionEn: 'Instant +180 Coins & +20% Gain',
     rarity: 'rare',
-    icon: '👑',
+    icon: 'crown',
     accent: '#fbbf24',
     maxStacks: 4,
     instantBonusCoins: 180,
@@ -255,7 +256,7 @@ export const RELIC_UPGRADE_CARDS: readonly RelicUpgradeCard[] = [
     descriptionZh: '技能伤害 +38%、范围 +14%',
     descriptionEn: '+38% Ability DMG & +14% Radius',
     rarity: 'epic',
-    icon: '☄️',
+    icon: 'meteor',
     accent: '#f97316',
     maxStacks: 3,
     applyToModifiers: (mods, stacks) => {

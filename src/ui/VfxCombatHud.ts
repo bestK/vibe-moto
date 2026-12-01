@@ -1,5 +1,5 @@
 import { ABILITY_GLYPHS, ABILITY_SPECS } from '../vfx/abilities/AbilitySpecs';
-import { getPixelIconSvg } from './PixelIcons';
+import { getPixelIconSvg, type PixelIconId } from './PixelIcons';
 import type {
   AbilityId,
   QualityLevel,
@@ -62,6 +62,18 @@ function rarityLabelZh(rarity: RelicUpgradeCard['rarity']): string {
   return '普通 COMMON';
 }
 
+function setIconLabel(
+  el: HTMLElement,
+  iconId: PixelIconId,
+  label: string,
+  sizeClass = 'vm-icon-sm'
+): void {
+  el.innerHTML = getPixelIconSvg(iconId, sizeClass);
+  const span = document.createElement('span');
+  span.textContent = label;
+  el.appendChild(span);
+}
+
 /**
  * Contextual Glassmorphic Combat HUD Suite:
  * - Progressive-disclosure 10-Skill Dock: collapsed standby pill while cruising,
@@ -111,7 +123,7 @@ export class VfxCombatHud {
 
   // Co-op invite banner refs
   private readonly coopInviteEl: HTMLDivElement;
-  private readonly coopInviteTextEl: HTMLElement;
+  private readonly coopInviteLabelEl: HTMLElement;
   private readonly coopJoinBtn: HTMLButtonElement;
   private readonly coopDismissBtn: HTMLButtonElement;
 
@@ -200,7 +212,7 @@ export class VfxCombatHud {
     this.relicCoopBadgeEl = this.q<HTMLElement>('[data-vfx-coop-badge]');
 
     this.coopInviteEl = this.q<HTMLDivElement>('[data-vfx-coop-invite]');
-    this.coopInviteTextEl = this.q<HTMLElement>('[data-vfx-coop-invite-text]');
+    this.coopInviteLabelEl = this.q<HTMLElement>('[data-vfx-coop-invite-label]');
     this.coopJoinBtn = this.q<HTMLButtonElement>('[data-vfx-coop-join]');
     this.coopDismissBtn = this.q<HTMLButtonElement>('[data-vfx-coop-dismiss]');
 
@@ -273,7 +285,7 @@ export class VfxCombatHud {
       <section class="vfx-relic-hud" data-vfx-relic-hud data-hud-panel="relic-hud" aria-live="polite">
         <div class="vfx-relic-hud__top">
           <div class="vfx-relic-wave-badge">
-            🏛️ WAVE <span data-vfx-wave>1</span>
+            ${getPixelIconSvg('temple', 'vm-icon-sm')} WAVE <span data-vfx-wave>1</span>
             <small>ELITE</small>
           </div>
           <div class="vfx-relic-metrics">
@@ -294,14 +306,14 @@ export class VfxCombatHud {
           <span>金币 <b class="vfx-coin-val" data-vfx-coins>+0</b></span>
           <span>强化 <b data-vfx-upgrades-count>0</b></span>
           <span>最高波次 <b data-vfx-best>0</b></span>
-          <span class="vfx-coop-pill" data-vfx-coop-badge>🤝 联机 · 1人</span>
+          <span class="vfx-coop-pill" data-vfx-coop-badge>${getPixelIconSvg('handshake', 'vm-icon-xs')}<span>联机 · 1人</span></span>
         </div>
       </section>
 
       <!-- Co-op Relic Join Invite Banner -->
       <div class="vfx-coop-invite" data-vfx-coop-invite data-hud-panel="coop-invite">
-        <span class="vfx-coop-invite__text" data-vfx-coop-invite-text>🏛️ 队友开启了联机遗迹守卫</span>
-        <button type="button" class="vfx-coop-invite__join" data-vfx-coop-join>⚡ 传送协防</button>
+        <span class="vfx-coop-invite__text" data-vfx-coop-invite-text>${getPixelIconSvg('temple', 'vm-icon-sm')}<span class="vfx-coop-invite__label" data-vfx-coop-invite-label>队友开启了联机遗迹守卫</span></span>
+        <button type="button" class="vfx-coop-invite__join" data-vfx-coop-join>${getPixelIconSvg('bolt', 'vm-icon-xs')}<span>传送协防</span></button>
         <button type="button" class="vfx-coop-invite__dismiss" data-vfx-coop-dismiss aria-label="关闭">✕</button>
       </div>
 
@@ -333,8 +345,8 @@ export class VfxCombatHud {
             data-hud-action="toggle-relic"
             title="开启/退出 遗迹守卫肉鸽波次模式"
           >
-            <span class="vfx-label-full" data-vfx-relic-full>🏛️ 遗迹守卫</span>
-            <span class="vfx-label-short" data-vfx-relic-short>🏛️ 遗迹</span>
+            <span class="vfx-label-full" data-vfx-relic-full>${getPixelIconSvg('temple', 'vm-icon-sm')}<span>遗迹守卫</span></span>
+            <span class="vfx-label-short" data-vfx-relic-short>${getPixelIconSvg('temple', 'vm-icon-sm')}<span>遗迹</span></span>
           </button>
           <button
             type="button"
@@ -389,7 +401,7 @@ export class VfxCombatHud {
           <div class="vfx-gameover-kicker">RELIC: LAST STAND</div>
           <h2>圣物失守</h2>
           <p class="vfx-gameover-sub">ANCIENT RELIC SHATTERED</p>
-          <div class="vfx-record-badge">🏆 NEW RECORD · 刷新最高纪录！</div>
+          <div class="vfx-record-badge">${getPixelIconSvg('trophy', 'vm-icon-sm')}<span>NEW RECORD · 刷新最高纪录！</span></div>
           <div class="vfx-gameover-stats">
             <div class="vfx-gameover-stat"><span>抵达波次</span><b data-go-wave>1</b></div>
             <div class="vfx-gameover-stat"><span>击杀魔物</span><b data-go-kills>0</b></div>
@@ -399,8 +411,8 @@ export class VfxCombatHud {
             <div class="vfx-gameover-stat"><span>历史最高波</span><b data-go-best>1</b></div>
           </div>
           <div class="vfx-gameover-actions">
-            <button type="button" class="vfx-action-btn vfx-action-btn--primary" data-go-retry>⚡ 再战一次</button>
-            <button type="button" class="vfx-action-btn vfx-action-btn--secondary" data-go-return>🏍️ 返回开放世界</button>
+            <button type="button" class="vfx-action-btn vfx-action-btn--primary" data-go-retry>${getPixelIconSvg('bolt', 'vm-icon-sm')}<span>再战一次</span></button>
+            <button type="button" class="vfx-action-btn vfx-action-btn--secondary" data-go-return>${getPixelIconSvg('bike', 'vm-icon-sm')}<span>返回开放世界</span></button>
           </div>
         </div>
       </div>
@@ -777,7 +789,7 @@ export class VfxCombatHud {
   }
 
   public showCoopInvite(hostName: string, wave: number, playerCount: number): void {
-    this.coopInviteTextEl.textContent = `🏛️ ${hostName} 开启了联机遗迹守卫 (W${wave} · ${playerCount}人协防)`;
+    this.coopInviteLabelEl.textContent = `${hostName} 开启了联机遗迹守卫 (W${wave} · ${playerCount}人协防)`;
     this.coopInviteEl.classList.add('is-visible');
   }
 
@@ -791,14 +803,22 @@ export class VfxCombatHud {
     this.syncOrientationAttr();
     this.skillDock.classList.toggle('is-relic-active', snapshot.active);
     this.relicToggleBtn.classList.toggle('is-active', snapshot.active);
-    this.relicToggleFull.textContent = snapshot.active
-      ? snapshot.coopPlayerCount > 1
-        ? `🤝 遗迹 W${snapshot.wave} (${snapshot.coopPlayerCount}人)`
-        : `🏛️ 遗迹 W${snapshot.wave}`
-      : '🏛️ 遗迹守卫';
-    this.relicToggleShort.textContent = snapshot.active
-      ? `🏛️ W${snapshot.wave}`
-      : '🏛️ 遗迹';
+    if (snapshot.active) {
+      if (snapshot.coopPlayerCount > 1) {
+        setIconLabel(
+          this.relicToggleFull,
+          'handshake',
+          `遗迹 W${snapshot.wave} (${snapshot.coopPlayerCount}人)`,
+          'vm-icon-sm'
+        );
+      } else {
+        setIconLabel(this.relicToggleFull, 'temple', `遗迹 W${snapshot.wave}`, 'vm-icon-sm');
+      }
+      setIconLabel(this.relicToggleShort, 'temple', `W${snapshot.wave}`, 'vm-icon-sm');
+    } else {
+      setIconLabel(this.relicToggleFull, 'temple', '遗迹守卫', 'vm-icon-sm');
+      setIconLabel(this.relicToggleShort, 'temple', '遗迹', 'vm-icon-sm');
+    }
 
     if (snapshot.active) {
       this.hideCoopInvite();
@@ -844,10 +864,20 @@ export class VfxCombatHud {
       this.relicHpTextEl.textContent = `${snapshot.relicHp} / ${snapshot.relicMaxHp}`;
       this.relicHpFillEl.style.width = `${Math.max(0, Math.min(100, snapshot.relicHpRatio * 100)).toFixed(1)}%`;
       if (snapshot.coopRole === 'client') {
-        this.relicCoopBadgeEl.textContent = `🤝 协防 ${snapshot.coopHostName} · ${snapshot.coopPlayerCount}人`;
+        setIconLabel(
+          this.relicCoopBadgeEl,
+          'handshake',
+          `协防 ${snapshot.coopHostName} · ${snapshot.coopPlayerCount}人`,
+          'vm-icon-xs'
+        );
         this.relicCoopBadgeEl.classList.add('is-coop');
       } else if (snapshot.coopRole === 'host') {
-        this.relicCoopBadgeEl.textContent = `🤝 联机房主 · ${snapshot.coopPlayerCount}人`;
+        setIconLabel(
+          this.relicCoopBadgeEl,
+          'handshake',
+          `联机房主 · ${snapshot.coopPlayerCount}人`,
+          'vm-icon-xs'
+        );
         this.relicCoopBadgeEl.classList.toggle('is-coop', snapshot.coopPlayerCount > 1);
       } else {
         this.relicCoopBadgeEl.textContent = '单人守卫';
@@ -899,7 +929,7 @@ export class VfxCombatHud {
           <span class="vfx-upgrade-key">${index + 1}</span>
           <span class="vfx-upgrade-rarity">${rarityLabelZh(card.rarity)}</span>
         </div>
-        <div class="vfx-upgrade-icon">${card.icon}</div>
+        <div class="vfx-upgrade-icon">${getPixelIconSvg(card.icon, 'vm-icon-md')}</div>
         <h3>${card.titleZh}</h3>
         <h4>${card.titleEn}</h4>
         <p>${card.descriptionZh}</p>

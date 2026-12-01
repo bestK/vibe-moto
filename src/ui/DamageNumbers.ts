@@ -218,7 +218,7 @@ export class DamageNumbers {
     rec.active = true;
     rec.targetKey = '';
     rec.amount = amount;
-    rec.customText = `+${Math.round(amount)} 🪙`;
+    rec.customText = `+${Math.round(amount)}G`;
     rec.subLabel = '';
     rec.color = '#ffd54a';
     rec.kind = 'coin';
@@ -337,10 +337,45 @@ export class DamageNumbers {
       ctx.shadowColor = rec.color;
       ctx.shadowBlur = rec.kind === 'crit' || rec.kind === 'kill' ? 18 : 10;
 
-      ctx.strokeText(text, sx, sy);
-      ctx.fillStyle = rec.color;
-      ctx.fillText(text, sx, sy);
-      ctx.shadowBlur = 0;
+      if (rec.kind === 'coin') {
+        const textWidth = ctx.measureText(text).width;
+        const coinR = Math.max(5.5, fontSize * 0.34);
+        const gap = Math.max(4, fontSize * 0.22);
+        const totalW = coinR * 2 + gap + textWidth;
+        const coinCx = sx - totalW * 0.5 + coinR;
+        const textCx = coinCx + coinR + gap + textWidth * 0.5;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(coinCx, sy, coinR, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffd54a';
+        ctx.fill();
+        ctx.lineWidth = Math.max(2, coinR * 0.32);
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.92)';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(coinCx, sy, coinR * 0.62, 0, Math.PI * 2);
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = Math.max(1.2, coinR * 0.18);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(coinCx - coinR * 0.26, sy - coinR * 0.26, Math.max(1.2, coinR * 0.2), 0, Math.PI * 2);
+        ctx.fillStyle = '#fff9db';
+        ctx.fill();
+        ctx.restore();
+
+        ctx.strokeText(text, textCx, sy);
+        ctx.fillStyle = rec.color;
+        ctx.fillText(text, textCx, sy);
+        ctx.shadowBlur = 0;
+      } else {
+        ctx.strokeText(text, sx, sy);
+        ctx.fillStyle = rec.color;
+        ctx.fillText(text, sx, sy);
+        ctx.shadowBlur = 0;
+      }
 
       if (rec.subLabel && t < 0.72) {
         const subSize = Math.max(10, Math.round(fontSize * 0.34));

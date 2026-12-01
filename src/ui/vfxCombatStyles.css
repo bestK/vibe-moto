@@ -36,8 +36,16 @@
   font-family: inherit;
 }
 
+.vfx-label-full {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .vfx-label-short {
   display: none;
+  align-items: center;
+  gap: 4px;
 }
 
 /* ==========================================================================
@@ -97,7 +105,7 @@ html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
     var(--vm-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 -2px 0 rgba(0, 0, 0, 0.42));
 }
 
-/* Collapsed Riding Standby: ONLY show [⚡ 技能] + [🏛️ 遗迹守卫] (+ opt-in perf if enabled) */
+/* Collapsed Riding Standby: ONLY show [技能] + [遗迹守卫] (+ opt-in perf if enabled) */
 html[data-skill-tray='collapsed'] .vfx-skill-dock:not(.is-on-foot) .vfx-pill-btn--mode,
 html[data-skill-tray='collapsed'] .vfx-skill-dock:not(.is-on-foot) .vfx-pill-btn--quick,
 .vfx-skill-dock.is-collapsed:not(.is-on-foot) .vfx-pill-btn--mode,
@@ -701,6 +709,9 @@ html[data-layout-tier='wide'] .vfx-relic-hud {
 }
 
 .vfx-coop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px 6px;
   border-radius: 0;
   background: var(--vm-bg-deep, #090c14);
@@ -749,6 +760,16 @@ html[data-layout-tier='wide'] .vfx-relic-hud {
 }
 
 .vfx-coop-invite__text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vfx-coop-invite__label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -757,6 +778,10 @@ html[data-layout-tier='wide'] .vfx-relic-hud {
 
 .vfx-coop-invite__join {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   padding: 5px 10px;
   border-radius: 0;
   border: 2px solid var(--vm-green, #46d97c);
@@ -1066,9 +1091,19 @@ html[data-layout-tier='wide'] .vfx-relic-hud {
 }
 
 .vfx-upgrade-icon {
-  font-size: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
   line-height: 1;
   margin-bottom: 10px;
+  color: var(--card-accent, var(--vm-cyan, #38e2d4));
+}
+
+.vfx-upgrade-icon .vm-px-icon {
+  width: 28px;
+  height: 28px;
 }
 
 .vfx-upgrade-card h3 {
@@ -1163,7 +1198,10 @@ html[data-layout-tier='wide'] .vfx-relic-hud {
 }
 
 .vfx-gameover-card.is-new-record .vfx-record-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .vfx-gameover-stats {
@@ -1211,6 +1249,10 @@ html[data-layout-tier='wide'] .vfx-relic-hud {
 
 .vfx-action-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-width: 156px;
   min-height: 42px;
   padding: 9px 16px;
@@ -1433,7 +1475,7 @@ html[data-layout-tier='mobile-landscape'] .vfx-label-full {
 }
 
 html[data-layout-tier='mobile-landscape'] .vfx-label-short {
-  display: inline;
+  display: inline-flex;
 }
 
 html[data-layout-tier='mobile-landscape'] .vfx-skill-dock {
@@ -1580,8 +1622,14 @@ html[data-layout-tier='mobile-landscape'] .vfx-upgrade-card__top {
 }
 
 html[data-layout-tier='mobile-landscape'] .vfx-upgrade-icon {
-  font-size: 22px;
+  width: 26px;
+  height: 26px;
   margin-bottom: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vfx-upgrade-icon .vm-px-icon {
+  width: 22px;
+  height: 22px;
 }
 
 html[data-layout-tier='mobile-landscape'] .vfx-upgrade-card h3 {
@@ -1633,7 +1681,7 @@ html[data-layout-tier='mobile-portrait'] .vfx-label-full {
 }
 
 html[data-layout-tier='mobile-portrait'] .vfx-label-short {
-  display: inline;
+  display: inline-flex;
 }
 
 /* Standby Bar: <= 148px x 40px (>=38px touch targets) centered between joysticks */

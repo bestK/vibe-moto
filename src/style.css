@@ -158,7 +158,7 @@ body {
   background: var(--vm-bg);
   color: var(--vm-text);
   font-family: var(--vm-font-ui);
-  -webkit-font-smoothing: none;
+  -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   user-select: none;
   -webkit-user-select: none;
@@ -171,8 +171,7 @@ body {
   width: 100%;
   height: 100%;
   display: block;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
+  image-rendering: auto;
   z-index: var(--vm-z-canvas);
 }
 
@@ -232,6 +231,16 @@ html[data-modal]:not([data-modal='none']) .vm-radial-wheel-overlay {
   height: 15px;
   image-rendering: auto;
   shape-rendering: geometricPrecision;
+}
+
+.vm-px-icon.vm-icon-md {
+  width: 18px;
+  height: 18px;
+}
+
+.vm-px-icon.vm-tactical-icon.vm-icon-md {
+  width: 20px;
+  height: 20px;
 }
 
 .vm-px-icon.vm-icon-sm {
@@ -6419,6 +6428,42 @@ html[data-layout-tier='mobile-portrait'] .vm-hotbar-item:not(.is-hidden) {
   font-variant-numeric: tabular-nums;
 }
 
+/* Crisp SVG icon + label alignment inside WorldMapModal buttons, pills & titles */
+.vm-map-nav-cancel,
+.vm-map-tp-pill,
+.vm-map-sel-btn,
+.vm-map-quick-btn,
+.vm-map-shortcut-btn,
+.vm-map-add-trigger,
+.vm-map-add-sel-trigger,
+.vm-map-target-chip,
+.vm-map-form-btn,
+.vm-map-act-primary,
+.vm-map-act-secondary,
+.vm-map-coord-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.vm-map-title,
+.vm-map-shortcut-title,
+.vm-map-item-title,
+.vm-map-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vm-map-shortcut-title > span,
+.vm-map-item-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .vm-map-empty {
   font-size: 12px;
   padding: 16px 12px;
@@ -10837,7 +10882,7 @@ html[data-pointer='coarse'] .vm-build-dock {
   gap: 6px;
   height: 28px;
   padding: 0 11px;
-  max-width: min(240px, calc(100vw - 24px));
+  max-width: min(340px, calc(100vw - 20px));
   border-radius: 999px;
   background: rgba(16, 22, 34, 0.68);
   border: none;
@@ -11062,4 +11107,200 @@ html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-aim-tag {
   height: 16px;
   padding: 0 6px;
   font-size: 9.5px;
+}
+
+/* ============================================================================
+   Radial Wheel Activation Lock VFX (.is-activated, .vm-radial-wheel-activate-pulse,
+   .vm-radial-wheel-lock-tag)
+   ============================================================================ */
+
+@keyframes vm-wheel-activate-burst {
+  0% {
+    transform: scale(0.62);
+    opacity: 0.96;
+    stroke-width: 3px;
+  }
+  70% {
+    opacity: 0.48;
+  }
+  100% {
+    transform: scale(2.35);
+    opacity: 0;
+    stroke-width: 0.9px;
+  }
+}
+
+@keyframes vm-wheel-activate-burst-center {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.9;
+    stroke-width: 2.6px;
+  }
+  100% {
+    transform: scale(1.62);
+    opacity: 0;
+    stroke-width: 0.8px;
+  }
+}
+
+@keyframes vm-wheel-activate-steady-pulse {
+  0% {
+    transform: scale(0.78);
+    opacity: 0.88;
+  }
+  65% {
+    transform: scale(1.55);
+    opacity: 0.28;
+  }
+  100% {
+    transform: scale(1.88);
+    opacity: 0;
+  }
+}
+
+@keyframes vm-wheel-activate-center-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.68;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.26;
+  }
+}
+
+@keyframes vm-wheel-lock-halo-breathe {
+  0%,
+  100% {
+    stroke-opacity: 0.78;
+  }
+  50% {
+    stroke-opacity: 1;
+  }
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-bg {
+  fill: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 32%, rgba(235, 248, 255, 0.22));
+  stroke: var(--vm-wheel-accent, #78b4f8);
+  stroke-width: 2.15;
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 65%, transparent));
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-accent {
+  opacity: 1;
+  stroke-width: 3.4;
+  filter: drop-shadow(0 0 7px var(--vm-wheel-accent, rgba(120, 180, 248, 0.95)));
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-icon {
+  filter: drop-shadow(0 0 6px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-sector-lock-halo {
+  pointer-events: none;
+  transition: opacity 110ms ease;
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-lock-halo {
+  opacity: 1;
+  animation: vm-wheel-lock-halo-breathe 0.95s ease-in-out infinite;
+}
+
+.vm-radial-wheel-layers.is-aiming .vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-bg {
+  fill: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 34%, rgba(235, 248, 255, 0.2));
+  stroke: var(--vm-wheel-accent, #78b4f8);
+  stroke-width: 2;
+}
+
+.vm-radial-wheel-center-lock-ring {
+  pointer-events: none;
+  transition: opacity 110ms ease, stroke 90ms ease;
+  animation: vm-wheel-aim-ring-spin 1.8s linear infinite;
+}
+
+.vm-radial-wheel-center.is-activated .vm-radial-wheel-center-ring {
+  fill: rgba(16, 24, 38, 0.56);
+  stroke: var(--vm-wheel-accent, rgba(120, 180, 248, 0.88));
+  stroke-width: 1.85;
+}
+
+.vm-radial-wheel-pulse-layer {
+  pointer-events: none;
+}
+
+.vm-radial-wheel-activate-pulse {
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 8px var(--vm-wheel-accent, rgba(120, 180, 248, 0.92)));
+}
+
+.vm-radial-wheel-activate-pulse--steady {
+  animation: vm-wheel-activate-steady-pulse 1.05s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.vm-radial-wheel-activate-pulse--center {
+  animation: vm-wheel-activate-center-pulse 1.05s ease-in-out infinite;
+}
+
+.vm-radial-wheel-activate-burst {
+  animation: vm-wheel-activate-burst 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.vm-radial-wheel-activate-burst--center {
+  animation: vm-wheel-activate-burst-center 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.vm-radial-wheel-status.is-activated {
+  background: rgba(14, 22, 36, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 0 0 1.25px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 82%, rgba(255, 255, 255, 0.25)),
+    0 0 18px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 42%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.46);
+}
+
+.vm-radial-wheel-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 28%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 65%, rgba(255, 255, 255, 0.28)),
+    0 0 10px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 32%, transparent);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.vm-radial-wheel-lock-icon {
+  display: block;
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: #ffffff;
+  filter: drop-shadow(0 0 3px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-lock-text {
+  line-height: 1;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-lock-tag {
+  height: 16px;
+  padding: 0 6px;
+  gap: 3px;
+  font-size: 9.5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-lock-icon {
+  width: 10px;
+  height: 10px;
 }

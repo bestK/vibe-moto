@@ -151,6 +151,7 @@ export interface HudCallbacks {
   onSkillWheelAimChange?(id: AbilityId, aim: RadialWheelAim | null): void;
   onWheelOpen?(): void;
   onWheelTick?(layer: number, isLayerSwitch: boolean): void;
+  onWheelLock?(): void;
   onWheelConfirm?(): void;
   onWheelClose?(cancelled: boolean): void;
   getAbilityCooldown?(id: AbilityId): { remaining: number; total: number } | null;
@@ -5490,6 +5491,9 @@ export class Hud {
           sel.layer,
           Boolean(meta?.isLayerSwitch || meta?.enteringAim)
         );
+      },
+      onActivate: () => {
+        this.callbacks.onWheelLock?.();
       },
       onAimChange: (sel: RadialWheelSelection, aim: RadialWheelAim | null) => {
         const abilityId = sel.item.id as AbilityId;

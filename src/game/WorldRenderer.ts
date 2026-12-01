@@ -107,6 +107,7 @@ const MAX_PARTICLES = 120;
 const MAX_PROPS_PER_POOL = 96;
 const MAX_TRAFFIC_RENDER = 26;
 const MAX_TRUCK_RENDER = 10;
+const MAX_TRAFFIC_FX_RENDER = MAX_TRAFFIC_RENDER + MAX_TRUCK_RENDER;
 const MAX_FALLEN_CARGO_RENDER = 20;
 const MAX_ANIMAL_RENDER = 16;
 const MAX_HQ_ANIMAL_PER_SPECIES = 10;
@@ -132,30 +133,30 @@ interface QualityProfile {
 }
 
 const QUALITY_PROFILES: readonly QualityProfile[] = [
-  // Tier 0: Low / power-saving mode for integrated GPUs & budget phones
+  // Tier 0: Power-saving mode (bypasses composer & trims effects while preserving crisp HiDPI)
   {
-    dprDesktop: 0.78,
-    dprMobile: 0.7,
+    dprDesktop: 1.35,
+    dprMobile: 1.75,
     roadSlices: 72, // 216m ahead + 144m behind
     propRange: 196,
     maxFogFar: 210,
     maxWeatherDrops: 64,
     maxParticles: 48,
   },
-  // Tier 1: Balanced mode for ordinary laptops & mid-range mobile devices
+  // Tier 1: Balanced mode for laptops & mobile devices (native crisp 2x Retina on phones!)
   {
-    dprDesktop: 0.96,
-    dprMobile: 0.85,
+    dprDesktop: 1.75,
+    dprMobile: 2.0,
     roadSlices: 80, // 264m ahead + 144m behind
     propRange: 242,
     maxFogFar: 278,
     maxWeatherDrops: 120,
     maxParticles: 76,
   },
-  // Tier 2: Crisp HD mode for fast machines
+  // Tier 2: Crisp HD mode for fast machines & high-DPI mobile
   {
-    dprDesktop: 1.35,
-    dprMobile: 1.0,
+    dprDesktop: 2.0,
+    dprMobile: 2.0,
     roadSlices: ROAD_SLICES, // 324m ahead + 144m behind
     propRange: 295,
     maxFogFar: 425,
@@ -163,6 +164,9 @@ const QUALITY_PROFILES: readonly QualityProfile[] = [
     maxParticles: MAX_PARTICLES,
   },
 ];
+
+const ICE_TINT_COLOR = new THREE.Color(0x6ee7ff);
+const HORN_FLASH_COLOR = new THREE.Color(0xfff8d6);
 
 const CARGO_DEBRIS_COLORS = [0x3b82f6, 0xc68642, 0x52b788, 0xe9c46a, 0xd62828, 0x8d99ae] as const;
 const TRUCK_CARGO_TINTS = [0xffffff, 0xd8a47f, 0x80ed99] as const;
@@ -842,8 +846,12 @@ export class WorldRenderer {
   private readonly carLightsInst: THREE.InstancedMesh;
   private readonly carSirenInst: THREE.InstancedMesh;
   private readonly carSirenMat: THREE.MeshBasicMaterial;
+  private readonly carFreezeInst: THREE.InstancedMesh;
+  private readonly carHornFlashInst: THREE.InstancedMesh;
   private lastTrafficCount = 0;
   private lastRaceCarCount = 0;
+  private lastFreezeCount = 0;
+  private lastHornFlashCount = 0;
 
   // Instanced Chinese overloaded cargo trucks (3 draw calls) + fallen cargo debris (1 draw call)
   private readonly truckCabInst: THREE.InstancedMesh;
@@ -898,7 +906,7 @@ export class WorldRenderer {
   // Camera, unified adaptive performance governor & presentation controls
   cameraMode: CameraMode = 0;
   pixelScale = 1; // 1 = HD crisp, 2 = chunky retro pixel grid
-  private readonly isCoarsePointer: boolean;
+  private isCoarsePointer: boolean;
   private readonly maxBootTier: 0 | 1 | 2;
   private qualityTier: 0 | 1 | 2;
   private effectiveDpr = 1;
@@ -950,6 +958,10 @@ export class WorldRenderer {
   private readonly _m4 = new THREE.Matrix4();
   private readonly _q = new THREE.Quaternion();
   private readonly _q2 = new THREE.Quaternion();
+  private readonly _shadowPos = new THREE.Vector3();
+  private readonly _shadowQ = new THREE.Quaternion();
+  private readonly _pivotUp = new THREE.Vector3();
+  private readonly _rotUp = new THREE.Vector3();
   private readonly _euler = new THREE.Euler();
   private readonly _scale = new THREE.Vector3();
   private readonly _dummy = new THREE.Object3D();
@@ -1837,6 +1849,46 @@ export class WorldRenderer {
     const carSirenGeo = new THREE.BoxGeometry(0.55, 0.22, 0.28);
     this.carSirenMat = new THREE.MeshBasicMaterial({ color: 0xff1e42 });
     this.carSirenInst = this.makeInstanced(carSirenGeo, this.carSirenMat, MAX_SIREN_RENDER);
+
+    // Translucent glacial frost shell for frozen highway vehicles (0 draw calls when none frozen!)
+    const carFreezeGeo = new THREE.BoxGeometry(1, 1, 1);
+    const carFreezeMat = new THREE.MeshStandardMaterial({
+      color: 0x7ceeff,
+      emissive: 0x1aa8d8,
+      emissiveIntensity: 0.48,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      roughness: 0.14,
+      metalness: 0.12,
+      flatShading: true,
+    });
+    this.carFreezeInst = this.makeInstanced(carFreezeGeo, carFreezeMat, MAX_TRAFFIC_FX_RENDER);
+    this.carFreezeInst.renderOrder = 3;
+    this.carFreezeInst.visible = false;
+
+    // Twin additive headlight bright flash flares when traffic cars honk (0 draw calls at rest!)
+    const carHornFlashGeo = mergeBoxGeometries([
+      // Bright headlight cores
+      { w: 0.56, h: 0.28, d: 0.22, x: -0.74, y: 0.72, z: -2.36 },
+      { w: 0.56, h: 0.28, d: 0.22, x: 0.74, y: 0.72, z: -2.36 },
+      // Forward headlight burst beams
+      { w: 0.92, h: 0.42, d: 1.45, x: -0.78, y: 0.68, z: -3.15 },
+      { w: 0.92, h: 0.42, d: 1.45, x: 0.78, y: 0.68, z: -3.15 },
+    ]);
+    const carHornFlashMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    this.carHornFlashInst = this.makeInstanced(carHornFlashGeo, carHornFlashMat, MAX_TRAFFIC_FX_RENDER);
+    this.carHornFlashInst.setColorAt(0, HORN_FLASH_COLOR);
+    this.carHornFlashInst.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    this.carHornFlashInst.renderOrder = 4;
+    this.carHornFlashInst.visible = false;
 
     // Chinese Overloaded Cargo Trucks (3 dedicated InstancedMeshes + 1 FallenCargo debris pool)
     const truckCabGeo = mergeBoxGeometries(
@@ -2832,17 +2884,30 @@ export class WorldRenderer {
     this.wildRockInst.instanceMatrix.needsUpdate = true;
   }
 
-  private getTargetDpr(): number {
-    const profile = QUALITY_PROFILES[this.qualityTier];
-    const cap = this.isCoarsePointer ? profile.dprMobile : profile.dprDesktop;
-    return Math.min(window.devicePixelRatio || 1, cap);
-  }
-
-  resize(): void {
+  private measureCanvasCssSize(): { w: number; h: number } {
     const dom = this.renderer.domElement;
     const rect = dom.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width || dom.clientWidth || window.innerWidth));
     const h = Math.max(1, Math.round(rect.height || dom.clientHeight || window.innerHeight));
+    return { w, h };
+  }
+
+  private refreshPointerCoarseness(): void {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
+    }
+  }
+
+  private getTargetDpr(): number {
+    const profile = QUALITY_PROFILES[this.qualityTier];
+    const cap = this.isCoarsePointer ? profile.dprMobile : profile.dprDesktop;
+    return Math.min(Math.max(window.devicePixelRatio || 1, 1), cap);
+  }
+
+  resize(): void {
+    this.refreshPointerCoarseness();
+    const dom = this.renderer.domElement;
+    const { w, h } = this.measureCanvasCssSize();
     const dpr = this.getTargetDpr();
     const effectiveRatio = this.pixelScale === 1 ? dpr : Math.min(dpr, 1 / this.pixelScale);
 
@@ -2851,6 +2916,9 @@ export class WorldRenderer {
     this.lastDpr = dpr;
     this.lastPixelScale = this.pixelScale;
     this.effectiveDpr = effectiveRatio;
+
+    // Ensure crisp browser scaling in HD mode (never nearest-neighbor pixelated on Retina phones)
+    dom.style.imageRendering = this.pixelScale === 1 ? 'auto' : 'pixelated';
 
     this.renderer.setPixelRatio(effectiveRatio);
     this.renderer.setSize(w, h, false);
@@ -2928,6 +2996,7 @@ export class WorldRenderer {
     const useHqModels = bank !== null;
     this.hqModelsApplied = useHqModels;
     this.propsAnchorS = Number.NaN; // force roadside prop pools (palms vs broadleaf) to rebuild
+    this.renderer.domElement.style.imageRendering = this.pixelScale === 1 ? 'auto' : 'pixelated';
 
     // 1. Tone mapping, real soft PCF shadows & HDR PMREM environment reflections
     if (isHq) {
@@ -3808,18 +3877,22 @@ export class WorldRenderer {
     namedBuildings?: readonly NamedBuildingVisual[],
     navTarget?: NavTargetVisual | null
   ): void {
-    // Self-healing zero-stretch guard: ensures camera.aspect & WebGL buffer ALWAYS match actual CSS canvas box
+    // Self-healing zero-stretch & HiDPI guard: keeps camera.aspect, CSS size & WebGL backing buffer synced
     const dom = this.renderer.domElement;
-    const cw = dom.clientWidth;
-    const ch = dom.clientHeight;
+    const { w: cw, h: ch } = this.measureCanvasCssSize();
     const dpr = this.getTargetDpr();
+    const expectedRatio = this.pixelScale === 1 ? dpr : Math.min(dpr, 1 / this.pixelScale);
+    const expectedBufW = Math.max(1, Math.floor(cw * expectedRatio));
+    const expectedBufH = Math.max(1, Math.floor(ch * expectedRatio));
     if (
       cw > 0 &&
       ch > 0 &&
       (cw !== this.lastCssW ||
         ch !== this.lastCssH ||
-        dpr !== this.lastDpr ||
-        this.pixelScale !== this.lastPixelScale)
+        Math.abs(dpr - this.lastDpr) > 0.001 ||
+        this.pixelScale !== this.lastPixelScale ||
+        dom.width !== expectedBufW ||
+        dom.height !== expectedBufH)
     ) {
       this.resize();
     }
@@ -5005,11 +5078,33 @@ export class WorldRenderer {
     ctx.fillRect(2, 2, w - 4, 5);
 
     const safeName = (name || 'UNKNOWN').slice(0, 14);
-    ctx.textAlign = 'center';
+    const labelText = `入侵者: ${safeName}`;
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 18px "Courier New", monospace';
+    const textW = ctx.measureText(labelText).width;
+    const triSize = 16;
+    const gap = 7;
+    const startX = (w - (triSize + gap + textW)) * 0.5;
+    const triCx = startX + triSize * 0.5;
+    const triCy = 25;
+
+    // Crisp vector warning triangle with exclamation mark
+    ctx.beginPath();
+    ctx.moveTo(triCx, triCy - 8);
+    ctx.lineTo(triCx + 8.5, triCy + 7);
+    ctx.lineTo(triCx - 8.5, triCy + 7);
+    ctx.closePath();
     ctx.fillStyle = '#ffdf4d';
-    ctx.fillText(`⚠ 入侵者: ${safeName}`, w * 0.5, 25);
+    ctx.fill();
+    ctx.fillStyle = '#14060c';
+    ctx.fillRect(triCx - 1.2, triCy - 3.5, 2.4, 5.5);
+    ctx.fillRect(triCx - 1.2, triCy + 3.2, 2.4, 2.2);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffdf4d';
+    ctx.fillText(labelText, startX + triSize + gap, 25);
+
+    ctx.textAlign = 'center';
 
     ctx.font = 'bold 14px "Courier New", monospace';
     ctx.fillStyle = online ? '#ff7b8a' : '#b8c0d4';
@@ -5198,11 +5293,43 @@ export class WorldRenderer {
     ctx.fillRect(3, h - 8, w - 6, 5);
 
     const safeName = (name || 'TARGET').slice(0, 14);
-    ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 21px "Microsoft YaHei", "PingFang SC", monospace';
+    const textW = ctx.measureText(safeName).width;
+    const iconSize = 18;
+    const gap = 8;
+    const startX = (w - (iconSize + gap + textW)) * 0.5;
+    const icx = startX + iconSize * 0.5;
+    const icy = 29;
+
+    // Crisp vector compass ring + directional diamond needle
+    ctx.beginPath();
+    ctx.arc(icx, icy, 8.5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#00f5d4';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(icx + 4.5, icy - 4.5);
+    ctx.lineTo(icx + 1.4, icy + 1.4);
+    ctx.lineTo(icx - 1.4, icy - 1.4);
+    ctx.closePath();
+    ctx.fillStyle = '#ffd166';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(icx - 4.5, icy + 4.5);
+    ctx.lineTo(icx + 1.4, icy + 1.4);
+    ctx.lineTo(icx - 1.4, icy - 1.4);
+    ctx.closePath();
+    ctx.fillStyle = '#00f5d4';
+    ctx.fill();
+
+    ctx.textAlign = 'left';
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(`🧭 ${safeName}`, w * 0.5, 29);
+    ctx.fillText(safeName, startX + iconSize + gap, 29);
+
+    ctx.textAlign = 'center';
 
     ctx.font = 'bold 15px "Courier New", monospace';
     ctx.fillStyle = '#ffd166';
@@ -5272,10 +5399,13 @@ export class WorldRenderer {
     const f = this._f;
     const pos = this._v1;
     const subPos = this._v2;
+    const groundPos = this._shadowPos;
     let used = 0;
     let racers = 0;
     let trucks = 0;
     let sirens = 0;
+    let frozenCount = 0;
+    let hornFlashes = 0;
     const sirenToggle = Math.floor(timeSec * 9) % 2 === 0;
     const sirenX = sirenToggle ? -0.34 : 0.34;
     this.carSirenMat.color.setHex(sirenToggle ? 0xff1e42 : 0x00b4ff);
@@ -5286,17 +5416,87 @@ export class WorldRenderer {
       if (ds < -32 || ds > 295) continue;
 
       sampleRoadFrame(car.s, f);
-      roadFrameToLocalWorld(f, car.s, car.x + car.bumpOffset, 0, originS, originX, originY, pos);
+      roadFrameToLocalWorld(f, car.s, car.x + car.bumpOffset, 0, originS, originX, originY, groundPos);
+      const carY = Math.max(0, car.y ?? 0);
+      if (carY > 0.001) {
+        pos.set(groundPos.x + f.ux * carY, groundPos.y + f.uy * carY, groundPos.z + f.uz * carY);
+      } else {
+        pos.copy(groundPos);
+      }
       this.setRoadBasisQuaternion(f, this._q);
 
-      // Apply dynamic spinout fishtail & blast tilt when affected by items
+      // Apply dynamic spinout fishtail, blast tilt & 3D skill tumble (pitch / roll / yawOffset)
       const spinT = car.spinTimer ?? 0;
       const tilt = car.hitTilt ?? 0;
-      if (spinT > 0 || tilt !== 0) {
-        const yawSpin = spinT > 0 ? Math.sin(spinT * 7.5) * 0.65 : 0;
-        this._euler.set(0, yawSpin, tilt);
+      const pitch = car.pitch ?? 0;
+      const roll = (car.roll ?? 0) + tilt;
+      const yawSpin = (spinT > 0 ? Math.sin(spinT * 7.5) * 0.65 : 0) + (car.yawOffset ?? 0);
+      const hasPitchOrRoll = pitch !== 0 || roll !== 0;
+
+      // Keep ground contact shadow flat on the road plane with yaw-only orientation
+      this._shadowQ.copy(this._q);
+      if (yawSpin !== 0) {
+        this._euler.set(0, yawSpin, 0);
+        this._q2.setFromEuler(this._euler);
+        this._shadowQ.multiply(this._q2);
+      }
+
+      if (hasPitchOrRoll || yawSpin !== 0) {
+        const pivotY = car.type === 4 ? 1.35 : 0.72;
+        if (hasPitchOrRoll) {
+          this._pivotUp.set(0, pivotY, 0).applyQuaternion(this._q);
+        }
+        this._euler.set(pitch, yawSpin, roll, 'YXZ');
         this._q2.setFromEuler(this._euler);
         this._q.multiply(this._q2);
+        if (hasPitchOrRoll) {
+          // Pivot tumble around vehicle body center so pitching/rolling cars don't clip underground
+          this._rotUp.set(0, pivotY, 0).applyQuaternion(this._q);
+          pos.add(this._pivotUp).sub(this._rotUp);
+        }
+      }
+
+      const frozenT = car.frozenTimer ?? 0;
+      const freezeAmt =
+        frozenT > 0
+          ? Math.min(1, frozenT > 0.45 ? 1 : frozenT / 0.45) *
+            (0.88 + 0.12 * Math.sin(timeSec * 8.0 + car.id * 1.7))
+          : 0;
+      const hornT = car.hornFlashTimer ?? 0;
+      const shadowScale = carY > 12 ? 0 : Math.max(0.22, 1 - carY * 0.065);
+
+      // Emit optional 3D frost crystal casing for frozen vehicles (all types including HQ trucks)
+      if (frozenT > 0 && frozenCount < MAX_TRAFFIC_FX_RENDER) {
+        const isTruck = car.type === 4;
+        const iceCenterY = isTruck ? 1.78 : 0.86;
+        subPos.set(0, iceCenterY, 0).applyQuaternion(this._q).add(pos);
+        const sPop = 0.92 + 0.08 * freezeAmt;
+        if (isTruck) {
+          this._scale.set(2.96 * sPop, 3.55 * sPop, 9.2 * sPop);
+        } else {
+          this._scale.set(2.42 * sPop, 1.66 * sPop, 4.92 * sPop);
+        }
+        this._m4.compose(subPos, this._q, this._scale);
+        this.carFreezeInst.setMatrixAt(frozenCount++, this._m4);
+      }
+
+      // Emit brief additive headlight flash burst when car honks
+      if (hornT > 0 && hornFlashes < MAX_TRAFFIC_FX_RENDER) {
+        const isTruck = car.type === 4;
+        const blink = Math.sin(hornT * 28) > -0.25 ? 1.0 : 0.35;
+        const inten = Math.min(1, hornT / 0.14) * blink;
+        if (isTruck) {
+          subPos.set(0, 0.18, -2.12).applyQuaternion(this._q).add(pos);
+          this._scale.set(1.18, 1.15, 1.25);
+        } else {
+          subPos.copy(pos);
+          this._scale.set(1, 1, 1);
+        }
+        this._m4.compose(subPos, this._q, this._scale);
+        this.carHornFlashInst.setMatrixAt(hornFlashes, this._m4);
+        this._tmpColor.copy(HORN_FLASH_COLOR).multiplyScalar(inten);
+        this.carHornFlashInst.setColorAt(hornFlashes, this._tmpColor);
+        hornFlashes++;
       }
 
       if (car.type === 4) {
@@ -5305,6 +5505,9 @@ export class WorldRenderer {
         this._m4.compose(pos, this._q, this._scale);
         this.truckCabInst.setMatrixAt(trucks, this._m4);
         this.truckRearInst.setMatrixAt(trucks, this._m4);
+
+        this._scale.set(shadowScale, 1, shadowScale);
+        this._m4.compose(groundPos, this._shadowQ, this._scale);
         this.truckContactShadowInst.setMatrixAt(trucks, this._m4);
 
         subPos.set(0, 1.12, 0.92).applyQuaternion(this._q).add(pos);
@@ -5312,6 +5515,9 @@ export class WorldRenderer {
         this._m4.compose(subPos, this._q, this._scale);
         this.truckCargoInst.setMatrixAt(trucks, this._m4);
         this._tmpColor.setHex(TRUCK_CARGO_TINTS[(car.cargoStyle ?? 0) % TRUCK_CARGO_TINTS.length]);
+        if (freezeAmt > 0) {
+          this._tmpColor.lerp(ICE_TINT_COLOR, 0.62 * freezeAmt);
+        }
         this.truckCargoInst.setColorAt(trucks, this._tmpColor);
         trucks++;
         continue;
@@ -5326,8 +5532,15 @@ export class WorldRenderer {
         this._scale.set(1, 1, 1);
         this._m4.compose(pos, this._q, this._scale);
         this.raceCarInst.setMatrixAt(racers, this._m4);
+
+        this._scale.set(shadowScale, 1, shadowScale);
+        this._m4.compose(groundPos, this._shadowQ, this._scale);
         this.raceContactShadowInst.setMatrixAt(racers, this._m4);
+
         this._tmpColor.setHex(palette[car.colorIdx % palette.length]);
+        if (freezeAmt > 0) {
+          this._tmpColor.lerp(ICE_TINT_COLOR, 0.65 * freezeAmt);
+        }
         this.raceCarInst.setColorAt(racers, this._tmpColor);
         racers++;
         continue;
@@ -5341,9 +5554,15 @@ export class WorldRenderer {
       this.carBodyInst.setMatrixAt(used, this._m4);
       this.carWheelsInst.setMatrixAt(used, this._m4);
       this.carLightsInst.setMatrixAt(used, this._m4);
+
+      this._scale.set(shadowScale, 1, shadowScale);
+      this._m4.compose(groundPos, this._shadowQ, this._scale);
       this.sedanContactShadowInst.setMatrixAt(used, this._m4);
 
       this._tmpColor.setHex(isPolice ? 0x1e2433 : palette[car.colorIdx % palette.length]);
+      if (freezeAmt > 0) {
+        this._tmpColor.lerp(ICE_TINT_COLOR, 0.65 * freezeAmt);
+      }
       this.carBodyInst.setColorAt(used, this._tmpColor);
 
       // Cabin with pickup scale support
@@ -5399,7 +5618,7 @@ export class WorldRenderer {
     this.truckRearInst.count = trucks;
     this.truckCargoInst.count = trucks;
 
-    // HQ ground contact shadows share the exact base matrices composed above
+    // HQ ground contact shadows stay anchored to the highway below airborne/tumbling cars
     const showContact = this.hqModelsApplied && this.visualStyle === 'hq';
     this.sedanContactShadowInst.visible = showContact && used > 0;
     this.raceContactShadowInst.visible = showContact && racers > 0;
@@ -5420,6 +5639,24 @@ export class WorldRenderer {
         this.truckCargoInst.instanceColor.needsUpdate = true;
       }
       this.lastTruckCount = trucks;
+    }
+
+    // Frozen glacial casing & horn headlight flash pools (0 draw calls when inactive)
+    this.carFreezeInst.visible = frozenCount > 0;
+    this.carFreezeInst.count = frozenCount;
+    if (frozenCount > 0 || this.lastFreezeCount > 0) {
+      this.carFreezeInst.instanceMatrix.needsUpdate = true;
+      this.lastFreezeCount = frozenCount;
+    }
+
+    this.carHornFlashInst.visible = hornFlashes > 0;
+    this.carHornFlashInst.count = hornFlashes;
+    if (hornFlashes > 0 || this.lastHornFlashCount > 0) {
+      this.carHornFlashInst.instanceMatrix.needsUpdate = true;
+      if (this.carHornFlashInst.instanceColor) {
+        this.carHornFlashInst.instanceColor.needsUpdate = true;
+      }
+      this.lastHornFlashCount = hornFlashes;
     }
   }
 
@@ -6348,11 +6585,12 @@ export class WorldRenderer {
         const car = traffic[i];
         const carDsAnchor = signedTrackDelta(car.s, anchorWs);
         if (carDsAnchor < -16 || carDsAnchor > 10) continue;
+        if ((car.y ?? 0) > 1.5) continue;
 
         const isTruck = car.type === 4;
         const isPolice = car.type === 3;
         const carWx = roadX(car.s) + car.x + car.bumpOffset;
-        const carWy = roadY(car.s);
+        const carWy = roadY(car.s) + Math.max(0, car.y ?? 0);
         const halfW = isTruck ? 1.68 : 1.28;
         const halfLen = isTruck ? 4.55 : 2.42;
         const topH = isTruck ? 3.55 : isPolice ? 1.88 : 1.72;

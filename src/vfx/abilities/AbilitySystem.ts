@@ -2,12 +2,42 @@ import * as THREE from 'three';
 import {
   DEFAULT_UPGRADE_MODIFIERS,
   type AbilityCastParams,
+  type AbilityHitZone,
   type AbilityId,
   type AbilityUpgradeModifiers,
 } from '../types';
 import type { VfxCoreContext } from '../core/VfxContext';
 import { AbilityBase } from './AbilityBase';
 import { ABILITY_BY_ID, ABILITY_SPECS } from './AbilitySpecs';
+
+export type AbilityTrafficEffectKind = 'launch' | 'pull' | 'freeze' | 'lift';
+
+export interface AbilityTrafficQuery {
+  abilityId: AbilityId;
+  shape: 'radius' | 'beam';
+  /** Start/center position in VFX-local coordinates */
+  center: THREE.Vector3;
+  /** End position in VFX-local coordinates (present when shape === 'beam') */
+  end?: THREE.Vector3;
+  /** Impact radius (shape === 'radius') or beam half-width (shape === 'beam') */
+  radius: number;
+  kind: AbilityTrafficEffectKind;
+  force: number;
+  lift?: number;
+  duration?: number;
+  dt?: number;
+  accentHex: number;
+  isCollapseBurst?: boolean;
+}
+
+interface ActiveTrafficPullField {
+  casterId: string;
+  center: THREE.Vector3;
+  radius: number;
+  force: number;
+  accentHex: number;
+  ttl: number;
+}
 
 import { RiftSeverAbility } from './RiftSeverAbility';
 import { SolarPhoenixAbility } from './SolarPhoenixAbility';
@@ -42,26 +72,40 @@ const SCRATCH_DIFF = new THREE.Vector3();
 export class AbilitySystem {
   public armedAbility: AbilityId | null = null;
   public selectedAbility: AbilityId = 'rift_sever';
+  public onTrafficEffect?: (query: AbilityTrafficQuery) => number;
 
   private readonly ctx: VfxCoreContext;
+  private readonly wrappedCtx: VfxCoreContext;
   private readonly pools = new Map<AbilityId, AbilityBase[]>();
   private readonly activeList: AbilityBase[] = [];
+  private readonly activePullFields: ActiveTrafficPullField[] = [];
   private readonly cooldownRemaining = new Map<AbilityId, number>();
   private readonly cooldownTotal = new Map<AbilityId, number>();
   private modifiers: AbilityUpgradeModifiers = { ...DEFAULT_UPGRADE_MODIFIERS };
 
   constructor(ctx: VfxCoreContext) {
     this.ctx = ctx;
+    this.wrappedCtx = {
+      ...ctx,
+      emitHitZone: (zone: AbilityHitZone) => {
+        ctx.emitHitZone(zone);
+        this.dispatchTrafficFromHitZone(zone);
+      },
+    };
 
     // Pre-allocate 1 pooled instance per ability for zero-hitch first casts;
     // pools can expand lazily up to MAX_POOL_PER_ABILITY (3) concurrent casts.
     for (const spec of ABILITY_SPECS) {
       const Ctor = ABILITY_REGISTRY[spec.id];
-      const first = new Ctor(ctx);
+      const first = new Ctor(this.wrappedCtx);
       this.pools.set(spec.id, [first]);
       this.cooldownRemaining.set(spec.id, 0);
       this.cooldownTotal.set(spec.id, spec.cooldown);
     }
+  }
+
+  setTrafficEffectHandler(fn: ((query: AbilityTrafficQuery) => number) | undefined): void {
+    this.onTrafficEffect = fn;
   }
 
   selectAbility(id: AbilityId): void {
@@ -225,6 +269,29 @@ export class AbilitySystem {
         this.activeList.splice(i, 1);
       }
     }
+
+    // Continuous smooth pull updates for active Gravity Singularity fields
+    if (this.activePullFields.length > 0) {
+      for (let i = this.activePullFields.length - 1; i >= 0; i--) {
+        const field = this.activePullFields[i];
+        field.ttl -= safeDt;
+        if (field.ttl <= 0) {
+          this.activePullFields.splice(i, 1);
+          continue;
+        }
+        this.onTrafficEffect?.({
+          abilityId: 'gravity_singularity',
+          shape: 'radius',
+          center: field.center,
+          radius: field.radius,
+          kind: 'pull',
+          force: field.force,
+          lift: 2.6,
+          dt: safeDt,
+          accentHex: field.accentHex,
+        });
+      }
+    }
   }
 
   getActiveCount(): number {
@@ -246,7 +313,233 @@ export class AbilitySystem {
     }
     this.pools.clear();
     this.activeList.length = 0;
+    this.activePullFields.length = 0;
     this.armedAbility = null;
+  }
+
+  private dispatchTrafficFromHitZone(zone: AbilityHitZone): void {
+    const handler = this.onTrafficEffect;
+    if (!handler) return;
+
+    const spec = ABILITY_BY_ID[zone.abilityId];
+    const accentHex = spec?.accentHex ?? 0xffd166;
+    const isLine = zone.shape === 'line' && Boolean(zone.end);
+
+    switch (zone.abilityId) {
+      case 'cinder_fall': {
+        if (zone.isDot) return;
+        handler({
+          abilityId: zone.abilityId,
+          shape: 'radius',
+          center: zone.center,
+          radius: Math.max(4.5, zone.radius),
+          kind: 'launch',
+          force: 22,
+          lift: 14.5,
+          duration: 2.8,
+          accentHex,
+        });
+        return;
+      }
+
+      case 'solar_phoenix': {
+        // Primary dive explosion launches widely; flight swoop ticks also scatter cars along path.
+        // Skip lingering ground ember DoT (distinct color '#ff942e') so respawned cars are not re-flung.
+        if (zone.isDot && zone.color !== spec?.color) return;
+        handler({
+          abilityId: zone.abilityId,
+          shape: 'radius',
+          center: zone.center,
+          radius: Math.max(zone.isDot ? 3.2 : 4.8, zone.radius),
+          kind: 'launch',
+          force: zone.isDot ? 16 : 24,
+          lift: zone.isDot ? 10.5 : 15.0,
+          duration: zone.isDot ? 2.4 : 2.8,
+          accentHex,
+        });
+        return;
+      }
+
+      case 'storm_lance': {
+        if (zone.isDot) return;
+        handler({
+          abilityId: zone.abilityId,
+          shape: isLine ? 'beam' : 'radius',
+          center: zone.center,
+          end: isLine ? zone.end : undefined,
+          radius: Math.max(isLine ? 2.8 : 3.8, zone.radius),
+          kind: 'launch',
+          force: 20,
+          lift: 13.0,
+          duration: 2.6,
+          accentHex,
+        });
+        return;
+      }
+
+      case 'rift_sever': {
+        if (zone.isDot) return;
+        handler({
+          abilityId: zone.abilityId,
+          shape: isLine ? 'beam' : 'radius',
+          center: zone.center,
+          end: isLine ? zone.end : undefined,
+          radius: Math.max(3.2, zone.radius),
+          kind: 'launch',
+          force: zone.knockback ? 22 : 18,
+          lift: zone.knockback ? 14.0 : 11.5,
+          duration: 2.7,
+          accentHex,
+        });
+        return;
+      }
+
+      case 'nova_beam': {
+        // Sustained beam blasts any car caught along its line on both initial fire and sweep ticks
+        handler({
+          abilityId: zone.abilityId,
+          shape: isLine ? 'beam' : 'radius',
+          center: zone.center,
+          end: isLine ? zone.end : undefined,
+          radius: Math.max(2.8, zone.radius),
+          kind: 'launch',
+          force: zone.isDot ? 21 : 24,
+          lift: zone.isDot ? 12.5 : 14.0,
+          duration: 2.8,
+          accentHex,
+        });
+        return;
+      }
+
+      case 'gravity_singularity': {
+        if (zone.isDot && (zone.pullStrength ?? 0) > 0) {
+          const pullRadius = Math.max(8.5, zone.radius * 1.35);
+          const pullForce = Math.max(18, zone.pullStrength ?? 22);
+          let matched = false;
+          for (let i = 0; i < this.activePullFields.length; i++) {
+            const f = this.activePullFields[i];
+            if (
+              f.casterId === zone.casterId &&
+              f.center.distanceToSquared(zone.center) < 9.0
+            ) {
+              f.center.copy(zone.center);
+              f.radius = pullRadius;
+              f.force = pullForce;
+              f.ttl = 0.36;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            const clonedCenter = zone.center.clone();
+            this.activePullFields.push({
+              casterId: zone.casterId,
+              center: clonedCenter,
+              radius: pullRadius,
+              force: pullForce,
+              accentHex,
+              ttl: 0.36,
+            });
+            // Apply an immediate first pull impulse on activation
+            handler({
+              abilityId: zone.abilityId,
+              shape: 'radius',
+              center: clonedCenter,
+              radius: pullRadius,
+              kind: 'pull',
+              force: pullForce,
+              lift: 2.6,
+              dt: 0.05,
+              accentHex,
+            });
+          }
+          return;
+        }
+        // Collapse burst: cancel matching pull field and fling pulled cars outward!
+        for (let i = this.activePullFields.length - 1; i >= 0; i--) {
+          const f = this.activePullFields[i];
+          if (
+            f.casterId === zone.casterId &&
+            f.center.distanceToSquared(zone.center) < 16.0
+          ) {
+            this.activePullFields.splice(i, 1);
+          }
+        }
+        handler({
+          abilityId: zone.abilityId,
+          shape: 'radius',
+          center: zone.center,
+          radius: Math.max(7.5, zone.radius * 1.25),
+          kind: 'launch',
+          force: 26,
+          lift: 16.0,
+          duration: 3.0,
+          accentHex,
+          isCollapseBurst: true,
+        });
+        return;
+      }
+
+      case 'frost_lance': {
+        if (zone.isDot) return;
+        handler({
+          abilityId: zone.abilityId,
+          shape: isLine ? 'beam' : 'radius',
+          center: zone.center,
+          end: isLine ? zone.end : undefined,
+          radius: Math.max(isLine ? 3.0 : 3.8, zone.radius),
+          kind: 'freeze',
+          force: 0,
+          duration: Math.max(3.0, zone.slowDuration ?? 3.0),
+          accentHex,
+        });
+        return;
+      }
+
+      case 'glacial_crown': {
+        handler({
+          abilityId: zone.abilityId,
+          shape: 'radius',
+          center: zone.center,
+          radius: Math.max(5.5, zone.radius),
+          kind: 'freeze',
+          force: 0,
+          duration: Math.max(3.0, zone.slowDuration ?? 3.2),
+          accentHex,
+        });
+        return;
+      }
+
+      case 'voltaic_snare': {
+        handler({
+          abilityId: zone.abilityId,
+          shape: 'radius',
+          center: zone.center,
+          radius: Math.max(5.5, zone.radius),
+          kind: 'freeze',
+          force: 0,
+          duration: Math.max(3.0, zone.slowDuration ?? 3.0),
+          accentHex,
+        });
+        return;
+      }
+
+      case 'worldroot_bloom': {
+        if (zone.isDot) return;
+        handler({
+          abilityId: zone.abilityId,
+          shape: 'radius',
+          center: zone.center,
+          radius: Math.max(5.8, zone.radius),
+          kind: 'lift',
+          force: 10,
+          lift: 11.5,
+          duration: 2.2,
+          accentHex,
+        });
+        return;
+      }
+    }
   }
 
   private spawnExtraProjectiles(primary: AbilityCastParams, extraCount: number): void {
@@ -313,7 +606,7 @@ export class AbilitySystem {
     // 2. Grow pool up to MAX_POOL_PER_ABILITY (3)
     if (pool.length < MAX_POOL_PER_ABILITY) {
       const Ctor = ABILITY_REGISTRY[id];
-      const created = new Ctor(this.ctx);
+      const created = new Ctor(this.wrappedCtx);
       pool.push(created);
       return created;
     }
