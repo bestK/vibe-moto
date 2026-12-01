@@ -12,7 +12,6 @@ import {
   BIKE_PALETTES,
   BOT_PALETTE,
   HeldItemSlot,
-  ITEM_BY_ID,
   ItemType,
   MAX_HELD_ITEMS,
   MULTI_ITEM_TTL,
@@ -38,6 +37,14 @@ import {
   WEATHER_ICON_MAP,
   getPixelIconSvg,
 } from './PixelIcons';
+import {
+  RadialWheelOverlay,
+  type RadialWheelItem,
+  type RadialWheelLayer,
+  type RadialWheelSelection,
+} from './RadialWheelOverlay';
+import { ABILITY_GLYPHS, ABILITY_SPECS } from '../vfx/abilities/AbilitySpecs';
+import type { AbilityId } from '../vfx/types';
 import type { WeatherId } from '../game/WeatherSystem';
 import type { LobbyRoomSummary } from '../net/MqttSync';
 import { formatFingerprintShort } from '../net/BrowserFingerprint';
@@ -137,6 +144,8 @@ export interface HudCallbacks {
   onDrawerToggle?(open: boolean): void;
   onTogglePerf?(): boolean;
   onToggleSkillMode?(): void;
+  onCastAbility?(id: AbilityId): void;
+  getAbilityCooldown?(id: AbilityId): { remaining: number; total: number } | null;
   onReplayTutorial?(): void;
 }
 
@@ -157,6 +166,60 @@ const GYRO_SENSOR_TIMEOUT_MS = 900;
 const TAP_FLASH_MS = 160;
 const RECENT_ROOMS_KEY = 'vibemoto_recent_rooms';
 const MAX_RECENT_ROOMS = 4;
+const MATERIAL_WHEEL_STORAGE_KEY = 'vm-material-wheel-v1';
+const SKILL_WHEEL_STORAGE_KEY = 'vm-skill-wheel-v1';
+
+const ABILITY_SHORT_ZH: Record<AbilityId, string> = {
+  rift_sever: '裂隙',
+  solar_phoenix: '凤凰',
+  gravity_singularity: '奇点',
+  worldroot_bloom: '世界树',
+  frost_lance: '冰枪',
+  storm_lance: '雷枪',
+  cinder_fall: '陨石',
+  nova_beam: '光束',
+  voltaic_snare: '雷笼',
+  glacial_crown: '冰冠',
+};
+
+const ABILITY_SHORT_EN: Record<AbilityId, string> = {
+  rift_sever: 'Rift',
+  solar_phoenix: 'Phnx',
+  gravity_singularity: 'Hole',
+  worldroot_bloom: 'Root',
+  frost_lance: 'Frst',
+  storm_lance: 'Strm',
+  cinder_fall: 'Cind',
+  nova_beam: 'Nova',
+  voltaic_snare: 'Cage',
+  glacial_crown: 'Crwn',
+};
+
+const BLOCK_SHORT_ZH: Record<BlockType, string> = {
+  1: '草块',
+  2: '圆石',
+  3: '木板',
+  4: '红砖',
+  5: '原木',
+  6: '树叶',
+  7: '玻璃',
+  8: '霓虹',
+  9: '赛道',
+  10: '电脑',
+};
+
+const BLOCK_SHORT_EN: Record<BlockType, string> = {
+  1: 'Grs',
+  2: 'Stn',
+  3: 'Wod',
+  4: 'Brk',
+  5: 'Log',
+  6: 'Lef',
+  7: 'Gls',
+  8: 'Neo',
+  9: 'Rod',
+  10: 'PC',
+};
 
 interface StandingRowRefs {
   root: HTMLDivElement;
@@ -424,16 +487,28 @@ export class Hud {
   private joyBrake = false;
   private btnNitro = false;
   private btnBrake = false;
+  private pubgRideAttackBtnEl: HTMLButtonElement | null = null;
   private pubgRideItemBtnEl: HTMLButtonElement | null = null;
   private pubgRideItemIconEl: HTMLSpanElement | null = null;
   private pubgRideItemBadgeEl: HTMLSpanElement | null = null;
   private pubgRideDismountBtnEl: HTMLButtonElement | null = null;
-  private pubgRideCamBtnEl: HTMLButtonElement | null = null;
+  private pubgFootBreakBtnEl: HTMLButtonElement | null = null;
+  private pubgFootPlaceBtnEl: HTMLButtonElement | null = null;
+  private pubgFootPlaceSwatchEl: HTMLImageElement | null = null;
+  private pubgFootPlaceCountEl: HTMLSpanElement | null = null;
+  private pubgFootWeaponBtnEl: HTMLButtonElement | null = null;
+  private pubgFootWeaponIconEl: HTMLSpanElement | null = null;
   private pubgFootInteractBtnEl: HTMLButtonElement | null = null;
   private pubgFootInteractIconEl: HTMLSpanElement | null = null;
   private pubgFootMountBtnEl: HTMLButtonElement | null = null;
-  private pubgFootCamBtnEl: HTMLButtonElement | null = null;
-  private readonly pubgFootCamPips: HTMLSpanElement[] = [];
+  private materialWheel: RadialWheelOverlay | null = null;
+  private skillWheel: RadialWheelOverlay | null = null;
+  private readonly blockInventoryCounts: Partial<Record<BlockType, number>> = {};
+  private hasInventoryCounts = false;
+  private lastPlaceSwatchBlock: BlockType | null = null;
+  private lastPlaceCountText = '';
+  private lastPlaceCountZero = false;
+  private lastPlaceCountVisible = false;
   private isOnFoot = false;
   private isFreeRoam = false;
   private trackInfoHidden = false;
@@ -548,7 +623,7 @@ export class Hud {
   private readonly itemTrayEl: HTMLDivElement;
   private readonly itemSlots: ItemSlotRefs[] = [];
   private readonly weaponChips: HTMLButtonElement[] = [];
-  private unlockedWeapons: WeaponType[] = [0, 1, 2];
+  private unlockedWeapons: WeaponType[] = [0, 1, 2, 7];
   private readonly weaponCycleBtnEl: HTMLButtonElement;
   private readonly weaponCycleIconEl: HTMLSpanElement;
 
@@ -958,13 +1033,14 @@ export class Hud {
 
     this.camBtnEl = document.createElement('button');
     this.camBtnEl.type = 'button';
-    this.camBtnEl.className = 'vm-btn vm-btn-cam';
+    this.camBtnEl.className = 'vm-cam-minimap-btn';
     this.camBtnEl.dataset.hudAction = 'cycle-camera';
+    this.camBtnEl.dataset.camMode = '0';
     this.camBtnEl.title = 'Camera (V)';
     this.camBtnEl.setAttribute('aria-label', 'Switch camera (V)');
     const camIcon = document.createElement('span');
-    camIcon.className = 'vm-btn-icon';
-    camIcon.innerHTML = getPixelIconSvg('ctl_cam_eye', 'vm-icon-sm');
+    camIcon.className = 'vm-cam-minimap-icon';
+    camIcon.innerHTML = getPixelIconSvg('ctl_cam_eye', 'vm-cam-minimap-svg');
     const camPipsWrap = document.createElement('span');
     camPipsWrap.className = 'vm-cam-pips';
     for (let i = 0; i < 3; i++) {
@@ -977,7 +1053,11 @@ export class Hud {
     camKey.className = 'vm-btn-key-tag';
     camKey.textContent = 'V';
     this.camBtnEl.append(camIcon, camPipsWrap, camKey);
-    this.camBtnEl.addEventListener('click', () => {
+    this.camBtnEl.addEventListener('pointerdown', (e: PointerEvent) => {
+      e.stopPropagation();
+    });
+    this.camBtnEl.addEventListener('click', (e: MouseEvent) => {
+      e.stopPropagation();
       const nextMode = this.callbacks.onCycleCamera();
       if (this.isOnFoot) {
         this.setOnFootCameraMode((((Math.floor(nextMode) % 3) + 3) % 3) as 0 | 1 | 2);
@@ -1291,7 +1371,7 @@ export class Hud {
     // Quick Display Pair (pinned in Top-Left on wide/desktop fine-pointer only)
     const quickPair = document.createElement('div');
     quickPair.className = 'vm-quick-pair';
-    quickPair.append(this.pxBtnEl, this.camBtnEl);
+    quickPair.append(this.pxBtnEl);
 
     // Core 1-row Top-Left actions
     actions.append(
@@ -1774,7 +1854,7 @@ export class Hud {
     this.radarDeltaEl.className = 'vm-radar-delta is-hidden';
 
     radarWrap.append(capTop, capBot, this.radarDeltaEl, this.radarTrackEl);
-    topRight.append(standingsEl, radarWrap);
+    topRight.append(standingsEl, radarWrap, this.camBtnEl);
 
     // -----------------------------------------------------------------------
     // 4. BOTTOM-RIGHT WHEELIE CHARGE, SPEED, BARS, ITEM TRAY & WEAPONS
@@ -2010,6 +2090,7 @@ export class Hud {
       this.weaponChips.push(chip);
       weaponsEl.appendChild(chip);
     }
+    this.syncVisibleWeaponChips(0);
 
     // Compact single active-weapon cycle button for coarse/touch tiers (>=40px touch target)
     this.weaponCycleBtnEl = document.createElement('button');
@@ -2819,6 +2900,8 @@ export class Hud {
     container.textContent = '';
     container.appendChild(this.root);
 
+    this.initRadialWheels();
+
     window.addEventListener('resize', this.onWindowResize, { passive: true });
     window.addEventListener('orientationchange', this.onOrientationChange, { passive: true });
     onLangChange(() => this.applyLocale());
@@ -3408,20 +3491,104 @@ export class Hud {
     }
 
     if (selectedBlock !== this.lastSelectedBlock) {
-      this.lastSelectedBlock = selectedBlock;
-      this.hotbarSlotById.forEach((slot, blockId) => {
-        slot.btn.classList.toggle('is-active', blockId === selectedBlock);
-      });
-      const spec = BLOCK_SPEC_BY_ID[selectedBlock];
-      if (spec) {
-        this.buildBlockLabelEl.textContent = getLang() === 'zh' ? spec.zhName : spec.enName;
-      }
+      this.applySelectedBlockUi(selectedBlock);
     }
 
     if (hasAimTarget !== this.lastHasAimTarget) {
       this.lastHasAimTarget = hasAimTarget;
       this.crosshairEl.classList.toggle('has-target', hasAimTarget);
     }
+  }
+
+  private applySelectedBlockUi(selectedBlock: BlockType): void {
+    this.lastSelectedBlock = selectedBlock;
+    this.hotbarSlotById.forEach((slot, blockId) => {
+      slot.btn.classList.toggle('is-active', blockId === selectedBlock);
+    });
+    const spec = BLOCK_SPEC_BY_ID[selectedBlock];
+    if (spec) {
+      this.buildBlockLabelEl.textContent = getLang() === 'zh' ? spec.zhName : spec.enName;
+    }
+    this.syncPlaceButtonMaterial();
+  }
+
+  private syncPlaceButtonMaterial(): void {
+    const btn = this.pubgFootPlaceBtnEl;
+    const swatch = this.pubgFootPlaceSwatchEl;
+    const countEl = this.pubgFootPlaceCountEl;
+    if (!btn || !swatch || !countEl) return;
+
+    const blockId = this.lastSelectedBlock;
+    const spec = BLOCK_SPEC_BY_ID[blockId];
+    if (spec && blockId !== this.lastPlaceSwatchBlock) {
+      this.lastPlaceSwatchBlock = blockId;
+      swatch.src = getBlockSwatchUrl(blockId);
+      const label = getLang() === 'zh' ? spec.zhName : spec.enName;
+      swatch.alt = label;
+      btn.dataset.blockId = String(blockId);
+      btn.title = label;
+      btn.setAttribute('aria-label', `${getLang() === 'zh' ? '放置' : 'Place'} ${label}`);
+    }
+
+    const rawQty = this.blockInventoryCounts[blockId];
+    const hasCount = this.hasInventoryCounts && typeof rawQty === 'number' && Number.isFinite(rawQty);
+    if (!hasCount) {
+      if (this.lastPlaceCountVisible) {
+        this.lastPlaceCountVisible = false;
+        this.lastPlaceCountText = '';
+        this.lastPlaceCountZero = false;
+        countEl.classList.add('is-hidden');
+        countEl.classList.remove('is-zero');
+      }
+      return;
+    }
+
+    const qty = Math.max(0, Math.floor(rawQty));
+    const text = qty > 99 ? '99+' : String(qty);
+    const isZero = qty <= 0;
+    if (!this.lastPlaceCountVisible) {
+      this.lastPlaceCountVisible = true;
+      countEl.classList.remove('is-hidden');
+    }
+    if (text !== this.lastPlaceCountText) {
+      this.lastPlaceCountText = text;
+      countEl.textContent = text;
+    }
+    if (isZero !== this.lastPlaceCountZero) {
+      this.lastPlaceCountZero = isZero;
+      countEl.classList.toggle('is-zero', isZero);
+    }
+  }
+
+  getSavedMaterialBlock(): BlockType | null {
+    const sel = this.materialWheel?.getSavedSelection();
+    if (!sel) return null;
+    const id = Number(sel.item.id);
+    if (Number.isInteger(id) && id >= 1 && id <= 10) {
+      return id as BlockType;
+    }
+    return null;
+  }
+
+  hasStoredMaterialWheelSelection(): boolean {
+    try {
+      return window.localStorage.getItem(MATERIAL_WHEEL_STORAGE_KEY) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  cancelRadialWheels(): void {
+    this.materialWheel?.cancel();
+    this.skillWheel?.cancel();
+  }
+
+  isRadialWheelOpen(): boolean {
+    return RadialWheelOverlay.isAnyWheelOpen();
+  }
+
+  isRadialWheelPointer(pointerId: number): boolean {
+    return RadialWheelOverlay.isAnyPointerOwned(pointerId);
   }
 
   setEconomyHud(
@@ -3463,9 +3630,11 @@ export class Hud {
   }
 
   setInventoryCounts(counts: Record<number, number>): void {
+    let anyCount = false;
     this.hotbarSlotById.forEach((slot, blockId) => {
       const raw = counts[blockId];
       if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        delete this.blockInventoryCounts[blockId as BlockType];
         if (slot.lastQty !== null) {
           slot.lastQty = null;
           slot.qtyEl.classList.add('is-hidden');
@@ -3473,7 +3642,9 @@ export class Hud {
         }
         return;
       }
+      anyCount = true;
       const qty = Math.max(0, Math.floor(raw));
+      this.blockInventoryCounts[blockId as BlockType] = qty;
       if (qty !== slot.lastQty) {
         slot.lastQty = qty;
         slot.qtyEl.textContent = String(qty);
@@ -3481,6 +3652,9 @@ export class Hud {
         slot.btn.classList.toggle('is-empty', qty <= 0);
       }
     });
+    this.hasInventoryCounts = anyCount;
+    this.syncPlaceButtonMaterial();
+    this.materialWheel?.refresh();
   }
 
   setInteractPrompt(label: string | null, icon?: PixelIconId): void {
@@ -3606,16 +3780,8 @@ export class Hud {
           ? t('camTpRearOnFoot')
           : t('camTpFrontOnFoot');
 
-    if (this.pubgFootCamBtnEl) {
-      this.pubgFootCamBtnEl.dataset.camMode = String(this.onFootCamMode);
-      this.pubgFootCamBtnEl.title = footTitle;
-      this.pubgFootCamBtnEl.setAttribute('aria-label', footTitle);
-    }
-    for (let i = 0; i < this.pubgFootCamPips.length; i++) {
-      this.pubgFootCamPips[i].classList.toggle('is-on', i === this.onFootCamMode);
-    }
-
     if (this.isOnFoot) {
+      this.camBtnEl.dataset.camMode = String(this.onFootCamMode);
       this.camBtnEl.title = `${footTitle} (V)`;
       this.camBtnEl.setAttribute('aria-label', `${footTitle} (V)`);
       this.camBtnEl.classList.add('is-on-foot-cam');
@@ -3625,6 +3791,7 @@ export class Hud {
         this.camPips[i].classList.toggle('is-on', i === this.onFootCamMode);
       }
     } else {
+      this.camBtnEl.dataset.camMode = String(this.cameraMode);
       this.camBtnEl.title = 'Camera (V)';
       this.camBtnEl.setAttribute('aria-label', 'Switch camera (V)');
       this.camBtnEl.classList.remove('is-on-foot-cam');
@@ -3926,6 +4093,14 @@ export class Hud {
     this.footWeaponBtnEl.setAttribute('aria-label', activeWeaponName);
     this.hotbarWeaponBtnEl.title = `${activeWeaponName} (TAB)`;
     this.hotbarWeaponBtnEl.setAttribute('aria-label', activeWeaponName);
+    if (this.pubgFootWeaponBtnEl) {
+      this.pubgFootWeaponBtnEl.title = activeWeaponName;
+      this.pubgFootWeaponBtnEl.setAttribute('aria-label', activeWeaponName);
+    }
+    this.lastPlaceSwatchBlock = null;
+    this.syncPlaceButtonMaterial();
+    this.materialWheel?.refresh();
+    this.skillWheel?.refresh();
     if (this.lastFootItemType) {
       const label = itemName(this.lastFootItemType);
       this.footItemBtnEl.title = `${label} (R)`;
@@ -4873,7 +5048,7 @@ export class Hud {
     joyZone.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (leftPid !== null) return;
+      if (leftPid !== null || RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
       leftPid = e.pointerId;
       try {
         joyZone.setPointerCapture(e.pointerId);
@@ -4946,20 +5121,30 @@ export class Hud {
     };
 
     const bindTapBtn = (btn: HTMLButtonElement, onTap: () => void): void => {
+      let activePid: number | null = null;
       btn.addEventListener('pointerdown', (e: PointerEvent) => {
         e.preventDefault();
         e.stopPropagation();
+        if (activePid !== null || RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
+        activePid = e.pointerId;
+        try {
+          btn.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic events
+        }
         btn.classList.add('is-pressed');
         onTap();
       });
       const clearPress = (e: PointerEvent): void => {
+        if (e.pointerId !== activePid) return;
         e.preventDefault();
         e.stopPropagation();
+        activePid = null;
         btn.classList.remove('is-pressed');
       };
       btn.addEventListener('pointerup', clearPress);
       btn.addEventListener('pointercancel', clearPress);
-      btn.addEventListener('pointerleave', () => btn.classList.remove('is-pressed'));
+      btn.addEventListener('lostpointercapture', clearPress);
     };
 
     const bindHoldBtn = (
@@ -4970,7 +5155,7 @@ export class Hud {
       btn.addEventListener('pointerdown', (e: PointerEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        if (activePid !== null) return;
+        if (activePid !== null || RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
         activePid = e.pointerId;
         try {
           btn.setPointerCapture(e.pointerId);
@@ -5004,11 +5189,9 @@ export class Hud {
       'vm-pubg-btn vm-pubg-btn--primary vm-pubg-ride-attack',
       'pubg-ride-attack',
       'ctl_attack',
-      'Attack'
+      'Attack / Hold for Skills'
     );
-    bindTapBtn(rideAttack.btn, () => {
-      this.callbacks.onTouchInput?.({ attackAuto: true });
-    });
+    this.pubgRideAttackBtnEl = rideAttack.btn;
 
     const rideNitro = makePubgBtn(
       'vm-pubg-btn vm-pubg-ride-nitro',
@@ -5071,26 +5254,13 @@ export class Hud {
       this.callbacks.onToggleDismount?.();
     });
 
-    const rideCam = makePubgBtn(
-      'vm-pubg-btn vm-pubg-btn--sm vm-pubg-ride-cam',
-      'pubg-ride-cam',
-      'ctl_cam_eye',
-      'Switch Camera'
-    );
-    this.pubgRideCamBtnEl = rideCam.btn;
-    bindTapBtn(rideCam.btn, () => {
-      const nextMode = this.callbacks.onCycleCamera();
-      this.applyCameraMode(nextMode);
-    });
-
     rideCluster.append(
       rideAttack.btn,
       rideNitro.btn,
       rideBrake.btn,
       rideWheelie.btn,
       rideItem.btn,
-      rideDismount.btn,
-      rideCam.btn
+      rideDismount.btn
     );
 
     // -----------------------------------------------------------------------
@@ -5104,11 +5274,9 @@ export class Hud {
       'vm-pubg-btn vm-pubg-btn--primary vm-pubg-foot-break',
       'pubg-foot-break',
       'ctl_break',
-      'Break / Attack'
+      'Break / Attack · Hold for Skills'
     );
-    bindTapBtn(footBreak.btn, () => {
-      this.callbacks.onBreakBlock?.();
-    });
+    this.pubgFootBreakBtnEl = footBreak.btn;
 
     const footJump = makePubgBtn(
       'vm-pubg-btn vm-pubg-foot-jump',
@@ -5124,10 +5292,31 @@ export class Hud {
       'vm-pubg-btn vm-pubg-foot-place',
       'pubg-foot-place',
       'ctl_place',
-      'Place Block'
+      'Place Block · Hold for Materials'
     );
-    bindTapBtn(footPlace.btn, () => {
-      this.callbacks.onPlaceBlock?.();
+    const placeSwatch = document.createElement('img');
+    placeSwatch.className = 'vm-pubg-place-swatch';
+    placeSwatch.draggable = false;
+    placeSwatch.alt = '';
+    const placeCount = document.createElement('span');
+    placeCount.className = 'vm-pubg-place-count is-hidden';
+    footPlace.btn.append(placeSwatch, placeCount);
+    this.pubgFootPlaceBtnEl = footPlace.btn;
+    this.pubgFootPlaceSwatchEl = placeSwatch;
+    this.pubgFootPlaceCountEl = placeCount;
+
+    const footWeapon = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--sm vm-pubg-foot-weapon',
+      'pubg-foot-weapon',
+      WEAPON_ICON_MAP[WEAPONS[0].id],
+      weaponName(WEAPONS[0].id)
+    );
+    this.pubgFootWeaponBtnEl = footWeapon.btn;
+    this.pubgFootWeaponIconEl = footWeapon.iconWrap;
+    bindTapBtn(footWeapon.btn, () => {
+      const next = this.getNextUnlockedWeapon();
+      this.callbacks.onSelectWeapon(next);
+      this.applyWeaponHighlight(next, false);
     });
 
     const footInteract = makePubgBtn(
@@ -5153,41 +5342,148 @@ export class Hud {
       this.callbacks.onToggleDismount?.();
     });
 
-    const footCam = makePubgBtn(
-      'vm-pubg-btn vm-pubg-btn--sm vm-pubg-foot-cam',
-      'pubg-foot-cam',
-      'ctl_cam_eye',
-      t('camFpOnFoot')
-    );
-    footCam.btn.dataset.camMode = String(this.onFootCamMode);
-    const footCamPipsWrap = document.createElement('span');
-    footCamPipsWrap.className = 'vm-cam-pips';
-    for (let i = 0; i < 3; i++) {
-      const pip = document.createElement('span');
-      pip.className = i === this.onFootCamMode ? 'vm-cam-pip is-on' : 'vm-cam-pip';
-      this.pubgFootCamPips.push(pip);
-      footCamPipsWrap.appendChild(pip);
-    }
-    footCam.btn.appendChild(footCamPipsWrap);
-    this.pubgFootCamBtnEl = footCam.btn;
-    bindTapBtn(footCam.btn, () => {
-      const nextMode = this.callbacks.onCycleCamera();
-      if (typeof nextMode === 'number' && Number.isFinite(nextMode)) {
-        this.setOnFootCameraMode((((Math.floor(nextMode) % 3) + 3) % 3) as 0 | 1 | 2);
-      }
-    });
-
     footCluster.append(
       footBreak.btn,
       footJump.btn,
       footPlace.btn,
+      footWeapon.btn,
       footInteract.btn,
-      footMount.btn,
-      footCam.btn
+      footMount.btn
     );
 
     layer.append(joyZone, rideCluster, footCluster);
     return layer;
+  }
+
+  private buildMaterialWheelLayers(): readonly RadialWheelLayer[] {
+    const isZh = getLang() === 'zh';
+    const makeItem = (spec: (typeof BLOCK_SPECS)[number]): RadialWheelItem => {
+      const hexColor = `#${spec.particleHex.toString(16).padStart(6, '0')}`;
+      const rawQty = this.blockInventoryCounts[spec.id];
+      const hasQty = this.hasInventoryCounts && typeof rawQty === 'number' && Number.isFinite(rawQty);
+      const qty = hasQty ? Math.max(0, Math.floor(rawQty)) : null;
+      return {
+        id: String(spec.id),
+        label: isZh ? spec.zhName : spec.enName,
+        shortLabel: isZh ? BLOCK_SHORT_ZH[spec.id] : BLOCK_SHORT_EN[spec.id],
+        accentColor: hexColor,
+        swatchUrl: getBlockSwatchUrl(spec.id),
+        swatchColor: hexColor,
+        badgeText: qty !== null ? (qty > 99 ? '99+' : String(qty)) : undefined,
+        isDisabled: qty !== null && qty <= 0,
+      };
+    };
+
+    return [
+      {
+        label: 'L1',
+        items: BLOCK_SPECS.slice(0, 5).map(makeItem),
+      },
+      {
+        label: 'L2',
+        items: BLOCK_SPECS.slice(5, 10).map(makeItem),
+      },
+    ];
+  }
+
+  private buildSkillWheelLayers(): readonly RadialWheelLayer[] {
+    const isZh = getLang() === 'zh';
+    const makeItem = (spec: (typeof ABILITY_SPECS)[number]): RadialWheelItem => {
+      const cd = this.callbacks.getAbilityCooldown?.(spec.id) ?? null;
+      const rem = cd ? Math.max(0, cd.remaining) : 0;
+      const cooling = rem > 0.05;
+      const badgeText = cooling
+        ? rem >= 10
+          ? `${Math.ceil(rem)}s`
+          : `${rem.toFixed(1)}s`
+        : undefined;
+      return {
+        id: spec.id,
+        label: isZh ? spec.zhName : spec.enName,
+        shortLabel: isZh ? ABILITY_SHORT_ZH[spec.id] : ABILITY_SHORT_EN[spec.id],
+        accentColor: spec.color,
+        iconSvg: ABILITY_GLYPHS[spec.id],
+        badgeText,
+        isDisabled: cooling,
+      };
+    };
+
+    return [
+      {
+        label: 'L1',
+        items: ABILITY_SPECS.slice(0, 5).map(makeItem),
+      },
+      {
+        label: 'L2',
+        items: ABILITY_SPECS.slice(5, 10).map(makeItem),
+      },
+    ];
+  }
+
+  private initRadialWheels(): void {
+    this.materialWheel = new RadialWheelOverlay({
+      storageKey: MATERIAL_WHEEL_STORAGE_KEY,
+      kind: 'material',
+      container: this.root,
+      longPressMs: 220,
+      defaultLayer: 0,
+      defaultSlots: [2, 0], // Default block 3 (WOOD planks)
+      allowSelectDisabled: true,
+      getLayers: () => this.buildMaterialWheelLayers(),
+      onSelect: (sel: RadialWheelSelection) => {
+        const parsed = Number(sel.item.id);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) return;
+        const blockId = parsed as BlockType;
+        this.applySelectedBlockUi(blockId);
+        this.callbacks.onSelectBlock?.(blockId);
+      },
+    });
+
+    if (this.pubgFootPlaceBtnEl) {
+      this.materialWheel.bindTrigger(this.pubgFootPlaceBtnEl, {
+        onTap: () => {
+          this.callbacks.onPlaceBlock?.();
+        },
+        canOpenWheel: () => this.isOnFoot,
+      });
+    }
+
+    // Restore persisted material preview swatch immediately on startup
+    const savedBlock = this.getSavedMaterialBlock();
+    this.applySelectedBlockUi(savedBlock ?? this.lastSelectedBlock);
+
+    this.skillWheel = new RadialWheelOverlay({
+      storageKey: SKILL_WHEEL_STORAGE_KEY,
+      kind: 'skill',
+      container: this.root,
+      longPressMs: 220,
+      defaultLayer: 0,
+      defaultSlots: [0, 0],
+      allowSelectDisabled: true,
+      getLayers: () => this.buildSkillWheelLayers(),
+      onSelect: (sel: RadialWheelSelection) => {
+        const abilityId = sel.item.id as AbilityId;
+        this.callbacks.onCastAbility?.(abilityId);
+      },
+    });
+
+    if (this.pubgRideAttackBtnEl) {
+      this.skillWheel.bindTrigger(this.pubgRideAttackBtnEl, {
+        onTap: () => {
+          this.callbacks.onTouchInput?.({ attackAuto: true });
+        },
+        canOpenWheel: () => !this.isOnFoot,
+      });
+    }
+
+    if (this.pubgFootBreakBtnEl) {
+      this.skillWheel.bindTrigger(this.pubgFootBreakBtnEl, {
+        onTap: () => {
+          this.callbacks.onBreakBlock?.();
+        },
+        canOpenWheel: () => this.isOnFoot,
+      });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -5253,17 +5549,11 @@ export class Hud {
       this.footItemBtnEl.classList.toggle('is-hidden', !hasItem);
       this.hotbarItemBtnEl.classList.toggle('is-hidden', !hasItem);
       if (firstItemType) {
-        const spec = ITEM_BY_ID[firstItemType];
         const label = itemName(firstItemType);
         const iconHtml = getPixelIconSvg(ITEM_ICON_MAP[firstItemType], 'vm-icon-sm');
-        this.footItemBtnEl.style.borderColor = spec.color;
-        this.footItemBtnEl.style.color = spec.color;
-        this.footItemKeyEl.style.backgroundColor = spec.color;
         this.footItemBtnEl.title = `${label} (R)`;
         this.footItemBtnEl.setAttribute('aria-label', label);
         this.footItemIconEl.innerHTML = iconHtml;
-        this.hotbarItemBtnEl.style.borderColor = spec.color;
-        this.hotbarItemBtnEl.style.color = spec.color;
         this.hotbarItemBtnEl.title = `${label} (R)`;
         this.hotbarItemBtnEl.setAttribute('aria-label', label);
         this.hotbarItemIconEl.innerHTML = iconHtml;
@@ -5303,20 +5593,15 @@ export class Hud {
         if (!itemType) {
           ref.btn.disabled = true;
           ref.btn.classList.remove('is-ready');
-          ref.btn.style.borderColor = '';
           ref.btn.title = 'Use Item (R)';
           ref.btn.setAttribute('aria-label', 'Use Item (R)');
-          if (ref.keyEl) ref.keyEl.style.backgroundColor = '';
           ref.iconEl.innerHTML = getPixelIconSvg('ctl_item_use', 'vm-icon-sm');
         } else {
-          const spec = ITEM_BY_ID[itemType];
           const label = itemName(itemType);
           ref.btn.disabled = false;
           ref.btn.classList.add('is-ready');
-          ref.btn.style.borderColor = spec.color;
           ref.btn.title = label;
           ref.btn.setAttribute('aria-label', label);
-          if (ref.keyEl) ref.keyEl.style.backgroundColor = spec.color;
           ref.iconEl.innerHTML = getPixelIconSvg(ITEM_ICON_MAP[itemType], 'vm-icon-sm');
         }
       }
@@ -5361,18 +5646,13 @@ export class Hud {
         if (!firstType) {
           this.pubgRideItemBtnEl.classList.add('is-empty');
           this.pubgRideItemBtnEl.classList.remove('is-ready');
-          this.pubgRideItemBtnEl.style.color = '';
-          this.pubgRideItemBtnEl.style.borderColor = '';
           this.pubgRideItemBtnEl.title = 'Use Item';
           this.pubgRideItemBtnEl.setAttribute('aria-label', 'Use Item');
           this.pubgRideItemIconEl.innerHTML = getPixelIconSvg('ctl_item_use', 'vm-pubg-icon');
         } else {
-          const spec = ITEM_BY_ID[firstType];
           const label = itemName(firstType);
           this.pubgRideItemBtnEl.classList.remove('is-empty');
           this.pubgRideItemBtnEl.classList.add('is-ready');
-          this.pubgRideItemBtnEl.style.color = spec.color;
-          this.pubgRideItemBtnEl.style.borderColor = spec.color;
           this.pubgRideItemBtnEl.title = label;
           this.pubgRideItemBtnEl.setAttribute('aria-label', label);
           this.pubgRideItemIconEl.innerHTML = getPixelIconSvg(
@@ -5550,12 +5830,12 @@ export class Hud {
 
   setUnlockedWeapons(weapons: readonly WeaponType[]): void {
     const valid = weapons.filter((w) => w >= 0 && w < WEAPONS.length);
-    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2];
+    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2, 7];
     this.syncVisibleWeaponChips(this.lastWeapon);
   }
 
   private getNextUnlockedWeapon(): WeaponType {
-    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2] as WeaponType[]);
+    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2, 7] as WeaponType[]);
     const idx = pool.indexOf(this.lastWeapon);
     return pool[(idx + 1) % pool.length];
   }
@@ -5600,10 +5880,19 @@ export class Hud {
       this.hotbarWeaponIconEl.innerHTML = iconHtml;
       this.hotbarWeaponBtnEl.title = `${labelText} (TAB)`;
       this.hotbarWeaponBtnEl.setAttribute('aria-label', labelText);
+      if (this.pubgFootWeaponBtnEl && this.pubgFootWeaponIconEl) {
+        this.pubgFootWeaponIconEl.innerHTML = getPixelIconSvg(
+          WEAPON_ICON_MAP[weapon],
+          'vm-pubg-icon'
+        );
+        this.pubgFootWeaponBtnEl.title = labelText;
+        this.pubgFootWeaponBtnEl.setAttribute('aria-label', labelText);
+      }
     }
     this.weaponCycleBtnEl.classList.toggle('is-swinging', swinging);
     this.footWeaponBtnEl.classList.toggle('is-swinging', swinging);
     this.hotbarWeaponBtnEl.classList.toggle('is-swinging', swinging);
+    this.pubgFootWeaponBtnEl?.classList.toggle('is-swinging', swinging);
   }
 
   private updateStandings(local: RiderRenderState, allRiders: RiderRenderState[]): void {

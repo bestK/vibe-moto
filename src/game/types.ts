@@ -1,6 +1,6 @@
 import type { PixelIconId } from '../ui/PixelIcons';
 
-export type WeaponType = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0: Fist, 1: Bat, 2: Chain, 3: Folding Stool, 4: Frying Pan, 5: Scallion, 6: Delivery Box
+export type WeaponType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7; // 0: Fist, 1: Bat, 2: Chain, 3: Folding Stool, 4: Frying Pan, 5: Scallion, 6: Delivery Box, 7: Magic Wand (AV棒)
 
 export type ItemType =
   | 'rpg'
@@ -97,7 +97,21 @@ export const WEAPONS: readonly WeaponSpec[] = [
   { id: 4, code: 'PAN', damage: 42, reach: 2.95, knockback: 14.0, cooldown: 0.42, duration: 0.28, unlockPrice: 320, bonusNitro: 6 },
   { id: 5, code: 'SCALLION', damage: 28, reach: 4.15, knockback: 10.5, cooldown: 0.31, duration: 0.24, unlockPrice: 180 },
   { id: 6, code: 'DELIVERY', damage: 52, reach: 3.35, knockback: 17.5, cooldown: 0.62, duration: 0.36, unlockPrice: 420 },
+  { id: 7, code: 'WAND', damage: 0, reach: 3.35, knockback: 4.5, cooldown: 0.34, duration: 0.26 },
 ] as const;
+
+export const WAND_SLOW_DURATION = 1.0;
+export const WAND_COLLAPSE_DURATION = 3.0;
+export const WAND_STACK_THRESHOLD = 5;
+export const WAND_STACK_WINDOW = 4.5;
+export const WAND_SLOW_SPEED_MULT = 0.45;
+
+export interface WandHitResult {
+  applied: boolean;
+  ignoredBecauseCollapsed: boolean;
+  stacks: number;
+  triggeredCollapse: boolean;
+}
 
 export interface BikePalette {
   name: string;
@@ -190,6 +204,10 @@ export interface RiderRenderState {
   footWalkPhase?: number;
   footBlock?: number;
   footSwing?: number;
+  wandSlow?: number; // 0..1 remaining slow intensity/ratio during 1.0s slow
+  wandCollapse?: number; // 0..1 (> 0 while collapsed on ground; 0 when normal)
+  wandCollapseElapsed?: number; // 0..3.0s elapsed into 3.0s limp collapse
+  wandHitStacks?: number; // 0..5 consecutive AV wand hit stack count
 }
 
 export interface VoxelNetEvent {
@@ -218,6 +236,8 @@ export interface CombatHitEvent {
   s: number;
   x: number;
   ts: number;
+  wandStacks?: number;
+  wandCollapse?: boolean;
 }
 
 export interface TrafficCar {

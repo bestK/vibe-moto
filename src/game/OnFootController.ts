@@ -6,6 +6,14 @@ import {
 } from './RoadMath';
 import { BlockType, VoxelRaycastHit, VoxelWorld, wrapGridZ } from './VoxelWorld';
 import { StaticObstacle, collectNearbyStaticObstacles } from './WorldObstacles';
+import {
+  WAND_COLLAPSE_DURATION,
+  WAND_SLOW_DURATION,
+  WAND_SLOW_SPEED_MULT,
+  WAND_STACK_THRESHOLD,
+  WAND_STACK_WINDOW,
+  type WandHitResult,
+} from './types';
 import type { FootSurface } from '../audio/RetroAudio';
 
 export interface OnFootActionCallbacks {
@@ -55,6 +63,10 @@ export interface OnFootState {
   canPlaceAim: boolean;
   parkedBike: ParkedBikeState;
   distToBike: number;
+  wandSlow: number;
+  wandCollapse: number;
+  wandCollapseElapsed: number;
+  wandHitStacks: number;
 }
 
 const WALK_SPEED = 6.4;
@@ -110,6 +122,10 @@ export class OnFootController {
     canPlaceAim: false,
     parkedBike: { wx: 0, wy: 0, ws: 20, yaw: 0 },
     distToBike: 0,
+    wandSlow: 0,
+    wandCollapse: 0,
+    wandCollapseElapsed: 0,
+    wandHitStacks: 0,
   };
 
   private prevJump = false;
@@ -120,6 +136,11 @@ export class OnFootController {
   private knockbackTimer = 0;
   private peakFallSpeed = 0;
   private speedMultiplier = 1.0;
+  private wandSlowTimer = 0;
+  private wandCollapseTimer = 0;
+  private wandCollapseElapsed = 0;
+  private wandHitStacks = 0;
+  private wandStackDecayTimer = 0;
   private readonly _nearbyObs: StaticObstacle[] = [];
 
   setSpeedMultiplier(mul: number): void {
@@ -128,6 +149,105 @@ export class OnFootController {
 
   getSpeedMultiplier(): number {
     return this.speedMultiplier;
+  }
+
+  isWandCollapsed(): boolean {
+    return this.wandCollapseTimer > 0;
+  }
+
+  clearWandEffects(): void {
+    this.wandSlowTimer = 0;
+    this.wandCollapseTimer = 0;
+    this.wandCollapseElapsed = 0;
+    this.wandHitStacks = 0;
+    this.wandStackDecayTimer = 0;
+    this.syncWandState();
+  }
+
+  private syncWandState(): void {
+    const st = this.state;
+    st.wandSlow = this.wandSlowTimer > 0 ? clamp(this.wandSlowTimer / WAND_SLOW_DURATION, 0, 1) : 0;
+    st.wandCollapse =
+      this.wandCollapseTimer > 0 ? clamp(this.wandCollapseTimer / WAND_COLLAPSE_DURATION, 0, 1) : 0;
+    st.wandCollapseElapsed =
+      this.wandCollapseTimer > 0 ? clamp(this.wandCollapseElapsed, 0, WAND_COLLAPSE_DURATION) : 0;
+    st.wandHitStacks = this.wandHitStacks;
+  }
+
+  private stepWandTimers(step: number): void {
+    if (this.wandCollapseTimer > 0) {
+      this.wandCollapseTimer = Math.max(0, this.wandCollapseTimer - step);
+      this.wandCollapseElapsed = Math.min(WAND_COLLAPSE_DURATION, this.wandCollapseElapsed + step);
+      if (this.wandCollapseTimer <= 0) {
+        this.wandCollapseElapsed = 0;
+      }
+    } else {
+      this.wandCollapseElapsed = 0;
+      if (this.wandSlowTimer > 0) {
+        this.wandSlowTimer = Math.max(0, this.wandSlowTimer - step);
+      }
+      if (this.wandStackDecayTimer > 0) {
+        this.wandStackDecayTimer = Math.max(0, this.wandStackDecayTimer - step);
+        if (this.wandStackDecayTimer <= 0) {
+          this.wandHitStacks = 0;
+        }
+      }
+    }
+    this.syncWandState();
+  }
+
+  applyWandHit(dx = 0, ds = 0): WandHitResult {
+    const st = this.state;
+    if (!st.active) {
+      return {
+        applied: false,
+        ignoredBecauseCollapsed: false,
+        stacks: this.wandHitStacks,
+        triggeredCollapse: false,
+      };
+    }
+    if (this.wandCollapseTimer > 0) {
+      return {
+        applied: false,
+        ignoredBecauseCollapsed: true,
+        stacks: 0,
+        triggeredCollapse: false,
+      };
+    }
+
+    this.wandHitStacks = Math.min(WAND_STACK_THRESHOLD, this.wandHitStacks + 1);
+    this.wandStackDecayTimer = WAND_STACK_WINDOW;
+
+    if (Number.isFinite(dx) && Number.isFinite(ds)) {
+      st.vx = clamp(st.vx + clamp(dx, -6, 6) * 0.35, -12, 12);
+      st.vs = clamp(st.vs + clamp(ds, -6, 6) * 0.35, -12, 12);
+    }
+
+    if (this.wandHitStacks >= WAND_STACK_THRESHOLD) {
+      this.wandHitStacks = 0;
+      this.wandStackDecayTimer = 0;
+      this.wandSlowTimer = 0;
+      this.wandCollapseTimer = WAND_COLLAPSE_DURATION;
+      this.wandCollapseElapsed = 0;
+      st.swingTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.syncWandState();
+      return {
+        applied: true,
+        ignoredBecauseCollapsed: false,
+        stacks: WAND_STACK_THRESHOLD,
+        triggeredCollapse: true,
+      };
+    }
+
+    this.wandSlowTimer = WAND_SLOW_DURATION;
+    this.syncWandState();
+    return {
+      applied: true,
+      ignoredBecauseCollapsed: false,
+      stacks: this.wandHitStacks,
+      triggeredCollapse: false,
+    };
   }
 
   private detectFootSurface(voxels: VoxelWorld): FootSurface {
@@ -252,6 +372,7 @@ export class OnFootController {
     this.footstepCooldown = 0;
     this.knockbackTimer = 0;
     this.peakFallSpeed = 0;
+    this.clearWandEffects();
   }
 
   mountBike(): ParkedBikeState {
@@ -262,6 +383,7 @@ export class OnFootController {
     this.jumpBufferTimer = 0;
     this.knockbackTimer = 0;
     this.peakFallSpeed = 0;
+    this.clearWandEffects();
     return { ...st.parkedBike };
   }
 
@@ -349,6 +471,7 @@ export class OnFootController {
     this.footstepCooldown = 0;
     this.knockbackTimer = 0;
     this.peakFallSpeed = 0;
+    this.clearWandEffects();
 
     // Move parked bike cleanly beside the player on safe ground
     const rightX = Math.cos(st.yaw);
@@ -373,6 +496,7 @@ export class OnFootController {
   }
 
   triggerSwing(): void {
+    if (this.wandCollapseTimer > 0) return;
     this.state.swingTimer = 0.24;
   }
 
@@ -578,27 +702,31 @@ export class OnFootController {
     if (this.knockbackTimer > 0) {
       this.knockbackTimer = Math.max(0, this.knockbackTimer - step);
     }
+    this.stepWandTimers(step);
+    const isWandCollapsed = this.wandCollapseTimer > 0;
+    const isWandSlowed = !isWandCollapsed && this.wandSlowTimer > 0;
 
-    // 2. Horizontal movement relative to camera yaw
+    // 2. Horizontal movement relative to camera yaw (locked to 0 while collapsed on ground)
     const fwdX = -Math.sin(st.yaw);
     const fwdS = Math.cos(st.yaw);
     const rightX = Math.cos(st.yaw);
     const rightS = Math.sin(st.yaw);
 
-    let moveX = fwdX * input.forward + rightX * input.strafe;
-    let moveS = fwdS * input.forward + rightS * input.strafe;
+    let moveX = isWandCollapsed ? 0 : fwdX * input.forward + rightX * input.strafe;
+    let moveS = isWandCollapsed ? 0 : fwdS * input.forward + rightS * input.strafe;
     const moveLen = Math.hypot(moveX, moveS);
     if (moveLen > 1) {
       moveX /= moveLen;
       moveS /= moveLen;
     }
 
-    const spdMul = this.speedMultiplier;
+    const spdMul = this.speedMultiplier * (isWandSlowed ? WAND_SLOW_SPEED_MULT : 1.0);
     const effWalkSpeed = WALK_SPEED * spdMul;
     const effSprintSpeed = SPRINT_SPEED * spdMul;
-    const maxSpd = input.sprint ? effSprintSpeed : effWalkSpeed;
+    const wantsSprint = !isWandCollapsed && input.sprint;
+    const maxSpd = wantsSprint ? effSprintSpeed : effWalkSpeed;
     const inKnockback = this.knockbackTimer > 0;
-    const hasMoveInput = moveLen >= 0.02;
+    const hasMoveInput = !isWandCollapsed && moveLen >= 0.02;
     const targetVx = hasMoveInput ? moveX * maxSpd : 0;
     const targetVs = hasMoveInput ? moveS * maxSpd : 0;
 
@@ -637,21 +765,23 @@ export class OnFootController {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - step);
     }
 
-    const jumpPressed = input.jump && !this.prevJump;
-    this.prevJump = input.jump;
-    if (jumpPressed) {
+    const jumpPressed = !isWandCollapsed && input.jump && !this.prevJump;
+    this.prevJump = !isWandCollapsed && input.jump;
+    if (isWandCollapsed) {
+      this.jumpBufferTimer = 0;
+    } else if (jumpPressed) {
       this.jumpBufferTimer = JUMP_BUFFER_TIME;
     } else if (this.jumpBufferTimer > 0) {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - step);
     }
 
-    if (this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
+    if (!isWandCollapsed && this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
       st.vy = JUMP_VEL;
       st.grounded = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
       this.peakFallSpeed = 0;
-      cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
+      cb.onJump?.(wantsSprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
     }
     const jumpedThisFrame = wasGrounded && !st.grounded && st.vy > 0;
 
@@ -757,13 +887,13 @@ export class OnFootController {
       }
       this.peakFallSpeed = 0;
       this.coyoteTimer = COYOTE_TIME;
-      if (this.jumpBufferTimer > 0) {
+      if (!isWandCollapsed && this.jumpBufferTimer > 0) {
         // Effortless buffered landing-jump combo immediately on touchdown!
         st.vy = JUMP_VEL;
         st.grounded = false;
         this.coyoteTimer = 0;
         this.jumpBufferTimer = 0;
-        cb.onJump?.(input.sprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
+        cb.onJump?.(wantsSprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
       }
     } else if (st.grounded) {
       this.peakFallSpeed = 0;
@@ -775,13 +905,13 @@ export class OnFootController {
     }
 
     st.moveSpeed = Math.hypot(st.vx, st.vs);
-    if (st.grounded && st.moveSpeed > 0.35) {
+    if (!isWandCollapsed && st.grounded && st.moveSpeed > 0.35) {
       const sprintT = clamp(
         (st.moveSpeed - effWalkSpeed * 0.95) / Math.max(0.5, effSprintSpeed - effWalkSpeed * 0.95),
         0,
         1
       );
-      const isSprinting = input.sprint && sprintT > 0.35;
+      const isSprinting = wantsSprint && sprintT > 0.35;
       const phaseRate = WALK_PHASE_RATE + (SPRINT_PHASE_RATE - WALK_PHASE_RATE) * sprintT;
       st.walkPhase += st.moveSpeed * step * phaseRate;
       if (st.walkPhase >= WALK_PHASE_WRAP) {
@@ -801,9 +931,11 @@ export class OnFootController {
       this.lastStepIndex = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
     }
 
-    // 6b. Smooth 3rd-person character facing direction (aligns with travel vector while moving,
-    // snaps to aim on swing, and smoothly faces crosshair/camera aim when standing idle in 3P!)
-    if (st.firstPerson) {
+    // 6b. Smooth 3rd-person character facing direction (locked while collapsed on ground;
+    // aligns with travel vector while moving, snaps to aim on swing, faces aim when idle in 3P!)
+    if (isWandCollapsed) {
+      // Keep character body facing locked on ground while camera orbits freely
+    } else if (st.firstPerson) {
       st.facingYaw = st.yaw;
     } else if (st.swingTimer > 0) {
       const dAim = shortestAngleDelta(st.yaw, st.facingYaw);

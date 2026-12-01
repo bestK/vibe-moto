@@ -1,7 +1,7 @@
 import { wrapTrackS } from '../game/RoadMath';
 import { getAvatarDataUrl, getRiderAvatarDataUrl } from '../game/PixelAvatars';
 import { getLang } from '../i18n';
-import { getPixelIconSvg } from './PixelIcons';
+import { getPixelIconSvg, type PixelIconId } from './PixelIcons';
 import type { WorldMapRemotePlayer, WorldMapSnapshot } from './WorldMapModal';
 
 export interface PlayersModalCallbacks {
@@ -20,8 +20,10 @@ export class PlayersModal {
   private readonly cardEl: HTMLDivElement;
   private readonly titleTextEl: HTMLSpanElement;
   private readonly statusPillEl: HTMLSpanElement;
+  private readonly statusLabelEl: HTMLSpanElement;
   private readonly roomNameEl: HTMLSpanElement;
   private readonly copyLinkBtnEl: HTMLButtonElement;
+  private readonly copyLinkLabelEl: HTMLSpanElement;
   private readonly switchRoomBtnEl: HTMLButtonElement;
   private readonly bodyEl: HTMLDivElement;
 
@@ -116,6 +118,12 @@ export class PlayersModal {
     this.statusPillEl = document.createElement('span');
     this.statusPillEl.className = 'vm-players-conn-pill';
     this.statusPillEl.dataset.status = 'online';
+    const statusDot = document.createElement('span');
+    statusDot.className = 'vm-players-conn-dot';
+    statusDot.setAttribute('aria-hidden', 'true');
+    this.statusLabelEl = document.createElement('span');
+    this.statusLabelEl.className = 'vm-players-conn-label';
+    this.statusPillEl.append(statusDot, this.statusLabelEl);
 
     titleWrap.append(titleIcon, this.titleTextEl, this.statusPillEl);
 
@@ -147,6 +155,9 @@ export class PlayersModal {
     this.copyLinkBtnEl = document.createElement('button');
     this.copyLinkBtnEl.type = 'button';
     this.copyLinkBtnEl.className = 'vm-home-btn vm-home-btn-public vm-players-room-btn';
+    this.copyLinkBtnEl.innerHTML = getPixelIconSvg('copy', 'vm-icon-xs');
+    this.copyLinkLabelEl = document.createElement('span');
+    this.copyLinkBtnEl.append(this.copyLinkLabelEl);
     this.copyLinkBtnEl.addEventListener('click', () => {
       this.cb.onCopyRoomLink();
     });
@@ -227,6 +238,13 @@ export class PlayersModal {
     this.overlayEl.remove();
   }
 
+  private setIconButton(btn: HTMLButtonElement, iconId: PixelIconId, label: string): void {
+    btn.innerHTML = getPixelIconSvg(iconId, 'vm-icon-xs');
+    const textEl = document.createElement('span');
+    textEl.textContent = label;
+    btn.append(textEl);
+  }
+
   private syncHeaderAndRoomBar(): void {
     const isZh = getLang() === 'zh';
     const totalCount = this.snapshot.remotePlayers.length + 1;
@@ -234,18 +252,18 @@ export class PlayersModal {
 
     const conn = this.snapshot.connStatus ?? 'online';
     this.statusPillEl.dataset.status = conn;
-    this.statusPillEl.textContent =
+    this.statusLabelEl.textContent =
       conn === 'online'
         ? isZh
-          ? '● 在线'
-          : '● LIVE'
+          ? '在线'
+          : 'LIVE'
         : conn === 'connecting'
           ? isZh
-            ? '● 连接中'
-            : '● SYNCING'
+            ? '连接中'
+            : 'SYNCING'
           : isZh
-            ? '● 离线'
-            : '● OFFLINE';
+            ? '离线'
+            : 'OFFLINE';
 
     const roomCode = this.snapshot.roomCode || 'global';
     const roomLabel =
@@ -256,7 +274,7 @@ export class PlayersModal {
         : this.snapshot.roomTitle || roomCode;
     this.roomNameEl.textContent = isZh ? `当前房间 · ${roomLabel}` : `Room · ${roomLabel}`;
 
-    this.copyLinkBtnEl.textContent = isZh ? '📋 复制邀请链接' : '📋 INVITE LINK';
+    this.copyLinkLabelEl.textContent = isZh ? '复制邀请链接' : 'INVITE LINK';
     this.switchRoomBtnEl.textContent = isZh ? '切换房间' : 'ROOMS';
   }
 
@@ -375,7 +393,7 @@ export class PlayersModal {
       const renameBtn = document.createElement('button');
       renameBtn.type = 'button';
       renameBtn.className = 'vm-home-recent-chip vm-players-rename-trigger';
-      renameBtn.textContent = isZh ? '✏️ 改名' : '✏️ RENAME';
+      this.setIconButton(renameBtn, 'edit', isZh ? '改名' : 'RENAME');
       renameBtn.addEventListener('click', () => {
         this.editingLocalName = true;
         this.renderBody(true);
@@ -474,7 +492,7 @@ export class PlayersModal {
       const emptyInviteBtn = document.createElement('button');
       emptyInviteBtn.type = 'button';
       emptyInviteBtn.className = 'vm-home-btn vm-home-btn-primary vm-players-empty-cta';
-      emptyInviteBtn.textContent = isZh ? '📋 复制邀请链接拉好友' : '📋 COPY INVITE LINK';
+      this.setIconButton(emptyInviteBtn, 'copy', isZh ? '复制邀请链接拉好友' : 'COPY INVITE LINK');
       emptyInviteBtn.addEventListener('click', () => {
         this.cb.onCopyRoomLink();
       });
@@ -536,7 +554,7 @@ export class PlayersModal {
         const tpBtn = document.createElement('button');
         tpBtn.type = 'button';
         tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-players-act-btn';
-        tpBtn.textContent = isZh ? '⚡ 传送到TA' : '⚡ TELEPORT';
+        this.setIconButton(tpBtn, 'teleport', isZh ? '传送到TA' : 'TELEPORT');
         tpBtn.addEventListener('click', () => {
           const live = this.resolveLivePlayer(p.id, p);
           void this.cb.onTeleportTo(live.wx, live.ws, live.name, true);
@@ -546,7 +564,7 @@ export class PlayersModal {
         const navBtn = document.createElement('button');
         navBtn.type = 'button';
         navBtn.className = 'vm-home-btn vm-home-btn-public vm-players-act-btn';
-        navBtn.textContent = isZh ? '🧭 导航' : '🧭 NAV';
+        this.setIconButton(navBtn, 'pin', isZh ? '导航' : 'NAV');
         navBtn.addEventListener('click', () => {
           const live = this.resolveLivePlayer(p.id, p);
           this.cb.onNavigateTo(live.wx, live.ws, live.name);
@@ -559,7 +577,7 @@ export class PlayersModal {
           const mapBtn = document.createElement('button');
           mapBtn.type = 'button';
           mapBtn.className = 'vm-home-recent-chip vm-players-act-btn vm-players-act-map';
-          mapBtn.textContent = isZh ? '🗺️ 地图' : '🗺️ MAP';
+          this.setIconButton(mapBtn, 'map', isZh ? '地图' : 'MAP');
           mapBtn.addEventListener('click', () => {
             const live = this.resolveLivePlayer(p.id, p);
             this.close();

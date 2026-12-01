@@ -25,6 +25,7 @@ export interface HqAssetBank {
   weaponFistScene: THREE.Group | null;
   weaponBatScene: THREE.Group | null;
   weaponChainScene: THREE.Group | null;
+  weaponWandScene: THREE.Group | null;
   pine: HqInstancedMeshSpec;
   palm: HqInstancedMeshSpec;
   boulder: HqInstancedMeshSpec;
@@ -90,11 +91,16 @@ export interface HqWeaponSlots {
   rightScallion: THREE.Object3D | null;
   leftDeliveryBox: THREE.Object3D | null;
   rightDeliveryBox: THREE.Object3D | null;
+  leftWand: THREE.Object3D | null;
+  rightWand: THREE.Object3D | null;
 }
 
-export type CustomWeaponKind = 'stool' | 'pan' | 'scallion' | 'deliverybox';
+export type CustomWeaponKind = 'stool' | 'pan' | 'scallion' | 'deliverybox' | 'wand';
 
 let _customWeaponMasters: Record<CustomWeaponKind, THREE.Group> | null = null;
+let _wandGlbMaster: THREE.Group | null = null;
+let _wandGlbPromise: Promise<THREE.Group | null> | null = null;
+const _wandGlbWrappers = new Set<THREE.Group>();
 
 function makeWeaponToonMat(color: number, specular = 0.28): THREE.MeshStandardMaterial {
   return createZeldaToonMaterial({
@@ -195,13 +201,394 @@ export function getCustomWeaponMaster(kind: CustomWeaponKind): THREE.Group {
     logoPlate.position.set(0, 0.49, 0);
     deliverybox.add(grip, stemL, stemR, boxBody, boxLid, reflectBand, logoPlate);
 
-    _customWeaponMasters = { stool, pan, scallion, deliverybox };
+    // 5. Electric Wand Massager (AV棒 — 樱花粉人体工学手柄 + 发光青色迷你LCD屏 + 银色电源键 + 条纹滑块 + 褶皱软颈 + 硅胶圆头)
+    // Matched to weapon_wand.glb coordinates: grip at origin (0,0,0), Y = -0.22..+0.56, front panel on +Z, wandHead pivoted at neck top.
+    const wand = new THREE.Group();
+    const wandBodyMat = createZeldaToonMaterial({
+      color: 0xf7b7c6,
+      surfaceKind: 'paint',
+      roughness: 0.28,
+      metalness: 0.04,
+      clearcoat: 0.35,
+      clearcoatRoughness: 0.22,
+      microDetailStrength: 0,
+    });
+    const wandNeckMat = createZeldaToonMaterial({
+      color: 0xe88ea5,
+      surfaceKind: 'matte',
+      roughness: 0.56,
+      metalness: 0.0,
+      microDetailStrength: 0,
+    });
+    const wandDomeMat = createZeldaToonMaterial({
+      color: 0xf5a9bc,
+      surfaceKind: 'paint',
+      roughness: 0.44,
+      metalness: 0.0,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.38,
+      microDetailStrength: 0,
+    });
+    const wandGrooveMat = createZeldaToonMaterial({
+      color: 0xdc7f98,
+      surfaceKind: 'matte',
+      roughness: 0.58,
+      metalness: 0.0,
+      microDetailStrength: 0,
+    });
+    const wandBezelMat = createZeldaToonMaterial({
+      color: 0xeef3f8,
+      surfaceKind: 'metal',
+      roughness: 0.22,
+      metalness: 0.55,
+      microDetailStrength: 0,
+    });
+    const wandChromeMat = createZeldaToonMaterial({
+      color: 0xdce4ee,
+      surfaceKind: 'metal',
+      roughness: 0.16,
+      metalness: 0.88,
+      microDetailStrength: 0,
+    });
+    const wandDarkMat = createZeldaToonMaterial({
+      color: 0x1b2432,
+      surfaceKind: 'paint',
+      roughness: 0.35,
+      metalness: 0.1,
+      microDetailStrength: 0,
+    });
+    const wandLcdMat = createZeldaToonMaterial({
+      color: 0x62e0ff,
+      emissive: 0x38d9ff,
+      emissiveIntensity: 0.95,
+      surfaceKind: 'glass',
+      roughness: 0.12,
+      metalness: 0.05,
+      microDetailStrength: 0,
+    });
+    const wandLcdInkMat = createZeldaToonMaterial({
+      color: 0x0e4f6e,
+      surfaceKind: 'matte',
+      roughness: 0.4,
+      microDetailStrength: 0,
+    });
+    const wandSliderMat = createZeldaToonMaterial({
+      color: 0xef93aa,
+      surfaceKind: 'paint',
+      roughness: 0.36,
+      microDetailStrength: 0,
+    });
+
+    // Tapered ergonomic handle (y = -0.22 .. +0.25)
+    const handlePts = [
+      new THREE.Vector2(0.001, -0.22),
+      new THREE.Vector2(0.019, -0.214),
+      new THREE.Vector2(0.031, -0.196),
+      new THREE.Vector2(0.039, -0.145),
+      new THREE.Vector2(0.045, -0.05),
+      new THREE.Vector2(0.049, 0.04),
+      new THREE.Vector2(0.052, 0.13),
+      new THREE.Vector2(0.051, 0.19),
+      new THREE.Vector2(0.043, 0.228),
+      new THREE.Vector2(0.026, 0.252),
+    ];
+    const wandHandle = new THREE.Mesh(new THREE.LatheGeometry(handlePts, 20), wandBodyMat);
+    wandHandle.name = 'wandHandle';
+    wand.add(wandHandle);
+
+    // Subtle upper handle seam ring
+    const seamRing = new THREE.Mesh(new THREE.TorusGeometry(0.049, 0.0022, 6, 20), wandBezelMat);
+    seamRing.rotation.x = Math.PI / 2;
+    seamRing.position.set(0, 0.205, 0);
+    wand.add(seamRing);
+
+    // Glowing cyan mini LCD screen on +Z face (y = 0.145)
+    const lcdBezel = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.072, 0.012), wandBezelMat);
+    lcdBezel.position.set(0, 0.148, 0.049);
+    const lcdGlass = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.06, 0.014), wandLcdMat);
+    lcdGlass.name = 'wandLcd';
+    lcdGlass.position.set(0, 0.148, 0.051);
+    const lcdBar1 = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.008, 0.004), wandLcdInkMat);
+    lcdBar1.position.set(0, 0.163, 0.0585);
+    const lcdBar2 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.006, 0.004), wandLcdInkMat);
+    lcdBar2.position.set(-0.004, 0.149, 0.0585);
+    const lcdBar3 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.006, 0.004), wandLcdInkMat);
+    lcdBar3.position.set(0, 0.135, 0.0585);
+    wand.add(lcdBezel, lcdGlass, lcdBar1, lcdBar2, lcdBar3);
+
+    // Chrome circular power button below LCD (y = 0.084)
+    const pwrRing = new THREE.Mesh(new THREE.CylinderGeometry(0.0125, 0.0125, 0.009, 14), wandChromeMat);
+    pwrRing.name = 'wandPowerBtn';
+    pwrRing.rotation.x = Math.PI / 2;
+    pwrRing.position.set(0, 0.084, 0.051);
+    const pwrCore = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.011, 12), wandDarkMat);
+    pwrCore.rotation.x = Math.PI / 2;
+    pwrCore.position.set(0, 0.084, 0.0515);
+    wand.add(pwrRing, pwrCore);
+
+    // Ribbed pink slider switch below power button (y = 0.012)
+    const sliderSlot = new THREE.Mesh(new THREE.BoxGeometry(0.019, 0.072, 0.009), wandGrooveMat);
+    sliderSlot.position.set(0, 0.012, 0.047);
+    const sliderThumb = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.046, 0.013), wandSliderMat);
+    sliderThumb.name = 'wandSlider';
+    sliderThumb.position.set(0, 0.015, 0.0505);
+    wand.add(sliderSlot, sliderThumb);
+    for (let r = -2; r <= 2; r++) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.017, 0.0032, 0.004), wandGrooveMat);
+      rib.position.set(0, 0.015 + r * 0.0085, 0.0565);
+      wand.add(rib);
+    }
+
+    // Accordion-ribbed flexible neck (y = 0.25 .. 0.34)
+    const neckCore = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.095, 12), wandNeckMat);
+    neckCore.name = 'wandNeck';
+    neckCore.position.set(0, 0.295, 0);
+    wand.add(neckCore);
+    for (let i = 0; i < 6; i++) {
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(0.0265, 0.0054, 8, 16), wandNeckMat);
+      rib.rotation.x = Math.PI / 2;
+      rib.position.set(0, 0.258 + i * 0.015, 0);
+      wand.add(rib);
+    }
+
+    // Large rounded soft-silicone dome head pivoted at neck top (y = 0.34) for high-frequency vibration!
+    const wandHead = new THREE.Group();
+    wandHead.name = 'wandHead';
+    wandHead.position.set(0, 0.34, 0);
+
+    // Tapered collar funnel base (local y = 0 .. 0.052)
+    const collarPts = [
+      new THREE.Vector2(0.026, 0.0),
+      new THREE.Vector2(0.036, 0.018),
+      new THREE.Vector2(0.052, 0.042),
+      new THREE.Vector2(0.062, 0.054),
+    ];
+    const wandCollar = new THREE.Mesh(new THREE.LatheGeometry(collarPts, 20), wandBodyMat);
+    wandHead.add(wandCollar);
+
+    // Overhanging soft-silicone dome sleeve + plump rounded tip (local y = 0.044 .. 0.222 -> total y = 0.562)
+    const domePts = [
+      new THREE.Vector2(0.058, 0.044),
+      new THREE.Vector2(0.078, 0.048),
+      new THREE.Vector2(0.083, 0.062),
+      new THREE.Vector2(0.084, 0.115),
+      new THREE.Vector2(0.081, 0.152),
+      new THREE.Vector2(0.071, 0.184),
+      new THREE.Vector2(0.052, 0.207),
+      new THREE.Vector2(0.026, 0.219),
+      new THREE.Vector2(0.001, 0.222),
+    ];
+    const domeMesh = new THREE.Mesh(new THREE.LatheGeometry(domePts, 24), wandDomeMat);
+    wandHead.add(domeMesh);
+
+    // 4 signature horizontal grip grooves around dome body
+    for (let g = 0; g < 4; g++) {
+      const groove = new THREE.Mesh(new THREE.TorusGeometry(0.0825, 0.0036, 8, 24), wandGrooveMat);
+      groove.rotation.x = Math.PI / 2;
+      groove.position.set(0, 0.074 + g * 0.021, 0);
+      wandHead.add(groove);
+    }
+
+    wand.add(wandHead);
+    wand.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      }
+    });
+
+    _customWeaponMasters = { stool, pan, scallion, deliverybox, wand };
   }
   return _customWeaponMasters[kind];
 }
 
+interface WandRestTuple {
+  x: number;
+  y: number;
+  z: number;
+}
+
+function isFiniteRestTuple(v: unknown): v is WandRestTuple {
+  if (!v || typeof v !== 'object') return false;
+  const t = v as Record<string, unknown>;
+  return (
+    typeof t.x === 'number' &&
+    Number.isFinite(t.x) &&
+    typeof t.y === 'number' &&
+    Number.isFinite(t.y) &&
+    typeof t.z === 'number' &&
+    Number.isFinite(t.z)
+  );
+}
+
+function getWandRestPos(head: THREE.Object3D): WandRestTuple {
+  const existing = head.userData.wandRestPos;
+  if (isFiniteRestTuple(existing)) return existing;
+  const fresh: WandRestTuple = {
+    x: Number.isFinite(head.position.x) ? head.position.x : 0,
+    y: Number.isFinite(head.position.y) ? head.position.y : 0.34,
+    z: Number.isFinite(head.position.z) ? head.position.z : 0,
+  };
+  head.userData.wandRestPos = fresh;
+  return fresh;
+}
+
+function getWandRestRot(head: THREE.Object3D): WandRestTuple {
+  const existing = head.userData.wandRestRot;
+  if (isFiniteRestTuple(existing)) return existing;
+  const fresh: WandRestTuple = {
+    x: Number.isFinite(head.rotation.x) ? head.rotation.x : 0,
+    y: Number.isFinite(head.rotation.y) ? head.rotation.y : 0,
+    z: Number.isFinite(head.rotation.z) ? head.rotation.z : 0,
+  };
+  head.userData.wandRestRot = fresh;
+  return fresh;
+}
+
+function bindWandHeadRef(wrapper: THREE.Object3D): THREE.Object3D | null {
+  const head = wrapper.getObjectByName('wandHead') ?? null;
+  if (head) {
+    getWandRestPos(head);
+    getWandRestRot(head);
+    wrapper.userData.vibratorHead = head;
+  } else {
+    wrapper.userData.vibratorHead = undefined;
+  }
+  return head;
+}
+
+function populateWandWrapper(wrapper: THREE.Group, master: THREE.Group): void {
+  wrapper.clear();
+  const inst = master.clone(true);
+  wrapper.add(inst);
+  bindWandHeadRef(wrapper);
+}
+
+function prepareWandGlbMaster(scene: THREE.Group): THREE.Group {
+  scene.updateMatrixWorld(true);
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+
+    const tuneWandMat = (m: THREE.Material): THREE.Material => {
+      if (!m) return m;
+      const std = m as THREE.MeshStandardMaterial;
+      const lname = (m.name || '').toLowerCase();
+      const isLcdGlow =
+        Boolean(std.emissiveMap) || lname.includes('cyan') || lname.includes('glow');
+      const isChrome =
+        !isLcdGlow &&
+        (lname.includes('chrome') ||
+          lname.includes('bezel') ||
+          lname.includes('rim') ||
+          (typeof std.metalness === 'number' && std.metalness > 0.5));
+      const isSilicone = lname.includes('silicone') || lname.includes('neck') || lname.includes('groove');
+
+      if (std.map) {
+        std.map.anisotropy = 8;
+      }
+      if (std.emissiveMap) {
+        std.emissiveMap.anisotropy = 8;
+      }
+      if (typeof std.envMapIntensity === 'number') {
+        std.envMapIntensity = isChrome ? 1.5 : isLcdGlow ? 0.85 : isSilicone ? 0.65 : 0.95;
+      }
+      if (isLcdGlow && typeof std.emissiveIntensity === 'number') {
+        // Keep cyan backlight luminous while preserving crisp "7.5" digits without bloom blowout
+        std.emissiveIntensity = Math.min(0.95, Math.max(0.75, std.emissiveIntensity));
+      }
+      m.userData.hqShared = true;
+      return m;
+    };
+
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(tuneWandMat);
+    } else if (mesh.material) {
+      mesh.material = tuneWandMat(mesh.material);
+    }
+  });
+  return scene;
+}
+
+export function ensureWandGlbLoaded(loader?: GLTFLoader): Promise<THREE.Group | null> {
+  if (_wandGlbMaster) return Promise.resolve(_wandGlbMaster);
+  if (_wandGlbPromise) return _wandGlbPromise;
+
+  const gltfLoader = loader ?? _sharedAvatarLoader ?? (_sharedAvatarLoader = new GLTFLoader());
+  _wandGlbPromise = loadOptionalGlbScene(gltfLoader, 'weapon_wand.glb').then((raw) => {
+    if (!raw) return null;
+    const prepared = prepareWandGlbMaster(raw);
+    _wandGlbMaster = prepared;
+    if (_cachedBank) {
+      _cachedBank.weaponWandScene = prepared;
+    }
+    for (const wrapper of _wandGlbWrappers) {
+      populateWandWrapper(wrapper, prepared);
+    }
+    _wandGlbWrappers.clear();
+    return prepared;
+  });
+  return _wandGlbPromise;
+}
+
 export function cloneCustomWeaponMesh(kind: CustomWeaponKind): THREE.Group {
+  if (kind === 'wand') {
+    const wrapper = new THREE.Group();
+    wrapper.name = 'custom_weapon_wand';
+    if (_wandGlbMaster) {
+      populateWandWrapper(wrapper, _wandGlbMaster);
+    } else {
+      populateWandWrapper(wrapper, getCustomWeaponMaster('wand'));
+      _wandGlbWrappers.add(wrapper);
+      void ensureWandGlbLoaded();
+    }
+    return wrapper;
+  }
   return getCustomWeaponMaster(kind).clone(true);
+}
+
+/**
+ * Applies a comical high-frequency vibration/buzz shake to the wand's dome head (`wandHead`)
+ * around its authored rest pivot at the top of the flexible accordion neck.
+ */
+export function animateWandVibration(
+  weaponObj: THREE.Object3D | null | undefined,
+  active: boolean,
+  timeSec: number,
+  intensity = 1
+): void {
+  if (!weaponObj) return;
+  let head = weaponObj.userData.vibratorHead as THREE.Object3D | undefined;
+  if (!head || head.name !== 'wandHead' || !head.parent) {
+    head = bindWandHeadRef(weaponObj) ?? undefined;
+    if (!head) return;
+  }
+  const restPos = getWandRestPos(head);
+  const restRot = getWandRestRot(head);
+
+  if (!active || intensity <= 0.001) {
+    head.position.set(restPos.x, restPos.y, restPos.z);
+    head.rotation.set(restRot.x, restRot.y, restRot.z);
+    return;
+  }
+  const amp = Math.min(1.4, intensity);
+  const f1 = Math.sin(timeSec * 165.0);
+  const f2 = Math.cos(timeSec * 213.0);
+  const f3 = Math.sin(timeSec * 127.0 + 1.1);
+  head.position.set(
+    restPos.x + (f1 * 0.01 + f3 * 0.004) * amp,
+    restPos.y + f2 * 0.003 * amp,
+    restPos.z + (f2 * 0.01 - f3 * 0.004) * amp
+  );
+  head.rotation.set(
+    restRot.x + (f2 * 0.16 + f3 * 0.05) * amp,
+    restRot.y + f3 * 0.04 * amp,
+    restRot.z + (f1 * 0.18 - f3 * 0.05) * amp
+  );
 }
 
 export interface HqHumanRig {
@@ -1367,7 +1754,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
 
   const loader = new GLTFLoader();
   const boot = getBootLoader();
-  const totalGlbs = 31;
+  const totalGlbs = 32;
   let settledGlbs = 0;
   const track = <T>(p: Promise<T>): Promise<T> =>
     p.finally(() => {
@@ -1410,6 +1797,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
     track(loadOptionalGlbScene(loader, 'weapon_fist.glb')),
     track(loadOptionalGlbScene(loader, 'weapon_bat.glb')),
     track(loadOptionalGlbScene(loader, 'weapon_chain.glb')),
+    track(ensureWandGlbLoaded(loader)),
   ]);
 
   _loadPromise = Promise.all([corePromise, extraPromise])
@@ -1449,6 +1837,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           weaponFistRaw,
           weaponBatRaw,
           weaponChainRaw,
+          weaponWandPrepared,
         ],
       ]) => {
         const sedanSpec = extractInstancedSpec(sedanRaw, {
@@ -1518,6 +1907,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
           weaponFistScene: weaponFistRaw ? prepareWeaponMaster(weaponFistRaw) : null,
           weaponBatScene: weaponBatRaw ? prepareWeaponMaster(weaponBatRaw) : null,
           weaponChainScene: weaponChainRaw ? prepareWeaponMaster(weaponChainRaw) : null,
+          weaponWandScene: weaponWandPrepared,
           pine: extractTexturedInstancedSpec(pineRaw, {
             envMapIntensity: 0.34,
             normalScale: 0.9,
@@ -2007,7 +2397,7 @@ export function cloneHqHumanCharacter(
     bone.getWorldScale(wScale);
     const invS = 1 / Math.max(0.01, wScale.x);
     const holder = new THREE.Group();
-    const wMesh = src.clone(true);
+    const wMesh = kind === 'wand' ? cloneCustomWeaponMesh('wand') : src.clone(true);
     if (kind === 'fist') {
       // Brass knuckles: 4 finger rings align along bone X, spikes extend outward along +Y, back-of-hand armor sits on +Z
       holder.scale.setScalar(invS);
@@ -2021,14 +2411,18 @@ export function cloneHqHumanCharacter(
       holder.rotation.set(0.35, 0, 0);
       wMesh.position.y = kind === 'stool' ? -0.06 : -0.04;
     } else {
-      // Shaft weapons (bat / chain / pan / scallion): weapon +Y runs straight through the 240°-curled fist hollow cylinder
+      // Shaft weapons (bat / chain / pan / scallion / wand): weapon +Y runs straight through the 240°-curled fist hollow cylinder
       // centered at G = (0, 0.090, -0.044) in Hand.L/R bone space and exits cleanly out the thumb side (sideSign * X)!
-      const scaleMul = kind === 'scallion' ? 0.96 : 0.86;
+      const scaleMul = kind === 'wand' ? 1.22 : kind === 'scallion' ? 0.96 : 0.86;
       holder.scale.setScalar(scaleMul * invS);
       holder.position.set(0, 0.09 * invS, -0.044 * invS);
       holder.rotation.set(0, 0, -sideSign * Math.PI * 0.5);
       if (kind === 'pan') wMesh.position.y = -0.07;
       else if (kind === 'scallion') wMesh.position.y = -0.08;
+      else if (kind === 'wand') {
+        wMesh.position.y = 0.08;
+        wMesh.rotation.y = sideSign * 0.45;
+      }
     }
     holder.add(wMesh);
     holder.visible = false;
@@ -2051,6 +2445,8 @@ export function cloneHqHumanCharacter(
     rightScallion: attachHandWeapon(bones['handr'], getCustomWeaponMaster('scallion'), -1, 'scallion'),
     leftDeliveryBox: attachHandWeapon(bones['handl'], getCustomWeaponMaster('deliverybox'), 1, 'deliverybox'),
     rightDeliveryBox: attachHandWeapon(bones['handr'], getCustomWeaponMaster('deliverybox'), -1, 'deliverybox'),
+    leftWand: attachHandWeapon(bones['handl'], getCustomWeaponMaster('wand'), 1, 'wand'),
+    rightWand: attachHandWeapon(bones['handr'], getCustomWeaponMaster('wand'), -1, 'wand'),
   };
 
   const gripMorphMeshes: THREE.Mesh[] = [];
@@ -2113,6 +2509,7 @@ export function setHqHumanWeaponVisual(
   const isPan = visible && weapon === 4;
   const isScallion = visible && weapon === 5;
   const isDeliveryBox = visible && weapon === 6;
+  const isWand = visible && weapon === 7;
   if (w.leftFist) w.leftFist.visible = isFist && (attackSide === 1 || attackSide === 0);
   if (w.rightFist) w.rightFist.visible = isFist && (attackSide === 2 || attackSide === 0);
   if (w.leftBat) w.leftBat.visible = isBat && attackSide === 1;
@@ -2127,6 +2524,8 @@ export function setHqHumanWeaponVisual(
   if (w.rightScallion) w.rightScallion.visible = isScallion && attackSide !== 1;
   if (w.leftDeliveryBox) w.leftDeliveryBox.visible = isDeliveryBox && attackSide === 1;
   if (w.rightDeliveryBox) w.rightDeliveryBox.visible = isDeliveryBox && attackSide !== 1;
+  if (w.leftWand) w.leftWand.visible = isWand && attackSide === 1;
+  if (w.rightWand) w.rightWand.visible = isWand && attackSide !== 1;
 }
 
 const _tmpDeltaQ = new THREE.Quaternion();
@@ -2160,7 +2559,8 @@ export function poseHqHumanRiding(
   weapon: number,
   attackSide: 0 | 1 | 2,
   attackPhase: number,
-  lean = 0
+  lean = 0,
+  wand?: WandStatusAnimState
 ): void {
   const tuck = Math.max(0, Math.min(1, speedTuck));
   const clampedLean = Math.max(-1, Math.min(1, lean));
@@ -2180,7 +2580,16 @@ export function poseHqHumanRiding(
           ? -0.58 + ((attackPhase - 0.22) / 0.4) * 2.18
           : 1.6 * (1 - (attackPhase - 0.62) / 0.38);
 
-    const weaponAmp = weapon === 2 || weapon === 5 ? 1.18 : weapon === 3 || weapon === 6 ? 1.24 : weapon >= 1 ? 1.12 : 1.0;
+    const weaponAmp =
+      weapon === 2 || weapon === 5
+        ? 1.18
+        : weapon === 3 || weapon === 6
+          ? 1.24
+          : weapon === 7
+            ? 1.18
+            : weapon >= 1
+              ? 1.12
+              : 1.0;
     if (attackSide === 1) {
       armAttackL = sw * weaponAmp;
       torsoTwistY = sw * 0.22;
@@ -2193,6 +2602,7 @@ export function poseHqHumanRiding(
   }
 
   // Torso leans forward into speed tuck & subtly into turns; head stays level scanning the road ahead
+  applyBoneEulerDelta(rig, 'Abdomen', 0, 0, 0);
   applyBoneEulerDelta(
     rig,
     'Torso',
@@ -2207,6 +2617,7 @@ export function poseHqHumanRiding(
     torsoTwistY * 0.45,
     -clampedLean * 0.1
   );
+  applyBoneEulerDelta(rig, 'Neck', 0, 0, 0);
   applyBoneEulerDelta(
     rig,
     'Head',
@@ -2220,11 +2631,14 @@ export function poseHqHumanRiding(
   // local X is +Z on L and -Z on R, so negative rx splays BOTH knees outward symmetrically!
   applyBoneEulerDelta(rig, 'UpperLeg.L', -0.34 - legSwingL * 0.65, 0, 0.76 - legSwingL * 0.22);
   applyBoneEulerDelta(rig, 'LowerLeg.L', 1.18 - legSwingL * 0.85, 0, 0);
+  applyBoneEulerDelta(rig, 'Foot.L', 0, 0, 0);
   applyBoneEulerDelta(rig, 'UpperLeg.R', -0.34 - legSwingR * 0.65, 0, -0.76 + legSwingR * 0.22);
   applyBoneEulerDelta(rig, 'LowerLeg.R', 1.18 - legSwingR * 0.85, 0, 0);
+  applyBoneEulerDelta(rig, 'Foot.R', 0, 0, 0);
 
   // BOTH hands symmetrically gripping the handlebars (-rz swings L forward, +rz swings R forward)
-  const weaponPitchLift = weapon === 2 || weapon === 5 ? 0.28 : weapon >= 1 ? 0.2 : 0.0;
+  const weaponPitchLift =
+    weapon === 2 || weapon === 5 ? 0.28 : weapon === 7 ? 0.24 : weapon >= 1 ? 0.2 : 0.0;
   const strikeL = Math.max(0, armAttackL);
   const strikeR = Math.max(0, armAttackR);
   applyBoneEulerDelta(
@@ -2268,8 +2682,14 @@ export function poseHqHumanRiding(
     hips.position.y = rig.restHipsY;
     applyBoneEulerDelta(rig, 'Hips', 0, 0, 0);
   }
-  rig.model.position.y = -tuck * 0.02;
+  rig.model.position.set(0, -tuck * 0.02, 0);
+  rig.model.rotation.set(0, Math.PI, 0);
   rig.model.scale.set(1, 1, 1);
+
+  if (wand && (wand.wandCollapse > 0 || wand.wandSlow > 0)) {
+    applyHqHumanWandStatus(rig, wand, true);
+  }
+
   // Seated on the bike: the bike's own tire contact shadows ground the rider
   updateHqShoeShadows(rig, false, 0);
 }
@@ -2303,7 +2723,8 @@ export function poseHqHumanWalking(
   moveSpeed: number,
   swingTimer: number,
   jump?: HqJumpAnimState,
-  weapon = 0
+  weapon = 0,
+  wand?: WandStatusAnimState
 ): void {
   const air = jump ? clamp01(jump.airBlend) : 0;
   const groundedWeight = 1 - air;
@@ -2625,7 +3046,8 @@ export function poseHqHumanWalking(
   const sprintBounce = (-0.026 - strideDip * 0.086) * gSprint;
   const landDip = -land * 0.145;
   const apexFloat = apex * 0.06 * air;
-  rig.model.position.y = walkBob + sprintBounce + landDip + apexFloat;
+  rig.model.position.set(0, walkBob + sprintBounce + landDip + apexFloat, 0);
+  rig.model.rotation.set(0, Math.PI, 0);
 
   // Keep grounded walk/sprint strictly rigid (no rubber-balloon squash/stretch on every step!)
   // Reserve subtle volume-preserving stretch solely for jump takeoff & landing cushion.
@@ -2634,8 +3056,672 @@ export function poseHqHumanWalking(
   const scaleXZ = 1 / Math.sqrt(clampedSY);
   rig.model.scale.set(scaleXZ, clampedSY, scaleXZ);
 
-  // Soft grounded per-shoe contact shadows tracking the planted feet
-  updateHqShoeShadows(rig, true, air);
+  let shoeShadowAir = air;
+  if (wand && (wand.wandCollapse > 0 || wand.wandSlow > 0)) {
+    const env = applyHqHumanWandStatus(rig, wand, false);
+    if (env.collapseW > 0.01) {
+      shoeShadowAir = Math.max(shoeShadowAir, Math.min(1, env.pelvisW * 1.4));
+    }
+  }
+
+  // Soft grounded per-shoe contact shadows tracking the planted feet (hidden while collapsed on ground)
+  updateHqShoeShadows(rig, shoeShadowAir < 0.55, shoeShadowAir);
+}
+
+// ---------------------------------------------------------------------------
+// AV棒 (Magic Wand) 1s Slow-Shiver & 3-Phase Natural Limp-Collapse Pose Solver
+// Shared across ALL character models (Rigged GLB avatars, Pixel Voxel, Custom)
+// ---------------------------------------------------------------------------
+
+export interface WandStatusAnimState {
+  /** 0..1 remaining slow intensity during the 1.0s slow debuff (0 when normal) */
+  wandSlow: number;
+  /** 0..1 collapse active flag/remaining ratio (>0 while collapsed for 3.0s) */
+  wandCollapse: number;
+  /** 0..3.0 seconds elapsed into the 3.0s collapse */
+  wandCollapseElapsed: number;
+  /** World time in seconds for breathing, micro-shiver & dizzy ring wave motion */
+  timeSec: number;
+}
+
+export interface WandCollapseEnvelope {
+  /** True when either slow or collapse animation is active */
+  active: boolean;
+  /** 0..1 smooth 1s slow shiver intensity (zeroed while collapsed) */
+  slowEnv: number;
+  /** 0..1 master collapse weight */
+  collapseW: number;
+  /** 0..1 staggered knee-buckling weight (leads Phase 1, trails Phase 3) */
+  kneeW: number;
+  /** 0..1 staggered pelvis/hip drop & side-roll weight */
+  pelvisW: number;
+  /** 0..1 staggered spine/torso slump weight */
+  torsoW: number;
+  /** 0..1 staggered limp arm splay weight */
+  armsW: number;
+  /** 0..1 staggered head droop weight (secondary inertia: drops last, lifts last) */
+  headW: number;
+  /** 0..1 weight while lying limp on the ground (Phase 2: 0.48..2.45s) */
+  limpGroundW: number;
+  /** 0..1 Phase 3 arm-brace push-up bell curve peaking ~2.62s */
+  bracePush: number;
+  /** Subtle cushioned settle impulse right as hips meet the ground (~0.40..0.54s) */
+  settleBounce: number;
+  /** Organic ~1.6 Hz heavy breathing wave while limp on ground */
+  breath: number;
+  /** High-frequency (~19-22 Hz) tingle micro-shiver X/Y/Z components */
+  shiverX: number;
+  shiverY: number;
+  shiverZ: number;
+  /** Low-frequency head wobble for weakened slow state */
+  headWobble: number;
+  /** 0..1 motorcycle side-tilt weight (~22 deg) while collapsed in riding mode */
+  bikeTiltW: number;
+  /** 0..1 smooth sideways off-saddle slide arc for riding collapse */
+  slideOutT: number;
+  /** 0..1 opacity/visibility envelope for pinkish-white dizzy/tingle wave rings */
+  dizzyAlpha: number;
+}
+
+export function createWandCollapseEnvelope(): WandCollapseEnvelope {
+  return {
+    active: false,
+    slowEnv: 0,
+    collapseW: 0,
+    kneeW: 0,
+    pelvisW: 0,
+    torsoW: 0,
+    armsW: 0,
+    headW: 0,
+    limpGroundW: 0,
+    bracePush: 0,
+    settleBounce: 0,
+    breath: 0,
+    shiverX: 0,
+    shiverY: 0,
+    shiverZ: 0,
+    headWobble: 0,
+    bikeTiltW: 0,
+    slideOutT: 0,
+    dizzyAlpha: 0,
+  };
+}
+
+function cubicInOut01(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / Math.max(0.0001, edge1 - edge0));
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) * 0.5;
+}
+
+const _sharedWandEnv = createWandCollapseEnvelope();
+
+/**
+ * Evaluates staggered anatomical weights for the 3-phase limp-collapse (0..3.0s)
+ * and 1s slow-shiver state. Zero allocations when `out` is provided.
+ *
+ * Phase 1 (0.00s - 0.48s): Knees buckle first -> pelvis sinks & rolls -> torso curls -> arms splay -> head droops last.
+ * Phase 2 (0.48s - 2.45s): Limp on ground with ~1.6 Hz heavy breathing + decaying residual micro-shiver + dizzy rings.
+ * Phase 3 (2.45s - 3.00s): Arms brace & push off ground -> pelvis/torso rise -> knees unbend -> head raises last -> 0 at 3.00s.
+ */
+export function evaluateWandCollapseEnvelope(
+  wandSlow: number,
+  wandCollapse: number,
+  wandCollapseElapsed: number | undefined,
+  timeSec: number,
+  out: WandCollapseEnvelope = _sharedWandEnv
+): WandCollapseEnvelope {
+  const collapseActive = wandCollapse > 0.0001;
+  const rawSlow = !collapseActive && wandSlow > 0.0001 ? clamp01(wandSlow) : 0;
+  // Crisp punchy onset for 1s slow with smooth tail fade
+  const slowEnv = rawSlow > 0 ? Math.pow(rawSlow, 0.58) : 0;
+
+  if (!collapseActive && slowEnv <= 0) {
+    out.active = false;
+    out.slowEnv = 0;
+    out.collapseW = 0;
+    out.kneeW = 0;
+    out.pelvisW = 0;
+    out.torsoW = 0;
+    out.armsW = 0;
+    out.headW = 0;
+    out.limpGroundW = 0;
+    out.bracePush = 0;
+    out.settleBounce = 0;
+    out.breath = 0;
+    out.shiverX = 0;
+    out.shiverY = 0;
+    out.shiverZ = 0;
+    out.headWobble = 0;
+    out.bikeTiltW = 0;
+    out.slideOutT = 0;
+    out.dizzyAlpha = 0;
+    return out;
+  }
+
+  out.active = true;
+  out.slowEnv = slowEnv;
+
+  // Derive elapsed cleanly even if a remote sync packet only supplied remaining ratio `wandCollapse`
+  const e = collapseActive
+    ? Math.max(
+        0,
+        Math.min(
+          3.0,
+          wandCollapseElapsed !== undefined && Number.isFinite(wandCollapseElapsed)
+            ? wandCollapseElapsed
+            : (1 - clamp01(wandCollapse)) * 3.0
+        )
+      )
+    : 0;
+
+  if (collapseActive) {
+    // Staggered anatomical chain for Phase 1 fall (0..0.48s) and Phase 3 push-up recovery (2.45..3.00s)
+    const kneeDown = cubicInOut01(0.0, 0.24, e);
+    const pelvisDown = cubicInOut01(0.06, 0.42, e);
+    const torsoDown = cubicInOut01(0.10, 0.46, e);
+    const armsDown = cubicInOut01(0.12, 0.48, e);
+    const headDown = cubicInOut01(0.15, 0.52, e);
+
+    const armsUp = 1 - cubicInOut01(2.45, 2.86, e);
+    const pelvisUp = 1 - cubicInOut01(2.50, 2.94, e);
+    const torsoUp = 1 - cubicInOut01(2.54, 2.96, e);
+    const kneeUp = 1 - cubicInOut01(2.56, 2.98, e);
+    const headUp = 1 - cubicInOut01(2.62, 3.0, e);
+
+    out.kneeW = Math.min(kneeDown, kneeUp);
+    out.pelvisW = Math.min(pelvisDown, pelvisUp);
+    out.torsoW = Math.min(torsoDown, torsoUp);
+    out.armsW = Math.min(armsDown, armsUp);
+    out.headW = Math.min(headDown, headUp);
+    out.collapseW = Math.max(out.kneeW, out.pelvisW, out.torsoW, out.armsW, out.headW);
+
+    // Limp-on-ground plateau (0.44..2.48s)
+    const limpIn = smoothstep01(0.38, 0.56, e);
+    const limpOut = 1 - smoothstep01(2.38, 2.58, e);
+    out.limpGroundW = limpIn * limpOut;
+
+    // Subtle soft-tissue cushioned settle right when hips/shoulder touch asphalt (~0.38..0.54s)
+    if (e > 0.38 && e < 0.54) {
+      const st = (e - 0.38) / 0.16;
+      out.settleBounce = Math.sin(st * Math.PI) * 0.055;
+    } else {
+      out.settleBounce = 0;
+    }
+
+    // Phase 3 arm-brace push-up bell curve (2.45..2.80s, peaks ~2.62s)
+    if (e > 2.45 && e < 2.82) {
+      const bt = (e - 2.45) / 0.37;
+      out.bracePush = Math.sin(bt * Math.PI);
+    } else {
+      out.bracePush = 0;
+    }
+
+    // Natural ~1.6 Hz heavy breathing (asymmetric inhale/exhale) while slumped on ground
+    const bOmega = timeSec * (Math.PI * 2 * 1.6);
+    out.breath = (0.72 * Math.sin(bOmega) + 0.24 * Math.sin(bOmega * 2 - 0.55)) * out.limpGroundW;
+
+    // Residual post-vibration micro-shiver (~19-21 Hz) gently subsiding during Phase 2
+    const residualDecay = 1 - 0.52 * clamp01((e - 0.48) / 1.97);
+    const episodic = 0.55 + 0.45 * Math.sin(timeSec * 3.4);
+    const resAmp = out.limpGroundW * residualDecay * episodic * 0.52 + (1 - out.limpGroundW) * out.collapseW * 0.22;
+    out.shiverX = Math.sin(timeSec * 124.0) * resAmp;
+    out.shiverY = Math.sin(timeSec * 116.0 + 1.3) * resAmp;
+    out.shiverZ = Math.cos(timeSec * 136.0 + 0.8) * resAmp;
+    out.headWobble = Math.sin(timeSec * 2.4) * out.limpGroundW;
+
+    // Riding-mode bike lean (~22 deg) & smooth off-saddle sideways slide arc
+    const slideIn = cubicInOut01(0.03, 0.44, e);
+    const slideOut = 1 - cubicInOut01(2.48, 2.96, e);
+    out.slideOutT = Math.min(slideIn, slideOut);
+    const tiltIn = cubicInOut01(0.05, 0.48, e);
+    const tiltOut = 1 - cubicInOut01(2.46, 2.98, e);
+    out.bikeTiltW = Math.min(tiltIn, tiltOut);
+
+    // Dizzy wave rings smoothly fade in during Phase 1 and fade out cleanly during Phase 3
+    const dizzyIn = smoothstep01(0.18, 0.52, e);
+    const dizzyOut = 1 - smoothstep01(2.42, 2.88, e);
+    out.dizzyAlpha = dizzyIn * dizzyOut;
+  } else {
+    // 1s Slow Shiver state (hits 1..4)
+    out.collapseW = 0;
+    out.kneeW = 0;
+    out.pelvisW = 0;
+    out.torsoW = 0;
+    out.armsW = 0;
+    out.headW = 0;
+    out.limpGroundW = 0;
+    out.bracePush = 0;
+    out.settleBounce = 0;
+    out.breath = 0;
+    out.bikeTiltW = 0;
+    out.slideOutT = 0;
+    // High-frequency ~19-22 Hz tingle shiver
+    out.shiverX = Math.sin(timeSec * 126.0) * slowEnv;
+    out.shiverY = Math.sin(timeSec * 118.0 + 1.6) * slowEnv;
+    out.shiverZ = Math.cos(timeSec * 138.0 + 0.9) * slowEnv;
+    out.headWobble = Math.sin(timeSec * 14.5) * slowEnv;
+    out.dizzyAlpha = slowEnv * 0.52;
+  }
+
+  return out;
+}
+
+const _tmpWandTargetQ = new THREE.Quaternion();
+const _tmpWandEuler = new THREE.Euler();
+const _tmpWandGroundPt = new THREE.Vector3();
+
+function slerpBoneEulerTarget(
+  rig: HqHumanRig,
+  name: string,
+  rx: number,
+  ry: number,
+  rz: number,
+  weight: number
+): void {
+  if (weight <= 0.0001) return;
+  const key = name.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const b = rig.bones[key];
+  const rq = rig.restQuats[key];
+  if (!b || !rq) return;
+  _tmpWandEuler.set(rx, ry, rz, 'XYZ');
+  _tmpWandTargetQ.setFromEuler(_tmpWandEuler);
+  _tmpWandTargetQ.premultiply(rq);
+  if (weight >= 0.999) {
+    b.quaternion.copy(_tmpWandTargetQ);
+  } else {
+    b.quaternion.slerp(_tmpWandTargetQ, weight);
+  }
+}
+
+function applyBoneEulerAdditive(
+  rig: HqHumanRig,
+  name: string,
+  rx: number,
+  ry: number,
+  rz: number
+): void {
+  const key = name.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const b = rig.bones[key];
+  if (!b) return;
+  _tmpWandEuler.set(rx, ry, rz, 'XYZ');
+  _tmpWandTargetQ.setFromEuler(_tmpWandEuler);
+  b.quaternion.multiply(_tmpWandTargetQ);
+}
+
+const _GROUND_CONTACT_BONES: readonly { key: string; radius: number }[] = [
+  { key: 'hips', radius: 0.145 },
+  { key: 'torso', radius: 0.145 },
+  { key: 'chest', radius: 0.155 },
+  { key: 'head', radius: 0.175 },
+  { key: 'upperlegr', radius: 0.10 },
+  { key: 'upperlegl', radius: 0.10 },
+  { key: 'lowerlegr', radius: 0.085 },
+  { key: 'lowerlegl', radius: 0.085 },
+  { key: 'footr', radius: 0.065 },
+  { key: 'footl', radius: 0.065 },
+  { key: 'lowerarmr', radius: 0.06 },
+  { key: 'handr', radius: 0.055 },
+];
+
+/**
+ * Computes the Head bone's current position in `rig.root` local space so floating
+ * dizzy/tingle wave rings track directly above the character's head even while slumped on ground.
+ */
+export function getHqHumanHeadLocalPos(rig: HqHumanRig, out: THREE.Vector3): boolean {
+  const head = rig.bones['head'] ?? rig.bones['neck'] ?? rig.bones['chest'];
+  if (!head) return false;
+  rig.root.updateMatrixWorld(true);
+  head.getWorldPosition(out);
+  rig.root.worldToLocal(out);
+  return true;
+}
+
+/**
+ * Applies physically-grounded 1s Slow-Shiver OR 3-Phase Organic Limp-Collapse
+ * directly onto any rigged GLB `HqHumanRig` (`avatar_0..11.glb` & `character_human.glb`),
+ * with bone-sampled ground clamping so the character rests cleanly ON the asphalt (zero clipping, zero floating).
+ */
+export function applyHqHumanWandStatus(
+  rig: HqHumanRig,
+  wand: WandStatusAnimState | undefined,
+  isRiding: boolean,
+  envOut: WandCollapseEnvelope = _sharedWandEnv
+): WandCollapseEnvelope {
+  const env = evaluateWandCollapseEnvelope(
+    wand?.wandSlow ?? 0,
+    wand?.wandCollapse ?? 0,
+    wand?.wandCollapseElapsed,
+    wand?.timeSec ?? 0,
+    envOut
+  );
+  if (!env.active) return env;
+
+  // --- A. 1-SECOND SLOW SHIVER STATE (hits 1..4) ---
+  if (env.collapseW <= 0.0001 && env.slowEnv > 0.0001) {
+    const s = env.slowEnv;
+    const sx = env.shiverX;
+    const sy = env.shiverY;
+    const sz = env.shiverZ;
+    const wob = env.headWobble;
+
+    // Subtle knee-weakened crouch & torso hunch + 19-22 Hz tingle micro-tremor
+    applyBoneEulerAdditive(rig, 'Hips', 0.08 * s, sy * 0.025, sz * 0.032);
+    applyBoneEulerAdditive(rig, 'Abdomen', 0.07 * s + sx * 0.02, sy * 0.022, sz * 0.028);
+    applyBoneEulerAdditive(rig, 'Torso', 0.11 * s + sx * 0.032, sy * 0.028, sz * 0.042);
+    applyBoneEulerAdditive(rig, 'Chest', 0.08 * s + sx * 0.036, -sy * 0.025, sz * 0.038);
+    applyBoneEulerAdditive(rig, 'Neck', 0.09 * s + sx * 0.03, wob * 0.06, wob * 0.07 + sz * 0.04);
+    applyBoneEulerAdditive(rig, 'Head', 0.15 * s + sx * 0.055, wob * 0.14, wob * 0.15 + sz * 0.065);
+
+    if (!isRiding) {
+      // Weakened knees soften & dip gently on foot
+      applyBoneEulerAdditive(rig, 'UpperLeg.L', -0.04 * s, 0, 0.18 * s + sx * 0.022);
+      applyBoneEulerAdditive(rig, 'LowerLeg.L', 0.34 * s, 0, 0);
+      applyBoneEulerAdditive(rig, 'UpperLeg.R', -0.04 * s, 0, -0.18 * s - sx * 0.022);
+      applyBoneEulerAdditive(rig, 'LowerLeg.R', 0.34 * s, 0, 0);
+      rig.model.position.y -= 0.075 * s;
+    }
+
+    // Arms tremble & draw slightly weak
+    applyBoneEulerAdditive(rig, 'UpperArm.L', 0.12 * s + sx * 0.055, -0.08 * s, -0.14 * s + sz * 0.05);
+    applyBoneEulerAdditive(rig, 'LowerArm.L', 0, 0, -0.22 * s + sz * 0.065);
+    applyBoneEulerAdditive(rig, 'Hand.L', sx * 0.09, 0, sz * 0.09);
+
+    applyBoneEulerAdditive(rig, 'UpperArm.R', 0.12 * s - sx * 0.055, 0.08 * s, 0.14 * s - sz * 0.05);
+    applyBoneEulerAdditive(rig, 'LowerArm.R', 0, 0, 0.22 * s - sz * 0.065);
+    applyBoneEulerAdditive(rig, 'Hand.R', -sx * 0.09, 0, -sz * 0.09);
+
+    // Micro lateral shiver jitter in root-local X
+    rig.model.position.x += sx * 0.014;
+    return env;
+  }
+
+  // --- B. 3-PHASE NATURAL LIMP COLLAPSE (0.00s - 3.00s) ---
+  const kw = env.kneeW;
+  const pw = env.pelvisW;
+  const tw = env.torsoW;
+  const aw = env.armsW;
+  const hw = env.headW;
+  const brace = env.bracePush;
+  const breath = env.breath;
+  const sx = env.shiverX;
+  const sz = env.shiverZ;
+  const limp = env.limpGroundW;
+  const settle = env.settleBounce;
+
+  // 1. Pelvis / Hips: knees buckle vertically FIRST, then hips settle & roll naturally (~76 deg) onto right hip/side
+  //    in a relaxed 3/4 side-front slump (NEVER a rigid wooden plank!)
+  const hipPitch = 0.38 - brace * 0.18 + settle * 0.5;
+  const hipYaw = -0.22;
+  const hipRoll = 1.32 - brace * 0.26 + settle * 0.4;
+  slerpBoneEulerTarget(rig, 'Hips', hipPitch, hipYaw, hipRoll, pw);
+
+  // 2. Spine chain: organic forward curl & side sag + 1.6 Hz heavy breathing chest expansion + Phase 3 push-up arch
+  slerpBoneEulerTarget(
+    rig,
+    'Abdomen',
+    0.24 - brace * 0.12 + breath * 0.032,
+    0.10,
+    0.08 + sz * 0.015,
+    tw
+  );
+  slerpBoneEulerTarget(
+    rig,
+    'Torso',
+    0.34 - brace * 0.22 + breath * 0.055 + sx * 0.018,
+    0.16,
+    0.12 + sz * 0.022,
+    tw
+  );
+  slerpBoneEulerTarget(
+    rig,
+    'Chest',
+    0.22 - brace * 0.16 + breath * 0.072 + sx * 0.022,
+    0.12,
+    0.06 + sz * 0.022,
+    tw
+  );
+
+  // 3. Neck & Head: secondary inertia droop (drops last, raises last) + subtle drowsy breathing & residual micro-shiver
+  slerpBoneEulerTarget(
+    rig,
+    'Neck',
+    0.22 - brace * 0.14 - breath * 0.022 + sx * 0.032,
+    -0.16,
+    0.22 + sz * 0.035,
+    hw
+  );
+  slerpBoneEulerTarget(
+    rig,
+    'Head',
+    0.30 - brace * 0.20 - breath * 0.036 + sx * 0.06,
+    -0.30 + env.headWobble * 0.055,
+    0.34 + sz * 0.065,
+    hw
+  );
+
+  // 4. Legs: buckle FIRST with cubic ease-in-out, then rest asymmetrically bent & relaxed on the asphalt
+  //    Right leg (bottom leg on ground): ~48 deg forward thigh, ~86 deg relaxed knee bend
+  //    Left leg (top leg): slightly more curled forward (~58 deg thigh, ~102 deg knee bend) -> zero leg clipping!
+  const earlyKneelR = (1 - pw) * 0.25;
+  slerpBoneEulerTarget(
+    rig,
+    'UpperLeg.R',
+    -0.22 - earlyKneelR * 0.2,
+    0.14 * pw,
+    -(0.72 + 0.12 * pw - brace * 0.12),
+    kw
+  );
+  slerpBoneEulerTarget(rig, 'LowerLeg.R', 1.48 + earlyKneelR * 0.45 - brace * 0.18, 0, 0, kw);
+  slerpBoneEulerTarget(rig, 'Foot.R', 0.44 * pw + 0.15 * (1 - pw), 0, 0, kw);
+
+  slerpBoneEulerTarget(
+    rig,
+    'UpperLeg.L',
+    -0.34 - earlyKneelR * 0.22,
+    -0.18 * pw,
+    0.96 - brace * 0.16,
+    kw
+  );
+  slerpBoneEulerTarget(rig, 'LowerLeg.L', 1.74 + earlyKneelR * 0.35 - brace * 0.22, 0, 0, kw);
+  slerpBoneEulerTarget(rig, 'Foot.L', 0.48 * pw + 0.15 * (1 - pw), 0, 0, kw);
+
+  // 5. Arms: drop limply outward to break the slump & rest on the ground; pull under chest to brace/push up in Phase 3!
+  //    Right arm (bottom/ground-side arm): extends forward-outward along asphalt, elbow gently bent
+  const armR_rx = lerpNum(-0.46, -0.78, brace) + breath * 0.025;
+  const armR_ry = lerpNum(-0.18, 0.14, brace);
+  const armR_rz = lerpNum(0.84, 1.06, brace);
+  slerpBoneEulerTarget(rig, 'UpperArm.R', armR_rx, armR_ry, armR_rz, aw);
+  slerpBoneEulerTarget(rig, 'LowerArm.R', 0, 0.24 * (1 - brace), 0.58 + brace * 0.42 + sz * 0.04, aw);
+  slerpBoneEulerTarget(rig, 'Hand.R', sx * 0.11, 0, -0.18 * limp + sz * 0.12, aw);
+
+  //    Left arm (top arm): draped limply forward-down toward asphalt ahead of chest, gently heaving with breath
+  const armL_rx = lerpNum(-0.76, -0.58, brace) + breath * 0.065;
+  const armL_ry = lerpNum(0.24, -0.18, brace);
+  const armL_rz = lerpNum(-0.72, -1.04, brace);
+  slerpBoneEulerTarget(rig, 'UpperArm.L', armL_rx, armL_ry, armL_rz, aw);
+  slerpBoneEulerTarget(rig, 'LowerArm.L', 0, -0.22 * (1 - brace), -0.56 - brace * 0.48 - sz * 0.04, aw);
+  slerpBoneEulerTarget(rig, 'Hand.L', -sx * 0.11, 0, 0.18 * limp - sz * 0.12, aw);
+
+  // Relax fingers slightly limp while collapsed on ground
+  if (limp > 0.05) {
+    const gripRelax = lerpNum(0.55, 0.12, limp);
+    setHqHumanGrip(rig, gripRelax, isRiding ? 0.35 : gripRelax);
+  }
+
+  // 6. Exact Ground-Contact Vertical Solver (zero asphalt clipping, zero floating across ALL GLB avatars!)
+  //    First apply smooth expected drop during knee buckling & hip roll, then measure actual lowest bone
+  //    in `rig.root` local space and pin the lowest anatomical surface cleanly at y = 0.015m!
+  const origModelY = rig.model.position.y;
+  const buckleDrop = -0.24 * kw * (1 - pw) - 0.66 * pw - settle * 0.25 + brace * 0.14;
+  rig.model.position.y = lerpNum(origModelY, buckleDrop, Math.max(kw, pw));
+  rig.model.position.x = sx * 0.008 * limp;
+  rig.model.scale.set(1, 1, 1);
+
+  // Ground lock ramps cleanly to 1.0 as soon as knees buckle (on-foot) or as rider lands beside bike (riding)
+  const groundLockW = isRiding ? smoothstep01(0.18, 0.82, pw) : clamp01(Math.max(kw, pw));
+  if (groundLockW > 0.01) {
+    rig.root.updateMatrixWorld(true);
+    let minSurfaceY = Infinity;
+    for (let i = 0; i < _GROUND_CONTACT_BONES.length; i++) {
+      const entry = _GROUND_CONTACT_BONES[i];
+      const b = rig.bones[entry.key];
+      if (!b) continue;
+      b.getWorldPosition(_tmpWandGroundPt);
+      rig.root.worldToLocal(_tmpWandGroundPt);
+      const surfaceY = _tmpWandGroundPt.y - entry.radius;
+      if (surfaceY < minSurfaceY) {
+        minSurfaceY = surfaceY;
+      }
+    }
+    if (Number.isFinite(minSurfaceY)) {
+      const targetGroundY = 0.015;
+      const correction = (targetGroundY - minSurfaceY) * groundLockW;
+      rig.model.position.y += correction;
+    }
+  }
+
+  return env;
+}
+
+// ---------------------------------------------------------------------------
+// Pinkish-White Dizzy / Tingle Wave Rings Effect (shared by Riding & On-Foot)
+// ---------------------------------------------------------------------------
+
+let _wandRingGeoOuter: THREE.TorusGeometry | null = null;
+let _wandRingGeoMid: THREE.TorusGeometry | null = null;
+let _wandRingGeoInner: THREE.TorusGeometry | null = null;
+let _wandSparkGeo: THREE.OctahedronGeometry | null = null;
+
+function getWandDizzyGeos() {
+  if (!_wandRingGeoOuter) {
+    _wandRingGeoOuter = new THREE.TorusGeometry(0.31, 0.014, 8, 28);
+    _wandRingGeoOuter.rotateX(Math.PI / 2);
+    _wandRingGeoMid = new THREE.TorusGeometry(0.23, 0.012, 8, 24);
+    _wandRingGeoMid.rotateX(Math.PI / 2);
+    _wandRingGeoInner = new THREE.TorusGeometry(0.15, 0.010, 8, 20);
+    _wandRingGeoInner.rotateX(Math.PI / 2);
+    _wandSparkGeo = new THREE.OctahedronGeometry(0.032, 0);
+  }
+  return {
+    outer: _wandRingGeoOuter,
+    mid: _wandRingGeoMid!,
+    inner: _wandRingGeoInner!,
+    spark: _wandSparkGeo!,
+  };
+}
+
+/**
+ * Delicate floating pinkish-white dizzy / tingle wave rings + orbiting pastel sparkles
+ * that hover gently above the character's head during 1s slow-shiver and 3s limp collapse.
+ */
+export class WandDizzyEffect {
+  readonly group = new THREE.Group();
+  private readonly rings: THREE.Mesh[];
+  private readonly ringMats: THREE.MeshBasicMaterial[];
+  private readonly sparks: THREE.Mesh[];
+  private readonly sparkMat: THREE.MeshBasicMaterial;
+
+  constructor() {
+    const geos = getWandDizzyGeos();
+    const ringSpecs = [
+      { geo: geos.inner, color: 0xfff3f8 },
+      { geo: geos.mid, color: 0xffb8d4 },
+      { geo: geos.outer, color: 0xffd9ea },
+    ] as const;
+
+    this.rings = [];
+    this.ringMats = [];
+    for (let i = 0; i < ringSpecs.length; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: ringSpecs[i].color,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        fog: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const mesh = new THREE.Mesh(ringSpecs[i].geo, mat);
+      mesh.renderOrder = 10;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.rings.push(mesh);
+      this.ringMats.push(mat);
+    }
+
+    this.sparkMat = new THREE.MeshBasicMaterial({
+      color: 0xffe6f2,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.sparks = [];
+    for (let i = 0; i < 3; i++) {
+      const sp = new THREE.Mesh(geos.spark, this.sparkMat);
+      sp.renderOrder = 11;
+      sp.frustumCulled = false;
+      this.group.add(sp);
+      this.sparks.push(sp);
+    }
+
+    this.group.visible = false;
+  }
+
+  update(env: WandCollapseEnvelope, headX: number, headY: number, headZ: number, timeSec: number): void {
+    const alpha = env.dizzyAlpha;
+    if (!env.active || alpha <= 0.01) {
+      this.group.visible = false;
+      return;
+    }
+
+    this.group.visible = true;
+    const isCollapse = env.collapseW > 0.01;
+    // Hover cleanly above the character's head (slightly lower & tighter during slow-shiver, airy floating wave rings during collapse)
+    const hoverY = isCollapse ? 0.30 : 0.24;
+    this.group.position.set(headX, headY + hoverY, headZ);
+
+    for (let i = 0; i < this.rings.length; i++) {
+      const ring = this.rings[i];
+      const mat = this.ringMats[i];
+      // Continuous soft upward-rippling tingle wave phase per ring
+      const speed = isCollapse ? 1.35 : 2.8;
+      const cycle = (timeSec * speed + i / this.rings.length) % 1;
+      const fadeWave = Math.sin(cycle * Math.PI);
+      const scale = isCollapse ? 0.65 + cycle * 0.72 : 0.72 + cycle * 0.42;
+      ring.scale.set(scale, 1, scale);
+      ring.position.set(
+        Math.sin(timeSec * 3.4 + i * 2.1) * (isCollapse ? 0.045 : 0.025),
+        (cycle - 0.35) * (isCollapse ? 0.34 : 0.22),
+        Math.cos(timeSec * 3.1 + i * 1.9) * (isCollapse ? 0.045 : 0.025)
+      );
+      ring.rotation.set(
+        Math.sin(timeSec * 2.6 + i * 1.4) * 0.16,
+        timeSec * (1.8 + i * 0.45),
+        Math.cos(timeSec * 2.3 + i * 1.7) * 0.16
+      );
+      mat.opacity = alpha * fadeWave * (isCollapse ? 0.78 : 0.56);
+    }
+
+    this.sparkMat.opacity = alpha * (isCollapse ? 0.88 : 0.65);
+    for (let i = 0; i < this.sparks.length; i++) {
+      const sp = this.sparks[i];
+      const ang = timeSec * (isCollapse ? 3.2 : 5.6) + (i * Math.PI * 2) / this.sparks.length;
+      const rad = (isCollapse ? 0.30 : 0.25) + Math.sin(timeSec * 4.2 + i) * 0.04;
+      sp.position.set(
+        Math.cos(ang) * rad,
+        0.04 + Math.sin(timeSec * 5.0 + i * 2.1) * 0.075,
+        Math.sin(ang) * rad
+      );
+      const s = 0.75 + 0.35 * Math.sin(timeSec * 9.0 + i * 1.9);
+      sp.scale.setScalar(s);
+      sp.rotation.set(timeSec * 3.5, ang, timeSec * 2.2);
+    }
+  }
+
+  dispose(): void {
+    for (const m of this.ringMats) m.dispose();
+    this.sparkMat.dispose();
+  }
 }
 
 export function cloneHqDeliveryBox(

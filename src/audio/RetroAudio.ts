@@ -189,6 +189,42 @@ const SKILL_SFX_KINDS = [
   'relic_upgrade',
 ] as const;
 
+type WandVoiceKey =
+  | 'wand_slow_1'
+  | 'wand_slow_2'
+  | 'wand_slow_3'
+  | 'wand_collapse_1'
+  | 'wand_collapse_2';
+
+const WAND_SLOW_VOICE_KEYS: readonly WandVoiceKey[] = [
+  'wand_slow_1',
+  'wand_slow_2',
+  'wand_slow_3',
+];
+
+const WAND_COLLAPSE_VOICE_KEYS: readonly WandVoiceKey[] = [
+  'wand_collapse_1',
+  'wand_collapse_2',
+];
+
+const WAND_VOICE_MANIFEST: Record<WandVoiceKey, string> = {
+  wand_slow_1: 'wand_slow_1.mp3',
+  wand_slow_2: 'wand_slow_2.mp3',
+  wand_slow_3: 'wand_slow_3.mp3',
+  wand_collapse_1: 'wand_collapse_1.mp3',
+  wand_collapse_2: 'wand_collapse_2.mp3',
+};
+
+/**
+ * ElevenLabs-generated wand vocal samples in `public/sfx/` (`wand_slow_1..3.mp3` &
+ * `wand_collapse_1..2.mp3`), with automatic formant-synthesized WebAudio fallback
+ * if any file is still loading or fails to decode.
+ */
+const ENABLED_WAND_VOICE_KEYS: readonly WandVoiceKey[] = [
+  ...WAND_SLOW_VOICE_KEYS,
+  ...WAND_COLLAPSE_VOICE_KEYS,
+];
+
 interface SamplePlayOptions {
   volume?: number;
   rate?: number;
@@ -266,16 +302,24 @@ export class RetroAudio {
   private smoothWeatherLevel = 0;
 
   private noiseBuffer: AudioBuffer | null = null;
+  private pinkNoiseBuffer: AudioBuffer | null = null;
   private skillSynth = new SkillAudioSynth();
 
   // Lazy non-blocking studio sample bank (CC0 Freesound SFX curated via vibe-motion/sound)
   private samples = new Map<SfxKey, AudioBuffer>();
   private skillSamples = new Map<string, AudioBuffer>();
+  private wandVoiceSamples = new Map<WandVoiceKey, AudioBuffer>();
   private preloadStarted = false;
   private lastPlayedMs = new Map<SfxKey, number>();
   private lastSkillPlayedMs = new Map<string, number>();
+  private lastWandVoicePlayedMs = new Map<WandVoiceKey, number>();
   private lastAttackVoiceMs = -1e9;
   private lastHurtVoiceMs = -1e9;
+  private lastWandBuzzMs = -1e9;
+  private lastWandSlowVoiceMs = -1e9;
+  private lastWandCollapseVoiceMs = -1e9;
+  private lastWandSlowIdx = -1;
+  private lastWandCollapseIdx = -1;
   private footstepParity = 1;
 
   private muted = false;
@@ -333,6 +377,30 @@ export class RetroAudio {
           data[i] = Math.random() * 2 - 1;
         }
         this.noiseBuffer = buf;
+
+        // Shared 2-second warm 1/f pink noise buffer (Paul Kellet filter) for breathy vocal aspiration & cloth rustle
+        const pinkBuf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+        const pinkData = pinkBuf.getChannelData(0);
+        let b0 = 0;
+        let b1 = 0;
+        let b2 = 0;
+        let b3 = 0;
+        let b4 = 0;
+        let b5 = 0;
+        let b6 = 0;
+        for (let i = 0; i < sampleCount; i++) {
+          const white = Math.random() * 2 - 1;
+          b0 = 0.99886 * b0 + white * 0.0555179;
+          b1 = 0.99332 * b1 + white * 0.0750759;
+          b2 = 0.969 * b2 + white * 0.153852;
+          b3 = 0.8665 * b3 + white * 0.3104856;
+          b4 = 0.55 * b4 + white * 0.5329522;
+          b5 = -0.7616 * b5 - white * 0.016898;
+          const pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+          b6 = white * 0.115926;
+          pinkData[i] = clamp(pink * 0.11, -0.95, 0.95);
+        }
+        this.pinkNoiseBuffer = pinkBuf;
 
         // Warm analog saturation + dual-stage tone sculpting for continuous motorcycle engine
         // oversample='none' cuts DSP CPU by ~45% on budget hardware (lowpass filter tames harmonics cleanly)
@@ -520,6 +588,33 @@ export class RetroAudio {
 
     // Load the 24 elemental skill & relic samples asynchronously right after core SFX
     void this.preloadSkillSamples();
+    // Optionally preload ElevenLabs wand vocal MP3s when enabled in ENABLED_WAND_VOICE_KEYS
+    void this.preloadWandVoiceSamples();
+  }
+
+  private async preloadWandVoiceSamples(
+    keys: readonly WandVoiceKey[] = ENABLED_WAND_VOICE_KEYS
+  ): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx || keys.length === 0) return;
+
+    await Promise.allSettled(
+      keys.map(async (key) => {
+        if (this.wandVoiceSamples.has(key)) return;
+        try {
+          const res = await fetch(resolveSfxUrl(WAND_VOICE_MANIFEST[key]), {
+            cache: 'force-cache',
+          });
+          if (!res.ok) return;
+          const raw = await res.arrayBuffer();
+          if (!this.ctx) return;
+          const decoded = await this.ctx.decodeAudioData(raw.slice(0));
+          this.wandVoiceSamples.set(key, decoded);
+        } catch {
+          // Silently retain formant-synthesized WebAudio voice fallback
+        }
+      })
+    );
   }
 
   private async preloadSkillSamples(): Promise<void> {
@@ -1228,9 +1323,1088 @@ export class RetroAudio {
     osc.stop(now + (ko ? 0.38 : 0.19));
   }
 
-  playSwing(): void {
+  private playWandMotorBuzz(opts: {
+    delay?: number;
+    duration: number;
+    pitchStops: ReadonlyArray<readonly [number, number]>;
+    lfoStops: ReadonlyArray<readonly [number, number]>;
+    pitchWobbleHz: number;
+    amDepth: number;
+    filterStartHz: number;
+    filterPeakHz: number;
+    filterEndHz: number;
+    filterQ: number;
+    gainPeak: number;
+    pan: number;
+    pulseSwells?: ReadonlyArray<readonly [number, number]>;
+  }): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const start = ctx.currentTime + (opts.delay ?? 0);
+    const dur = Math.max(0.12, opts.duration);
+    const end = start + dur;
+    const stopAt = end + 0.03;
+
+    const firstPitch = Math.max(40, opts.pitchStops[0]?.[1] ?? 118);
+    const firstLfo = Math.max(8, opts.lfoStops[0]?.[1] ?? 28);
+
+    // Core electric motor stack: detuned sawtooth + triangle (+3 Hz) + subtle 2nd harmonic
+    const oscSaw = ctx.createOscillator();
+    oscSaw.type = 'sawtooth';
+    oscSaw.frequency.setValueAtTime(firstPitch, start);
+
+    const oscTri = ctx.createOscillator();
+    oscTri.type = 'triangle';
+    oscTri.frequency.setValueAtTime(firstPitch + 3.0, start);
+
+    const oscHarm = ctx.createOscillator();
+    oscHarm.type = 'triangle';
+    oscHarm.frequency.setValueAtTime(firstPitch * 2.0, start);
+
+    for (let i = 1; i < opts.pitchStops.length; i++) {
+      const [frac, hz] = opts.pitchStops[i];
+      const t = start + dur * clamp(frac, 0.02, 1);
+      const safeHz = Math.max(40, hz);
+      oscSaw.frequency.exponentialRampToValueAtTime(safeHz, t);
+      oscTri.frequency.exponentialRampToValueAtTime(safeHz + 3.0, t);
+      oscHarm.frequency.exponentialRampToValueAtTime(safeHz * 2.0, t);
+    }
+
+    const sawGain = ctx.createGain();
+    sawGain.gain.value = 0.56;
+    const triGain = ctx.createGain();
+    triGain.gain.value = 0.58;
+    const harmGain = ctx.createGain();
+    harmGain.gain.value = 0.24;
+
+    const motorMix = ctx.createGain();
+    motorMix.gain.value = 1.0;
+
+    // Warm plastic/silicone casing resonant lowpass + body warmth (never a harsh chiptune beep)
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(opts.filterStartHz, start);
+    lp.frequency.exponentialRampToValueAtTime(opts.filterPeakHz, start + dur * 0.36);
+    lp.frequency.exponentialRampToValueAtTime(opts.filterEndHz, end);
+    lp.Q.value = opts.filterQ;
+
+    const bodyEq = ctx.createBiquadFilter();
+    bodyEq.type = 'peaking';
+    bodyEq.frequency.setValueAtTime(240, start);
+    bodyEq.Q.value = 1.6;
+    bodyEq.gain.value = 3.5;
+
+    // Rapid mechanical motor flutter LFO (26-32 Hz): modulates both AM tremolo & ±6 Hz pitch wobble
+    const lfoOsc = ctx.createOscillator();
+    lfoOsc.type = 'sine';
+    lfoOsc.frequency.setValueAtTime(firstLfo, start);
+    for (let i = 1; i < opts.lfoStops.length; i++) {
+      const [frac, hz] = opts.lfoStops[i];
+      lfoOsc.frequency.linearRampToValueAtTime(Math.max(8, hz), start + dur * clamp(frac, 0.02, 1));
+    }
+
+    const lfoPitchGain = ctx.createGain();
+    lfoPitchGain.gain.value = opts.pitchWobbleHz;
+    const lfoHarmPitchGain = ctx.createGain();
+    lfoHarmPitchGain.gain.value = opts.pitchWobbleHz * 2.0;
+
+    lfoOsc.connect(lfoPitchGain);
+    lfoPitchGain.connect(oscSaw.frequency);
+    lfoPitchGain.connect(oscTri.frequency);
+    lfoOsc.connect(lfoHarmPitchGain);
+    lfoHarmPitchGain.connect(oscHarm.frequency);
+
+    const amDepth = clamp(opts.amDepth, 0.05, 0.42);
+    const amGain = ctx.createGain();
+    amGain.gain.setValueAtTime(1.0 - amDepth, start);
+    const lfoAmpGain = ctx.createGain();
+    lfoAmpGain.gain.value = amDepth;
+    lfoOsc.connect(lfoAmpGain);
+    lfoAmpGain.connect(amGain.gain);
+
+    // Overall macro envelope with optional subtle "嗡—嗡—嗡—" pulse swells
+    const envGain = ctx.createGain();
+    envGain.gain.setValueAtTime(0.001, start);
+    envGain.gain.linearRampToValueAtTime(opts.gainPeak, start + 0.022);
+    if (opts.pulseSwells && opts.pulseSwells.length > 0) {
+      for (let i = 0; i < opts.pulseSwells.length; i++) {
+        const [frac, mult] = opts.pulseSwells[i];
+        envGain.gain.linearRampToValueAtTime(
+          Math.max(0.002, opts.gainPeak * mult),
+          start + dur * clamp(frac, 0.06, 0.94)
+        );
+      }
+    }
+    envGain.gain.exponentialRampToValueAtTime(0.0001, end);
+    envGain.gain.linearRampToValueAtTime(0, end + 0.015);
+
+    oscSaw.connect(sawGain);
+    oscTri.connect(triGain);
+    oscHarm.connect(harmGain);
+    sawGain.connect(motorMix);
+    triGain.connect(motorMix);
+    harmGain.connect(motorMix);
+    motorMix.connect(lp);
+    lp.connect(bodyEq);
+    bodyEq.connect(amGain);
+    amGain.connect(envGain);
+
+    let panner: StereoPannerNode | null = null;
+    if (typeof ctx.createStereoPanner === 'function') {
+      panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(clamp(opts.pan, -1, 1), start);
+      envGain.connect(panner);
+      panner.connect(this.sfxBus);
+    } else {
+      envGain.connect(this.sfxBus);
+    }
+
+    oscSaw.onended = () => {
+      try {
+        oscSaw.disconnect();
+        oscTri.disconnect();
+        oscHarm.disconnect();
+        lfoOsc.disconnect();
+        sawGain.disconnect();
+        triGain.disconnect();
+        harmGain.disconnect();
+        motorMix.disconnect();
+        lp.disconnect();
+        bodyEq.disconnect();
+        lfoPitchGain.disconnect();
+        lfoHarmPitchGain.disconnect();
+        lfoAmpGain.disconnect();
+        amGain.disconnect();
+        envGain.disconnect();
+        panner?.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+
+    oscSaw.start(start);
+    oscTri.start(start);
+    oscHarm.start(start);
+    lfoOsc.start(start);
+    oscSaw.stop(stopAt);
+    oscTri.stop(stopAt);
+    oscHarm.stop(stopAt);
+    lfoOsc.stop(stopAt);
+  }
+
+  private playWandSwingBuzz(pan: number): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    if (perfNow - this.lastWandBuzzMs < 55) return;
+    this.lastWandBuzzMs = perfNow;
+
+    // Unmistakable comical electric wand massager "嗡—嗡—嗡—" rev-up/rev-down buzz
+    this.playWandMotorBuzz({
+      duration: 0.42,
+      pitchStops: [
+        [0, 108],
+        [0.32, 148],
+        [0.68, 126],
+        [1.0, 112],
+      ],
+      lfoStops: [
+        [0, 26],
+        [0.35, 32],
+        [1.0, 27],
+      ],
+      pitchWobbleHz: 6.0,
+      amDepth: 0.28,
+      filterStartHz: 460,
+      filterPeakHz: 600,
+      filterEndHz: 480,
+      filterQ: 2.5,
+      gainPeak: 0.44,
+      pan,
+      pulseSwells: [
+        [0.24, 0.82],
+        [0.45, 1.05],
+        [0.68, 0.78],
+        [0.84, 0.92],
+      ],
+    });
+
+    // Subtle soft air whoosh behind the buzzing motor so swings feel kinetic
+    if (this.noiseBuffer) {
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(760, now);
+      bp.frequency.exponentialRampToValueAtTime(320, now + 0.13);
+      bp.Q.value = 1.4;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.09, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxBus);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+        } catch {
+          // Ignore already-disconnected nodes
+        }
+      };
+      src.start(now, Math.random() * 1.2, 0.15);
+    }
+  }
+
+  private playWandHitBuzz(pan: number): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1) Punchy rubbery silicone tap (zero harsh KO blast; blends cleanly with vocal reaction)
+    const bonkOsc = ctx.createOscillator();
+    bonkOsc.type = 'triangle';
+    bonkOsc.frequency.setValueAtTime(330, now);
+    bonkOsc.frequency.exponentialRampToValueAtTime(126, now + 0.04);
+    bonkOsc.frequency.exponentialRampToValueAtTime(178, now + 0.072);
+    bonkOsc.frequency.exponentialRampToValueAtTime(94, now + 0.115);
+
+    const bonkSub = ctx.createOscillator();
+    bonkSub.type = 'sine';
+    bonkSub.frequency.setValueAtTime(215, now);
+    bonkSub.frequency.exponentialRampToValueAtTime(92, now + 0.085);
+
+    const bonkLp = ctx.createBiquadFilter();
+    bonkLp.type = 'lowpass';
+    bonkLp.frequency.setValueAtTime(1080, now);
+    bonkLp.Q.value = 2.0;
+
+    const bonkGain = ctx.createGain();
+    bonkGain.gain.setValueAtTime(0.0001, now);
+    bonkGain.gain.linearRampToValueAtTime(0.34, now + 0.005);
+    bonkGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+    bonkGain.gain.linearRampToValueAtTime(0, now + 0.125);
+
+    bonkOsc.connect(bonkLp);
+    bonkSub.connect(bonkLp);
+    bonkLp.connect(bonkGain);
+
+    let bonkPanner: StereoPannerNode | null = null;
+    if (typeof ctx.createStereoPanner === 'function') {
+      bonkPanner = ctx.createStereoPanner();
+      bonkPanner.pan.setValueAtTime(clamp(pan, -1, 1), now);
+      bonkGain.connect(bonkPanner);
+      bonkPanner.connect(this.sfxBus);
+    } else {
+      bonkGain.connect(this.sfxBus);
+    }
+
+    bonkOsc.onended = () => {
+      try {
+        bonkOsc.disconnect();
+        bonkSub.disconnect();
+        bonkLp.disconnect();
+        bonkGain.disconnect();
+        bonkPanner?.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+
+    bonkOsc.start(now);
+    bonkSub.start(now);
+    bonkOsc.stop(now + 0.135);
+    bonkSub.stop(now + 0.135);
+
+    // Light silicone rubber slap transient
+    if (this.noiseBuffer) {
+      const slapSrc = ctx.createBufferSource();
+      slapSrc.buffer = this.noiseBuffer;
+      const slapBp = ctx.createBiquadFilter();
+      slapBp.type = 'bandpass';
+      slapBp.frequency.setValueAtTime(960, now);
+      slapBp.Q.value = 1.5;
+      const slapGain = ctx.createGain();
+      slapGain.gain.setValueAtTime(0.0001, now);
+      slapGain.gain.linearRampToValueAtTime(0.16, now + 0.003);
+      slapGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.044);
+      slapGain.gain.linearRampToValueAtTime(0, now + 0.05);
+      slapSrc.connect(slapBp);
+      slapBp.connect(slapGain);
+      slapGain.connect(this.sfxBus);
+      slapSrc.onended = () => {
+        try {
+          slapSrc.disconnect();
+          slapBp.disconnect();
+          slapGain.disconnect();
+        } catch {
+          // Ignore already-disconnected nodes
+        }
+      };
+      slapSrc.start(now, Math.random() * 1.2, 0.056);
+    }
+
+    this.playSubPunch(138, 52, 0.08, 0.16);
+
+    // 2) Clean electric silicone tingle buzz (compact & lively so formant vocals shine through)
+    this.playWandMotorBuzz({
+      delay: 0.008,
+      duration: 0.24,
+      pitchStops: [
+        [0, 148],
+        [0.34, 206],
+        [0.72, 168],
+        [1.0, 136],
+      ],
+      lfoStops: [
+        [0, 32],
+        [0.45, 38],
+        [1.0, 30],
+      ],
+      pitchWobbleHz: 6.5,
+      amDepth: 0.28,
+      filterStartHz: 540,
+      filterPeakHz: 740,
+      filterEndHz: 500,
+      filterQ: 2.3,
+      gainPeak: 0.3,
+      pan,
+      pulseSwells: [
+        [0.32, 1.04],
+        [0.68, 0.78],
+      ],
+    });
+
+    // 3) Subtle electric tingle shimmer ("麻酥酥" sparkle)
+    const tingleOsc = ctx.createOscillator();
+    tingleOsc.type = 'sine';
+    tingleOsc.frequency.setValueAtTime(1660, now + 0.01);
+    tingleOsc.frequency.exponentialRampToValueAtTime(1280, now + 0.17);
+
+    const tingleLfo = ctx.createOscillator();
+    tingleLfo.type = 'sine';
+    tingleLfo.frequency.setValueAtTime(36, now + 0.01);
+
+    const tingleAm = ctx.createGain();
+    tingleAm.gain.setValueAtTime(0.68, now + 0.01);
+    const tingleLfoDepth = ctx.createGain();
+    tingleLfoDepth.gain.value = 0.32;
+    tingleLfo.connect(tingleLfoDepth);
+    tingleLfoDepth.connect(tingleAm.gain);
+
+    const tingleEnv = ctx.createGain();
+    tingleEnv.gain.setValueAtTime(0.0001, now + 0.01);
+    tingleEnv.gain.linearRampToValueAtTime(0.028, now + 0.024);
+    tingleEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+    tingleEnv.gain.linearRampToValueAtTime(0, now + 0.18);
+
+    tingleOsc.connect(tingleAm);
+    tingleAm.connect(tingleEnv);
+    tingleEnv.connect(this.sfxBus);
+
+    tingleOsc.onended = () => {
+      try {
+        tingleOsc.disconnect();
+        tingleLfo.disconnect();
+        tingleLfoDepth.disconnect();
+        tingleAm.disconnect();
+        tingleEnv.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+
+    tingleOsc.start(now + 0.01);
+    tingleLfo.start(now + 0.01);
+    tingleOsc.stop(now + 0.19);
+    tingleLfo.stop(now + 0.19);
+  }
+
+  private playFormantBreathVoice(opts: {
+    delay: number;
+    duration: number;
+    pitchStops: ReadonlyArray<readonly [number, number]>;
+    f1Stops: ReadonlyArray<readonly [number, number]>;
+    f2Stops: ReadonlyArray<readonly [number, number]>;
+    f3Stops: ReadonlyArray<readonly [number, number]>;
+    vibratoRateStops: ReadonlyArray<readonly [number, number]>;
+    vibratoDepthStops: ReadonlyArray<readonly [number, number]>;
+    amDepth: number;
+    voiceEnvStops: ReadonlyArray<readonly [number, number]>;
+    voicePeak: number;
+    breathLeadSec: number;
+    breathTailSec: number;
+    breathEnvStops: ReadonlyArray<readonly [number, number]>;
+    breathPeak: number;
+    breathMidHz: readonly [number, number];
+    breathAirHz: readonly [number, number];
+    pan: number;
+  }): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const dur = Math.max(0.18, opts.duration);
+    const voiceStart = Math.max(now + 0.004, now + opts.delay);
+    const voiceEnd = voiceStart + dur;
+    const voiceStop = voiceEnd + 0.03;
+
+    const breathStart = Math.max(now + 0.002, voiceStart - opts.breathLeadSec);
+    const breathEnd = voiceEnd + opts.breathTailSec;
+    const breathStop = Math.max(voiceStop + 0.01, breathEnd + 0.03);
+    const breathDur = Math.max(0.12, breathEnd - breathStart);
+
+    // 1) Warm glottal vocal-fold source: soft sawtooth + triangle blended through natural spectral tilt lowpass
+    const firstPitch = Math.max(120, opts.pitchStops[0]?.[1] ?? 420);
+    const oscSaw = ctx.createOscillator();
+    oscSaw.type = 'sawtooth';
+    oscSaw.frequency.setValueAtTime(firstPitch, voiceStart);
+
+    const oscTri = ctx.createOscillator();
+    oscTri.type = 'triangle';
+    oscTri.frequency.setValueAtTime(firstPitch, voiceStart);
+
+    for (let i = 1; i < opts.pitchStops.length; i++) {
+      const [frac, hz] = opts.pitchStops[i];
+      const t = voiceStart + dur * clamp(frac, 0.01, 1);
+      const safeHz = Math.max(120, hz);
+      oscSaw.frequency.exponentialRampToValueAtTime(safeHz, t);
+      oscTri.frequency.exponentialRampToValueAtTime(safeHz, t);
+    }
+
+    const sawMix = ctx.createGain();
+    sawMix.gain.value = 0.62;
+    const triMix = ctx.createGain();
+    triMix.gain.value = 0.44;
+
+    const glottalTilt = ctx.createBiquadFilter();
+    glottalTilt.type = 'lowpass';
+    glottalTilt.frequency.setValueAtTime(2550, voiceStart);
+    glottalTilt.Q.value = 0.65;
+
+    oscSaw.connect(sawMix);
+    oscTri.connect(triMix);
+    sawMix.connect(glottalTilt);
+    triMix.connect(glottalTilt);
+
+    // 2) Expressive vocal vibrato / tremble LFO (modulates pitch + gentle amplitude flutter)
+    const vibOsc = ctx.createOscillator();
+    vibOsc.type = 'sine';
+    vibOsc.frequency.setValueAtTime(Math.max(1, opts.vibratoRateStops[0]?.[1] ?? 6.0), voiceStart);
+    for (let i = 1; i < opts.vibratoRateStops.length; i++) {
+      const [frac, hz] = opts.vibratoRateStops[i];
+      vibOsc.frequency.linearRampToValueAtTime(
+        Math.max(1, hz),
+        voiceStart + dur * clamp(frac, 0.02, 1)
+      );
+    }
+
+    const vibPitchDepth = ctx.createGain();
+    vibPitchDepth.gain.setValueAtTime(opts.vibratoDepthStops[0]?.[1] ?? 5.5, voiceStart);
+    for (let i = 1; i < opts.vibratoDepthStops.length; i++) {
+      const [frac, depthHz] = opts.vibratoDepthStops[i];
+      vibPitchDepth.gain.linearRampToValueAtTime(
+        Math.max(0, depthHz),
+        voiceStart + dur * clamp(frac, 0.02, 1)
+      );
+    }
+
+    vibOsc.connect(vibPitchDepth);
+    vibPitchDepth.connect(oscSaw.frequency);
+    vibPitchDepth.connect(oscTri.frequency);
+
+    // 3) Parallel multi-formant vocal tract filters (F1, F2, F3)
+    const makeFormant = (
+      stops: ReadonlyArray<readonly [number, number]>,
+      q: number,
+      gainVal: number
+    ): [BiquadFilterNode, GainNode] => {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = q;
+      bp.frequency.setValueAtTime(Math.max(180, stops[0]?.[1] ?? 700), voiceStart);
+      for (let i = 1; i < stops.length; i++) {
+        const [frac, hz] = stops[i];
+        bp.frequency.exponentialRampToValueAtTime(
+          Math.max(180, hz),
+          voiceStart + dur * clamp(frac, 0.02, 1)
+        );
+      }
+      const g = ctx.createGain();
+      g.gain.value = gainVal;
+      glottalTilt.connect(bp);
+      bp.connect(g);
+      return [bp, g];
+    };
+
+    const [f1Bp, f1Gain] = makeFormant(opts.f1Stops, 5.4, 1.15);
+    const [f2Bp, f2Gain] = makeFormant(opts.f2Stops, 7.0, 0.78);
+    const [f3Bp, f3Gain] = makeFormant(opts.f3Stops, 8.8, 0.3);
+
+    const formantSum = ctx.createGain();
+    formantSum.gain.value = 1.0;
+    f1Gain.connect(formantSum);
+    f2Gain.connect(formantSum);
+    f3Gain.connect(formantSum);
+
+    // Smooth vocal bus tone shaping (clean sub-rumble removal & silky top roll-off)
+    const voiceHp = ctx.createBiquadFilter();
+    voiceHp.type = 'highpass';
+    voiceHp.frequency.setValueAtTime(210, voiceStart);
+    voiceHp.Q.value = 0.7;
+
+    const voiceLp = ctx.createBiquadFilter();
+    voiceLp.type = 'lowpass';
+    voiceLp.frequency.setValueAtTime(4300, voiceStart);
+    voiceLp.Q.value = 0.65;
+
+    // Gentle amplitude flutter linked to vibrato LFO
+    const amDepth = clamp(opts.amDepth, 0, 0.2);
+    const amGain = ctx.createGain();
+    amGain.gain.setValueAtTime(1.0 - amDepth * 0.5, voiceStart);
+    const vibAmDepth = ctx.createGain();
+    vibAmDepth.gain.value = amDepth * 0.5;
+    vibOsc.connect(vibAmDepth);
+    vibAmDepth.connect(amGain.gain);
+
+    // Smooth click-free vocal envelope
+    const voiceEnv = ctx.createGain();
+    voiceEnv.gain.setValueAtTime(0.0001, voiceStart);
+    for (let i = 0; i < opts.voiceEnvStops.length; i++) {
+      const [frac, mult] = opts.voiceEnvStops[i];
+      const t = voiceStart + dur * clamp(frac, 0.01, 0.99);
+      voiceEnv.gain.linearRampToValueAtTime(Math.max(0.0002, opts.voicePeak * mult), t);
+    }
+    voiceEnv.gain.exponentialRampToValueAtTime(0.0001, voiceEnd);
+    voiceEnv.gain.linearRampToValueAtTime(0, voiceEnd + 0.016);
+
+    // Stereo panner shared by voiced formants and breathy air layer
+    let panner: StereoPannerNode | null = null;
+    const outputDest: AudioNode =
+      typeof ctx.createStereoPanner === 'function'
+        ? (() => {
+            panner = ctx.createStereoPanner();
+            panner.pan.setValueAtTime(clamp(opts.pan, -1, 1), breathStart);
+            panner.connect(this.sfxBus);
+            return panner;
+          })()
+        : this.sfxBus;
+
+    formantSum.connect(voiceHp);
+    voiceHp.connect(voiceLp);
+    voiceLp.connect(amGain);
+    amGain.connect(voiceEnv);
+    voiceEnv.connect(outputDest);
+
+    // 4) Gentle breathy pink/bandpass aspiration noise layer (soft intake + airy sigh tail)
+    const breathBuf = this.pinkNoiseBuffer ?? this.noiseBuffer;
+    let breathSrc: AudioBufferSourceNode | null = null;
+    let breathMidBp: BiquadFilterNode | null = null;
+    let breathAirBp: BiquadFilterNode | null = null;
+    let breathMidGain: GainNode | null = null;
+    let breathAirGain: GainNode | null = null;
+    let breathEnv: GainNode | null = null;
+
+    if (breathBuf && opts.breathPeak > 0.001) {
+      breathSrc = ctx.createBufferSource();
+      breathSrc.buffer = breathBuf;
+      breathSrc.loop = true;
+
+      breathMidBp = ctx.createBiquadFilter();
+      breathMidBp.type = 'bandpass';
+      breathMidBp.Q.value = 1.5;
+      breathMidBp.frequency.setValueAtTime(Math.max(300, opts.breathMidHz[0]), breathStart);
+      breathMidBp.frequency.exponentialRampToValueAtTime(
+        Math.max(300, opts.breathMidHz[1]),
+        breathEnd
+      );
+
+      breathAirBp = ctx.createBiquadFilter();
+      breathAirBp.type = 'bandpass';
+      breathAirBp.Q.value = 1.9;
+      breathAirBp.frequency.setValueAtTime(Math.max(600, opts.breathAirHz[0]), breathStart);
+      breathAirBp.frequency.exponentialRampToValueAtTime(
+        Math.max(600, opts.breathAirHz[1]),
+        breathEnd
+      );
+
+      breathMidGain = ctx.createGain();
+      breathMidGain.gain.value = 0.72;
+      breathAirGain = ctx.createGain();
+      breathAirGain.gain.value = 0.34;
+
+      breathEnv = ctx.createGain();
+      breathEnv.gain.setValueAtTime(0.0001, breathStart);
+      for (let i = 0; i < opts.breathEnvStops.length; i++) {
+        const [frac, mult] = opts.breathEnvStops[i];
+        const t = breathStart + breathDur * clamp(frac, 0.01, 0.99);
+        breathEnv.gain.linearRampToValueAtTime(Math.max(0.0002, opts.breathPeak * mult), t);
+      }
+      breathEnv.gain.exponentialRampToValueAtTime(0.0001, breathEnd);
+      breathEnv.gain.linearRampToValueAtTime(0, breathEnd + 0.016);
+
+      breathSrc.connect(breathMidBp);
+      breathSrc.connect(breathAirBp);
+      breathMidBp.connect(breathMidGain);
+      breathAirBp.connect(breathAirGain);
+      breathMidGain.connect(breathEnv);
+      breathAirGain.connect(breathEnv);
+      breathEnv.connect(outputDest);
+    }
+
+    const cleanup = () => {
+      try {
+        oscSaw.disconnect();
+        oscTri.disconnect();
+        vibOsc.disconnect();
+        sawMix.disconnect();
+        triMix.disconnect();
+        glottalTilt.disconnect();
+        vibPitchDepth.disconnect();
+        vibAmDepth.disconnect();
+        f1Bp.disconnect();
+        f1Gain.disconnect();
+        f2Bp.disconnect();
+        f2Gain.disconnect();
+        f3Bp.disconnect();
+        f3Gain.disconnect();
+        formantSum.disconnect();
+        voiceHp.disconnect();
+        voiceLp.disconnect();
+        amGain.disconnect();
+        voiceEnv.disconnect();
+        breathSrc?.disconnect();
+        breathMidBp?.disconnect();
+        breathAirBp?.disconnect();
+        breathMidGain?.disconnect();
+        breathAirGain?.disconnect();
+        breathEnv?.disconnect();
+        panner?.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+
+    if (breathSrc) {
+      breathSrc.onended = cleanup;
+    } else {
+      oscSaw.onended = cleanup;
+    }
+
+    oscSaw.start(voiceStart);
+    oscTri.start(voiceStart);
+    vibOsc.start(voiceStart);
+    oscSaw.stop(voiceStop);
+    oscTri.stop(voiceStop);
+    vibOsc.stop(voiceStop);
+
+    if (breathSrc) {
+      const maxOffset = Math.max(0.05, breathBuf!.duration - 0.1);
+      breathSrc.start(breathStart, Math.random() * maxOffset);
+      breathSrc.stop(breathStop);
+    }
+  }
+
+  private playWandCollapseSlump(delaySec: number, pan: number): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const tThud = ctx.currentTime + Math.max(0.02, delaySec);
+
+    // 1) Soft cushioned body slump thud (~90 Hz damped sine + gentle secondary settle)
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(92, tThud);
+    thudOsc.frequency.exponentialRampToValueAtTime(46, tThud + 0.17);
+
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.0001, tThud);
+    thudGain.gain.linearRampToValueAtTime(0.23, tThud + 0.012);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, tThud + 0.22);
+    thudGain.gain.linearRampToValueAtTime(0, tThud + 0.235);
+
+    const settleT = tThud + 0.095;
+    const settleOsc = ctx.createOscillator();
+    settleOsc.type = 'sine';
+    settleOsc.frequency.setValueAtTime(74, settleT);
+    settleOsc.frequency.exponentialRampToValueAtTime(42, settleT + 0.12);
+
+    const settleGain = ctx.createGain();
+    settleGain.gain.setValueAtTime(0.0001, settleT);
+    settleGain.gain.linearRampToValueAtTime(0.085, settleT + 0.014);
+    settleGain.gain.exponentialRampToValueAtTime(0.0001, settleT + 0.145);
+    settleGain.gain.linearRampToValueAtTime(0, settleT + 0.16);
+
+    let panner: StereoPannerNode | null = null;
+    const dest: AudioNode =
+      typeof ctx.createStereoPanner === 'function'
+        ? (() => {
+            panner = ctx.createStereoPanner();
+            panner.pan.setValueAtTime(clamp(pan, -1, 1), tThud);
+            panner.connect(this.sfxBus);
+            return panner;
+          })()
+        : this.sfxBus;
+
+    thudOsc.connect(thudGain);
+    thudGain.connect(dest);
+    settleOsc.connect(settleGain);
+    settleGain.connect(dest);
+
+    // 2) Brief soft cloth rustle as character slumps limply onto the ground
+    const rustleBuf = this.pinkNoiseBuffer ?? this.noiseBuffer;
+    let rustleSrc: AudioBufferSourceNode | null = null;
+    let rustleBp: BiquadFilterNode | null = null;
+    let rustleLp: BiquadFilterNode | null = null;
+    let rustleGain: GainNode | null = null;
+    const tRustle = Math.max(ctx.currentTime + 0.005, tThud - 0.04);
+
+    if (rustleBuf) {
+      rustleSrc = ctx.createBufferSource();
+      rustleSrc.buffer = rustleBuf;
+      rustleSrc.loop = true;
+
+      rustleBp = ctx.createBiquadFilter();
+      rustleBp.type = 'bandpass';
+      rustleBp.Q.value = 1.1;
+      rustleBp.frequency.setValueAtTime(680, tRustle);
+      rustleBp.frequency.exponentialRampToValueAtTime(340, tRustle + 0.26);
+
+      rustleLp = ctx.createBiquadFilter();
+      rustleLp.type = 'lowpass';
+      rustleLp.frequency.setValueAtTime(1750, tRustle);
+
+      rustleGain = ctx.createGain();
+      rustleGain.gain.setValueAtTime(0.0001, tRustle);
+      rustleGain.gain.linearRampToValueAtTime(0.11, tRustle + 0.055);
+      rustleGain.gain.linearRampToValueAtTime(0.065, tRustle + 0.14);
+      rustleGain.gain.exponentialRampToValueAtTime(0.0001, tRustle + 0.26);
+      rustleGain.gain.linearRampToValueAtTime(0, tRustle + 0.275);
+
+      rustleSrc.connect(rustleBp);
+      rustleBp.connect(rustleLp);
+      rustleLp.connect(rustleGain);
+      rustleGain.connect(dest);
+    }
+
+    const cleanup = () => {
+      try {
+        thudOsc.disconnect();
+        thudGain.disconnect();
+        settleOsc.disconnect();
+        settleGain.disconnect();
+        rustleSrc?.disconnect();
+        rustleBp?.disconnect();
+        rustleLp?.disconnect();
+        rustleGain?.disconnect();
+        panner?.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+
+    settleOsc.onended = cleanup;
+
+    thudOsc.start(tThud);
+    thudOsc.stop(tThud + 0.245);
+    settleOsc.start(settleT);
+    settleOsc.stop(settleT + 0.17);
+
+    if (rustleSrc && rustleBuf) {
+      rustleSrc.start(tRustle, Math.random() * Math.max(0.05, rustleBuf.duration - 0.1));
+      rustleSrc.stop(tRustle + 0.285);
+    }
+  }
+
+  private playWandVoiceSample(key: WandVoiceKey, opts: SamplePlayOptions = {}): boolean {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return false;
+    const buffer = this.wandVoiceSamples.get(key);
+    if (!buffer) return false;
+
+    const cooldown = opts.cooldownMs ?? 80;
+    const perfNow = performance.now();
+    const prev = this.lastWandVoicePlayedMs.get(key) ?? -1e9;
+    if (perfNow - prev < cooldown) return true;
+    this.lastWandVoicePlayedMs.set(key, perfNow);
+
+    const ctx = this.ctx;
+    const startAt = ctx.currentTime + (opts.delay ?? 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const baseRate = opts.rate ?? 1.0;
+    const jitter = opts.rateJitter ?? 0.035;
+    const rate = clamp(baseRate * (1 + (Math.random() * 2 - 1) * jitter), 0.72, 1.45);
+    src.playbackRate.setValueAtTime(rate, startAt);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(opts.volume ?? 0.82, startAt);
+    src.connect(gain);
+
+    let panner: StereoPannerNode | null = null;
+    if (typeof ctx.createStereoPanner === 'function' && opts.pan !== undefined) {
+      panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(clamp(opts.pan, -1, 1), startAt);
+      gain.connect(panner);
+      panner.connect(this.sfxBus);
+    } else {
+      gain.connect(this.sfxBus);
+    }
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+        gain.disconnect();
+        panner?.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+
+    src.start(startAt);
+    return true;
+  }
+
+  /**
+   * Expressive anime/cartoon-style breathy gasp-sigh ("啊~嗯~") for AV棒 (Weapon 7)
+   * slow hits 1–4. Plays ElevenLabs MP3s (`wand_slow_1..3.mp3`) when loaded, and falls
+   * back seamlessly to multi-formant WebAudio vocal synthesis otherwise.
+   */
+  playWandSlowVoice(stack = 1): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    if (perfNow - this.lastWandSlowVoiceMs < 90) return;
+    this.lastWandSlowVoiceMs = perfNow;
+
+    const clampedStack = clamp(Number.isFinite(stack) ? Math.round(stack) : 1, 1, 4);
+    const tier = (clampedStack - 1) / 3; // 0..1 as stack rises 1 -> 4
+    const pan = (Math.random() * 2 - 1) * 0.16;
+
+    // Prefer loaded ElevenLabs MP3 clips (`wand_slow_1..3.mp3`) when available
+    if (this.wandVoiceSamples.size > 0) {
+      const available = WAND_SLOW_VOICE_KEYS.filter((k) => this.wandVoiceSamples.has(k));
+      if (available.length > 0) {
+        let pickIdx = Math.floor(Math.random() * available.length);
+        if (available.length > 1 && pickIdx === this.lastWandSlowIdx) {
+          pickIdx = (pickIdx + 1 + Math.floor(Math.random() * (available.length - 1))) % available.length;
+        }
+        this.lastWandSlowIdx = pickIdx;
+        if (
+          this.playWandVoiceSample(available[pickIdx], {
+            volume: 0.78 + tier * 0.1,
+            rate: 0.97 + tier * 0.05,
+            rateJitter: 0.035,
+            pan,
+            delay: 0.018,
+            cooldownMs: 85,
+          })
+        ) {
+          return;
+        }
+      }
+    }
+
+    // Subtle organic variation per hit so consecutive hits sound lively & never robotic
+    const pitchJitter = (Math.random() * 2 - 1) * 16;
+    const baseF0 = clamp(408 + tier * 34 + pitchJitter, 390, 466);
+    const dur = clamp(0.31 + tier * 0.075 + (Math.random() * 2 - 1) * 0.02, 0.3, 0.42);
+    const f1Jit = (Math.random() * 2 - 1) * 22;
+    const f2Jit = (Math.random() * 2 - 1) * 40;
+    const f3Jit = (Math.random() * 2 - 1) * 70;
+    const vibBase = 5.55 + tier * 1.15 + (Math.random() * 2 - 1) * 0.3;
+
+    this.playFormantBreathVoice({
+      delay: 0.024,
+      duration: dur,
+      pitchStops: [
+        [0, baseF0 * 0.94],
+        [0.08, Math.min(482, baseF0 * 1.07)],
+        [0.36, baseF0 * 0.96],
+        [0.54, baseF0 * 0.99],
+        [0.84, baseF0 * 0.89],
+        [1.0, baseF0 * 0.83],
+      ],
+      f1Stops: [
+        [0, 720 + f1Jit],
+        [0.34, 695 + f1Jit * 0.8],
+        [0.72, 545 + f1Jit * 0.5],
+        [1.0, 515 + f1Jit * 0.4],
+      ],
+      f2Stops: [
+        [0, 1380 + f2Jit],
+        [0.36, 1345 + f2Jit * 0.8],
+        [0.76, 1200 + f2Jit * 0.5],
+        [1.0, 1175 + f2Jit * 0.4],
+      ],
+      f3Stops: [
+        [0, 2750 + f3Jit],
+        [1.0, 2630 + f3Jit * 0.5],
+      ],
+      vibratoRateStops: [
+        [0, vibBase],
+        [0.55, vibBase + 0.45],
+        [1.0, vibBase - 0.15],
+      ],
+      vibratoDepthStops: [
+        [0, 3.0],
+        [0.24, 5.8 + tier * 5.6],
+        [0.75, 6.4 + tier * 5.8],
+        [1.0, 4.2 + tier * 4.0],
+      ],
+      amDepth: 0.045 + tier * 0.06,
+      voicePeak: 0.56 + tier * 0.05,
+      voiceEnvStops: [
+        [0.09, 1.0],
+        [0.32, 0.84],
+        [0.44, 0.58],
+        [0.58, 0.78],
+        [0.82, 0.42],
+      ],
+      breathLeadSec: 0.012,
+      breathTailSec: 0.065 + tier * 0.025,
+      breathPeak: 0.15 + tier * 0.11,
+      breathEnvStops: [
+        [0.07, 0.92],
+        [0.28, 0.62],
+        [0.54, 0.82],
+        [0.8, 0.48],
+      ],
+      breathMidHz: [1920, 1320],
+      breathAirHz: [3150, 2320],
+      pan,
+    });
+  }
+
+  /**
+   * Longer, melting, weakening two-syllable sigh ("啊——嗯…") + soft cushioned slump thud
+   * & brief cloth rustle when AV棒 (Weapon 7) triggers the 5-hit 3.0s ground collapse.
+   * Plays ElevenLabs MP3s (`wand_collapse_1..2.mp3`) when loaded, and falls back to
+   * multi-formant WebAudio vocal synthesis otherwise.
+   */
+  playWandCollapseVoice(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const perfNow = performance.now();
+    if (perfNow - this.lastWandCollapseVoiceMs < 180) return;
+    this.lastWandCollapseVoiceMs = perfNow;
+
+    const pan = (Math.random() * 2 - 1) * 0.14;
+
+    // Cushioned ground-contact slump thud + soft cloth rustle aligned with collapse fall (~0.38s)
+    this.playWandCollapseSlump(0.38, pan);
+
+    // Prefer loaded ElevenLabs MP3 clips (`wand_collapse_1..2.mp3`) when available
+    if (this.wandVoiceSamples.size > 0) {
+      const available = WAND_COLLAPSE_VOICE_KEYS.filter((k) => this.wandVoiceSamples.has(k));
+      if (available.length > 0) {
+        let pickIdx = Math.floor(Math.random() * available.length);
+        if (available.length > 1 && pickIdx === this.lastWandCollapseIdx) {
+          pickIdx = (pickIdx + 1) % available.length;
+        }
+        this.lastWandCollapseIdx = pickIdx;
+        if (
+          this.playWandVoiceSample(available[pickIdx], {
+            volume: 0.88,
+            rate: 1.0,
+            rateJitter: 0.03,
+            pan,
+            delay: 0.02,
+            cooldownMs: 160,
+          })
+        ) {
+          return;
+        }
+      }
+    }
+
+    const pitchJit = (Math.random() * 2 - 1) * 10;
+    const startPeakF0 = 480 + pitchJit;
+    const endLowF0 = 310 + pitchJit * 0.5;
+    const dur = clamp(0.88 + (Math.random() * 2 - 1) * 0.045, 0.85, 0.95);
+
+    this.playFormantBreathVoice({
+      delay: 0.025,
+      duration: dur,
+      pitchStops: [
+        [0, startPeakF0 * 0.94],
+        [0.06, startPeakF0],
+        [0.26, startPeakF0 * 0.9],
+        [0.45, startPeakF0 * 0.81],
+        [0.55, startPeakF0 * 0.84],
+        [0.78, endLowF0 * 1.1],
+        [0.94, endLowF0],
+        [1.0, endLowF0 * 0.95],
+      ],
+      f1Stops: [
+        [0, 755],
+        [0.28, 705],
+        [0.48, 615],
+        [0.8, 465],
+        [1.0, 430],
+      ],
+      f2Stops: [
+        [0, 1415],
+        [0.3, 1340],
+        [0.5, 1235],
+        [0.82, 1085],
+        [1.0, 1040],
+      ],
+      f3Stops: [
+        [0, 2810],
+        [0.55, 2670],
+        [1.0, 2520],
+      ],
+      vibratoRateStops: [
+        [0, 6.0],
+        [0.46, 7.2],
+        [1.0, 5.2],
+      ],
+      vibratoDepthStops: [
+        [0, 4.0],
+        [0.2, 11.0],
+        [0.64, 13.8],
+        [1.0, 8.2],
+      ],
+      amDepth: 0.095,
+      voicePeak: 0.62,
+      voiceEnvStops: [
+        [0.06, 0.98],
+        [0.24, 0.92],
+        [0.42, 0.6],
+        [0.5, 0.44],
+        [0.58, 0.72],
+        [0.78, 0.42],
+        [0.92, 0.16],
+      ],
+      breathLeadSec: 0.015,
+      breathTailSec: 0.16,
+      breathPeak: 0.25,
+      breathEnvStops: [
+        [0.05, 0.95],
+        [0.26, 0.68],
+        [0.52, 0.86],
+        [0.76, 0.56],
+        [0.9, 0.24],
+      ],
+      breathMidHz: [2040, 840],
+      breathAirHz: [3120, 1980],
+      pan,
+    });
+  }
+
+  playSwing(weapon?: WeaponType): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     const pan = (Math.random() * 2 - 1) * 0.18;
+
+    // Signature comical electric wand massager "嗡—嗡—嗡—" motor buzz for AV棒 (weapon 7)
+    if (weapon === 7) {
+      this.playWandSwingBuzz(pan);
+      return;
+    }
+
     if (this.playSample('swing', { volume: 0.62, rateJitter: 0.06, pan, cooldownMs: 45 })) {
       return;
     }
@@ -1262,6 +2436,12 @@ export class RetroAudio {
   playHit(weapon: WeaponType, ko: boolean): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     const pan = (Math.random() * 2 - 1) * 0.16;
+
+    // Punchy rubbery silicone buzz-tap for AV棒 (weapon 7 — 0 damage, never KOs)
+    if (weapon === 7) {
+      this.playWandHitBuzz(pan);
+      return;
+    }
 
     // Signature metallic CLANG resonance for Frying Pan (weapon 4)
     if (weapon === 4) {

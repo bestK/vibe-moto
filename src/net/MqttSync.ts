@@ -2,11 +2,16 @@ import {
   BIKE_PALETTES,
   ITEMS,
   ITEM_BY_ID,
+  WAND_COLLAPSE_DURATION,
+  WAND_SLOW_DURATION,
+  WAND_STACK_THRESHOLD,
+  WAND_STACK_WINDOW,
   type CombatHitEvent,
   type ItemNetEvent,
   type ItemType,
   type RiderRenderState,
   type VoxelNetEvent,
+  type WandHitResult,
   type WeaponType,
 } from '../game/types';
 import {
@@ -218,6 +223,9 @@ interface OpenWorldPose {
   wp?: number;
   fb?: number;
   sw?: number;
+  wslow?: number;
+  wcol?: number;
+  wstk?: number;
   sentTs?: number;
   sampleMs: number;
   arrivalMs: number;
@@ -256,6 +264,11 @@ interface RemotePeer {
   wasExtrapFoot: boolean;
   lastSeq: number;
   lastStateAt: number;
+  wandSlowTimer: number;
+  wandCollapseTimer: number;
+  wandCollapseElapsed: number;
+  wandHitStacks: number;
+  wandStackDecayTimer: number;
   render: RiderRenderState;
 }
 
@@ -594,6 +607,8 @@ export class MqttSync {
   private prevLocalFootYaw = Number.NaN;
   private prevLocalFootBlock = -1;
   private prevLocalFootSwing = 0;
+  private prevLocalWandSlow = false;
+  private prevLocalWandCollapse = false;
 
   // Reusable zero-GC scratch objects for snapshot interpolation
   private readonly _hermOut: HermiteEvalResult = { pos: 0, vel: 0 };
@@ -1005,6 +1020,10 @@ export class MqttSync {
       const swingEdge = sw > 0.12 && this.prevLocalFootSwing <= 0.12;
       const blockChanged = owOnFoot && fb !== this.prevLocalFootBlock;
       const groundChanged = owOnFoot && fGrounded !== this.prevLocalFootGrounded;
+      const wandSlowActive = (local.wandSlow ?? 0) > 0.01;
+      const wandColActive = (local.wandCollapse ?? 0) > 0.01;
+      const wandChanged =
+        wandSlowActive !== this.prevLocalWandSlow || wandColActive !== this.prevLocalWandCollapse;
 
       const bikeSpeed = Math.hypot(local.worldVx ?? 0, local.worldVs ?? 0);
       const bikeMovingNow =
@@ -1047,9 +1066,9 @@ export class MqttSync {
 
       const isStopEdge = bikeStopEdge || footStopEdge;
       const owInterval =
-        modeChanged || swingEdge || blockChanged || groundChanged || isStopEdge
+        modeChanged || swingEdge || blockChanged || groundChanged || isStopEdge || wandChanged
           ? OW_EDGE_PUBLISH_MS
-          : bikeMoved || footMoved
+          : bikeMoved || footMoved || wandColActive
             ? OW_ACTIVE_PUBLISH_MS
             : OW_IDLE_PUBLISH_MS;
 
@@ -1071,6 +1090,8 @@ export class MqttSync {
         this.prevLocalFootYaw = fyaw;
         this.prevLocalFootBlock = fb;
         this.prevLocalFootSwing = sw;
+        this.prevLocalWandSlow = wandSlowActive;
+        this.prevLocalWandCollapse = wandColActive;
       }
     } else if (this.prevLocalOwActive) {
       this.publishOpenWorldClear();
@@ -1116,21 +1137,101 @@ export class MqttSync {
     }
   }
 
+  private syncPeerWandState(peer: RemotePeer): void {
+    const r = peer.render;
+    r.wandSlow = peer.wandSlowTimer > 0 ? clamp(peer.wandSlowTimer / WAND_SLOW_DURATION, 0, 1) : 0;
+    r.wandCollapse =
+      peer.wandCollapseTimer > 0 ? clamp(peer.wandCollapseTimer / WAND_COLLAPSE_DURATION, 0, 1) : 0;
+    r.wandCollapseElapsed =
+      peer.wandCollapseTimer > 0 ? clamp(peer.wandCollapseElapsed, 0, WAND_COLLAPSE_DURATION) : 0;
+    r.wandHitStacks = peer.wandHitStacks;
+  }
+
+  private applyWandHitToPeer(
+    peer: RemotePeer,
+    explicitCollapse?: boolean,
+    explicitStacks?: number
+  ): WandHitResult {
+    if (peer.render.crashed || peer.render.turboShieldTimer > 0) {
+      return {
+        applied: false,
+        ignoredBecauseCollapsed: false,
+        stacks: peer.wandHitStacks,
+        triggeredCollapse: false,
+      };
+    }
+    if (peer.wandCollapseTimer > 0) {
+      return {
+        applied: false,
+        ignoredBecauseCollapsed: true,
+        stacks: 0,
+        triggeredCollapse: false,
+      };
+    }
+
+    const nextStacks =
+      typeof explicitStacks === 'number' && Number.isFinite(explicitStacks)
+        ? clamp(Math.trunc(explicitStacks), 1, WAND_STACK_THRESHOLD)
+        : Math.min(WAND_STACK_THRESHOLD, peer.wandHitStacks + 1);
+    peer.wandHitStacks = nextStacks;
+    peer.wandStackDecayTimer = WAND_STACK_WINDOW;
+
+    if (explicitCollapse === true || peer.wandHitStacks >= WAND_STACK_THRESHOLD) {
+      peer.wandHitStacks = 0;
+      peer.wandStackDecayTimer = 0;
+      peer.wandSlowTimer = 0;
+      peer.wandCollapseTimer = WAND_COLLAPSE_DURATION;
+      peer.wandCollapseElapsed = 0;
+      this.syncPeerWandState(peer);
+      return {
+        applied: true,
+        ignoredBecauseCollapsed: false,
+        stacks: WAND_STACK_THRESHOLD,
+        triggeredCollapse: true,
+      };
+    }
+
+    peer.wandSlowTimer = WAND_SLOW_DURATION;
+    this.syncPeerWandState(peer);
+    return {
+      applied: true,
+      ignoredBecauseCollapsed: false,
+      stacks: peer.wandHitStacks,
+      triggeredCollapse: false,
+    };
+  }
+
+  applyLocalWandHitToPeer(peerId: string): WandHitResult {
+    const peer = this.peers.get(peerId);
+    if (!peer) {
+      return {
+        applied: false,
+        ignoredBecauseCollapsed: false,
+        stacks: 0,
+        triggeredCollapse: false,
+      };
+    }
+    return this.applyWandHitToPeer(peer);
+  }
+
   publishHit(ev: Omit<CombatHitEvent, 't' | 'from' | 'fromName' | 'ts'>): void {
     if (this.disposed) return;
+    const isWand = ev.weapon === 7;
     const packet: CombatHitEvent = {
       t: 'hit',
       from: this.clientId,
       fromName: this.name,
       to: ev.to,
-      dmg: ev.dmg,
+      dmg: isWand ? 0 : ev.dmg,
       side: ev.side,
       weapon: ev.weapon,
       knockX: ev.knockX,
-      ko: ev.ko,
+      ko: isWand ? false : ev.ko,
       s: ev.s,
       x: ev.x,
       ts: this.serverNowMs(),
+      ...(ev.wandStacks !== undefined ? { wandStacks: ev.wandStacks } : {}),
+      ...(ev.wandCollapse !== undefined ? { wandCollapse: ev.wandCollapse } : {}),
     };
     this.sendReliableEvent('hit', packet);
   }
@@ -1721,6 +1822,20 @@ export class MqttSync {
       if (local.footSwing !== undefined && Number.isFinite(local.footSwing) && local.footSwing > 0.005) {
         body.sw = round3(clamp(local.footSwing, 0, 1));
       }
+    }
+
+    if (local.wandSlow !== undefined && Number.isFinite(local.wandSlow) && local.wandSlow > 0.005) {
+      body.wslow = round3(clamp(local.wandSlow, 0, 1));
+    }
+    if (
+      local.wandCollapse !== undefined &&
+      Number.isFinite(local.wandCollapse) &&
+      local.wandCollapse > 0.005
+    ) {
+      body.wcol = round3(clamp(local.wandCollapseElapsed ?? 0, 0, WAND_COLLAPSE_DURATION));
+    }
+    if (local.wandHitStacks !== undefined && local.wandHitStacks > 0) {
+      body.wstk = clamp(Math.trunc(local.wandHitStacks), 0, WAND_STACK_THRESHOLD);
     }
 
     this.sendJson(body);
@@ -2385,7 +2500,7 @@ export class MqttSync {
       }
     }
     const weapon: WeaponType =
-      weaponRaw >= 0 && weaponRaw <= 6 ? (weaponRaw as WeaponType) : 0;
+      weaponRaw >= 0 && weaponRaw <= 7 ? (weaponRaw as WeaponType) : 0;
 
     const cx = clamp(x, -100000, 100000);
     const cy = clamp(y, -64, 256);
@@ -2532,6 +2647,10 @@ export class MqttSync {
       turboShieldTimer: turboShield ? 1 : 0,
       spinOutTimer: spinOut ? 1.3 : 0,
       incomingLockName: null,
+      wandSlow: 0,
+      wandCollapse: 0,
+      wandCollapseElapsed: 0,
+      wandHitStacks: 0,
     };
 
     const owClock = new PeerClockEstimator(OW_ACTIVE_PUBLISH_MS, 42, 150);
@@ -2601,6 +2720,11 @@ export class MqttSync {
       wasExtrapFoot: false,
       lastSeq: seq,
       lastStateAt: arrivalMs,
+      wandSlowTimer: 0,
+      wandCollapseTimer: 0,
+      wandCollapseElapsed: 0,
+      wandHitStacks: 0,
+      wandStackDecayTimer: 0,
       render,
     };
     this.peers.set(peerId, peer);
@@ -2715,6 +2839,12 @@ export class MqttSync {
           ? clamp(Math.trunc(obj.fb), 1, 10)
           : undefined,
       sw: num(obj.sw, 0, 1),
+      wslow: num(obj.wslow, 0, 1),
+      wcol: num(obj.wcol, 0, WAND_COLLAPSE_DURATION),
+      wstk:
+        typeof obj.wstk === 'number' && Number.isFinite(obj.wstk)
+          ? clamp(Math.trunc(obj.wstk), 0, WAND_STACK_THRESHOLD)
+          : undefined,
       sentTs,
       sampleMs: nowMs,
       arrivalMs: nowMs,
@@ -2724,6 +2854,17 @@ export class MqttSync {
     const peer = this.peers.get(peerId);
     if (peer) {
       peer.lastStateAt = nowMs;
+      if (pose.wcol !== undefined) {
+        peer.wandCollapseElapsed = pose.wcol;
+        peer.wandCollapseTimer = Math.max(0.05, WAND_COLLAPSE_DURATION - pose.wcol);
+        peer.wandSlowTimer = 0;
+      } else if (pose.wslow !== undefined && pose.wslow > 0.01 && peer.wandCollapseTimer <= 0) {
+        peer.wandSlowTimer = Math.max(peer.wandSlowTimer, pose.wslow * WAND_SLOW_DURATION);
+      }
+      if (pose.wstk !== undefined) {
+        peer.wandHitStacks = pose.wstk;
+        peer.wandStackDecayTimer = WAND_STACK_WINDOW;
+      }
 
       // Flush interpolation buffer cleanly on dismount/remount transitions to avoid blending across modes
       const modeSwitched = prevPose !== null && prevPose.onFoot !== pose.onFoot;
@@ -2890,20 +3031,41 @@ export class MqttSync {
   private handleEventObject(obj: Record<string, unknown>): void {
     if (obj.t === 'hit') {
       if (typeof obj.from !== 'string' || obj.from === this.clientId) return;
-      if (obj.to !== this.clientId) return;
+      if (typeof obj.to !== 'string' || obj.to.length === 0) return;
 
-      const dmg =
-        typeof obj.dmg === 'number' && Number.isFinite(obj.dmg) ? clamp(obj.dmg, 0, 200) : 0;
+      const rawWeapon = Number(obj.weapon);
+      const weapon: WeaponType =
+        Number.isInteger(rawWeapon) && rawWeapon >= 0 && rawWeapon <= 7
+          ? (rawWeapon as WeaponType)
+          : 0;
+      const wandStacks =
+        typeof obj.wandStacks === 'number' && Number.isFinite(obj.wandStacks)
+          ? clamp(Math.trunc(obj.wandStacks), 0, WAND_STACK_THRESHOLD)
+          : undefined;
+      const wandCollapse = typeof obj.wandCollapse === 'boolean' ? obj.wandCollapse : undefined;
+
+      // Also sync AV wand slow/collapse animations on third-party remote peers in the room
+      if (obj.to !== this.clientId) {
+        if (weapon === 7) {
+          const peer = this.peers.get(obj.to);
+          if (peer) {
+            this.applyWandHitToPeer(peer, wandCollapse, wandStacks);
+          }
+        }
+        return;
+      }
+
+      const isWand = weapon === 7;
+      const dmg = isWand
+        ? 0
+        : typeof obj.dmg === 'number' && Number.isFinite(obj.dmg)
+          ? clamp(obj.dmg, 0, 200)
+          : 0;
       const knockX =
         typeof obj.knockX === 'number' && Number.isFinite(obj.knockX)
           ? clamp(obj.knockX, -30, 30)
           : 0;
       const side: 1 | 2 = obj.side === 1 ? 1 : 2;
-      const rawWeapon = Number(obj.weapon);
-      const weapon: WeaponType =
-        Number.isInteger(rawWeapon) && rawWeapon >= 0 && rawWeapon <= 6
-          ? (rawWeapon as WeaponType)
-          : 0;
       const s = typeof obj.s === 'number' && Number.isFinite(obj.s) ? obj.s : 0;
       const x = typeof obj.x === 'number' && Number.isFinite(obj.x) ? obj.x : 0;
       const fromName =
@@ -2921,10 +3083,12 @@ export class MqttSync {
         side,
         weapon,
         knockX,
-        ko: Boolean(obj.ko),
+        ko: isWand ? false : Boolean(obj.ko),
         s,
         x,
         ts,
+        ...(wandStacks !== undefined ? { wandStacks } : {}),
+        ...(wandCollapse !== undefined ? { wandCollapse } : {}),
       });
       return;
     }
@@ -3500,6 +3664,11 @@ export class MqttSync {
       if (!r.crashed) {
         r.crashed = true;
         r.crashTimer = 0;
+        peer.wandSlowTimer = 0;
+        peer.wandCollapseTimer = 0;
+        peer.wandCollapseElapsed = 0;
+        peer.wandHitStacks = 0;
+        peer.wandStackDecayTimer = 0;
       } else {
         r.crashTimer += dt;
       }
@@ -3513,6 +3682,27 @@ export class MqttSync {
         r.invulnTimer = Math.max(0, r.invulnTimer - dt);
       }
     }
+
+    // Advance remote peer AV wand slow/collapse animation timers cleanly
+    if (peer.wandCollapseTimer > 0) {
+      peer.wandCollapseTimer = Math.max(0, peer.wandCollapseTimer - dt);
+      peer.wandCollapseElapsed = Math.min(WAND_COLLAPSE_DURATION, peer.wandCollapseElapsed + dt);
+      if (peer.wandCollapseTimer <= 0) {
+        peer.wandCollapseElapsed = 0;
+      }
+    } else {
+      peer.wandCollapseElapsed = 0;
+      if (peer.wandSlowTimer > 0) {
+        peer.wandSlowTimer = Math.max(0, peer.wandSlowTimer - dt);
+      }
+      if (peer.wandStackDecayTimer > 0) {
+        peer.wandStackDecayTimer = Math.max(0, peer.wandStackDecayTimer - dt);
+        if (peer.wandStackDecayTimer <= 0) {
+          peer.wandHitStacks = 0;
+        }
+      }
+    }
+    this.syncPeerWandState(peer);
 
     // 2. Open-world bike & on-foot walking character: jitter-buffered Hermite spline interpolation
     if (ow && (ow.freeRoam || ow.onFoot)) {

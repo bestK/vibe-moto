@@ -22,7 +22,8 @@ export type TacticalIconId =
   | 'ctl_weapon_swap'
   | 'ctl_skill_cast'
   | 'ctl_build_mode'
-  | 'ctl_clear';
+  | 'ctl_clear'
+  | 'weapon_wand';
 
 type LegacyPixelIconId =
   | 'edit'
@@ -106,13 +107,13 @@ export type PixelIconId = LegacyPixelIconId | TacticalIconId;
  * Designed with `currentColor` for high contrast at 18px-28px on dark translucent slate-navy glass.
  */
 const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
-  // Leaping human silhouette arcing over ground line (Jump)
+  // Authentic PUBG Mobile jump silhouette: airborne leap over ground line (Jump)
   ctl_jump:
-    '<circle cx="13.8" cy="4.6" r="2.1" fill="currentColor"/>' +
-    '<path d="M12.6 7.8L10.2 13" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
-    '<path d="M12.4 8.8l4.1-1.2 2.2-2.2M11.8 9.2l-3.6-.6-2 2.1" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<path d="M10.4 13l4.9-.5 1.8 3.9M10.2 13l-3.4 2.7-2.4 1.6" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<path d="M4 20.5h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.62"/>',
+    '<circle cx="13.6" cy="4.2" r="2.2" fill="currentColor"/>' +
+    '<path d="M12.5 7.6L10.3 12.6" stroke="currentColor" stroke-width="3.1" stroke-linecap="round"/>' +
+    '<path d="M12.7 8.4l3.7-1.6 2.2-3.2M11.6 8.6l-3.6-.8-2.3-2.3" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M10.8 12.5l5.1-1.1-1.1 4.3M10.0 12.7l-2.3 2.5-2.3 2.0" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M4.6 21h14.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity="0.68"/>',
 
   // Forward-leaning runner + speed streaks (Sprint / Joystick Sprint-Lock)
   ctl_sprint:
@@ -142,21 +143,18 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
     '<circle cx="11" cy="5.6" r="1.1" fill="currentColor" opacity="0.65"/>' +
     '<path d="M9.5 15V8.6a1.5 1.5 0 0 1 3 0v4.5m0-1.1a1.4 1.4 0 0 1 2.8 0v1.5m0-.8a1.4 1.4 0 0 1 2.8 0v2.8c0 3.3-2.1 5.6-5.3 5.6h-1.4c-2.1 0-3.8-1-5-2.7l-1.9-2.9a1.4 1.4 0 0 1 2.3-1.6l2.7 2.2" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="currentColor" fill-opacity="0.22"/>',
 
-  // Motorcycle silhouette + outward exit arrow (Exit Bike)
+  // Authentic PUBG Mobile exit-vehicle icon: open portal frame + outward arrow (Exit Bike)
   ctl_dismount:
-    '<circle cx="6.2" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
-    '<circle cx="17.8" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
-    '<path d="M9.6 14.3l3.9-1.5 2.4 1.6-1.6 3.2h-3.8l-.9-3.3Z" fill="currentColor"/>' +
-    '<path d="M6.2 18h4.6l2.4-4.2h3.1l1.5 4.2M15.2 11.8h2.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<path d="M10.4 9.6l6.2-6.1M12.2 3.5h4.4v4.4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+    '<path d="M12 7.6V5.4a1.6 1.6 0 0 0-1.6-1.6H5.2a1.6 1.6 0 0 0-1.6 1.6v13.2a1.6 1.6 0 0 0 1.6 1.6h5.2a1.6 1.6 0 0 0 1.6-1.6v-2.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M9.6 10.4h5.6V7.4l5.8 4.6-5.8 4.6v-3H9.6a1.1 1.1 0 0 1-1.1-1.1v-1a1.1 1.1 0 0 1 1.1-1.1Z" fill="currentColor"/>',
 
-  // Motorcycle silhouette + inward mount arrow (Enter / Summon Bike)
+  // Side-view motorcycle + bold downward mount arrow onto seat (Mount / Enter Bike)
   ctl_mount:
-    '<circle cx="6.2" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
-    '<circle cx="17.8" cy="18" r="2.7" stroke="currentColor" stroke-width="2"/>' +
-    '<path d="M9.6 14.3l3.9-1.5 2.4 1.6-1.6 3.2h-3.8l-.9-3.3Z" fill="currentColor"/>' +
-    '<path d="M6.2 18h4.6l2.4-4.2h3.1l1.5 4.2M15.2 11.8h2.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<path d="M12 2.6v7.4M8.8 7.1L12 10.3l3.2-3.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+    '<path d="M8.7 2.8a1.2 1.2 0 0 1 2.4 0v3.5h2.5L9.9 10.5 6.2 6.3h2.5V2.8Z" fill="currentColor"/>' +
+    '<circle cx="5.8" cy="18.1" r="2.65" stroke="currentColor" stroke-width="1.95"/>' +
+    '<circle cx="18.2" cy="18.1" r="2.65" stroke="currentColor" stroke-width="1.95"/>' +
+    '<path d="M4.2 12.6c1.5 0 2.5.8 4.0.8h2.6c1.1 0 2.1-1.8 3.6-1.8h2.1l-1.5 3.1-1.5 2.7H9.9l-.7-2.7-5-1.1a.5.5 0 0 1 0-1Z" fill="currentColor"/>' +
+    '<path d="M14.8 10.6l3.4 7.5M13.6 10.3h2.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>',
 
   // Highway road lane + sharp U-turn arrow (Return to Track)
   ctl_return_track:
@@ -245,6 +243,22 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
     '<path d="M4.5 7h15M9 7V5a1.2 1.2 0 0 1 1.2-1.2h3.6A1.2 1.2 0 0 1 15 5v2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
     '<path d="M6.2 7l1 12.2a2 2 0 0 0 2 1.8h5.6a2 2 0 0 0 2-1.8L17.8 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="currentColor" fill-opacity="0.14"/>' +
     '<path d="M9.8 11.4l4.4 4.4M14.2 11.4l-4.4 4.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+
+  // Magic Wand (AV棒) melee weapon: rounded ribbed dome head, flexible ribbed neck, tapered ergonomic handle with LCD mark, angled 45°
+  weapon_wand:
+    '<g transform="rotate(45 12 12)">' +
+    '<path d="M6.3 4.2a4.6 4.6 0 0 0 0 4.2M17.7 4.2a4.6 4.6 0 0 1 0 4.2" stroke="#ff85c0" stroke-width="1.35" stroke-linecap="round" opacity="0.9"/>' +
+    '<ellipse cx="12" cy="5.6" rx="4.1" ry="4.0" fill="#ff74b8"/>' +
+    '<ellipse cx="10.7" cy="4.2" rx="1.4" ry="1.0" fill="#ffd6ec" opacity="0.92"/>' +
+    '<path d="M8.6 6.8h6.8" stroke="#c2185b" stroke-width="1" stroke-linecap="round" opacity="0.55"/>' +
+    '<rect x="10.1" y="9.2" width="3.8" height="3.2" rx="0.8" fill="#cbd5e1"/>' +
+    '<path d="M9.8 10.2h4.4M9.8 11.5h4.4" stroke="#64748b" stroke-width="0.9" stroke-linecap="round"/>' +
+    '<path d="M9.7 12.4h4.6l.5 4.1c.1 1.4-.3 3.4-.9 5.1-.2.6-.7 1-1.4 1h-1c-.7 0-1.2-.4-1.4-1-.6-1.7-1-3.7-.9-5.1l.5-4.1Z" fill="#f8fafc" stroke="#94a3b8" stroke-width="0.7" stroke-linejoin="round"/>' +
+    '<rect x="9.6" y="12.2" width="4.8" height="1.2" rx="0.5" fill="#ff85c0"/>' +
+    '<rect x="10.7" y="14.4" width="2.6" height="2.4" rx="0.6" fill="#0f172a"/>' +
+    '<rect x="11.2" y="14.9" width="1.6" height="1.1" rx="0.3" fill="#38e2d4"/>' +
+    '<circle cx="12" cy="18.5" r="0.9" fill="#ff3b8d"/>' +
+    '</g>',
 };
 
 /**
@@ -1003,6 +1017,7 @@ export const WEAPON_ICON_MAP: Readonly<Record<WeaponType, PixelIconId>> = {
   4: 'weapon_pan',
   5: 'weapon_scallion',
   6: 'weapon_deliverybox',
+  7: 'weapon_wand',
 };
 
 export const WEATHER_ICON_MAP: Readonly<Record<WeatherId, PixelIconId>> = {

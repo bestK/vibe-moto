@@ -8,17 +8,23 @@ import {
   getCustomSkinVersion,
 } from './CustomAvatarSystem';
 import {
+  animateWandVibration,
   cloneCustomWeaponMesh,
   cloneHqHumanCharacter,
+  createWandCollapseEnvelope,
   ensureHqAvatarLoaded,
+  evaluateWandCollapseEnvelope,
+  getHqHumanHeadLocalPos,
   poseHqHumanWalking,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
+  WandDizzyEffect,
   type CustomWeaponKind,
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
   type HqJumpAnimState,
+  type WandStatusAnimState,
 } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
 import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
@@ -199,6 +205,15 @@ export class PlayerCharacterVisual {
     timeSec: 0,
     sprintBlend: 0,
   };
+  private readonly wandDizzy = new WandDizzyEffect();
+  private readonly wandAnimState: WandStatusAnimState = {
+    wandSlow: 0,
+    wandCollapse: 0,
+    wandCollapseElapsed: 0,
+    timeSec: 0,
+  };
+  private readonly wandEnv = createWandCollapseEnvelope();
+  private readonly tmpHeadPos = new THREE.Vector3();
 
   constructor() {
     const vMat = getSharedVertexColorMat();
@@ -210,6 +225,7 @@ export class PlayerCharacterVisual {
     this.root.add(this.shadowMesh);
 
     this.root.add(this.bodyPivot);
+    this.root.add(this.wandDizzy.group);
 
     const initChar = getAvatarCharacterModel(0);
     // Upright standing torso + avatar head (offset up from hip at y = 0.72)
@@ -269,14 +285,16 @@ export class PlayerCharacterVisual {
     this.pixelChainMesh.visible = false;
     this.rightArmPivot.add(this.pixelChainMesh);
 
-    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind }[] = [
+    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind; scale?: number }[] = [
       { id: 3, kind: 'stool' },
       { id: 4, kind: 'pan' },
       { id: 5, kind: 'scallion' },
       { id: 6, kind: 'deliverybox' },
+      { id: 7, kind: 'wand', scale: 1.08 },
     ];
     for (const def of customDefs) {
       const m3p = cloneCustomWeaponMesh(def.kind);
+      if (def.scale) m3p.scale.setScalar(def.scale);
       m3p.position.set(0.02, -0.5, -0.08);
       m3p.rotation.set(-Math.PI * 0.42, 0, 0);
       m3p.visible = false;
@@ -349,14 +367,21 @@ export class PlayerCharacterVisual {
       { id: 4, kind: 'pan', scale: 0.78 },
       { id: 5, kind: 'scallion', scale: 0.74 },
       { id: 6, kind: 'deliverybox', scale: 0.68 },
+      { id: 7, kind: 'wand', scale: 0.86 },
     ];
     for (const def of fpCustomDefs) {
       const grp = new THREE.Group();
       const mesh = cloneCustomWeaponMesh(def.kind);
       mesh.scale.setScalar(def.scale);
       grp.add(mesh);
-      grp.position.set(0.42, -0.44, -0.64);
-      grp.rotation.set(-0.32, 0.25, 0.16);
+      if (def.id === 7) {
+        // Angle AV棒 naturally in right hand so player clearly sees glowing cyan LCD, chrome button, ribbed neck & dome head!
+        grp.position.set(0.34, -0.44, -0.64);
+        grp.rotation.set(-0.22, -0.46, 0.22);
+      } else {
+        grp.position.set(0.42, -0.44, -0.64);
+        grp.rotation.set(-0.32, 0.25, 0.16);
+      }
       grp.visible = false;
       this.fpHandGroup.add(grp);
       this.fpCustomGroups[def.id] = grp;
@@ -450,7 +475,7 @@ export class PlayerCharacterVisual {
     this.fpBatGroup.visible = showBat;
     this.fpChainGroup.visible = showChain;
 
-    for (const k of [3, 4, 5, 6] as const) {
+    for (const k of [3, 4, 5, 6, 7] as const) {
       const pm = this.pixelCustomMeshes[k];
       if (pm) pm.visible = !activeHq && w === k;
       const fg = this.fpCustomGroups[k];
@@ -709,7 +734,10 @@ export class PlayerCharacterVisual {
     firstPerson: boolean,
     grounded = true,
     vy = 0,
-    groundClearance = 0
+    groundClearance = 0,
+    wandSlow = 0,
+    wandCollapse = 0,
+    wandCollapseElapsed?: number
   ): void {
     if (
       this.hqPendingAvatarIdx !== null &&
@@ -794,12 +822,31 @@ export class PlayerCharacterVisual {
     const bob = -strideDip * (0.045 + sprint * 0.045) * gMove;
     const actionPunch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
 
-    // Keep contact shadow anchored on the ground/voxel surface beneath the jumping character!
+    // Evaluate shared 3-phase collapse & 1s slow-shiver envelope
+    const wEnv = evaluateWandCollapseEnvelope(
+      wandSlow,
+      wandCollapse,
+      wandCollapseElapsed,
+      timeSec,
+      this.wandEnv
+    );
+
+    // Keep contact shadow anchored on the ground/voxel surface beneath the jumping or collapsed character!
     const clearance = grounded ? 0 : Math.max(0, Math.min(14, groundClearance));
     const hqActive = this.hqEnabled && this.hqBank !== null;
     const baseShadowScale = hqActive ? 1.35 : 1.0;
+    const shadowS = baseShadowScale / (1 + clearance * 0.34);
     this.shadowMesh.position.y = 0.04 - clearance;
-    this.shadowMesh.scale.setScalar(baseShadowScale / (1 + clearance * 0.34));
+    if (wEnv.pelvisW > 0.001) {
+      // Softly elongate shadow beneath sprawled body while collapsed on asphalt
+      this.shadowMesh.scale.set(
+        shadowS * (1 + 0.58 * wEnv.pelvisW),
+        1,
+        shadowS * (1 + 0.24 * wEnv.pelvisW)
+      );
+    } else {
+      this.shadowMesh.scale.setScalar(shadowS);
+    }
 
     // Classic voxel character: -rx leans torso FORWARD (-Z), +rx swings downward limbs FORWARD (-Z)!
     const vLead = this.leadSide;
@@ -810,32 +857,121 @@ export class PlayerCharacterVisual {
     const legGroundL = -swing + land * 0.26;
     const legGroundR = swing + land * 0.26;
 
-    this.bodyPivot.position.y = bob - sprint * 0.025 * gMove - land * 0.13 + apex * 0.04 * air;
-    this.bodyPivot.rotation.x =
+    const standBodyY = bob - sprint * 0.025 * gMove - land * 0.13 + apex * 0.04 * air;
+    const standBodyRx =
       -(0.04 + sprint * 0.16) * gMove -
       land * 0.16 -
       air * (0.08 * apex + 0.06 * moveBlend - 0.08 * fall);
+    this.bodyPivot.position.set(0, standBodyY, 0);
+    this.bodyPivot.rotation.set(standBodyRx, 0, 0);
+    this.upperMesh.rotation.set(0.32, 0, 0);
     const vStretchY = Math.max(0.91, Math.min(1.06, 1 + this.takeoffBurst * 0.055 * air - land * 0.065));
     const vScaleXZ = 1 / Math.sqrt(vStretchY);
     this.bodyPivot.scale.set(vScaleXZ, vStretchY, vScaleXZ);
 
-    this.leftLegPivot.rotation.x = legGroundL * gWeight + legAirL * air;
-    this.rightLegPivot.rotation.x = legGroundR * gWeight + legAirR * air;
+    this.leftLegPivot.rotation.set(legGroundL * gWeight + legAirL * air, 0, 0);
+    this.rightLegPivot.rotation.set(legGroundR * gWeight + legAirR * air, 0, 0);
 
     const armRaiseAir = rise * 0.72 + apex * 0.65 + fall * 1.05;
-    this.leftArmPivot.rotation.x =
+    this.leftArmPivot.rotation.set(
       (swing * (0.82 + sprint * 0.26) - land * 0.26) * gWeight +
-      (armRaiseAir * 0.55 + flutter * 0.12 * fall) * air;
-    this.leftArmPivot.rotation.z = -(0.04 * gMove + sprint * 0.08 * gMove + air * (0.36 + 0.28 * fall) + land * 0.16);
+        (armRaiseAir * 0.55 + flutter * 0.12 * fall) * air,
+      0,
+      -(0.04 * gMove + sprint * 0.08 * gMove + air * (0.36 + 0.28 * fall) + land * 0.16)
+    );
 
     const rightArmBaseX =
       (-swing * (0.68 + sprint * 0.22) + 0.34 - land * 0.24) * gWeight +
       (armRaiseAir * 0.48 - flutter * 0.12 * fall) * air;
-    this.rightArmPivot.rotation.x = rightArmBaseX + actionPunch * 1.1;
-    this.rightArmPivot.rotation.z =
+    this.rightArmPivot.rotation.set(
+      rightArmBaseX + actionPunch * 1.1,
+      0,
       (0.04 * gMove + sprint * 0.08 * gMove + air * (0.32 + 0.24 * fall)) * (1 - actionPunch * 0.7) +
-      land * 0.14 -
-      actionPunch * 0.2;
+        land * 0.14 -
+        actionPunch * 0.2
+    );
+
+    // Apply 1s slow-shiver OR 3-phase organic limp-collapse onto Pixel Voxel / Custom Skin rig!
+    if (wEnv.active) {
+      if (wEnv.collapseW > 0.001) {
+        const kw = wEnv.kneeW;
+        const pw = wEnv.pelvisW;
+        const tw = wEnv.torsoW;
+        const aw = wEnv.armsW;
+        const hw = wEnv.headW;
+        const brace = wEnv.bracePush;
+        const breath = wEnv.breath;
+        const sx = wEnv.shiverX;
+        const sz = wEnv.shiverZ;
+
+        // Phase 1a: knees buckle down first -> Phase 1b: pelvis rolls ~80 deg onto right side cleanly on asphalt (y ≈ 0.02m)
+        const collapseY =
+          standBodyY * (1 - pw) +
+          (0.09 - wEnv.settleBounce * 0.04 + brace * 0.14) * pw -
+          0.16 * kw * (1 - pw);
+        this.bodyPivot.position.set(
+          -0.56 * pw + sx * 0.012 * wEnv.limpGroundW,
+          collapseY,
+          0.12 * pw
+        );
+        this.bodyPivot.rotation.set(
+          standBodyRx * (1 - tw) + (-0.34 + brace * 0.16) * tw,
+          0.22 * pw,
+          (-1.40 + brace * 0.28) * pw + sz * 0.025 * wEnv.limpGroundW
+        );
+        // Subtle 1.6 Hz heavy breathing chest heave on voxel rig
+        const breathScale = 1 + breath * 0.028;
+        this.bodyPivot.scale.set(breathScale, 1, breathScale);
+
+        // Secondary upper-body/head droop & residual micro-shiver
+        this.upperMesh.rotation.set(
+          0.32 - 0.20 * tw + breath * 0.045 + sx * 0.035,
+          -0.18 * hw,
+          -0.16 * hw + sz * 0.055
+        );
+
+        // Asymmetric relaxed bent legs on ground (zero leg overlap!)
+        this.leftLegPivot.rotation.set(
+          this.leftLegPivot.rotation.x * (1 - kw) + (1.16 - brace * 0.25) * kw,
+          0,
+          -0.22 * kw
+        );
+        this.rightLegPivot.rotation.set(
+          this.rightLegPivot.rotation.x * (1 - kw) + (0.78 - brace * 0.2) * kw,
+          0,
+          0.16 * kw
+        );
+
+        // Limp splayed arms catching ground -> pulling under chest to brace in Phase 3
+        this.leftArmPivot.rotation.set(
+          this.leftArmPivot.rotation.x * (1 - aw) + (0.98 + brace * 0.35 + breath * 0.06) * aw + sx * 0.06,
+          0,
+          this.leftArmPivot.rotation.z * (1 - aw) + (-0.64 + brace * 0.45) * aw - sz * 0.05
+        );
+        this.rightArmPivot.rotation.set(
+          this.rightArmPivot.rotation.x * (1 - aw) + (1.22 + brace * 0.32) * aw - sx * 0.06,
+          0,
+          this.rightArmPivot.rotation.z * (1 - aw) + (0.76 - brace * 0.5) * aw + sz * 0.05
+        );
+      } else if (wEnv.slowEnv > 0.001) {
+        const s = wEnv.slowEnv;
+        const sx = wEnv.shiverX;
+        const sz = wEnv.shiverZ;
+        const wob = wEnv.headWobble;
+        this.bodyPivot.position.x = sx * 0.022;
+        this.bodyPivot.position.y -= 0.08 * s;
+        this.bodyPivot.rotation.x -= 0.14 * s;
+        this.bodyPivot.rotation.z = sz * 0.055;
+        this.upperMesh.rotation.x = 0.32 - 0.12 * s + sx * 0.035;
+        this.upperMesh.rotation.z = wob * 0.12 + sz * 0.05;
+        this.leftLegPivot.rotation.x += 0.26 * s;
+        this.rightLegPivot.rotation.x += 0.26 * s;
+        this.leftArmPivot.rotation.x += 0.14 * s + sx * 0.07;
+        this.leftArmPivot.rotation.z -= 0.12 * s - sz * 0.06;
+        this.rightArmPivot.rotation.x += 0.14 * s - sx * 0.07;
+        this.rightArmPivot.rotation.z += 0.12 * s + sz * 0.06;
+      }
+    }
 
     if (this.hasFloatingMarks && this.floatMesh.visible) {
       this.floatMesh.position.y = 1.46 + Math.sin(timeSec * 5.2) * 0.055;
@@ -850,19 +986,66 @@ export class PlayerCharacterVisual {
       this.jumpAnimState.leadSide = this.leadSide;
       this.jumpAnimState.timeSec = timeSec;
       this.jumpAnimState.sprintBlend = sprint;
+      this.wandAnimState.wandSlow = wandSlow;
+      this.wandAnimState.wandCollapse = wandCollapse;
+      this.wandAnimState.wandCollapseElapsed = wandCollapseElapsed ?? 0;
+      this.wandAnimState.timeSec = timeSec;
       poseHqHumanWalking(
         this.hqHumanRig,
         walkPhase,
         moveSpeed,
         swingTimer,
         this.jumpAnimState,
-        this.currentWeapon
+        this.currentWeapon,
+        wEnv.active ? this.wandAnimState : undefined
       );
     }
 
-    // First-person hand bob, jump vertical inertia, landing dip & punch/weapon swing
+    // Update floating pinkish-white dizzy / tingle wave rings directly above the character's head
+    // (hidden in 1st-person view so rings never obstruct the local player's eyes!)
+    if (!firstPerson && wEnv.active && wEnv.dizzyAlpha > 0.01) {
+      if (hqActive && this.hqHumanRig && getHqHumanHeadLocalPos(this.hqHumanRig, this.tmpHeadPos)) {
+        this.wandDizzy.update(wEnv, this.tmpHeadPos.x, this.tmpHeadPos.y, this.tmpHeadPos.z, timeSec);
+      } else {
+        this.bodyPivot.updateMatrix();
+        this.tmpHeadPos.set(0, 1.56, 0).applyMatrix4(this.bodyPivot.matrix);
+        this.wandDizzy.update(wEnv, this.tmpHeadPos.x, this.tmpHeadPos.y, this.tmpHeadPos.z, timeSec);
+      }
+    } else {
+      this.wandDizzy.group.visible = false;
+    }
+
+    if (this.plateSprite && this.plateSprite.visible) {
+      this.plateSprite.position.y = 2.34 - 1.15 * wEnv.pelvisW;
+    }
+
+    // First-person hand bob, jump vertical inertia, landing dip, punch/weapon swing & collapse slump (anti-clipping!)
     this.fpHandGroup.visible = firstPerson;
     if (firstPerson) {
+      if (wEnv.collapseW > 0.001) {
+        const aw = wEnv.armsW;
+        // Lower & push held weapon/block away from camera near-plane so it NEVER clips into the 1P lens!
+        this.fpHandGroup.position.set(
+          0.07 * aw + wEnv.shiverX * 0.006,
+          -0.34 * aw + wEnv.breath * 0.014,
+          -0.12 * aw
+        );
+        this.fpHandGroup.rotation.set(
+          -0.42 * aw + wEnv.shiverX * 0.02,
+          0.14 * aw,
+          -0.46 * aw + wEnv.shiverZ * 0.03
+        );
+      } else if (wEnv.slowEnv > 0.001) {
+        this.fpHandGroup.position.set(
+          wEnv.shiverX * 0.009,
+          -0.035 * wEnv.slowEnv + wEnv.shiverY * 0.006,
+          0
+        );
+        this.fpHandGroup.rotation.set(0, 0, wEnv.shiverZ * 0.04);
+      } else {
+        this.fpHandGroup.position.set(0, 0, 0);
+        this.fpHandGroup.rotation.set(0, 0, 0);
+      }
       const fpBobX = Math.cos(walkPhase) * 0.025 * gMove;
       const fpBobY = Math.abs(Math.sin(walkPhase)) * 0.03 * gMove;
       const fpAirY = Math.max(-0.08, Math.min(0.07, -this.smoothVy * 0.0075)) * air - land * 0.065;
@@ -905,10 +1088,49 @@ export class PlayerCharacterVisual {
           0.18 + actionPunch * 0.95
         );
       }
+      for (const k of [3, 4, 5, 6, 7] as const) {
+        const grp = this.fpCustomGroups[k];
+        if (!grp || !grp.visible) continue;
+        if (k === 7) {
+          const buzzJitter = swingTimer > 0 ? Math.sin(timeSec * 155.0) * 0.008 * (0.4 + actionPunch) : 0;
+          grp.position.set(
+            0.34 + fpBobX - actionPunch * 0.22 + buzzJitter,
+            -0.44 - fpBobY + fpAirY - actionPunch * 0.04,
+            -0.64 - actionPunch * 0.18
+          );
+          grp.rotation.set(
+            -0.22 - actionPunch * 1.05 - fpAirY * 1.15,
+            -0.46 + actionPunch * 0.62,
+            0.22 + actionPunch * 0.68 + buzzJitter * 3.0
+          );
+        } else {
+          grp.position.set(
+            0.42 + fpBobX - actionPunch * 0.24,
+            -0.44 - fpBobY + fpAirY - actionPunch * 0.06,
+            -0.64 - actionPunch * 0.18
+          );
+          grp.rotation.set(
+            -0.32 - actionPunch * 1.12 - fpAirY * 1.2,
+            0.25 + actionPunch * 0.72,
+            0.16 + actionPunch * 0.82
+          );
+        }
+      }
+    }
+
+    // High-frequency buzzing dome-head vibration for AV棒 (weapon 7) in 1P and 3P while swinging!
+    const wandBuzzing = this.currentWeapon === 7 && swingTimer > 0;
+    const buzzIntensity = wandBuzzing ? 0.6 + 0.75 * actionPunch : 0;
+    animateWandVibration(this.fpCustomGroups[7], firstPerson && wandBuzzing, timeSec, buzzIntensity);
+    animateWandVibration(this.pixelCustomMeshes[7], !hqActive && wandBuzzing, timeSec, buzzIntensity);
+    if (this.hqHumanRig) {
+      animateWandVibration(this.hqHumanRig.weapons.rightWand, hqActive && wandBuzzing, timeSec, buzzIntensity);
+      animateWandVibration(this.hqHumanRig.weapons.leftWand, false, timeSec, 0);
     }
   }
 
   dispose(): void {
+    this.wandDizzy.dispose();
     this.armMat.dispose();
     this.legMat.dispose();
     this.bootMat.dispose();

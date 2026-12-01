@@ -15,6 +15,7 @@ export type VfxCombatModalState = 'none' | 'upgrade' | 'gameover';
 
 export interface VfxCombatHudCallbacks {
   onSelectAbility?: (id: AbilityId) => void;
+  onCastAbility?: (id: AbilityId) => void;
   onToggleSkillMode?: () => void;
   onQuickCast?: () => void;
   onToggleRelicMode?: () => void;
@@ -80,6 +81,7 @@ export class VfxCombatHud {
   private readonly skillDock: HTMLDivElement;
   private readonly skillBar: HTMLDivElement;
   private readonly slots = new Map<AbilityId, SlotDomRefs>();
+  private readonly cooldownState = new Map<AbilityId, { remaining: number; total: number }>();
   private readonly trayToggleBtn: HTMLButtonElement;
   private readonly relicToggleBtn: HTMLButtonElement;
   private readonly relicToggleFull: HTMLElement;
@@ -706,11 +708,14 @@ export class VfxCombatHud {
     remainingSec: number,
     totalSec: number
   ): void {
+    const rem = Math.max(0, remainingSec);
+    const safeTotal = Math.max(0.001, totalSec);
+    this.cooldownState.set(id, { remaining: rem, total: safeTotal });
+
     const refs = this.slots.get(id);
     if (!refs) return;
 
-    const rem = Math.max(0, remainingSec);
-    const ratio = Math.max(0, Math.min(1, rem / Math.max(0.001, totalSec)));
+    const ratio = Math.max(0, Math.min(1, rem / safeTotal));
     const cooling = rem > 0.02;
     const display = cooling
       ? rem >= 10
@@ -736,6 +741,19 @@ export class VfxCombatHud {
     if (display !== refs.lastDisplay) {
       refs.cdText.textContent = display;
       refs.lastDisplay = display;
+    }
+  }
+
+  public getAbilityCooldown(id: AbilityId): { remaining: number; total: number } {
+    return this.cooldownState.get(id) ?? { remaining: 0, total: 1 };
+  }
+
+  public castAbility(id: AbilityId): void {
+    this.setSelectedAbility(id);
+    if (this.callbacks.onCastAbility) {
+      this.callbacks.onCastAbility(id);
+    } else {
+      this.callbacks.onSelectAbility?.(id);
     }
   }
 
@@ -999,6 +1017,7 @@ export class VfxCombatHud {
     this.clearAnnouncements();
     this.closeModals();
     this.slots.clear();
+    this.cooldownState.clear();
     this.root.remove();
   }
 }

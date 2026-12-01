@@ -452,6 +452,10 @@ const mqtt = new MqttSync(
     },
     onIncomingHit(ev: CombatHitEvent) {
       if (ev.to !== mqtt.clientId) return;
+      if (ev.weapon === 7) {
+        applyLocalWandHit(ev.knockX);
+        return;
+      }
       const causedKo = player.applyExternalHit(ev.dmg, ev.knockX, ev.ko);
       const isKo = causedKo || ev.ko;
       if (onFoot.state.active) {
@@ -696,6 +700,7 @@ function fallbackCopyText(text: string): void {
 }
 
 function clearHeldInputs(): void {
+  hud?.cancelRadialWheels();
   pressedKeys.clear();
   touchState.left = false;
   touchState.right = false;
@@ -769,7 +774,15 @@ function exitPointerLockSafe(): void {
 function toggleDismount(): void {
   audio.unlock();
   if (isUiBlockingGameplay()) return;
+  if (onFoot.isWandCollapsed() || player.isWandCollapsed()) return;
+  hud.cancelRadialWheels();
   if (!onFoot.state.active) {
+    if (hud.hasStoredMaterialWheelSelection()) {
+      const savedBlock = hud.getSavedMaterialBlock();
+      if (savedBlock !== null) {
+        onFoot.selectBlock(savedBlock);
+      }
+    }
     const bikePose = player.parkForDismount();
     onFoot.dismountFromBike(bikePose.wx, bikePose.wy, bikePose.ws, bikePose.yaw, voxels);
     hud.setOnFootCameraMode(onFoot.state.cameraMode);
@@ -1074,6 +1087,10 @@ function syncLocalOnFootToPlayerState(): void {
     player.state.footWalkPhase = onFoot.state.walkPhase;
     player.state.footBlock = onFoot.state.selectedBlock;
     player.state.footSwing = onFoot.state.swingTimer;
+    player.state.wandSlow = onFoot.state.wandSlow;
+    player.state.wandCollapse = onFoot.state.wandCollapse;
+    player.state.wandCollapseElapsed = onFoot.state.wandCollapseElapsed;
+    player.state.wandHitStacks = onFoot.state.wandHitStacks;
   } else if (player.state.onFoot) {
     player.state.onFoot = false;
     player.state.footVx = 0;
@@ -1081,6 +1098,41 @@ function syncLocalOnFootToPlayerState(): void {
     player.state.footVs = 0;
     player.state.footGrounded = true;
   }
+}
+
+function applyLocalWandHit(knockX = 0) {
+  const res = onFoot.state.active
+    ? onFoot.applyWandHit(knockX * 0.4, 0)
+    : player.applyWandHit(knockX);
+  if (onFoot.state.active) {
+    syncLocalOnFootToPlayerState();
+  }
+  audio.playHit(7, false);
+  if (res.triggeredCollapse) {
+    audio.playWandCollapseVoice();
+    world.triggerShake(0.42, 0.32);
+  } else if (res.applied) {
+    audio.playWandSlowVoice(res.stacks);
+    world.triggerShake(0.2, 0.16);
+  }
+  const px = onFoot.state.active ? onFoot.state.wx - roadX(onFoot.state.ws) : player.state.x;
+  const ps = onFoot.state.active ? onFoot.state.ws : player.state.s;
+  const py = onFoot.state.active
+    ? Math.max(0.9, onFoot.state.wy - openWorldGroundY(onFoot.state.wx, onFoot.state.ws) + 0.9)
+    : player.state.y + 0.95;
+  world.spawnParticles(
+    ps,
+    px,
+    py,
+    res.triggeredCollapse ? 18 : 10,
+    res.triggeredCollapse ? 0xff9ad5 : 0xffc6ec,
+    res.triggeredCollapse ? 6.4 : 4.6,
+    0.16,
+    0.45,
+    10,
+    onFoot.state.active ? 0 : player.state.speed * 0.25
+  );
+  return res;
 }
 
 function applyActiveCustomAvatar(av: SavedCustomAvatar | null, broadcast = true): void {
@@ -1648,7 +1700,7 @@ function handleContextInteract(): boolean {
 let onFootMeleeCooldown = 0;
 
 function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
-  if (!onFoot.state.active) return false;
+  if (!onFoot.state.active || onFoot.isWandCollapsed()) return false;
 
   const weapon = player.state.weapon;
   const spec = WEAPONS[weapon] ?? WEAPONS[0];
@@ -1656,7 +1708,7 @@ function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
   const fs = Math.cos(onFoot.state.yaw);
 
   // Find nearest rival/bot in weapon reach & forward arc before committing swing
-  const maxReach = spec.reach + 1.1;
+  const maxReach = weapon === 7 ? Math.max(3.5, spec.reach + 0.5) : spec.reach + 1.1;
   let bestTarget: RiderRenderState | null = null;
   let bestDist = maxReach;
   for (let i = 0; i < combatTargets.length; i++) {
@@ -1704,29 +1756,32 @@ function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
   onFootMeleeCooldown = spec.cooldown;
   onFoot.triggerSwing();
   guideMeleeCount++;
-  audio.playSwing();
+  audio.playSwing(weapon);
   audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
 
   if (bestTarget) {
     const tp = getRiderWorldPos(bestTarget);
     const knockDir = tp.wx >= onFoot.state.wx ? 1 : -1;
-    const ko = bestTarget.hp - spec.damage <= 0;
+    const dmg = weapon === 7 ? 0 : spec.damage;
+    const ko = weapon === 7 || dmg <= 0 ? false : bestTarget.hp - dmg <= 0;
     playerCallbacks.onHitLanded(
       bestTarget,
-      spec.damage,
+      dmg,
       2,
       weapon,
       knockDir * spec.knockback,
       ko
     );
+  } else if (relicHit && weapon === 7) {
+    audio.playHit(weapon, false);
   }
 
   return landed;
 }
 
 function breakAimedBlock(): boolean {
-  if (!onFoot.state.active) return false;
-  // When wielding Bat (1) or Chain (2) on foot, left-click/J prioritizes hitting rivals & monsters first!
+  if (!onFoot.state.active || onFoot.isWandCollapsed()) return false;
+  // When wielding melee weapons on foot, left-click/J prioritizes hitting rivals & monsters first!
   if (player.state.weapon !== 0 && performOnFootWeaponAttack(true)) {
     return true;
   }
@@ -1736,6 +1791,9 @@ function breakAimedBlock(): boolean {
     return false;
   }
   onFoot.triggerSwing();
+  if (player.state.weapon === 7) {
+    audio.playSwing(player.state.weapon);
+  }
   const removed = voxels.removeBlock(hit.gx, hit.gy, hit.gz);
   if (!removed) return false;
 
@@ -1755,7 +1813,7 @@ function breakAimedBlock(): boolean {
 }
 
 function placeAimedBlock(): boolean {
-  if (!onFoot.state.active) return false;
+  if (!onFoot.state.active || onFoot.isWandCollapsed()) return false;
   onFoot.refreshAim(voxels);
   const hit = onFoot.state.aimHit;
   onFoot.triggerSwing();
@@ -2421,6 +2479,18 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     );
     syncHudState();
   },
+  onCastAbility(id: AbilityId) {
+    audio.unlock();
+    if (isUiBlockingGameplay() || !abilitySystem || !vfxHud) return;
+    vfxHud.castAbility(id);
+  },
+  getAbilityCooldown(id: AbilityId) {
+    if (!abilitySystem) return null;
+    const rem = abilitySystem.getCooldownRemaining(id);
+    const ratio = abilitySystem.getCooldownRatio(id);
+    const total = ratio > 0.001 ? rem / ratio : ABILITY_BY_ID[id].cooldown;
+    return { remaining: rem, total };
+  },
   onReplayTutorial() {
     audio.unlock();
     audio.playUiClick();
@@ -2428,6 +2498,13 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     onboardingGuide?.start(true);
   },
 });
+
+if (hud.hasStoredMaterialWheelSelection()) {
+  const restoredBlock = hud.getSavedMaterialBlock();
+  if (restoredBlock !== null) {
+    onFoot.selectBlock(restoredBlock);
+  }
+}
 
 layoutManager.attachHudRoot(hud.getRootEl());
 
@@ -3219,7 +3296,7 @@ itemCallbacks = {
 
 const playerCallbacks: PlayerCallbacks = {
   onAttackSwing(side: 1 | 2, weapon: WeaponType) {
-    audio.playSwing();
+    audio.playSwing(weapon);
     audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
     if (relicManager?.isActive()) {
       const pose = onFoot.state.active
@@ -3244,6 +3321,9 @@ const playerCallbacks: PlayerCallbacks = {
       );
       if (report.hitCount > 0) {
         player.state.nitro = Math.min(100, player.state.nitro + 8 * report.hitCount);
+        if (weapon === 7) {
+          audio.playHit(weapon, false);
+        }
       }
     }
   },
@@ -3255,6 +3335,59 @@ const playerCallbacks: PlayerCallbacks = {
     knockX: number,
     ko: boolean
   ) {
+    if (weapon === 7) {
+      hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION * 0.65);
+      const wandRes = target.isBot
+        ? ai.applyWandHit(target.id, knockX)
+        : mqtt.applyLocalWandHitToPeer(target.id);
+
+      if (!target.isBot) {
+        mqtt.publishHit({
+          to: target.id,
+          dmg: 0,
+          side,
+          weapon: 7,
+          knockX,
+          ko: false,
+          s: target.s,
+          x: target.x,
+          ...(wandRes.applied
+            ? {
+                wandStacks: wandRes.stacks,
+                wandCollapse: wandRes.triggeredCollapse,
+              }
+            : {}),
+        });
+      }
+
+      audio.playHit(7, false);
+      if (wandRes.triggeredCollapse) {
+        audio.playWandCollapseVoice();
+        world.triggerShake(0.34, 0.24);
+      } else if (wandRes.applied) {
+        audio.playWandSlowVoice(wandRes.stacks);
+        world.triggerShake(0.18, 0.14);
+      }
+
+      const tp = getRiderWorldPos(target);
+      const ps = tp.ws;
+      const px = tp.wx - roadX(ps);
+      const py = Math.max(0.9, tp.wy - openWorldGroundY(tp.wx, ps) + 0.9);
+      world.spawnParticles(
+        ps,
+        px,
+        py,
+        wandRes.triggeredCollapse ? 18 : 10,
+        wandRes.triggeredCollapse ? 0xff9ad5 : 0xffc6ec,
+        wandRes.triggeredCollapse ? 6.4 : 4.6,
+        0.16,
+        0.45,
+        10,
+        target.onFoot ? 0 : target.speed * 0.25
+      );
+      return;
+    }
+
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
 
     let confirmedKo = ko;
@@ -3727,10 +3860,10 @@ function getAimTargetVfx(id: AbilityId, forceAheadDist?: number): {
     );
     target.y = world.getVfxGroundY(target.x, target.z);
   } else {
-    const pointerLocked = document.pointerLockElement === canvas;
+    const aimCenter = document.pointerLockElement === canvas || touchModeActive;
     target = world.raycastVfxGround(
-      pointerLocked ? 0 : mouseNdcX,
-      pointerLocked ? 0 : mouseNdcY,
+      aimCenter ? 0 : mouseNdcX,
+      aimCenter ? 0 : mouseNdcY,
       origin,
       _vfxFwdTmp,
       spec.range,
@@ -4083,6 +4216,13 @@ function toggleRelicMode(): void {
 vfxHud = new VfxCombatHud({
   onSelectAbility(id: AbilityId) {
     armAbilitySlot(id);
+  },
+  onCastAbility(id: AbilityId) {
+    audio.unlock();
+    if (isUiBlockingGameplay()) return;
+    abilitySystem.selectAbility(id);
+    vfxHud.setSelectedAbility(id);
+    castLocalAbility(id);
   },
   onToggleSkillMode() {
     if (!onFoot.state.active) {
@@ -4655,7 +4795,15 @@ canvas.addEventListener('auxclick', (e: MouseEvent) => {
 });
 
 canvas.addEventListener('pointerdown', (e: PointerEvent) => {
-  if (e.target !== canvas || isUiBlockingGameplay()) return;
+  if (
+    e.target !== canvas ||
+    isUiBlockingGameplay() ||
+    hud.isRadialWheelPointer(e.pointerId) ||
+    (e.target instanceof Element &&
+      e.target.closest('.vm-pubg-cluster, .vm-touch-layer, .vm-radial-wheel-overlay'))
+  ) {
+    return;
+  }
   audio.unlock();
 
   if (e.pointerType !== 'touch') {
@@ -4796,6 +4944,7 @@ window.addEventListener('mousemove', (e: MouseEvent) => {
 });
 
 window.addEventListener('pointermove', (e: PointerEvent) => {
+  if (hud.isRadialWheelPointer(e.pointerId)) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width > 0 && rect.height > 0) {
     mouseNdcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -4814,6 +4963,7 @@ window.addEventListener('pointermove', (e: PointerEvent) => {
 });
 
 function endDragLook(e: PointerEvent): void {
+  if (hud.isRadialWheelPointer(e.pointerId)) return;
   if (e.pointerType !== 'touch') {
     if (e.button === 0) pressedKeys.delete('Mouse0');
     else if (e.button === 2) pressedKeys.delete('Mouse2');
@@ -5047,6 +5197,8 @@ const perfSnapshot: PerfSnapshot = {
         traffic: Array<{ id: number; s: number; x: number; speed: number; type: number }>;
         bots: Array<{ id: string; s: number; x: number; speed: number; crashed: boolean }>;
       };
+      playSwing: (weapon?: WeaponType) => void;
+      playHit: (weapon: WeaponType, ko?: boolean) => void;
     };
   }
 ).__VMOTO_OPENWORLD__ = {
@@ -5122,6 +5274,209 @@ const perfSnapshot: PerfSnapshot = {
       crashed: b.crashed,
     })),
   }),
+  playSwing: (weapon?: WeaponType) => {
+    audio.unlock();
+    audio.playSwing(weapon);
+  },
+  playHit: (weapon: WeaponType, ko = false) => {
+    audio.unlock();
+    audio.playHit(weapon, ko);
+  },
+};
+
+// Dev & E2E verification helpers for AV wand crowd-control (slow / 5-hit collapse / 0-damage)
+(
+  window as unknown as {
+    __vmDebug?: {
+      triggerWandHitOnLocal: () => {
+        applied: boolean;
+        ignoredBecauseCollapsed: boolean;
+        stacks: number;
+        triggeredCollapse: boolean;
+        hp: number;
+        speed: number;
+        onFoot: boolean;
+        wandSlow: number;
+        wandCollapse: number;
+        wandCollapseElapsed: number;
+        wandHitStacks: number;
+      };
+      triggerWandHitOnNearestBot: () => {
+        botId: string;
+        botName: string;
+        hp: number;
+        speed: number;
+        crashed: boolean;
+        wandSlow: number;
+        wandCollapse: number;
+        wandCollapseElapsed: number;
+        wandHitStacks: number;
+      } | null;
+      getWandState: () => {
+        local: {
+          hp: number;
+          maxHp: number;
+          speed: number;
+          onFoot: boolean;
+          freeRoam: boolean;
+          avatarIdx: number;
+          weapon: WeaponType;
+          crashed: boolean;
+          wandSlow: number;
+          wandCollapse: number;
+          wandCollapseElapsed: number;
+          wandHitStacks: number;
+        };
+        bots: Array<{
+          id: string;
+          name: string;
+          hp: number;
+          speed: number;
+          crashed: boolean;
+          wandSlow: number;
+          wandCollapse: number;
+          wandCollapseElapsed: number;
+          wandHitStacks: number;
+        }>;
+      };
+      clearWandEffects: () => void;
+      equipWand: () => WeaponType;
+      setAvatar: (idx: number) => number;
+      setOnFoot: (active: boolean) => boolean;
+      setCameraMode: (mode: 0 | 1 | 2) => number;
+      positionBotNearLocal: (offsetS?: number, offsetX?: number) => string | null;
+      playWandSlowVoice: (stack?: number) => void;
+      playWandCollapseVoice: () => void;
+    };
+  }
+).__vmDebug = {
+  triggerWandHitOnLocal() {
+    audio.unlock();
+    player.state.invulnTimer = 0;
+    const res = applyLocalWandHit(4.0);
+    return {
+      ...res,
+      hp: player.state.hp,
+      speed: onFoot.state.active ? onFoot.state.moveSpeed : player.state.speed,
+      onFoot: onFoot.state.active,
+      wandSlow: player.state.wandSlow ?? 0,
+      wandCollapse: player.state.wandCollapse ?? 0,
+      wandCollapseElapsed: player.state.wandCollapseElapsed ?? 0,
+      wandHitStacks: player.state.wandHitStacks ?? 0,
+    };
+  },
+  triggerWandHitOnNearestBot() {
+    audio.unlock();
+    let best: RiderRenderState | null = null;
+    let bestDistSq = Infinity;
+    const lp = getRiderWorldPos(player.state);
+    for (let i = 0; i < currentBots.length; i++) {
+      const b = currentBots[i];
+      if (b.crashed) continue;
+      const bp = getRiderWorldPos(b);
+      const dx = bp.wx - lp.wx;
+      const ds = signedTrackDelta(bp.ws, lp.ws);
+      const d2 = dx * dx + ds * ds;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        best = b;
+      }
+    }
+    if (!best) return null;
+    best.invulnTimer = 0;
+    playerCallbacks.onHitLanded(best, 0, 2, 7, 4.5, false);
+    return {
+      botId: best.id,
+      botName: best.name,
+      hp: best.hp,
+      speed: best.speed,
+      crashed: best.crashed,
+      wandSlow: best.wandSlow ?? 0,
+      wandCollapse: best.wandCollapse ?? 0,
+      wandCollapseElapsed: best.wandCollapseElapsed ?? 0,
+      wandHitStacks: best.wandHitStacks ?? 0,
+    };
+  },
+  getWandState() {
+    return {
+      local: {
+        hp: player.state.hp,
+        maxHp: player.getMaxHp(),
+        speed: onFoot.state.active ? onFoot.state.moveSpeed : player.state.speed,
+        onFoot: onFoot.state.active,
+        freeRoam: Boolean(player.state.freeRoam),
+        avatarIdx: player.state.avatarIdx,
+        weapon: player.state.weapon,
+        crashed: player.state.crashed,
+        wandSlow: player.state.wandSlow ?? 0,
+        wandCollapse: player.state.wandCollapse ?? 0,
+        wandCollapseElapsed: player.state.wandCollapseElapsed ?? 0,
+        wandHitStacks: player.state.wandHitStacks ?? 0,
+      },
+      bots: currentBots.map((b) => ({
+        id: b.id,
+        name: b.name,
+        hp: b.hp,
+        speed: b.speed,
+        crashed: b.crashed,
+        wandSlow: b.wandSlow ?? 0,
+        wandCollapse: b.wandCollapse ?? 0,
+        wandCollapseElapsed: b.wandCollapseElapsed ?? 0,
+        wandHitStacks: b.wandHitStacks ?? 0,
+      })),
+    };
+  },
+  clearWandEffects() {
+    player.clearWandEffects();
+    onFoot.clearWandEffects();
+    ai.clearAllWandEffects();
+    syncLocalOnFootToPlayerState();
+  },
+  equipWand() {
+    const w = player.cycleWeapon(7);
+    syncHudState();
+    return w;
+  },
+  setAvatar(idx: number) {
+    const safe = ((Math.trunc(idx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
+    player.state.avatarIdx = safe;
+    setCustomAvatar(mqtt.clientId, null);
+    mqtt.setAvatar(safe);
+    hud.refreshLocalAvatar();
+    return safe;
+  },
+  setOnFoot(active: boolean) {
+    if (Boolean(active) !== onFoot.state.active) {
+      player.clearWandEffects();
+      onFoot.clearWandEffects();
+      toggleDismount();
+    }
+    return onFoot.state.active;
+  },
+  setCameraMode(mode: 0 | 1 | 2) {
+    onFoot.setCameraMode(mode);
+    hud.setOnFootCameraMode(onFoot.state.cameraMode);
+    return onFoot.state.cameraMode;
+  },
+  positionBotNearLocal(offsetS = 3.5, offsetX = 2.0) {
+    const bot = currentBots[0];
+    if (!bot) return null;
+    bot.s = wrapTrackS(player.state.s + offsetS);
+    bot.x = Math.max(-5.5, Math.min(5.5, player.state.x + offsetX));
+    bot.y = 0;
+    bot.crashed = false;
+    bot.crashTimer = 0;
+    bot.invulnTimer = 0;
+    return bot.id;
+  },
+  playWandSlowVoice(stack = 1) {
+    audio.unlock();
+    audio.playWandSlowVoice(stack);
+  },
+  playWandCollapseVoice() {
+    audio.unlock();
+    audio.playWandCollapseVoice();
+  },
 };
 
 // Deterministic E2E Verification & Diagnostic Handle for GLSL VFX + Relic: Last Stand

@@ -1,5 +1,4 @@
 import { TRACK_LENGTH, roadX, wrapTrackS } from '../game/RoadMath';
-import { getAvatarDataUrl, getRiderAvatarDataUrl } from '../game/PixelAvatars';
 import { getLang } from '../i18n';
 import {
   getBlockCatalogEntry,
@@ -10,6 +9,8 @@ import {
 import { getPixelIconSvg } from './PixelIcons';
 
 export type WorldMapTab = 'markers' | 'buildings' | 'intruders' | 'players';
+
+type ActiveMapTab = 'markers' | 'buildings' | 'intruders';
 
 export interface WorldMapRemotePlayer {
   id: string;
@@ -182,7 +183,6 @@ const MARKER_PRESET_COLORS = [
   '#38e2ff',
   '#5fe3a0',
   '#ff6b6b',
-  '#78b4f8',
   '#c084fc',
 ] as const;
 
@@ -221,39 +221,56 @@ function defaultSnapshot(): WorldMapSnapshot {
   };
 }
 
+function normalizeTab(tab?: WorldMapTab): ActiveMapTab {
+  if (tab === 'buildings' || tab === 'intruders') return tab;
+  return 'markers';
+}
+
 export class WorldMapModal {
   private readonly cb: WorldMapModalCallbacks;
   private readonly overlayEl: HTMLDivElement;
   private readonly cancelNavBtn: HTMLButtonElement;
   private readonly tpPillEl: HTMLSpanElement;
   private readonly coordBadgeEl: HTMLSpanElement;
+  private readonly coordBarEl: HTMLDivElement;
+  private readonly coordToggleBtn: HTMLButtonElement;
   private readonly coordXInput: HTMLInputElement;
   private readonly coordZInput: HTMLInputElement;
+  private readonly selBarEl: HTMLDivElement;
+  private readonly selCoordEl: HTMLSpanElement;
   private readonly canvasEl: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly tabBtns: Record<WorldMapTab, HTMLButtonElement>;
+  private readonly tabBarEl: HTMLDivElement;
+  private readonly tabBtns: Record<ActiveMapTab, HTMLButtonElement>;
   private readonly panelBodyEl: HTMLDivElement;
   private readonly layoutEl: HTMLDivElement;
   private readonly mobileMapTabBtn: HTMLButtonElement;
   private readonly mobilePanelTabBtn: HTMLButtonElement;
-  private readonly quickSelMarkBtn: HTMLButtonElement;
-  private readonly quickSelNavBtn: HTMLButtonElement;
-  private readonly quickSelTpBtn: HTMLButtonElement;
+  private readonly quickMarkBtn: HTMLButtonElement;
 
   private modalOpen = false;
-  private activeTab: WorldMapTab = 'markers';
+  private activeTab: ActiveMapTab = 'markers';
   private mobileView: 'map' | 'panel' = 'map';
+  private coordBarOpen = false;
   private snapshot: WorldMapSnapshot = defaultSnapshot();
   private rafId: number | null = null;
   private panelSig = '';
   private panelPointerActive = false;
   private panelRenderDeferred = false;
-  private editingLocalName = false;
-  private localNameDraft = '';
-  private playersLocalMetaEl: HTMLDivElement | null = null;
-  private readonly playerMetaEls = new Map<string, HTMLDivElement>();
   private readonly intruderPosEls = new Map<string, HTMLDivElement>();
   private relicMetaEl: HTMLDivElement | null = null;
+
+  // Collapsible inline creation form states
+  private markerFormOpen = false;
+  private markerFormTarget: 'current' | 'selected' = 'current';
+  private markerNameDraft = '';
+  private markerColorDraft: string = MARKER_PRESET_COLORS[0];
+
+  private buildingFormOpen = false;
+  private buildingFormTarget: 'current' | 'selected' = 'current';
+  private buildingNameDraft = '';
+  private namingClusterKey: string | null = null;
+  private clusterNameDraft = '';
 
   // Map viewport & camera state (CSS pixel coordinates)
   private viewCssW = 440;
@@ -272,15 +289,22 @@ export class WorldMapModal {
   private dragOriginWx = 0;
   private dragOriginWs = 0;
 
-  // Marker form draft
-  private markerNameDraft = '';
-  private markerColorDraft: string = MARKER_PRESET_COLORS[0];
-
   private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
     if (!this.modalOpen) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      if (this.markerFormOpen || this.buildingFormOpen || this.namingClusterKey !== null) {
+        this.markerFormOpen = false;
+        this.buildingFormOpen = false;
+        this.namingClusterKey = null;
+        this.renderPanel(true);
+        return;
+      }
+      if (this.coordBarOpen) {
+        this.setCoordBarOpen(false);
+        return;
+      }
       this.close();
     }
   };
@@ -288,15 +312,7 @@ export class WorldMapModal {
   private readonly onPanelPointerEnd = (): void => {
     if (!this.panelPointerActive) return;
     this.panelPointerActive = false;
-    if (this.panelRenderDeferred && this.modalOpen) {
-      this.panelRenderDeferred = false;
-      window.setTimeout(() => {
-        if (this.modalOpen && !this.panelPointerActive) {
-          this.renderPanel(false);
-          this.updatePanelLiveText();
-        }
-      }, 0);
-    }
+    this.flushDeferredPanelRender();
   };
 
   constructor(container: HTMLElement, callbacks: WorldMapModalCallbacks) {
@@ -313,6 +329,17 @@ export class WorldMapModal {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        if (this.markerFormOpen || this.buildingFormOpen || this.namingClusterKey !== null) {
+          this.markerFormOpen = false;
+          this.buildingFormOpen = false;
+          this.namingClusterKey = null;
+          this.renderPanel(true);
+          return;
+        }
+        if (this.coordBarOpen) {
+          this.setCoordBarOpen(false);
+          return;
+        }
         this.close();
         return;
       }
@@ -333,14 +360,12 @@ export class WorldMapModal {
     card.className = 'vm-slab vm-home-card vm-modal-card--lg vm-map-modal-card';
     card.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
 
-    // Header
+    // Header: clean title + minimal pills + close
     const head = document.createElement('div');
-    head.className = 'vm-home-head';
-    head.style.flexWrap = 'wrap';
-    head.style.gap = '6px';
+    head.className = 'vm-home-head vm-map-head';
 
     const titleWrap = document.createElement('div');
-    titleWrap.className = 'vm-home-title';
+    titleWrap.className = 'vm-home-title vm-map-title';
     const titleIcon = document.createElement('span');
     titleIcon.className = 'vm-btn-icon';
     titleIcon.innerHTML = getPixelIconSvg('map');
@@ -349,71 +374,59 @@ export class WorldMapModal {
     titleWrap.append(titleIcon, titleText);
 
     const statusWrap = document.createElement('div');
-    statusWrap.className = 'vm-home-status';
-    statusWrap.style.flexWrap = 'wrap';
+    statusWrap.className = 'vm-home-status vm-map-head-right';
 
     this.cancelNavBtn = document.createElement('button');
     this.cancelNavBtn.type = 'button';
-    this.cancelNavBtn.className = 'vm-home-room-pill';
-    this.cancelNavBtn.style.cursor = 'pointer';
-    this.cancelNavBtn.style.borderColor = 'var(--vm-gold)';
-    this.cancelNavBtn.style.color = 'var(--vm-gold)';
-    this.cancelNavBtn.style.background = 'rgba(255, 190, 59, 0.14)';
+    this.cancelNavBtn.className = 'vm-home-room-pill vm-map-nav-cancel';
     this.cancelNavBtn.style.display = 'none';
-    this.cancelNavBtn.textContent = '🧭 取消导航';
+    this.cancelNavBtn.textContent = '🧭 取消';
     this.cancelNavBtn.addEventListener('click', () => {
       this.cb.onCancelNavigation?.();
     });
 
     this.tpPillEl = document.createElement('span');
-    this.tpPillEl.className = 'vm-home-room-pill';
-    this.tpPillEl.style.borderColor = 'var(--vm-sky)';
-    this.tpPillEl.style.color = 'var(--vm-sky)';
+    this.tpPillEl.className = 'vm-home-room-pill vm-map-tp-pill';
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.className = 'vm-home-btn vm-home-btn-resume';
+    closeBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-close-btn';
     closeBtn.dataset.hudAction = 'close-modal';
     closeBtn.setAttribute('aria-label', 'Close');
-    closeBtn.style.minWidth = '36px';
-    closeBtn.style.minHeight = '36px';
-    closeBtn.style.height = '36px';
-    closeBtn.style.padding = '0 10px';
     closeBtn.textContent = '✕';
     closeBtn.addEventListener('click', () => this.close());
 
     statusWrap.append(this.cancelNavBtn, this.tpPillEl, closeBtn);
     head.append(titleWrap, statusWrap);
 
-    // Mobile / small-screen segmented switcher: full-height Map view vs full-height Panel view
+    // Mobile top 2-button pill switcher: 🗺️ 地图 | 📍 地点
     const mobileSwitch = document.createElement('div');
     mobileSwitch.className = 'vm-map-mobile-switch';
     mobileSwitch.setAttribute('role', 'tablist');
 
     this.mobileMapTabBtn = document.createElement('button');
     this.mobileMapTabBtn.type = 'button';
-    this.mobileMapTabBtn.className = 'vm-home-btn vm-map-mobile-switch-btn';
+    this.mobileMapTabBtn.className = 'vm-map-mobile-switch-btn';
     this.mobileMapTabBtn.dataset.view = 'map';
-    this.mobileMapTabBtn.textContent = '🗺️ 交互地图';
+    this.mobileMapTabBtn.textContent = '🗺️ 地图';
     this.mobileMapTabBtn.addEventListener('click', () => this.setMobileView('map'));
 
     this.mobilePanelTabBtn = document.createElement('button');
     this.mobilePanelTabBtn.type = 'button';
-    this.mobilePanelTabBtn.className = 'vm-home-btn vm-map-mobile-switch-btn';
+    this.mobilePanelTabBtn.className = 'vm-map-mobile-switch-btn';
     this.mobilePanelTabBtn.dataset.view = 'panel';
-    this.mobilePanelTabBtn.textContent = '👥 操作面板';
+    this.mobilePanelTabBtn.textContent = '📍 地点';
     this.mobilePanelTabBtn.addEventListener('click', () => this.setMobileView('panel'));
 
     mobileSwitch.append(this.mobileMapTabBtn, this.mobilePanelTabBtn);
 
-    // Main split layout: Canvas left + Tabbed panel right (responsive CSS in style.css)
+    // Main split layout: Canvas left + Places panel right
     const layout = document.createElement('div');
     layout.className = 'vm-map-layout';
     layout.dataset.mobileView = this.mobileView;
-    layout.style.minWidth = '0';
     this.layoutEl = layout;
 
-    // Left: Dedicated Toolbar (zero canvas label overlap) + Canvas + Controls
+    // Left: Minimal toolbar + Canvas + Collapsible selection/coord bars + 3-button quick bar
     const mapCol = document.createElement('div');
     mapCol.className = 'vm-map-canvas-wrap';
 
@@ -422,15 +435,7 @@ export class WorldMapModal {
 
     this.coordBadgeEl = document.createElement('span');
     this.coordBadgeEl.className = 'vm-map-coords';
-    this.coordBadgeEl.style.flex = '1 1 130px';
-    this.coordBadgeEl.style.minWidth = '0';
-    this.coordBadgeEl.style.overflow = 'hidden';
-    this.coordBadgeEl.style.textOverflow = 'ellipsis';
-    this.coordBadgeEl.style.whiteSpace = 'nowrap';
-    this.coordBadgeEl.style.padding = '4px 7px';
-    this.coordBadgeEl.style.background = 'var(--vm-page-hi)';
-    this.coordBadgeEl.style.border = '1px solid var(--vm-steel)';
-    this.coordBadgeEl.textContent = '点击地图选点 · 拖动平移';
+    this.coordBadgeEl.textContent = 'X:0 Z:0';
 
     const zoomBar = document.createElement('div');
     zoomBar.className = 'vm-map-controls';
@@ -438,13 +443,10 @@ export class WorldMapModal {
     const makeZoomBtn = (label: string, title: string, onClick: () => void): HTMLButtonElement => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'vm-home-recent-chip';
-      b.style.minWidth = '32px';
-      b.style.minHeight = '32px';
-      b.style.height = '32px';
-      b.style.padding = '0 8px';
+      b.className = 'vm-home-recent-chip vm-map-zoom-btn';
       b.textContent = label;
       b.title = title;
+      b.setAttribute('aria-label', title);
       b.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
       b.addEventListener('click', (e: MouseEvent) => {
         e.stopPropagation();
@@ -455,12 +457,7 @@ export class WorldMapModal {
 
     zoomBar.append(
       makeZoomBtn('+', '放大', () => this.adjustZoom(0.72)),
-      makeZoomBtn('-', '缩小', () => this.adjustZoom(1.38)),
-      makeZoomBtn('定位', '回到我的位置', () => this.centerOnPlayer()),
-      makeZoomBtn('重置', '重置视野', () => {
-        this.metersPerPx = DEFAULT_METERS_PER_PX;
-        this.centerOnPlayer();
-      })
+      makeZoomBtn('−', '缩小', () => this.adjustZoom(1.38))
     );
 
     mapToolbar.append(this.coordBadgeEl, zoomBar);
@@ -478,16 +475,57 @@ export class WorldMapModal {
     this.bindCanvasEvents();
     canvasWrap.append(this.canvasEl);
 
-    // Coordinate input bar right below map canvas
-    const coordBar = document.createElement('div');
-    coordBar.className = 'vm-map-coord-bar';
+    // Floating single-row selection bar (shown only when user taps a point on the map)
+    this.selBarEl = document.createElement('div');
+    this.selBarEl.className = 'vm-map-sel-bar';
+
+    this.selCoordEl = document.createElement('span');
+    this.selCoordEl.className = 'vm-map-sel-coord';
+
+    const selTpBtn = document.createElement('button');
+    selTpBtn.type = 'button';
+    selTpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-sel-btn';
+    selTpBtn.textContent = '传送';
+    selTpBtn.addEventListener('click', () => {
+      if (this.selectedWx === null || this.selectedWs === null) return;
+      const label = `(${Math.round(this.selectedWx)}, ${Math.round(this.selectedWs)})`;
+      void this.cb.onTeleportTo(this.selectedWx, this.selectedWs, label, false);
+      this.close();
+    });
+
+    const selNavBtn = document.createElement('button');
+    selNavBtn.type = 'button';
+    selNavBtn.className = 'vm-home-btn vm-home-btn-public vm-map-sel-btn';
+    selNavBtn.textContent = '导航';
+    selNavBtn.addEventListener('click', () => {
+      if (this.selectedWx === null || this.selectedWs === null) return;
+      const label = `(${Math.round(this.selectedWx)}, ${Math.round(this.selectedWs)})`;
+      this.cb.onNavigateTo?.(this.selectedWx, this.selectedWs, label);
+      this.close();
+    });
+
+    const selClearBtn = document.createElement('button');
+    selClearBtn.type = 'button';
+    selClearBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
+    selClearBtn.textContent = '✕';
+    selClearBtn.setAttribute('aria-label', '取消选点');
+    selClearBtn.title = '取消选点';
+    selClearBtn.addEventListener('click', () => {
+      this.clearSelection();
+    });
+
+    this.selBarEl.append(this.selCoordEl, selTpBtn, selNavBtn, selClearBtn);
+
+    // Collapsible coordinate jump bar (collapsed by default)
+    this.coordBarEl = document.createElement('div');
+    this.coordBarEl.className = 'vm-map-coord-bar';
 
     this.coordXInput = document.createElement('input');
     this.coordXInput.type = 'number';
     this.coordXInput.step = '1';
     this.coordXInput.inputMode = 'numeric';
     this.coordXInput.className = 'vm-home-input vm-map-coord-input';
-    this.coordXInput.placeholder = 'X 坐标';
+    this.coordXInput.placeholder = 'X';
     this.coordXInput.setAttribute('aria-label', 'X 坐标');
 
     this.coordZInput = document.createElement('input');
@@ -495,7 +533,7 @@ export class WorldMapModal {
     this.coordZInput.step = '1';
     this.coordZInput.inputMode = 'numeric';
     this.coordZInput.className = 'vm-home-input vm-map-coord-input';
-    this.coordZInput.placeholder = 'Z 坐标';
+    this.coordZInput.placeholder = 'Z';
     this.coordZInput.setAttribute('aria-label', 'Z 坐标');
 
     const handleCoordEnter = (e: KeyboardEvent): void => {
@@ -550,116 +588,74 @@ export class WorldMapModal {
     coordActionsWrap.className = 'vm-map-coord-actions';
     coordActionsWrap.append(coordLocBtn, coordNavBtn, coordTpBtn);
 
-    coordBar.append(coordInputsWrap, coordActionsWrap);
+    this.coordBarEl.append(coordInputsWrap, coordActionsWrap);
 
-    // Quick buttons under map
+    // Compact 3-button quick bar under map: 回自己 / 标记选点 / 坐标
     const quickBar = document.createElement('div');
-    quickBar.style.display = 'grid';
-    quickBar.style.gridTemplateColumns = 'repeat(auto-fit, minmax(112px, 1fr))';
-    quickBar.style.gap = '6px';
+    quickBar.className = 'vm-map-quickbar';
 
-    this.quickSelMarkBtn = document.createElement('button');
-    this.quickSelMarkBtn.type = 'button';
-    this.quickSelMarkBtn.className = 'vm-home-btn vm-home-btn-public';
-    this.quickSelMarkBtn.style.minHeight = '32px';
-    this.quickSelMarkBtn.style.fontSize = '11px';
-    this.quickSelMarkBtn.style.padding = '0 6px';
-    this.quickSelMarkBtn.style.whiteSpace = 'nowrap';
-    this.quickSelMarkBtn.textContent = '标记选点';
-    this.quickSelMarkBtn.addEventListener('click', () => {
-      const wx = this.selectedWx ?? this.snapshot.playerWx;
-      const ws = this.selectedWs ?? wrapTrackS(this.snapshot.playerWs);
+    const quickCenterBtn = document.createElement('button');
+    quickCenterBtn.type = 'button';
+    quickCenterBtn.className = 'vm-home-btn vm-map-quick-btn';
+    quickCenterBtn.textContent = '🎯 回自己';
+    quickCenterBtn.addEventListener('click', () => {
+      this.metersPerPx = DEFAULT_METERS_PER_PX;
+      this.centerOnPlayer();
+    });
+
+    this.quickMarkBtn = document.createElement('button');
+    this.quickMarkBtn.type = 'button';
+    this.quickMarkBtn.className = 'vm-home-btn vm-home-btn-public vm-map-quick-btn';
+    this.quickMarkBtn.textContent = '📌 标记选点';
+    this.quickMarkBtn.addEventListener('click', () => {
+      const hasSel = this.selectedWx !== null && this.selectedWs !== null;
+      const wx = hasSel ? this.selectedWx! : this.snapshot.playerWx;
+      const ws = hasSel ? this.selectedWs! : wrapTrackS(this.snapshot.playerWs);
       const wy = this.snapshot.playerWy ?? 0;
-      const name = this.markerNameDraft.trim() || `点位 (${Math.round(wx)}, ${Math.round(ws)})`;
-      this.markerNameDraft = '';
+      const name = hasSel
+        ? `点位 (${Math.round(wx)}, ${Math.round(ws)})`
+        : `我的位置 (${Math.round(wx)}, ${Math.round(ws)})`;
       void this.cb.onAddMarker(name, wx, wy, ws, this.markerColorDraft);
     });
 
-    const quickHereBtn = document.createElement('button');
-    quickHereBtn.type = 'button';
-    quickHereBtn.className = 'vm-home-btn';
-    quickHereBtn.style.minHeight = '32px';
-    quickHereBtn.style.fontSize = '11px';
-    quickHereBtn.style.padding = '0 6px';
-    quickHereBtn.style.whiteSpace = 'nowrap';
-    quickHereBtn.textContent = '标记当前';
-    quickHereBtn.addEventListener('click', () => {
-      const wx = this.snapshot.playerWx;
-      const wy = this.snapshot.playerWy ?? 0;
-      const ws = wrapTrackS(this.snapshot.playerWs);
-      const name = this.markerNameDraft.trim() || `我的位置 (${Math.round(wx)}, ${Math.round(ws)})`;
-      this.markerNameDraft = '';
-      void this.cb.onAddMarker(name, wx, wy, ws, this.markerColorDraft);
+    this.coordToggleBtn = document.createElement('button');
+    this.coordToggleBtn.type = 'button';
+    this.coordToggleBtn.className = 'vm-home-btn vm-map-quick-btn';
+    this.coordToggleBtn.textContent = '🧭 坐标';
+    this.coordToggleBtn.addEventListener('click', () => {
+      this.setCoordBarOpen(!this.coordBarOpen);
     });
 
-    this.quickSelNavBtn = document.createElement('button');
-    this.quickSelNavBtn.type = 'button';
-    this.quickSelNavBtn.className = 'vm-home-btn vm-home-btn-public';
-    this.quickSelNavBtn.style.minHeight = '32px';
-    this.quickSelNavBtn.style.fontSize = '11px';
-    this.quickSelNavBtn.style.padding = '0 6px';
-    this.quickSelNavBtn.style.whiteSpace = 'nowrap';
-    this.quickSelNavBtn.textContent = '导航到选点';
-    this.quickSelNavBtn.addEventListener('click', () => {
-      if (this.selectedWx === null || this.selectedWs === null) {
-        this.cb.onToast?.('请先点击地图选择一个坐标点', 'gold');
-        return;
-      }
-      const label = `(${Math.round(this.selectedWx)}, ${Math.round(this.selectedWs)})`;
-      this.cb.onNavigateTo?.(this.selectedWx, this.selectedWs, label);
-      this.close();
-    });
+    quickBar.append(quickCenterBtn, this.quickMarkBtn, this.coordToggleBtn);
 
-    this.quickSelTpBtn = document.createElement('button');
-    this.quickSelTpBtn.type = 'button';
-    this.quickSelTpBtn.className = 'vm-home-btn vm-home-btn-primary';
-    this.quickSelTpBtn.style.minHeight = '32px';
-    this.quickSelTpBtn.style.fontSize = '11px';
-    this.quickSelTpBtn.style.padding = '0 6px';
-    this.quickSelTpBtn.style.whiteSpace = 'nowrap';
-    this.quickSelTpBtn.textContent = '传送到选点';
-    this.quickSelTpBtn.addEventListener('click', () => {
-      if (this.selectedWx === null || this.selectedWs === null) {
-        this.cb.onToast?.('请先点击地图选择一个坐标点', 'gold');
-        return;
-      }
-      const label = `(${Math.round(this.selectedWx)}, ${Math.round(this.selectedWs)})`;
-      void this.cb.onTeleportTo(this.selectedWx, this.selectedWs, label, false);
-      this.close();
-    });
-
-    quickBar.append(this.quickSelMarkBtn, quickHereBtn, this.quickSelNavBtn, this.quickSelTpBtn);
-
-    // Legend strip
+    // Slim desktop-only legend strip
     const legend = document.createElement('div');
-    legend.style.display = 'flex';
-    legend.style.flexWrap = 'wrap';
-    legend.style.gap = '8px';
-    legend.style.fontSize = '10px';
-    legend.style.color = 'var(--vm-dim)';
+    legend.className = 'vm-map-legend';
     legend.innerHTML =
-      '<span style="color:#ff9a3d;font-weight:700">▲ 我</span>' +
-      '<span style="color:#38e2ff;font-weight:700">● 玩家</span>' +
-      '<span style="color:#5fe3a0;font-weight:700">◆ 资源点</span>' +
-      '<span style="color:#78b4f8;font-weight:700">■ 建筑</span>' +
-      '<span style="color:#ff6b6b;font-weight:700">⚠ 入侵追踪</span>';
+      '<span style="color:#ff9a3d">▲ 我</span>' +
+      '<span style="color:#38e2ff">● 玩家</span>' +
+      '<span style="color:#5fe3a0">◆ 资源</span>' +
+      '<span style="color:#78b4f8">■ 建筑</span>' +
+      '<span style="color:#ff6b6b">⚠ 入侵</span>';
 
-    mapCol.append(mapToolbar, canvasWrap, coordBar, quickBar, legend);
+    mapCol.append(mapToolbar, canvasWrap, this.selBarEl, this.coordBarEl, quickBar, legend);
 
-    // Right: Tabs + List panel (styled by .vm-map-panel & .vm-map-list in style.css)
+    // Right: Single compact segmented tab bar + scrollable list
     const panel = document.createElement('div');
     panel.className = 'vm-map-panel';
 
-    const tabBar = document.createElement('div');
-    tabBar.className = 'vm-eco-tabs vm-map-tabs';
+    this.tabBarEl = document.createElement('div');
+    this.tabBarEl.className = 'vm-map-tabs';
+    this.tabBarEl.setAttribute('role', 'tablist');
 
-    const makeTab = (id: WorldMapTab, label: string): HTMLButtonElement => {
+    const makeTab = (id: ActiveMapTab, label: string): HTMLButtonElement => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'vm-home-btn vm-map-tab-btn';
+      btn.className = 'vm-map-tab-btn';
+      btn.dataset.tab = id;
       btn.textContent = label;
       btn.addEventListener('click', () => this.switchTab(id));
-      tabBar.appendChild(btn);
+      this.tabBarEl.appendChild(btn);
       return btn;
     };
 
@@ -667,16 +663,24 @@ export class WorldMapModal {
       markers: makeTab('markers', '标记'),
       buildings: makeTab('buildings', '建筑'),
       intruders: makeTab('intruders', '入侵'),
-      players: makeTab('players', '玩家'),
     };
+    this.tabBtns.intruders.classList.add('is-intruder');
+    this.tabBtns.intruders.style.display = 'none';
 
     this.panelBodyEl = document.createElement('div');
     this.panelBodyEl.className = 'vm-map-list';
     this.panelBodyEl.addEventListener('pointerdown', () => {
       this.panelPointerActive = true;
     });
+    this.panelBodyEl.addEventListener('focusout', () => {
+      window.setTimeout(() => {
+        if (!this.isPanelInputFocused()) {
+          this.flushDeferredPanelRender();
+        }
+      }, 0);
+    });
 
-    panel.append(tabBar, this.panelBodyEl);
+    panel.append(this.tabBarEl, this.panelBodyEl);
     layout.append(mapCol, panel);
 
     card.append(head, mobileSwitch, layout);
@@ -691,13 +695,14 @@ export class WorldMapModal {
   open(initialTab?: WorldMapTab): void {
     const prevOpen = this.modalOpen;
     if (initialTab) {
-      this.activeTab = initialTab;
+      this.activeTab = normalizeTab(initialTab);
     } else if (!this.modalOpen && this.snapshot.intruders.length > 0) {
       this.activeTab = 'intruders';
     }
-    this.editingLocalName = false;
-    const defaultView: 'map' | 'panel' =
-      this.activeTab === 'players' || this.activeTab === 'intruders' ? 'panel' : 'map';
+    this.markerFormOpen = false;
+    this.buildingFormOpen = false;
+    this.namingClusterKey = null;
+    const defaultView: 'map' | 'panel' = this.activeTab === 'intruders' ? 'panel' : 'map';
     if (!prevOpen || initialTab) {
       this.setMobileView(defaultView);
     }
@@ -718,7 +723,10 @@ export class WorldMapModal {
     this.modalOpen = false;
     this.panelPointerActive = false;
     this.panelRenderDeferred = false;
-    this.editingLocalName = false;
+    this.markerFormOpen = false;
+    this.buildingFormOpen = false;
+    this.namingClusterKey = null;
+    this.setCoordBarOpen(false);
     this.overlayEl.classList.remove('is-open');
     this.stopLoop();
     this.cb.onToggle?.(false);
@@ -731,6 +739,9 @@ export class WorldMapModal {
   updateData(data: WorldMapSnapshot): void {
     this.snapshot = data;
     if (!this.modalOpen) return;
+    if (this.activeTab === 'intruders' && data.intruders.length === 0) {
+      this.activeTab = 'markers';
+    }
     this.updatePillsAndTabs();
     this.renderPanel(false);
     this.updatePanelLiveText();
@@ -748,13 +759,56 @@ export class WorldMapModal {
     this.overlayEl.remove();
   }
 
+  private isPanelInputFocused(): boolean {
+    const el = document.activeElement;
+    return Boolean(el && this.panelBodyEl.contains(el) && el.tagName === 'INPUT');
+  }
+
+  private flushDeferredPanelRender(): void {
+    if (!this.panelRenderDeferred || !this.modalOpen) return;
+    if (this.panelPointerActive || this.isPanelInputFocused()) return;
+    this.panelRenderDeferred = false;
+    window.setTimeout(() => {
+      if (this.modalOpen && !this.panelPointerActive && !this.isPanelInputFocused()) {
+        this.renderPanel(false);
+        this.updatePanelLiveText();
+      }
+    }, 0);
+  }
+
+  private setCoordBarOpen(open: boolean): void {
+    this.coordBarOpen = open;
+    this.coordBarEl.classList.toggle('is-open', open);
+    this.coordToggleBtn.classList.toggle('is-active', open);
+    if (open) {
+      const wx = this.selectedWx ?? this.snapshot.playerWx;
+      const ws = this.selectedWs ?? wrapTrackS(this.snapshot.playerWs);
+      if (!this.coordXInput.value && !this.coordZInput.value) {
+        this.syncCoordInputs(wx, ws);
+      }
+      window.requestAnimationFrame(() => {
+        if (this.modalOpen && this.coordBarOpen) {
+          this.coordXInput.focus();
+          this.coordXInput.select();
+        }
+      });
+    }
+  }
+
+  private clearSelection(): void {
+    this.selectedWx = null;
+    this.selectedWs = null;
+    this.updateCoordBadge();
+    if (this.modalOpen) this.renderPanel(false);
+  }
+
   private setMobileView(view: 'map' | 'panel'): void {
     this.mobileView = view;
     this.layoutEl.dataset.mobileView = view;
-    this.mobileMapTabBtn.classList.toggle('vm-home-btn-primary', view === 'map');
     this.mobileMapTabBtn.classList.toggle('is-active', view === 'map');
-    this.mobilePanelTabBtn.classList.toggle('vm-home-btn-primary', view === 'panel');
     this.mobilePanelTabBtn.classList.toggle('is-active', view === 'panel');
+    this.mobileMapTabBtn.setAttribute('aria-selected', String(view === 'map'));
+    this.mobilePanelTabBtn.setAttribute('aria-selected', String(view === 'panel'));
     if (view === 'map' && this.modalOpen) {
       window.requestAnimationFrame(() => {
         if (this.modalOpen) this.drawMap(performance.now());
@@ -763,8 +817,15 @@ export class WorldMapModal {
   }
 
   private switchTab(tab: WorldMapTab): void {
-    this.activeTab = tab;
-    this.editingLocalName = false;
+    const next = normalizeTab(tab);
+    if (next === 'intruders' && this.snapshot.intruders.length === 0) {
+      this.activeTab = 'markers';
+    } else {
+      this.activeTab = next;
+    }
+    this.markerFormOpen = false;
+    this.buildingFormOpen = false;
+    this.namingClusterKey = null;
     this.updatePillsAndTabs();
     this.renderPanel(true);
   }
@@ -818,70 +879,93 @@ export class WorldMapModal {
   }
 
   private updatePillsAndTabs(): void {
+    const isZh = getLang() === 'zh';
     const tp = Math.max(0, Math.floor(this.snapshot.teleportCards ?? 0));
-    this.tpPillEl.textContent = `🎫 传送卡: ${tp}`;
+    const intruderCount = this.snapshot.intruders.length;
+
+    if (tp > 0 || intruderCount > 0) {
+      this.tpPillEl.style.display = 'inline-flex';
+      this.tpPillEl.textContent = `🎫 ${tp}`;
+      this.tpPillEl.title = isZh ? `传送卡 ${tp} 张` : `Teleport cards: ${tp}`;
+    } else {
+      this.tpPillEl.style.display = 'none';
+    }
 
     const nav = this.snapshot.navTarget;
     if (nav) {
       this.cancelNavBtn.style.display = 'inline-flex';
-      this.cancelNavBtn.title = `导航目标：${nav.name}`;
-      this.cancelNavBtn.textContent = '🧭 取消导航';
+      this.cancelNavBtn.title = isZh ? `取消导航：${nav.name}` : `Cancel nav: ${nav.name}`;
+      this.cancelNavBtn.textContent = isZh ? '🧭 取消导航' : '🧭 STOP NAV';
     } else {
       this.cancelNavBtn.style.display = 'none';
     }
 
-    const intruderCount = this.snapshot.intruders.length;
-    const playerCount = this.snapshot.remotePlayers.length + 1;
-    const bldCount = (this.snapshot.namedBuildings?.length ?? 0) || this.snapshot.myBuildingCenters.length;
+    const markerCount = this.snapshot.markers.length;
+    const namedCount = this.snapshot.namedBuildings?.length ?? 0;
+    const unnamedCount = this.snapshot.myBuildingCenters.filter((c) => !c.label).length;
+    const bldCount = namedCount + unnamedCount;
 
-    this.tabBtns.markers.textContent = `标记 (${this.snapshot.markers.length})`;
-    this.tabBtns.buildings.textContent = bldCount > 0 ? `建筑 (${bldCount})` : '建筑';
-    this.tabBtns.intruders.textContent = intruderCount > 0 ? `入侵 (${intruderCount})` : '入侵';
-    this.tabBtns.players.textContent = `玩家 (${playerCount})`;
+    this.tabBtns.markers.textContent =
+      markerCount > 0 ? (isZh ? `标记 (${markerCount})` : `Pins (${markerCount})`) : isZh ? '标记' : 'Pins';
+    this.tabBtns.buildings.textContent =
+      bldCount > 0 ? (isZh ? `建筑 (${bldCount})` : `Builds (${bldCount})`) : isZh ? '建筑' : 'Builds';
 
-    const isZh = getLang() === 'zh';
-    this.mobileMapTabBtn.textContent = isZh ? '🗺️ 交互地图' : '🗺️ MAP';
-    if (this.activeTab === 'players') {
-      this.mobilePanelTabBtn.textContent = isZh ? `👥 玩家 (${playerCount})` : `👥 PLAYERS (${playerCount})`;
-    } else if (this.activeTab === 'intruders') {
-      this.mobilePanelTabBtn.textContent =
-        intruderCount > 0
-          ? isZh
-            ? `⚠ 入侵 (${intruderCount})`
-            : `⚠ ALERTS (${intruderCount})`
-          : isZh
-            ? '⚠ 入侵追踪'
-            : '⚠ ALERTS';
-    } else if (this.activeTab === 'buildings') {
-      this.mobilePanelTabBtn.textContent =
-        bldCount > 0 ? (isZh ? `🏠 建筑 (${bldCount})` : `🏠 BUILDS (${bldCount})`) : isZh ? '🏠 建筑' : '🏠 BUILDS';
-    } else {
-      this.mobilePanelTabBtn.textContent = isZh
-        ? `📋 列表 · 玩家 (${playerCount})`
-        : `📋 LIST · PLAYERS (${playerCount})`;
+    const showIntruderTab = intruderCount > 0 || this.activeTab === 'intruders';
+    this.tabBtns.intruders.style.display = showIntruderTab ? 'inline-flex' : 'none';
+    this.tabBarEl.classList.toggle('has-intruders', showIntruderTab);
+    if (showIntruderTab) {
+      this.tabBtns.intruders.textContent = '';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = isZh ? '入侵' : 'Alert';
+      this.tabBtns.intruders.appendChild(labelSpan);
+      if (intruderCount > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'vm-map-tab-badge';
+        badge.textContent = String(intruderCount);
+        this.tabBtns.intruders.appendChild(badge);
+      }
     }
 
-    const keys: WorldMapTab[] = ['markers', 'buildings', 'intruders', 'players'];
+    // Crisp 2-button mobile switcher: 🗺️ 地图 | 📍 地点 (never mentions 玩家!)
+    this.mobileMapTabBtn.textContent = isZh ? '🗺️ 地图' : '🗺️ MAP';
+    this.mobilePanelTabBtn.textContent = '';
+    const panelLbl = document.createElement('span');
+    panelLbl.textContent = isZh ? '📍 地点' : '📍 PLACES';
+    this.mobilePanelTabBtn.appendChild(panelLbl);
+    if (intruderCount > 0) {
+      const alertDot = document.createElement('span');
+      alertDot.className = 'vm-map-tab-badge';
+      alertDot.textContent = String(intruderCount);
+      this.mobilePanelTabBtn.appendChild(alertDot);
+    }
+
+    const keys: ActiveMapTab[] = ['markers', 'buildings', 'intruders'];
     for (const k of keys) {
       const btn = this.tabBtns[k];
-      if (k === this.activeTab) {
-        btn.classList.add('vm-home-btn-primary', 'is-active');
-      } else {
-        btn.classList.remove('vm-home-btn-primary', 'is-active');
-      }
+      const active = k === this.activeTab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
     }
     this.updateCoordBadge();
   }
 
   private updateCoordBadge(): void {
+    const isZh = getLang() === 'zh';
     if (this.selectedWx !== null && this.selectedWs !== null) {
-      this.coordBadgeEl.textContent = `选中 X:${Math.round(this.selectedWx)} Z:${Math.round(this.selectedWs)}`;
-      this.quickSelNavBtn.disabled = false;
-      this.quickSelTpBtn.disabled = false;
+      const rx = Math.round(this.selectedWx);
+      const rz = Math.round(this.selectedWs);
+      this.coordBadgeEl.textContent = isZh ? `选点 X:${rx} Z:${rz}` : `PIN X:${rx} Z:${rz}`;
+      this.coordBadgeEl.classList.add('is-selected');
+      this.selCoordEl.textContent = `📍 (${rx}, ${rz})`;
+      this.selBarEl.classList.add('is-open');
+      this.quickMarkBtn.textContent = isZh ? '📌 标记选点' : '📌 PIN POINT';
     } else {
-      this.coordBadgeEl.textContent = `当前 X:${Math.round(this.snapshot.playerWx)} Z:${Math.round(wrapTrackS(this.snapshot.playerWs))} · 点击选点`;
-      this.quickSelNavBtn.disabled = true;
-      this.quickSelTpBtn.disabled = true;
+      const px = Math.round(this.snapshot.playerWx);
+      const pz = Math.round(wrapTrackS(this.snapshot.playerWs));
+      this.coordBadgeEl.textContent = `X:${px} Z:${pz}`;
+      this.coordBadgeEl.classList.remove('is-selected');
+      this.selBarEl.classList.remove('is-open');
+      this.quickMarkBtn.textContent = isZh ? '📌 标记选点' : '📌 PIN HERE';
     }
   }
 
@@ -942,6 +1026,7 @@ export class WorldMapModal {
         this.selectedWs = wrappedWs;
         this.syncCoordInputs(wx, wrappedWs);
         this.updateCoordBadge();
+        this.renderPanel(false);
       }
     };
 
@@ -1087,7 +1172,7 @@ export class WorldMapModal {
     const pendingLabels: PendingMapLabel[] = [];
     const placedRects: MapLabelRect[] = [];
 
-    // 1. Dusk slate-navy map backdrop (matches MinimapHud & 3D twilight highway)
+    // 1. Dusk slate-navy map backdrop
     ctx.fillStyle = '#101a2b';
     ctx.fillRect(0, 0, w, h);
 
@@ -1144,7 +1229,6 @@ export class WorldMapModal {
     }
 
     if (roadPts.length > 1) {
-      // Soft buildable meadow shoulder tint
       ctx.save();
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
@@ -1154,14 +1238,12 @@ export class WorldMapModal {
       roadPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Asphalt highway ribbon
       ctx.strokeStyle = '#33425c';
       ctx.lineWidth = Math.max(5, 16 / mpp);
       ctx.beginPath();
       roadPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Sunset orange-amber dashed center divider
       ctx.strokeStyle = 'rgba(255, 154, 61, 0.8)';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([6, 6]);
@@ -1275,7 +1357,7 @@ export class WorldMapModal {
       });
     }
 
-    // 8. Remote Players
+    // 8. Remote Players (always rendered live on the 2D map canvas!)
     for (const rp of this.snapshot.remotePlayers) {
       const p = this.worldToScreen(rp.wx, rp.ws);
       if (p.sx < -16 || p.sx > w + 16 || p.sy < -16 || p.sy > h + 16) continue;
@@ -1537,7 +1619,7 @@ export class WorldMapModal {
       ctx.restore();
     }
 
-    // 12. Local Player Heading Arrow (Sunset amber-orange with crisp light rim)
+    // 12. Local Player Heading Arrow
     ctx.save();
     ctx.translate(me.sx, me.sy);
     ctx.rotate(-this.snapshot.playerYaw);
@@ -1554,7 +1636,7 @@ export class WorldMapModal {
     ctx.stroke();
     ctx.restore();
 
-    // 13. Decluttered High-Contrast Pill Labels (drawn last so icons/routes never obscure text)
+    // 13. Decluttered High-Contrast Pill Labels
     pendingLabels.sort((a, b) => b.priority - a.priority);
     for (const item of pendingLabels) {
       this.drawMapLabel(
@@ -1572,19 +1654,24 @@ export class WorldMapModal {
     }
   }
 
-  private buildingNameDraft = '';
-
   private computePanelSignature(): string {
+    const selSig =
+      this.selectedWx !== null && this.selectedWs !== null
+        ? `${Math.round(this.selectedWx)},${Math.round(this.selectedWs)}`
+        : 'none';
     const r = this.snapshot.activeRelic;
     const relicSig = r
       ? `${r.runId}:${r.wave}:${r.coopCount}:${r.isLocalJoined ? 1 : 0}`
       : 'none';
     const arc = this.snapshot.arcadeCity;
     const arcSig = arc ? `${Math.round(arc.wx)},${Math.round(arc.ws)}:${getLang()}` : 'none';
+
     if (this.activeTab === 'markers') {
       return (
-        `m|${relicSig}|${arcSig}|` +
-        this.snapshot.markers.map((m) => `${m.id}:${m.name}:${Math.round(m.wx)},${Math.round(m.ws)}`).join(';')
+        `m|${getLang()}|${this.markerFormOpen ? 1 : 0}:${this.markerFormTarget}|${selSig}|${relicSig}|${arcSig}|` +
+        this.snapshot.markers
+          .map((m) => `${m.id}:${m.name}:${m.color}:${Math.round(m.wx)},${Math.round(m.ws)}`)
+          .join(';')
       );
     }
     if (this.activeTab === 'buildings') {
@@ -1594,28 +1681,19 @@ export class WorldMapModal {
       const cSig = this.snapshot.myBuildingCenters
         .map((c) => `${Math.round(c.wx)},${Math.round(c.ws)}:${c.count ?? 0}:${c.label ?? ''}`)
         .join(';');
-      return `b|${nbSig}||${cSig}`;
-    }
-    if (this.activeTab === 'intruders') {
-      return (
-        `i|${this.snapshot.teleportCards}|` +
-        this.snapshot.intruders
-          .map((rec) => {
-            const hasLive =
-              typeof rec.liveWx === 'number' &&
-              Number.isFinite(rec.liveWx) &&
-              typeof rec.liveWs === 'number' &&
-              Number.isFinite(rec.liveWs);
-            return `${rec.id}:${rec.buildingName ?? ''}:${rec.online ? 1 : 0}:${hasLive ? 1 : 0}`;
-          })
-          .join(';')
-      );
+      return `b|${getLang()}|${this.buildingFormOpen ? 1 : 0}:${this.buildingFormTarget}|${this.namingClusterKey ?? ''}|${selSig}|${nbSig}||${cSig}`;
     }
     return (
-      `p|${getLang()}|${this.snapshot.roomCode ?? 'global'}|${this.snapshot.roomTitle ?? ''}|${this.snapshot.connStatus ?? ''}|` +
-      `${this.snapshot.localName ?? ''}:${this.snapshot.localOnFoot ? 1 : 0}:${this.snapshot.localAvatarIdx ?? 0}:${this.editingLocalName ? 1 : 0}|` +
-      this.snapshot.remotePlayers
-        .map((p) => `${p.id}:${p.name}:${p.onFoot ? 1 : 0}:${p.avatarIdx ?? 0}:${p.color ?? ''}`)
+      `i|${getLang()}|${this.snapshot.teleportCards}|` +
+      this.snapshot.intruders
+        .map((rec) => {
+          const hasLive =
+            typeof rec.liveWx === 'number' &&
+            Number.isFinite(rec.liveWx) &&
+            typeof rec.liveWs === 'number' &&
+            Number.isFinite(rec.liveWs);
+          return `${rec.id}:${rec.buildingName ?? ''}:${rec.online ? 1 : 0}:${hasLive ? 1 : 0}`;
+        })
         .join(';')
     );
   }
@@ -1623,15 +1701,13 @@ export class WorldMapModal {
   private renderPanel(force: boolean): void {
     const sig = this.computePanelSignature();
     if (!force && sig === this.panelSig) return;
-    if (!force && (this.panelPointerActive || this.editingLocalName)) {
+    if (!force && (this.panelPointerActive || this.isPanelInputFocused())) {
       this.panelRenderDeferred = true;
       return;
     }
     this.panelRenderDeferred = false;
     this.panelSig = sig;
     const prevScroll = this.panelBodyEl.scrollTop;
-    this.playersLocalMetaEl = null;
-    this.playerMetaEls.clear();
     this.intruderPosEls.clear();
     this.relicMetaEl = null;
     this.panelBodyEl.textContent = '';
@@ -1640,35 +1716,15 @@ export class WorldMapModal {
       this.renderMarkersTab();
     } else if (this.activeTab === 'buildings') {
       this.renderBuildingsTab();
-    } else if (this.activeTab === 'intruders') {
-      this.renderIntrudersTab();
     } else {
-      this.renderPlayersTab();
+      this.renderIntrudersTab();
     }
     if (!force) {
       this.panelBodyEl.scrollTop = prevScroll;
     }
   }
 
-  private formatPlayerMeta(p: WorldMapRemotePlayer): string {
-    const spdPart = typeof p.speedKmh === 'number' ? `${Math.max(0, Math.round(p.speedKmh))} km/h · ` : '';
-    const distPart = typeof p.distM === 'number' ? `${Math.round(p.distM)}m · ` : '';
-    return `${spdPart}${distPart}(${Math.round(p.wx)}, ${Math.round(wrapTrackS(p.ws))})`;
-  }
-
   private updatePanelLiveText(): void {
-    if (this.activeTab === 'players') {
-      if (this.playersLocalMetaEl) {
-        const mySpd = Math.max(0, Math.round(this.snapshot.localSpeedKmh ?? 0));
-        this.playersLocalMetaEl.textContent = `${mySpd} km/h · X:${Math.round(this.snapshot.playerWx)} Z:${Math.round(wrapTrackS(this.snapshot.playerWs))}`;
-      }
-      for (const p of this.snapshot.remotePlayers) {
-        const el = this.playerMetaEls.get(`live:${p.id}`);
-        if (el) el.textContent = this.formatPlayerMeta(p);
-      }
-      return;
-    }
-
     if (this.activeTab === 'intruders') {
       for (const rec of this.snapshot.intruders) {
         const el = this.intruderPosEls.get(rec.id);
@@ -1681,8 +1737,8 @@ export class WorldMapModal {
         const targetWx = hasLive ? rec.liveWx! : rec.gx + 0.5;
         const targetWs = hasLive ? wrapTrackS(rec.liveWs!) : wrapTrackS(rec.gz + 0.5);
         el.textContent = hasLive
-          ? `当前实时位置：X ${Math.round(targetWx)}, Z ${Math.round(targetWs)}`
-          : `最后记录位置：建筑现场 (${Math.round(targetWx)}, ${Math.round(targetWs)})`;
+          ? `实时位置 (${Math.round(targetWx)}, ${Math.round(targetWs)})`
+          : `现场位置 (${Math.round(targetWx)}, ${Math.round(targetWs)})`;
       }
       return;
     }
@@ -1693,15 +1749,8 @@ export class WorldMapModal {
         r.relicMaxHp > 0
           ? Math.max(0, Math.min(100, Math.round((r.relicHp / r.relicMaxHp) * 100)))
           : 100;
-      this.relicMetaEl.textContent = `房主: ${r.hostName} · 水晶血量 ${hpPct}% · (${Math.round(r.wx)}, ${Math.round(r.ws)})`;
+      this.relicMetaEl.textContent = `${r.coopCount}人协防 · 血量 ${hpPct}% · (${Math.round(r.wx)}, ${Math.round(r.ws)})`;
     }
-  }
-
-  private resolveLivePlayer(
-    id: string,
-    fallback: WorldMapRemotePlayer
-  ): WorldMapRemotePlayer {
-    return this.snapshot.remotePlayers.find((item) => item.id === id) ?? fallback;
   }
 
   private resolveIntruderTarget(
@@ -1722,214 +1771,85 @@ export class WorldMapModal {
     };
   }
 
-  private renderBuildingsTab(): void {
-    const form = document.createElement('div');
-    form.className = 'vm-home-lobby';
-    form.style.gap = '6px';
+  private createPlaceItemCard(opts: {
+    title: string;
+    coords: string;
+    dotColor?: string;
+    titleAccent?: 'gold' | 'default';
+    onTeleport: () => void;
+    onNavigate: () => void;
+    onLocate: () => void;
+    onDelete: () => void;
+  }): HTMLDivElement {
+    const isZh = getLang() === 'zh';
+    const card = document.createElement('div');
+    card.className = 'vm-map-item';
 
-    const nameInput = document.createElement('input');
-    nameInput.type = 'text';
-    nameInput.className = 'vm-home-input';
-    nameInput.maxLength = 20;
-    nameInput.placeholder = '输入建筑名称（如：海景车库）';
-    nameInput.value = this.buildingNameDraft;
-    nameInput.addEventListener('input', () => {
-      this.buildingNameDraft = nameInput.value;
-    });
+    const head = document.createElement('div');
+    head.className = 'vm-map-item-head';
 
-    const btnRow = document.createElement('div');
-    btnRow.style.display = 'grid';
-    btnRow.style.gridTemplateColumns = '1fr 1fr';
-    btnRow.style.gap = '5px';
+    const left = document.createElement('div');
+    left.className = 'vm-map-item-left';
 
-    const nameHereBtn = document.createElement('button');
-    nameHereBtn.type = 'button';
-    nameHereBtn.className = 'vm-home-btn vm-home-btn-primary';
-    nameHereBtn.style.height = '26px';
-    nameHereBtn.style.fontSize = '10px';
-    nameHereBtn.textContent = '命名当前建筑';
-    nameHereBtn.addEventListener('click', () => {
-      const clean = this.buildingNameDraft.trim();
-      if (!clean) {
-        this.cb.onToast?.('请先输入建筑名称', 'gold');
-        nameInput.focus();
-        return;
-      }
-      this.buildingNameDraft = '';
-      void this.cb.onNameBuilding?.(
-        clean,
-        Math.floor(this.snapshot.playerWx),
-        Math.floor(this.snapshot.playerWy ?? 0),
-        Math.floor(wrapTrackS(this.snapshot.playerWs))
-      );
-    });
-
-    const nameSelBtn = document.createElement('button');
-    nameSelBtn.type = 'button';
-    nameSelBtn.className = 'vm-home-btn vm-home-btn-public';
-    nameSelBtn.style.height = '26px';
-    nameSelBtn.style.fontSize = '10px';
-    nameSelBtn.textContent = '命名地图选点';
-    nameSelBtn.addEventListener('click', () => {
-      const clean = this.buildingNameDraft.trim();
-      if (!clean) {
-        this.cb.onToast?.('请先输入建筑名称', 'gold');
-        nameInput.focus();
-        return;
-      }
-      const wx = this.selectedWx ?? this.snapshot.playerWx;
-      const ws = this.selectedWs ?? wrapTrackS(this.snapshot.playerWs);
-      this.buildingNameDraft = '';
-      void this.cb.onNameBuilding?.(
-        clean,
-        Math.floor(wx),
-        Math.floor(this.snapshot.playerWy ?? 0),
-        Math.floor(wrapTrackS(ws))
-      );
-    });
-
-    btnRow.append(nameHereBtn, nameSelBtn);
-    form.append(nameInput, btnRow);
-    this.panelBodyEl.appendChild(form);
-
-    const named = this.snapshot.namedBuildings ?? [];
-    for (const nb of named) {
-      const card = document.createElement('div');
-      card.className = 'vm-eco-card vm-home-lobby';
-      card.style.gap = '5px';
-
-      const top = document.createElement('div');
-      top.style.display = 'flex';
-      top.style.alignItems = 'center';
-      top.style.justifyContent = 'space-between';
-      top.style.gap = '6px';
-
-      const title = document.createElement('span');
-      title.style.fontSize = '11px';
-      title.style.fontWeight = '700';
-      title.style.color = 'var(--vm-gold)';
-      title.textContent = `🏠 ${nb.name}`;
-
-      const coord = document.createElement('span');
-      coord.style.fontSize = '10px';
-      coord.style.color = 'var(--vm-dim)';
-      coord.textContent = `(${nb.gx}, ${nb.gz})`;
-
-      top.append(title, coord);
-
-      const actions = document.createElement('div');
-      actions.style.display = 'flex';
-      actions.style.gap = '5px';
-
-      const focusBtn = document.createElement('button');
-      focusBtn.type = 'button';
-      focusBtn.className = 'vm-home-recent-chip';
-      focusBtn.textContent = '定位';
-      focusBtn.addEventListener('click', () => this.focusPoint(nb.gx + 0.5, nb.gz + 0.5, true));
-
-      const navBtn = document.createElement('button');
-      navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public';
-      navBtn.style.height = '24px';
-      navBtn.style.fontSize = '10px';
-      navBtn.style.padding = '0 8px';
-      navBtn.textContent = '导航';
-      navBtn.addEventListener('click', () => {
-        this.cb.onNavigateTo?.(nb.gx + 0.5, wrapTrackS(nb.gz + 0.5), nb.name);
-        this.close();
-      });
-
-      const tpBtn = document.createElement('button');
-      tpBtn.type = 'button';
-      tpBtn.className = 'vm-home-btn vm-home-btn-primary';
-      tpBtn.style.height = '24px';
-      tpBtn.style.fontSize = '10px';
-      tpBtn.style.flex = '1';
-      tpBtn.textContent = '传送';
-      tpBtn.addEventListener('click', () => {
-        void this.cb.onTeleportTo(nb.gx + 0.5, wrapTrackS(nb.gz + 0.5), nb.name, false);
-        this.close();
-      });
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'vm-home-btn vm-home-btn-resume';
-      delBtn.style.height = '24px';
-      delBtn.style.fontSize = '10px';
-      delBtn.style.padding = '0 8px';
-      delBtn.textContent = '删除';
-      delBtn.addEventListener('click', () => {
-        void this.cb.onDeleteNamedBuilding?.(nb.id);
-      });
-
-      actions.append(focusBtn, navBtn, tpBtn, delBtn);
-      card.append(top, actions);
-      this.panelBodyEl.appendChild(card);
+    if (opts.dotColor) {
+      const dot = document.createElement('span');
+      dot.className = 'vm-map-item-dot';
+      dot.style.background = opts.dotColor;
+      left.appendChild(dot);
     }
 
-    // Unnamed detected building clusters for 1-click naming
-    const unnamedClusters = this.snapshot.myBuildingCenters.filter((c) => !c.label);
-    for (const c of unnamedClusters) {
-      const card = document.createElement('div');
-      card.className = 'vm-eco-card vm-home-lobby';
-      card.style.gap = '5px';
+    const title = document.createElement('span');
+    title.className =
+      opts.titleAccent === 'gold' ? 'vm-map-item-title is-gold' : 'vm-map-item-title';
+    title.textContent = opts.title;
+    left.appendChild(title);
 
-      const top = document.createElement('div');
-      top.style.display = 'flex';
-      top.style.justifyContent = 'space-between';
-      top.style.fontSize = '10px';
-      top.innerHTML = `<span style="color:var(--vm-sky);font-weight:700">未命名建筑 (${c.count ?? 1}块)</span><span style="color:var(--vm-dim)">(${Math.round(c.wx)}, ${Math.round(c.ws)})</span>`;
+    const coord = document.createElement('span');
+    coord.className = 'vm-map-item-coord';
+    coord.textContent = opts.coords;
 
-      const row = document.createElement('div');
-      row.style.display = 'flex';
-      row.style.gap = '5px';
+    head.append(left, coord);
 
-      const quickInput = document.createElement('input');
-      quickInput.type = 'text';
-      quickInput.className = 'vm-home-input';
-      quickInput.style.height = '24px';
-      quickInput.style.fontSize = '10px';
-      quickInput.maxLength = 20;
-      quickInput.placeholder = '输入名称...';
+    const actions = document.createElement('div');
+    actions.className = 'vm-map-item-actions';
 
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'vm-home-btn vm-home-btn-public';
-      saveBtn.style.height = '24px';
-      saveBtn.style.fontSize = '10px';
-      saveBtn.style.padding = '0 10px';
-      saveBtn.style.whiteSpace = 'nowrap';
-      saveBtn.style.flexShrink = '0';
-      saveBtn.textContent = '命名';
-      saveBtn.addEventListener('click', () => {
-        const nm = quickInput.value.trim();
-        if (!nm) {
-          quickInput.focus();
-          return;
-        }
-        void this.cb.onNameBuilding?.(
-          nm,
-          Math.floor(c.wx),
-          Math.floor(this.snapshot.playerWy ?? 0),
-          Math.floor(wrapTrackS(c.ws))
-        );
-      });
+    const tpBtn = document.createElement('button');
+    tpBtn.type = 'button';
+    tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-act-primary';
+    tpBtn.textContent = isZh ? '传送' : 'TP';
+    tpBtn.addEventListener('click', opts.onTeleport);
 
-      row.append(quickInput, saveBtn);
-      card.append(top, row);
-      this.panelBodyEl.appendChild(card);
-    }
+    const navBtn = document.createElement('button');
+    navBtn.type = 'button';
+    navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-act-secondary';
+    navBtn.textContent = isZh ? '导航' : 'NAV';
+    navBtn.addEventListener('click', opts.onNavigate);
 
-    if (named.length === 0 && unnamedClusters.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'vm-home-lobby-empty';
-      empty.textContent = '暂无建筑，建造后即可在这里命名并在世界3D挂牌显示';
-      this.panelBodyEl.appendChild(empty);
-    }
+    const locBtn = document.createElement('button');
+    locBtn.type = 'button';
+    locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
+    locBtn.textContent = '📍';
+    locBtn.title = isZh ? '在地图定位' : 'Locate on map';
+    locBtn.setAttribute('aria-label', locBtn.title);
+    locBtn.addEventListener('click', opts.onLocate);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn is-danger';
+    delBtn.textContent = '✕';
+    delBtn.title = isZh ? '删除' : 'Delete';
+    delBtn.setAttribute('aria-label', delBtn.title);
+    delBtn.addEventListener('click', opts.onDelete);
+
+    actions.append(tpBtn, navBtn, locBtn, delBtn);
+    card.append(head, actions);
+    return card;
   }
 
   private renderMarkersTab(): void {
-    // Active Multiplayer Co-op Relic Banner Card (pinned at top when a Relic battle is live!)
+    const isZh = getLang() === 'zh';
+
+    // 1. Active Co-op Relic Compact Shortcut (only when live)
     const activeRelic = this.snapshot.activeRelic;
     if (activeRelic) {
       const hpPct =
@@ -1937,146 +1857,94 @@ export class WorldMapModal {
           ? Math.max(0, Math.min(100, Math.round((activeRelic.relicHp / activeRelic.relicMaxHp) * 100)))
           : 100;
       const card = document.createElement('div');
-      card.className = 'vm-eco-card vm-home-lobby vm-map-card';
-      card.style.borderColor = 'rgba(60, 216, 240, 0.55)';
-      card.style.background = 'linear-gradient(135deg, rgba(16, 36, 56, 0.92), rgba(14, 44, 52, 0.88))';
-      card.style.marginBottom = '4px';
+      card.className = 'vm-map-shortcut is-relic';
+
+      const info = document.createElement('div');
+      info.className = 'vm-map-shortcut-info';
 
       const title = document.createElement('div');
-      title.style.cssText = 'font-size:12px;font-weight:800;color:var(--vm-cyan);display:flex;justify-content:space-between;align-items:center;gap:6px;';
-      title.textContent = `🏛️ 联机遗迹 · WAVE ${activeRelic.wave}`;
-      const badge = document.createElement('span');
-      badge.className = 'vm-map-badge';
-      badge.style.cssText = 'background:rgba(75,107,50,0.16);color:var(--vm-green);border-color:var(--vm-green);';
-      badge.textContent = `${activeRelic.coopCount}人协防`;
-      title.appendChild(badge);
+      title.className = 'vm-map-shortcut-title';
+      title.textContent = `🏛️ 联机遗迹 W${activeRelic.wave}`;
 
       const meta = document.createElement('div');
-      meta.className = 'vm-map-card-meta';
-      meta.textContent = `房主: ${activeRelic.hostName} · 水晶血量 ${hpPct}% · (${Math.round(activeRelic.wx)}, ${Math.round(activeRelic.ws)})`;
+      meta.className = 'vm-map-shortcut-meta';
+      meta.textContent = `${activeRelic.coopCount}人协防 · 血量 ${hpPct}% · (${Math.round(activeRelic.wx)}, ${Math.round(activeRelic.ws)})`;
       this.relicMetaEl = meta;
 
+      info.append(title, meta);
+
       const actions = document.createElement('div');
-      actions.className = 'vm-map-card-actions';
-
-      const locBtn = document.createElement('button');
-      locBtn.type = 'button';
-      locBtn.className = 'vm-home-recent-chip vm-map-btn';
-      locBtn.style.flex = '1';
-      locBtn.textContent = '定位';
-      locBtn.addEventListener('click', () => {
-        this.focusPoint(activeRelic.wx, activeRelic.ws, true);
-      });
-
-      const navBtn = document.createElement('button');
-      navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
-      navBtn.style.flex = '1';
-      navBtn.textContent = '🧭 导航';
-      navBtn.addEventListener('click', () => {
-        this.cb.onNavigateTo?.(activeRelic.wx, activeRelic.ws, `联机遗迹 W${activeRelic.wave}`);
-      });
-
-      actions.append(locBtn, navBtn);
+      actions.className = 'vm-map-shortcut-actions';
 
       if (!activeRelic.isLocalJoined && this.cb.onJoinCoopRelic) {
         const joinBtn = document.createElement('button');
         joinBtn.type = 'button';
-        joinBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn';
-        joinBtn.style.flex = '1.4';
-        joinBtn.textContent = '⚡ 免费传送协防';
+        joinBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-shortcut-btn';
+        joinBtn.textContent = isZh ? '协防' : 'JOIN';
         joinBtn.addEventListener('click', () => {
           this.cb.onJoinCoopRelic?.();
         });
         actions.appendChild(joinBtn);
+      } else {
+        const navBtn = document.createElement('button');
+        navBtn.type = 'button';
+        navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-shortcut-btn';
+        navBtn.textContent = isZh ? '导航' : 'NAV';
+        navBtn.addEventListener('click', () => {
+          this.cb.onNavigateTo?.(activeRelic.wx, activeRelic.ws, `联机遗迹 W${activeRelic.wave}`);
+        });
+        actions.appendChild(navBtn);
       }
 
-      card.append(title, meta, actions);
+      const locBtn = document.createElement('button');
+      locBtn.type = 'button';
+      locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
+      locBtn.textContent = '📍';
+      locBtn.title = isZh ? '定位' : 'Locate';
+      locBtn.setAttribute('aria-label', locBtn.title);
+      locBtn.addEventListener('click', () => {
+        this.focusPoint(activeRelic.wx, activeRelic.ws, true);
+      });
+      actions.appendChild(locBtn);
+
+      card.append(info, actions);
       this.panelBodyEl.appendChild(card);
     }
 
-    // Permanent 3D Victoria Arcade (维多利亚娱乐城) Landmark Card with Free Teleport & Direct Entry
+    // 2. Victoria Arcade Compact 1-Row Landmark Shortcut (2 buttons max: 传送 & 进入)
     const arcade = this.snapshot.arcadeCity;
     if (arcade) {
-      const isZh = getLang() === 'zh';
       const arcadeLabel = isZh
         ? arcade.labelZh || '维多利亚娱乐城'
         : arcade.labelEn || 'Victoria Arcade';
       const card = document.createElement('div');
-      card.className = 'vm-eco-card vm-home-lobby vm-map-card';
+      card.className = 'vm-map-shortcut is-arcade';
       card.dataset.mapLandmark = 'arcade-city';
-      card.style.borderColor = 'rgba(255, 180, 68, 0.6)';
-      card.style.background = 'linear-gradient(135deg, rgba(24, 34, 54, 0.94), rgba(44, 28, 22, 0.88))';
-      card.style.marginBottom = '4px';
 
       const title = document.createElement('div');
-      title.style.cssText =
-        'font-size:12px;font-weight:800;color:var(--vm-accent);display:flex;justify-content:space-between;align-items:center;gap:6px;';
-      title.textContent = arcadeLabel;
-      const badge = document.createElement('span');
-      badge.className = 'vm-map-badge';
-      badge.style.cssText =
-        'background:rgba(47,110,108,0.14);color:var(--vm-cyan);border-color:var(--vm-cyan);';
-      badge.textContent = isZh ? '6大房间' : '6 ROOMS';
-      title.appendChild(badge);
-
-      const meta = document.createElement('div');
-      meta.className = 'vm-map-card-meta';
-      meta.textContent = isZh
-        ? `雪球吞噬大作战(3房) · CS 1.6(3房) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`
-        : `Snowball Arena(3) · CS 1.6(3) · (${Math.round(arcade.wx)}, ${Math.round(arcade.ws)})`;
+      title.className = 'vm-map-shortcut-title';
+      title.textContent = `🎰 ${arcadeLabel}`;
 
       const actions = document.createElement('div');
-      actions.className = 'vm-map-card-actions';
-
-      const locBtn = document.createElement('button');
-      locBtn.type = 'button';
-      locBtn.className = 'vm-home-recent-chip vm-map-btn';
-      locBtn.style.flex = '0.8';
-      locBtn.textContent = isZh ? '定位' : 'LOCATE';
-      locBtn.addEventListener('click', () => {
-        this.focusPoint(arcade.wx, arcade.ws, true);
-      });
-
-      const navBtn = document.createElement('button');
-      navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
-      navBtn.style.flex = '1';
-      navBtn.textContent = isZh ? '导航' : 'NAV';
-      navBtn.addEventListener('click', () => {
-        this.cb.onNavigateTo?.(
-          arcade.entranceWx,
-          arcade.entranceWs,
-          arcadeLabel
-        );
-      });
+      actions.className = 'vm-map-shortcut-actions';
 
       const tpBtn = document.createElement('button');
       tpBtn.type = 'button';
-      tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn';
+      tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-shortcut-btn';
       tpBtn.dataset.mapAction = 'teleport-arcade';
-      tpBtn.style.flex = '1.25';
-      tpBtn.textContent = isZh ? '免费传送门口' : 'FREE TELEPORT';
+      tpBtn.textContent = isZh ? '传送' : 'TP';
       tpBtn.addEventListener('click', () => {
-        void this.cb.onTeleportTo(
-          arcade.entranceWx,
-          arcade.entranceWs,
-          arcadeLabel,
-          false
-        );
+        void this.cb.onTeleportTo(arcade.entranceWx, arcade.entranceWs, arcadeLabel, false);
+        this.close();
       });
-
-      actions.append(locBtn, navBtn, tpBtn);
+      actions.appendChild(tpBtn);
 
       if (this.cb.onOpenArcadeCity) {
         const enterBtn = document.createElement('button');
         enterBtn.type = 'button';
-        enterBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
+        enterBtn.className = 'vm-home-btn vm-home-btn-public vm-map-shortcut-btn';
         enterBtn.dataset.mapAction = 'enter-arcade';
-        enterBtn.style.flex = '1 1 100%';
-        enterBtn.style.borderColor = 'var(--vm-gold)';
-        enterBtn.style.color = 'var(--vm-gold)';
-        enterBtn.textContent = isZh ? '直接进入维多利亚娱乐城大厅' : 'ENTER VICTORIA ARCADE LOBBY';
+        enterBtn.textContent = isZh ? '进入' : 'ENTER';
         enterBtn.addEventListener('click', () => {
           this.close();
           this.cb.onOpenArcadeCity?.();
@@ -2084,228 +1952,481 @@ export class WorldMapModal {
         actions.appendChild(enterBtn);
       }
 
-      card.append(title, meta, actions);
+      card.append(title, actions);
       this.panelBodyEl.appendChild(card);
     }
 
-    // Add marker form
-    const form = document.createElement('div');
-    form.className = 'vm-home-lobby';
-    form.style.gap = '6px';
+    // 3. Collapsed "+ 标记当前位置" trigger OR compact expandable form
+    const hasSelected = this.selectedWx !== null && this.selectedWs !== null;
+    if (!this.markerFormOpen) {
+      const addRow = document.createElement('div');
+      addRow.className = 'vm-map-add-row';
 
-    const nameInput = document.createElement('input');
-    nameInput.type = 'text';
-    nameInput.className = 'vm-home-input';
-    nameInput.maxLength = 24;
-    nameInput.placeholder = '标记名称（如：海边车库、秘密基地）';
-    nameInput.value = this.markerNameDraft;
-    nameInput.addEventListener('input', () => {
-      this.markerNameDraft = nameInput.value;
-    });
-
-    const colorRow = document.createElement('div');
-    colorRow.style.display = 'flex';
-    colorRow.style.alignItems = 'center';
-    colorRow.style.gap = '5px';
-    colorRow.style.flexWrap = 'wrap';
-
-    for (const hex of MARKER_PRESET_COLORS) {
-      const sw = document.createElement('button');
-      sw.type = 'button';
-      sw.style.width = '20px';
-      sw.style.height = '20px';
-      sw.style.padding = '0';
-      sw.style.cursor = 'pointer';
-      sw.style.background = hex;
-      sw.style.border =
-        this.markerColorDraft === hex ? '2px solid #ffffff' : '2px solid var(--vm-steel)';
-      sw.addEventListener('click', () => {
-        this.markerColorDraft = hex;
+      const addCurTrigger = document.createElement('button');
+      addCurTrigger.type = 'button';
+      addCurTrigger.className = 'vm-home-btn vm-map-add-trigger';
+      addCurTrigger.textContent = isZh ? '+ 标记当前位置' : '+ Pin Current Location';
+      addCurTrigger.addEventListener('click', () => {
+        this.markerFormTarget = 'current';
+        this.markerFormOpen = true;
         this.renderPanel(true);
       });
-      colorRow.appendChild(sw);
+      addRow.appendChild(addCurTrigger);
+
+      if (hasSelected) {
+        const addSelTrigger = document.createElement('button');
+        addSelTrigger.type = 'button';
+        addSelTrigger.className = 'vm-home-btn vm-home-btn-public vm-map-add-sel-trigger';
+        addSelTrigger.textContent = isZh ? '+ 选点' : '+ Pin';
+        addSelTrigger.title = isZh
+          ? `标记地图选点 (${Math.round(this.selectedWx!)}, ${Math.round(this.selectedWs!)})`
+          : 'Pin selected map point';
+        addSelTrigger.addEventListener('click', () => {
+          this.markerFormTarget = 'selected';
+          this.markerFormOpen = true;
+          this.renderPanel(true);
+        });
+        addRow.appendChild(addSelTrigger);
+      }
+
+      this.panelBodyEl.appendChild(addRow);
+    } else {
+      const useSelected = this.markerFormTarget === 'selected' && hasSelected;
+      const form = document.createElement('div');
+      form.className = 'vm-map-add-form';
+
+      const inputRow = document.createElement('div');
+      inputRow.className = 'vm-map-add-input-row';
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.className = 'vm-home-input vm-map-add-input';
+      nameInput.maxLength = 24;
+      nameInput.placeholder = isZh ? '名称（可留空自动命名）' : 'Label (optional)';
+      nameInput.value = this.markerNameDraft;
+      nameInput.addEventListener('input', () => {
+        this.markerNameDraft = nameInput.value;
+      });
+
+      const commitMarker = (): void => {
+        const wx = useSelected ? this.selectedWx! : this.snapshot.playerWx;
+        const ws = useSelected ? this.selectedWs! : wrapTrackS(this.snapshot.playerWs);
+        const wy = this.snapshot.playerWy ?? 0;
+        const fallback = useSelected
+          ? `点位 (${Math.round(wx)}, ${Math.round(ws)})`
+          : `据点 (${Math.round(wx)}, ${Math.round(ws)})`;
+        const name = this.markerNameDraft.trim() || fallback;
+        this.markerNameDraft = '';
+        this.markerFormOpen = false;
+        void this.cb.onAddMarker(name, wx, wy, ws, this.markerColorDraft);
+        this.renderPanel(true);
+      };
+
+      nameInput.addEventListener('keydown', (e: KeyboardEvent) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitMarker();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          this.markerFormOpen = false;
+          this.renderPanel(true);
+        }
+      });
+
+      inputRow.appendChild(nameInput);
+
+      if (hasSelected) {
+        const targetChip = document.createElement('button');
+        targetChip.type = 'button';
+        targetChip.className = 'vm-home-recent-chip vm-map-target-chip';
+        targetChip.textContent = useSelected ? '选点' : '当前';
+        targetChip.title = isZh ? '点击切换 当前位置 / 地图选点' : 'Toggle current / selected point';
+        targetChip.addEventListener('click', () => {
+          this.markerFormTarget = useSelected ? 'current' : 'selected';
+          this.renderPanel(true);
+        });
+        inputRow.appendChild(targetChip);
+      }
+
+      const footerRow = document.createElement('div');
+      footerRow.className = 'vm-map-add-footer';
+
+      const colorDots = document.createElement('div');
+      colorDots.className = 'vm-map-swatches';
+      const dotEls: HTMLButtonElement[] = [];
+
+      for (const hex of MARKER_PRESET_COLORS) {
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.className = 'vm-map-swatch';
+        sw.style.background = hex;
+        sw.setAttribute('aria-label', hex);
+        if (this.markerColorDraft === hex) sw.classList.add('is-selected');
+        sw.addEventListener('click', () => {
+          this.markerColorDraft = hex;
+          for (const d of dotEls) {
+            d.classList.toggle('is-selected', d === sw);
+          }
+        });
+        dotEls.push(sw);
+        colorDots.appendChild(sw);
+      }
+
+      const btnGroup = document.createElement('div');
+      btnGroup.className = 'vm-map-add-btns';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-form-btn';
+      cancelBtn.textContent = isZh ? '取消' : 'Cancel';
+      cancelBtn.addEventListener('click', () => {
+        this.markerFormOpen = false;
+        this.renderPanel(true);
+      });
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-form-btn';
+      saveBtn.textContent = isZh ? '保存' : 'Save';
+      saveBtn.addEventListener('click', commitMarker);
+
+      btnGroup.append(cancelBtn, saveBtn);
+      footerRow.append(colorDots, btnGroup);
+      form.append(inputRow, footerRow);
+      this.panelBodyEl.appendChild(form);
+
+      window.requestAnimationFrame(() => {
+        if (this.modalOpen && this.markerFormOpen) nameInput.focus();
+      });
     }
 
-    const customPicker = document.createElement('input');
-    customPicker.type = 'color';
-    customPicker.value = this.markerColorDraft;
-    customPicker.style.width = '24px';
-    customPicker.style.height = '20px';
-    customPicker.style.padding = '0';
-    customPicker.style.border = '1px solid var(--vm-steel)';
-    customPicker.style.background = 'transparent';
-    customPicker.addEventListener('input', () => {
-      this.markerColorDraft = customPicker.value;
-    });
-    colorRow.appendChild(customPicker);
-
-    const btnRow = document.createElement('div');
-    btnRow.style.display = 'grid';
-    btnRow.style.gridTemplateColumns = '1fr 1fr';
-    btnRow.style.gap = '5px';
-
-    const addCurBtn = document.createElement('button');
-    addCurBtn.type = 'button';
-    addCurBtn.className = 'vm-home-btn vm-home-btn-primary';
-    addCurBtn.style.height = '26px';
-    addCurBtn.style.fontSize = '10px';
-    addCurBtn.textContent = '标记当前位置';
-    addCurBtn.addEventListener('click', () => {
-      const wx = this.snapshot.playerWx;
-      const wy = this.snapshot.playerWy ?? 0;
-      const ws = wrapTrackS(this.snapshot.playerWs);
-      const name = this.markerNameDraft.trim() || `据点 (${Math.round(wx)}, ${Math.round(ws)})`;
-      this.markerNameDraft = '';
-      void this.cb.onAddMarker(name, wx, wy, ws, this.markerColorDraft);
-    });
-
-    const addSelBtn = document.createElement('button');
-    addSelBtn.type = 'button';
-    addSelBtn.className = 'vm-home-btn vm-home-btn-public';
-    addSelBtn.style.height = '26px';
-    addSelBtn.style.fontSize = '10px';
-    addSelBtn.textContent = '标记地图选点';
-    addSelBtn.addEventListener('click', () => {
-      const wx = this.selectedWx ?? this.snapshot.playerWx;
-      const wy = this.snapshot.playerWy ?? 0;
-      const ws = this.selectedWs ?? wrapTrackS(this.snapshot.playerWs);
-      const name = this.markerNameDraft.trim() || `点位 (${Math.round(wx)}, ${Math.round(ws)})`;
-      this.markerNameDraft = '';
-      void this.cb.onAddMarker(name, wx, wy, ws, this.markerColorDraft);
-    });
-
-    btnRow.append(addCurBtn, addSelBtn);
-    form.append(nameInput, colorRow, btnRow);
-    this.panelBodyEl.appendChild(form);
-
-    // Saved markers list
+    // 4. Saved markers list
     if (this.snapshot.markers.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'vm-home-lobby-empty';
-      empty.textContent = '暂无地图标记，点击地图或“标记当前位置”即可快速收藏坐标！';
+      empty.className = 'vm-home-lobby-empty vm-map-empty';
+      empty.textContent = isZh
+        ? '暂无标记，点上方「+ 标记当前位置」即可收藏常用坐标'
+        : 'No saved pins yet. Tap "+ Pin Current Location" above.';
       this.panelBodyEl.appendChild(empty);
       return;
     }
 
     for (const mk of this.snapshot.markers) {
-      const card = document.createElement('div');
-      card.className = 'vm-eco-card vm-home-lobby';
-      card.style.gap = '5px';
-
-      const top = document.createElement('div');
-      top.style.display = 'flex';
-      top.style.alignItems = 'center';
-      top.style.justifyContent = 'space-between';
-      top.style.gap = '6px';
-
-      const left = document.createElement('div');
-      left.style.display = 'flex';
-      left.style.alignItems = 'center';
-      left.style.gap = '6px';
-      left.style.minWidth = '0';
-
-      const dot = document.createElement('span');
-      dot.style.width = '10px';
-      dot.style.height = '10px';
-      dot.style.flexShrink = '0';
-      dot.style.background = mk.color || '#ffbe3b';
-      dot.style.border = '1px solid #fff';
-
-      const title = document.createElement('span');
-      title.style.fontSize = '11px';
-      title.style.fontWeight = '700';
-      title.style.overflow = 'hidden';
-      title.style.textOverflow = 'ellipsis';
-      title.style.whiteSpace = 'nowrap';
-      title.textContent = mk.name;
-
-      left.append(dot, title);
-
-      const coord = document.createElement('span');
-      coord.style.fontSize = '10px';
-      coord.style.color = 'var(--vm-dim)';
-      coord.style.flexShrink = '0';
-      coord.textContent = `(${Math.round(mk.wx)}, ${Math.round(wrapTrackS(mk.ws))})`;
-
-      top.append(left, coord);
-
-      const actions = document.createElement('div');
-      actions.style.display = 'flex';
-      actions.style.gap = '5px';
-
-      const focusBtn = document.createElement('button');
-      focusBtn.type = 'button';
-      focusBtn.className = 'vm-home-recent-chip';
-      focusBtn.textContent = '定位';
-      focusBtn.addEventListener('click', () => this.focusPoint(mk.wx, mk.ws, true));
-
-      const navBtn = document.createElement('button');
-      navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public';
-      navBtn.style.height = '24px';
-      navBtn.style.fontSize = '10px';
-      navBtn.style.padding = '0 8px';
-      navBtn.textContent = '导航';
-      navBtn.addEventListener('click', () => {
-        this.cb.onNavigateTo?.(mk.wx, wrapTrackS(mk.ws), mk.name);
-        this.close();
+      const card = this.createPlaceItemCard({
+        title: mk.name,
+        coords: `(${Math.round(mk.wx)}, ${Math.round(wrapTrackS(mk.ws))})`,
+        dotColor: mk.color || '#ff9a3d',
+        onTeleport: () => {
+          void this.cb.onTeleportTo(mk.wx, wrapTrackS(mk.ws), mk.name, false);
+          this.close();
+        },
+        onNavigate: () => {
+          this.cb.onNavigateTo?.(mk.wx, wrapTrackS(mk.ws), mk.name);
+          this.close();
+        },
+        onLocate: () => this.focusPoint(mk.wx, mk.ws, true),
+        onDelete: () => {
+          void this.cb.onDeleteMarker(mk.id);
+        },
       });
-
-      const tpBtn = document.createElement('button');
-      tpBtn.type = 'button';
-      tpBtn.className = 'vm-home-btn vm-home-btn-primary';
-      tpBtn.style.height = '24px';
-      tpBtn.style.fontSize = '10px';
-      tpBtn.style.flex = '1';
-      tpBtn.textContent = '传送';
-      tpBtn.addEventListener('click', () => {
-        void this.cb.onTeleportTo(mk.wx, wrapTrackS(mk.ws), mk.name, false);
-        this.close();
-      });
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'vm-home-btn vm-home-btn-resume';
-      delBtn.style.height = '24px';
-      delBtn.style.fontSize = '10px';
-      delBtn.style.padding = '0 8px';
-      delBtn.textContent = '删除';
-      delBtn.addEventListener('click', () => {
-        void this.cb.onDeleteMarker(mk.id);
-      });
-
-      actions.append(focusBtn, navBtn, tpBtn, delBtn);
-      card.append(top, actions);
       this.panelBodyEl.appendChild(card);
     }
   }
 
+  private renderBuildingsTab(): void {
+    const isZh = getLang() === 'zh';
+    const hasSelected = this.selectedWx !== null && this.selectedWs !== null;
+
+    // 1. Collapsed "+ 命名当前建筑" button OR compact inline form
+    if (!this.buildingFormOpen) {
+      const addRow = document.createElement('div');
+      addRow.className = 'vm-map-add-row';
+
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'vm-home-btn vm-map-add-trigger';
+      trigger.textContent = isZh ? '+ 命名当前建筑' : '+ Name Current Building';
+      trigger.addEventListener('click', () => {
+        this.buildingFormTarget = 'current';
+        this.buildingFormOpen = true;
+        this.namingClusterKey = null;
+        this.renderPanel(true);
+      });
+      addRow.appendChild(trigger);
+
+      if (hasSelected) {
+        const selTrigger = document.createElement('button');
+        selTrigger.type = 'button';
+        selTrigger.className = 'vm-home-btn vm-home-btn-public vm-map-add-sel-trigger';
+        selTrigger.textContent = isZh ? '+ 选点' : '+ Point';
+        selTrigger.addEventListener('click', () => {
+          this.buildingFormTarget = 'selected';
+          this.buildingFormOpen = true;
+          this.namingClusterKey = null;
+          this.renderPanel(true);
+        });
+        addRow.appendChild(selTrigger);
+      }
+
+      this.panelBodyEl.appendChild(addRow);
+    } else {
+      const useSelected = this.buildingFormTarget === 'selected' && hasSelected;
+      const form = document.createElement('div');
+      form.className = 'vm-map-add-form';
+
+      const inputRow = document.createElement('div');
+      inputRow.className = 'vm-map-add-input-row';
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.className = 'vm-home-input vm-map-add-input';
+      nameInput.maxLength = 20;
+      nameInput.placeholder = isZh ? '建筑名称（如：海景车库）' : 'Building name';
+      nameInput.value = this.buildingNameDraft;
+      nameInput.addEventListener('input', () => {
+        this.buildingNameDraft = nameInput.value;
+      });
+
+      const commitBuilding = (): void => {
+        const clean = this.buildingNameDraft.trim();
+        if (!clean) {
+          this.cb.onToast?.('请先输入建筑名称', 'gold');
+          nameInput.focus();
+          return;
+        }
+        const wx = useSelected ? this.selectedWx! : this.snapshot.playerWx;
+        const ws = useSelected ? this.selectedWs! : wrapTrackS(this.snapshot.playerWs);
+        this.buildingNameDraft = '';
+        this.buildingFormOpen = false;
+        void this.cb.onNameBuilding?.(
+          clean,
+          Math.floor(wx),
+          Math.floor(this.snapshot.playerWy ?? 0),
+          Math.floor(wrapTrackS(ws))
+        );
+        this.renderPanel(true);
+      };
+
+      nameInput.addEventListener('keydown', (e: KeyboardEvent) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitBuilding();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          this.buildingFormOpen = false;
+          this.renderPanel(true);
+        }
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-form-btn';
+      cancelBtn.textContent = isZh ? '取消' : 'Cancel';
+      cancelBtn.addEventListener('click', () => {
+        this.buildingFormOpen = false;
+        this.renderPanel(true);
+      });
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-form-btn';
+      saveBtn.textContent = isZh ? '保存' : 'Save';
+      saveBtn.addEventListener('click', commitBuilding);
+
+      inputRow.append(nameInput, cancelBtn, saveBtn);
+      form.appendChild(inputRow);
+      this.panelBodyEl.appendChild(form);
+
+      window.requestAnimationFrame(() => {
+        if (this.modalOpen && this.buildingFormOpen) nameInput.focus();
+      });
+    }
+
+    // 2. Named buildings
+    const named = this.snapshot.namedBuildings ?? [];
+    for (const nb of named) {
+      const card = this.createPlaceItemCard({
+        title: `🏠 ${nb.name}`,
+        coords: `(${nb.gx}, ${nb.gz})`,
+        titleAccent: 'gold',
+        onTeleport: () => {
+          void this.cb.onTeleportTo(nb.gx + 0.5, wrapTrackS(nb.gz + 0.5), nb.name, false);
+          this.close();
+        },
+        onNavigate: () => {
+          this.cb.onNavigateTo?.(nb.gx + 0.5, wrapTrackS(nb.gz + 0.5), nb.name);
+          this.close();
+        },
+        onLocate: () => this.focusPoint(nb.gx + 0.5, nb.gz + 0.5, true),
+        onDelete: () => {
+          void this.cb.onDeleteNamedBuilding?.(nb.id);
+        },
+      });
+      this.panelBodyEl.appendChild(card);
+    }
+
+    // 3. Unnamed detected building clusters (collapsed inline rename — no permanent input wall!)
+    const unnamedClusters = this.snapshot.myBuildingCenters.filter((c) => !c.label);
+    for (const c of unnamedClusters) {
+      const key = `${Math.floor(c.wx)},${Math.floor(wrapTrackS(c.ws))}`;
+      const isNaming = this.namingClusterKey === key;
+
+      const card = document.createElement('div');
+      card.className = 'vm-map-item is-unnamed';
+
+      const head = document.createElement('div');
+      head.className = 'vm-map-item-head';
+
+      const title = document.createElement('span');
+      title.className = 'vm-map-item-title';
+      title.textContent = isZh
+        ? `未命名建筑 · ${c.count ?? 1}块`
+        : `Building · ${c.count ?? 1} blk`;
+
+      const coord = document.createElement('span');
+      coord.className = 'vm-map-item-coord';
+      coord.textContent = `(${Math.round(c.wx)}, ${Math.round(wrapTrackS(c.ws))})`;
+
+      head.append(title, coord);
+      card.appendChild(head);
+
+      if (isNaming) {
+        const row = document.createElement('div');
+        row.className = 'vm-map-add-input-row';
+
+        const quickInput = document.createElement('input');
+        quickInput.type = 'text';
+        quickInput.className = 'vm-home-input vm-map-add-input';
+        quickInput.maxLength = 20;
+        quickInput.placeholder = isZh ? '输入名称...' : 'Name...';
+        quickInput.value = this.clusterNameDraft;
+        quickInput.addEventListener('input', () => {
+          this.clusterNameDraft = quickInput.value;
+        });
+
+        const commitCluster = (): void => {
+          const nm = this.clusterNameDraft.trim();
+          if (!nm) {
+            quickInput.focus();
+            return;
+          }
+          this.clusterNameDraft = '';
+          this.namingClusterKey = null;
+          void this.cb.onNameBuilding?.(
+            nm,
+            Math.floor(c.wx),
+            Math.floor(this.snapshot.playerWy ?? 0),
+            Math.floor(wrapTrackS(c.ws))
+          );
+          this.renderPanel(true);
+        };
+
+        quickInput.addEventListener('keydown', (e: KeyboardEvent) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitCluster();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            this.namingClusterKey = null;
+            this.renderPanel(true);
+          }
+        });
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-form-btn';
+        cancelBtn.textContent = isZh ? '取消' : 'Cancel';
+        cancelBtn.addEventListener('click', () => {
+          this.namingClusterKey = null;
+          this.renderPanel(true);
+        });
+
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-form-btn';
+        saveBtn.textContent = isZh ? '保存' : 'Save';
+        saveBtn.addEventListener('click', commitCluster);
+
+        row.append(quickInput, cancelBtn, saveBtn);
+        card.appendChild(row);
+
+        window.requestAnimationFrame(() => {
+          if (this.modalOpen && this.namingClusterKey === key) quickInput.focus();
+        });
+      } else {
+        const actions = document.createElement('div');
+        actions.className = 'vm-map-item-actions';
+
+        const tpBtn = document.createElement('button');
+        tpBtn.type = 'button';
+        tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-act-primary';
+        tpBtn.textContent = isZh ? '传送' : 'TP';
+        tpBtn.addEventListener('click', () => {
+          void this.cb.onTeleportTo(c.wx, wrapTrackS(c.ws), `建筑 (${Math.round(c.wx)}, ${Math.round(c.ws)})`, false);
+          this.close();
+        });
+
+        const nameBtn = document.createElement('button');
+        nameBtn.type = 'button';
+        nameBtn.className = 'vm-home-btn vm-home-btn-public vm-map-act-secondary';
+        nameBtn.textContent = isZh ? '命名' : 'Name';
+        nameBtn.addEventListener('click', () => {
+          this.buildingFormOpen = false;
+          this.namingClusterKey = key;
+          this.clusterNameDraft = '';
+          this.renderPanel(true);
+        });
+
+        const locBtn = document.createElement('button');
+        locBtn.type = 'button';
+        locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
+        locBtn.textContent = '📍';
+        locBtn.title = isZh ? '在地图定位' : 'Locate on map';
+        locBtn.setAttribute('aria-label', locBtn.title);
+        locBtn.addEventListener('click', () => this.focusPoint(c.wx, c.ws, true));
+
+        actions.append(tpBtn, nameBtn, locBtn);
+        card.appendChild(actions);
+      }
+
+      this.panelBodyEl.appendChild(card);
+    }
+
+    if (named.length === 0 && unnamedClusters.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'vm-home-lobby-empty vm-map-empty';
+      empty.textContent = isZh
+        ? '暂无建筑，建造后即可在这里命名并快速传送'
+        : 'No buildings yet. Build structures to name and teleport to them.';
+      this.panelBodyEl.appendChild(empty);
+    }
+  }
+
   private renderIntrudersTab(): void {
+    const isZh = getLang() === 'zh';
     const cards = Math.max(0, Math.floor(this.snapshot.teleportCards ?? 0));
 
-    // Teleport Card status header
+    // Compact teleport card status strip
     const bar = document.createElement('div');
-    bar.className = 'vm-home-lobby';
-    bar.style.flexDirection = 'row';
-    bar.style.alignItems = 'center';
-    bar.style.justifyContent = 'space-between';
-    bar.style.gap = '6px';
+    bar.className = 'vm-map-shortcut is-tpbar';
 
     const countEl = document.createElement('span');
-    countEl.style.fontSize = '11px';
-    countEl.style.fontWeight = '700';
-    countEl.style.color = cards > 0 ? 'var(--vm-sky)' : 'var(--vm-crimson)';
-    countEl.textContent = `🎫 传送卡: ${cards} 张`;
-
+    countEl.className = 'vm-map-shortcut-title';
+    countEl.style.color = cards > 0 ? 'var(--vm-cyan)' : 'var(--vm-crimson)';
+    countEl.textContent = isZh ? `🎫 传送卡: ${cards}` : `🎫 Cards: ${cards}`;
     bar.appendChild(countEl);
 
     if (this.cb.onOpenShop) {
       const shopBtn = document.createElement('button');
       shopBtn.type = 'button';
-      shopBtn.className = cards === 0 ? 'vm-home-btn vm-home-btn-primary' : 'vm-home-recent-chip';
-      shopBtn.style.height = '24px';
-      shopBtn.style.fontSize = '10px';
-      shopBtn.textContent = cards === 0 ? '去商店购买传送卡' : '商店补充';
+      shopBtn.className =
+        cards === 0
+          ? 'vm-home-btn vm-home-btn-primary vm-map-shortcut-btn'
+          : 'vm-home-btn vm-home-btn-resume vm-map-shortcut-btn';
+      shopBtn.textContent = cards === 0 ? (isZh ? '去商店' : 'Shop') : isZh ? '补充' : 'Buy';
       shopBtn.addEventListener('click', () => {
         this.close();
         this.cb.onOpenShop?.();
@@ -2316,17 +2437,15 @@ export class WorldMapModal {
 
     if (this.snapshot.intruders.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'vm-home-lobby-empty';
-      empty.textContent = '你的建筑目前很安全，暂无入侵破坏记录！';
+      empty.className = 'vm-home-lobby-empty vm-map-empty';
+      empty.textContent = isZh ? '建筑安全，暂无入侵记录' : 'All clear — no intruders.';
       this.panelBodyEl.appendChild(empty);
       return;
     }
 
     for (const rec of this.snapshot.intruders) {
       const card = document.createElement('div');
-      card.className = 'vm-intruder-card vm-eco-card vm-home-lobby';
-      card.style.borderColor = 'var(--vm-crimson)';
-      card.style.gap = '5px';
+      card.className = 'vm-intruder-card vm-map-item';
 
       const blk = getBlockCatalogEntry(rec.blockType);
       const siteWx = rec.gx + 0.5;
@@ -2340,54 +2459,46 @@ export class WorldMapModal {
       const targetWs = hasLive ? wrapTrackS(rec.liveWs!) : siteWs;
 
       const top = document.createElement('div');
-      top.style.display = 'flex';
-      top.style.alignItems = 'center';
-      top.style.justifyContent = 'space-between';
-      top.style.gap = '6px';
+      top.className = 'vm-map-item-head';
 
       const nameEl = document.createElement('span');
-      nameEl.style.fontSize = '12px';
-      nameEl.style.fontWeight = '700';
+      nameEl.className = 'vm-map-item-title';
       nameEl.style.color = 'var(--vm-crimson)';
       nameEl.textContent = `⚠ ${rec.intruderName}`;
 
       const statusTag = document.createElement('span');
       statusTag.className = 'vm-map-badge';
-      statusTag.style.background = rec.online ? 'rgba(166, 58, 53, 0.16)' : 'rgba(122, 89, 66, 0.14)';
+      statusTag.style.background = rec.online
+        ? 'rgba(242, 92, 102, 0.16)'
+        : 'rgba(130, 145, 175, 0.14)';
       statusTag.style.borderColor = rec.online ? 'var(--vm-crimson)' : 'var(--vm-steel)';
       statusTag.style.color = rec.online ? 'var(--vm-crimson)' : 'var(--vm-dim)';
-      statusTag.textContent = rec.online ? '在线追踪中' : '离线';
+      statusTag.textContent = rec.online ? (isZh ? '在线' : 'LIVE') : isZh ? '离线' : 'OFFLINE';
 
       top.append(nameEl, statusTag);
 
       const detail1 = document.createElement('div');
-      detail1.style.fontSize = '10px';
-      detail1.style.color = 'var(--vm-text)';
-      const actionLabel = rec.action === 'overwrite' ? '覆盖了' : '破坏了';
+      detail1.className = 'vm-map-card-meta';
+      const actionLabel = rec.action === 'overwrite' ? '覆盖' : '破坏';
       const bldPrefix = rec.buildingName ? `「${rec.buildingName}」` : '';
-      detail1.textContent = `${bldPrefix}${actionLabel} ${blk.zhName} · (${rec.gx}, ${rec.gy}, ${rec.gz}) · ${formatTimeAgo(rec.createdAt)}`;
+      detail1.textContent = `${bldPrefix}${actionLabel} ${blk.zhName} · ${formatTimeAgo(rec.createdAt)}`;
 
       const detail2 = document.createElement('div');
-      detail2.style.fontSize = '10px';
+      detail2.className = 'vm-map-card-meta';
       detail2.style.color = hasLive ? 'var(--vm-cyan)' : 'var(--vm-dim)';
       detail2.textContent = hasLive
-        ? `当前实时位置：X ${Math.round(targetWx)}, Z ${Math.round(targetWs)}`
-        : `最后记录位置：建筑现场 (${Math.round(siteWx)}, ${Math.round(siteWs)})`;
+        ? `实时位置 (${Math.round(targetWx)}, ${Math.round(targetWs)})`
+        : `现场位置 (${Math.round(siteWx)}, ${Math.round(siteWs)})`;
       this.intruderPosEls.set(rec.id, detail2);
 
       const actions = document.createElement('div');
-      actions.style.display = 'flex';
-      actions.style.flexWrap = 'wrap';
-      actions.style.gap = '5px';
+      actions.className = 'vm-map-item-actions';
 
       const chaseBtn = document.createElement('button');
       chaseBtn.type = 'button';
-      chaseBtn.className = 'vm-home-btn vm-home-btn-primary';
-      chaseBtn.style.height = '26px';
-      chaseBtn.style.fontSize = '10px';
-      chaseBtn.style.flex = '1 1 130px';
+      chaseBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-act-primary';
       chaseBtn.style.borderColor = 'var(--vm-crimson)';
-      chaseBtn.textContent = cards > 0 ? '用传送卡追击传送 (-1卡)' : '传送卡不足';
+      chaseBtn.textContent = cards > 0 ? (isZh ? '追击 (-1卡)' : 'Chase (-1)') : isZh ? '无传送卡' : 'No Card';
       chaseBtn.disabled = cards <= 0;
       chaseBtn.addEventListener('click', () => {
         if (cards <= 0) {
@@ -2408,11 +2519,8 @@ export class WorldMapModal {
 
       const navBtn = document.createElement('button');
       navBtn.type = 'button';
-      navBtn.className = 'vm-home-btn vm-home-btn-public';
-      navBtn.style.height = '26px';
-      navBtn.style.fontSize = '10px';
-      navBtn.style.padding = '0 8px';
-      navBtn.textContent = '导航';
+      navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-act-secondary';
+      navBtn.textContent = isZh ? '导航' : 'NAV';
       navBtn.addEventListener('click', () => {
         const live = this.resolveIntruderTarget(rec.id, targetWx, targetWs);
         this.cb.onNavigateTo?.(live.wx, live.ws, `追踪 ${rec.intruderName}`);
@@ -2421,8 +2529,10 @@ export class WorldMapModal {
 
       const locBtn = document.createElement('button');
       locBtn.type = 'button';
-      locBtn.className = 'vm-home-recent-chip';
-      locBtn.textContent = '定位';
+      locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn';
+      locBtn.textContent = '📍';
+      locBtn.title = isZh ? '定位' : 'Locate';
+      locBtn.setAttribute('aria-label', locBtn.title);
       locBtn.addEventListener('click', () => {
         const live = this.resolveIntruderTarget(rec.id, targetWx, targetWs);
         this.focusPoint(live.wx, live.ws, true);
@@ -2430,11 +2540,10 @@ export class WorldMapModal {
 
       const dismissBtn = document.createElement('button');
       dismissBtn.type = 'button';
-      dismissBtn.className = 'vm-home-btn vm-home-btn-resume';
-      dismissBtn.style.height = '26px';
-      dismissBtn.style.fontSize = '10px';
-      dismissBtn.style.padding = '0 7px';
-      dismissBtn.textContent = '清除';
+      dismissBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-icon-btn is-danger';
+      dismissBtn.textContent = '✕';
+      dismissBtn.title = isZh ? '清除' : 'Dismiss';
+      dismissBtn.setAttribute('aria-label', dismissBtn.title);
       dismissBtn.addEventListener('click', () => {
         void this.cb.onDismissIntruder(rec.id);
       });
@@ -2443,332 +2552,5 @@ export class WorldMapModal {
       card.append(top, detail1, detail2, actions);
       this.panelBodyEl.appendChild(card);
     }
-  }
-
-  private commitLocalNameEdit(): void {
-    const clean = this.localNameDraft.trim().slice(0, 14);
-    this.editingLocalName = false;
-    if (clean.length > 0 && clean !== (this.snapshot.localName ?? '')) {
-      this.snapshot = { ...this.snapshot, localName: clean };
-      this.cb.onNameChange?.(clean);
-    }
-    this.renderPanel(true);
-  }
-
-  private renderPlayersTab(): void {
-    const isZh = getLang() === 'zh';
-    const roomLabel = this.snapshot.roomTitle || this.snapshot.roomCode || 'global';
-    const conn = this.snapshot.connStatus ?? 'connecting';
-    const onlineHumans = this.snapshot.remotePlayers.length + 1;
-
-    // 1. Room & Live Multiplayer Status Header
-    const roomBar = document.createElement('div');
-    roomBar.className = 'vm-home-lobby vm-map-room-bar';
-    roomBar.dataset.mapSection = 'players-room-header';
-    roomBar.style.borderColor = conn === 'online' ? 'var(--vm-green)' : 'var(--vm-ochre)';
-
-    const roomTop = document.createElement('div');
-    roomTop.className = 'vm-map-card-top';
-
-    const roomTitleEl = document.createElement('div');
-    roomTitleEl.className = 'vm-map-room-title';
-    roomTitleEl.textContent = isZh ? `🌐 房间: ${roomLabel}` : `🌐 ROOM: ${roomLabel}`;
-
-    const connBadge = document.createElement('span');
-    connBadge.className = 'vm-map-badge';
-    connBadge.style.borderColor = conn === 'online' ? 'var(--vm-green)' : conn === 'offline' ? 'var(--vm-crimson)' : 'var(--vm-gold)';
-    connBadge.style.color = conn === 'online' ? 'var(--vm-green)' : conn === 'offline' ? 'var(--vm-crimson)' : 'var(--vm-gold)';
-    connBadge.style.background =
-      conn === 'online'
-        ? 'rgba(75, 107, 50, 0.16)'
-        : conn === 'offline'
-          ? 'rgba(166, 58, 53, 0.15)'
-          : 'rgba(217, 164, 65, 0.18)';
-    connBadge.textContent =
-      conn === 'online'
-        ? isZh
-          ? `● 在线 ${onlineHumans}人`
-          : `● ONLINE ${onlineHumans}`
-        : conn === 'offline'
-          ? isZh
-            ? '● 离线'
-            : '● OFFLINE'
-          : isZh
-            ? '● 连接中...'
-            : '● CONNECTING...';
-
-    roomTop.append(roomTitleEl, connBadge);
-
-    const roomActions = document.createElement('div');
-    roomActions.className = 'vm-map-card-actions';
-
-    if (this.cb.onCopyRoomLink) {
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
-      copyBtn.dataset.mapAction = 'copy-room-link';
-      copyBtn.style.flex = '1';
-      copyBtn.textContent = isZh ? '📋 复制邀请链接' : '📋 INVITE LINK';
-      copyBtn.addEventListener('click', () => {
-        this.cb.onCopyRoomLink?.();
-      });
-      roomActions.appendChild(copyBtn);
-    }
-
-    if (this.cb.onOpenRoomLobby) {
-      const lobbyBtn = document.createElement('button');
-      lobbyBtn.type = 'button';
-      lobbyBtn.className = 'vm-home-recent-chip vm-map-btn';
-      lobbyBtn.dataset.mapAction = 'open-room-lobby';
-      lobbyBtn.textContent = isZh ? '🏠 切换房间' : '🏠 ROOMS';
-      lobbyBtn.addEventListener('click', () => {
-        this.close();
-        this.cb.onOpenRoomLobby?.();
-      });
-      roomActions.appendChild(lobbyBtn);
-    }
-
-    roomBar.append(roomTop);
-    if (roomActions.childElementCount > 0) {
-      roomBar.append(roomActions);
-    }
-    this.panelBodyEl.appendChild(roomBar);
-
-    const makeAvatarImg = (id: string | undefined, avatarIdx: number | undefined, borderColor: string): HTMLImageElement => {
-      const img = document.createElement('img');
-      img.className = 'vm-map-avatar';
-      img.width = 34;
-      img.height = 34;
-      img.alt = '';
-      img.draggable = false;
-      img.style.borderColor = borderColor;
-      const safeIdx = typeof avatarIdx === 'number' && Number.isFinite(avatarIdx) ? avatarIdx : 0;
-      img.src = id ? getRiderAvatarDataUrl(id, safeIdx, 1) : getAvatarDataUrl(safeIdx, 1);
-      return img;
-    };
-
-    // 2. Local player card (with inline rename support!)
-    const meCard = document.createElement('div');
-    meCard.className = 'vm-eco-card vm-home-lobby vm-map-card is-local';
-    meCard.dataset.playerCard = 'local';
-
-    const meTop = document.createElement('div');
-    meTop.className = 'vm-map-card-top';
-
-    const meLeft = document.createElement('div');
-    meLeft.className = 'vm-map-card-left';
-
-    const meAvatar = makeAvatarImg(this.snapshot.localId, this.snapshot.localAvatarIdx, '#ffbe3b');
-    const meInfo = document.createElement('div');
-    meInfo.className = 'vm-map-card-info';
-
-    const meTitle = document.createElement('div');
-    meTitle.className = 'vm-map-card-title is-local';
-    const myName = this.snapshot.localName || (isZh ? '我' : 'ME');
-    const myMode = this.snapshot.localOnFoot
-      ? isZh
-        ? '步行'
-        : 'ON FOOT'
-      : isZh
-        ? '骑行'
-        : 'RIDING';
-    meTitle.textContent = `★ ${myName} (${isZh ? '我' : 'YOU'} · ${myMode})`;
-
-    const meCoord = document.createElement('div');
-    meCoord.className = 'vm-map-card-meta';
-    const mySpd = Math.max(0, Math.round(this.snapshot.localSpeedKmh ?? 0));
-    meCoord.textContent = `${mySpd} km/h · X:${Math.round(this.snapshot.playerWx)} Z:${Math.round(wrapTrackS(this.snapshot.playerWs))}`;
-    this.playersLocalMetaEl = meCoord;
-
-    meInfo.append(meTitle, meCoord);
-    meLeft.append(meAvatar, meInfo);
-    meTop.append(meLeft);
-    meCard.appendChild(meTop);
-
-    if (this.editingLocalName && this.cb.onNameChange) {
-      const renameRow = document.createElement('div');
-      renameRow.className = 'vm-map-rename-row';
-
-      const nameInput = document.createElement('input');
-      nameInput.type = 'text';
-      nameInput.maxLength = 14;
-      nameInput.className = 'vm-home-input vm-map-rename-input';
-      nameInput.placeholder = isZh ? '输入新昵称 (最多14字)' : 'New nickname (max 14)';
-      nameInput.value = this.localNameDraft;
-      nameInput.spellcheck = false;
-      nameInput.autocomplete = 'off';
-      nameInput.addEventListener('input', () => {
-        this.localNameDraft = nameInput.value;
-      });
-      nameInput.addEventListener('keydown', (e: KeyboardEvent) => {
-        e.stopPropagation();
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          this.commitLocalNameEdit();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          this.editingLocalName = false;
-          this.renderPanel(true);
-        }
-      });
-
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn';
-      saveBtn.dataset.mapAction = 'save-name';
-      saveBtn.textContent = isZh ? '保存' : 'SAVE';
-      saveBtn.addEventListener('click', () => this.commitLocalNameEdit());
-
-      const cancelBtn = document.createElement('button');
-      cancelBtn.type = 'button';
-      cancelBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-btn';
-      cancelBtn.textContent = isZh ? '取消' : 'CANCEL';
-      cancelBtn.addEventListener('click', () => {
-        this.editingLocalName = false;
-        this.renderPanel(true);
-      });
-
-      renameRow.append(nameInput, saveBtn, cancelBtn);
-      meCard.appendChild(renameRow);
-
-      window.requestAnimationFrame(() => {
-        nameInput.focus();
-        nameInput.select();
-      });
-    } else {
-      const meActions = document.createElement('div');
-      meActions.className = 'vm-map-card-actions';
-
-      if (this.cb.onNameChange) {
-        const renameBtn = document.createElement('button');
-        renameBtn.type = 'button';
-        renameBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
-        renameBtn.dataset.mapAction = 'edit-name';
-        renameBtn.style.flex = '1';
-        renameBtn.textContent = isZh ? '✏️ 修改名字' : '✏️ RENAME';
-        renameBtn.addEventListener('click', () => {
-          this.localNameDraft = this.snapshot.localName || '';
-          this.editingLocalName = true;
-          this.renderPanel(true);
-        });
-        meActions.appendChild(renameBtn);
-      }
-
-      const meBtn = document.createElement('button');
-      meBtn.type = 'button';
-      meBtn.className = 'vm-home-recent-chip vm-map-btn';
-      meBtn.textContent = isZh ? '🎯 定位自己' : '🎯 CENTER';
-      meBtn.addEventListener('click', () => {
-        this.centerOnPlayer();
-        this.setMobileView('map');
-      });
-      meActions.appendChild(meBtn);
-
-      meCard.appendChild(meActions);
-    }
-
-    this.panelBodyEl.appendChild(meCard);
-
-    // 3. Live Online Real Players Section (human players only — no AI clutter)
-    const humanHeading = document.createElement('div');
-    humanHeading.className = 'vm-map-section-title';
-    humanHeading.textContent = isZh
-      ? `👥 在线玩家 (${this.snapshot.remotePlayers.length})`
-      : `👥 ONLINE PLAYERS (${this.snapshot.remotePlayers.length})`;
-    this.panelBodyEl.appendChild(humanHeading);
-
-    if (this.snapshot.remotePlayers.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'vm-home-lobby-empty vm-map-empty';
-      empty.textContent = isZh
-        ? '当前房间暂无其他玩家，复制上方邀请链接发给好友即可联机汇合！'
-        : 'No other live players in this room yet — share the invite link above to ride together!';
-      this.panelBodyEl.appendChild(empty);
-    } else {
-      for (const p of this.snapshot.remotePlayers) {
-        this.panelBodyEl.appendChild(this.buildPlayerRosterCard(p, makeAvatarImg, isZh));
-      }
-    }
-  }
-
-  private buildPlayerRosterCard(
-    p: WorldMapRemotePlayer,
-    makeAvatarImg: (id: string | undefined, avatarIdx: number | undefined, borderColor: string) => HTMLImageElement,
-    isZh: boolean
-  ): HTMLDivElement {
-    const card = document.createElement('div');
-    card.className = 'vm-eco-card vm-home-lobby vm-map-card is-live';
-    card.dataset.playerCard = 'live';
-
-    const top = document.createElement('div');
-    top.className = 'vm-map-card-top';
-
-    const left = document.createElement('div');
-    left.className = 'vm-map-card-left';
-
-    const borderCol = p.color || '#38e2d4';
-    const avatar = makeAvatarImg(p.id, p.avatarIdx, borderCol);
-
-    const info = document.createElement('div');
-    info.className = 'vm-map-card-info';
-
-    const nameRow = document.createElement('div');
-    nameRow.className = 'vm-map-card-name-row';
-
-    const nameEl = document.createElement('span');
-    nameEl.className = 'vm-map-card-title';
-    nameEl.textContent = p.name;
-
-    const tag = document.createElement('span');
-    tag.className = 'vm-map-tag';
-    tag.textContent = p.onFoot ? (isZh ? '步行' : 'FOOT') : isZh ? '在线' : 'LIVE';
-
-    nameRow.append(nameEl, tag);
-
-    const meta = document.createElement('div');
-    meta.className = 'vm-map-card-meta';
-    meta.textContent = this.formatPlayerMeta(p);
-    this.playerMetaEls.set(`live:${p.id}`, meta);
-
-    info.append(nameRow, meta);
-    left.append(avatar, info);
-    top.append(left);
-
-    const btns = document.createElement('div');
-    btns.className = 'vm-map-card-actions';
-
-    const locBtn = document.createElement('button');
-    locBtn.type = 'button';
-    locBtn.className = 'vm-home-recent-chip vm-map-btn';
-    locBtn.textContent = isZh ? '定位' : 'LOCATE';
-    locBtn.addEventListener('click', () => {
-      const cur = this.resolveLivePlayer(p.id, p);
-      this.focusPoint(cur.wx, cur.ws, true);
-    });
-
-    const navBtn = document.createElement('button');
-    navBtn.type = 'button';
-    navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-btn';
-    navBtn.textContent = isZh ? '导航' : 'NAV';
-    navBtn.addEventListener('click', () => {
-      const cur = this.resolveLivePlayer(p.id, p);
-      this.cb.onNavigateTo?.(cur.wx, wrapTrackS(cur.ws), cur.name);
-      this.close();
-    });
-
-    const tpBtn = document.createElement('button');
-    tpBtn.type = 'button';
-    tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-btn vm-map-btn-tp';
-    tpBtn.dataset.mapAction = 'teleport-player';
-    tpBtn.textContent = isZh ? '⚡ 传送汇合' : '⚡ TELEPORT';
-    tpBtn.addEventListener('click', () => {
-      const cur = this.resolveLivePlayer(p.id, p);
-      void this.cb.onTeleportTo(cur.wx, wrapTrackS(cur.ws), cur.name, false, undefined, true);
-      this.close();
-    });
-
-    btns.append(locBtn, navBtn, tpBtn);
-    card.append(top, btns);
-    return card;
   }
 }

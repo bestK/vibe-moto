@@ -20,20 +20,26 @@ import {
 import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas, getPixelAtlas } from './PixelTextures';
 import {
+  animateWandVibration,
   cloneCustomWeaponMesh,
   cloneHqDeliveryBox,
   cloneHqHumanCharacter,
   cloneHqSuperbike,
+  createWandCollapseEnvelope,
   ensureHqAvatarLoaded,
+  evaluateWandCollapseEnvelope,
   getHqContactShadowTexture,
   getHqRadialGlowTexture,
   poseHqHumanRiding,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
+  WandDizzyEffect,
   type CustomWeaponKind,
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
+  type WandCollapseEnvelope,
+  type WandStatusAnimState,
 } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
 import { BIKE_PALETTES, BOT_PALETTE, BikePalette, RiderRenderState, WeaponType } from './types';
@@ -679,6 +685,15 @@ export class BikeVisual {
   private currentPrimaryHex: number;
   private currentAccentHex: number;
   private currentCharPalette: HqCharacterPalette;
+  private readonly wandDizzy = new WandDizzyEffect();
+  private readonly wandAnimState: WandStatusAnimState = {
+    wandSlow: 0,
+    wandCollapse: 0,
+    wandCollapseElapsed: 0,
+    timeSec: 0,
+  };
+  private readonly wandEnv = createWandCollapseEnvelope();
+  private readonly tmpHeadWorld = new THREE.Vector3();
 
   constructor(palette: BikePalette, showNameplate: boolean) {
     this.currentPrimaryHex = parseHexColor(palette.primary);
@@ -723,6 +738,7 @@ export class BikeVisual {
     this.root.add(this.auraMesh);
 
     this.root.add(this.bikePivot);
+    this.root.add(this.wandDizzy.group);
 
     // Rear wheel
     this.rearWheel = new THREE.Mesh(geos.wheel, wheelMat);
@@ -849,15 +865,17 @@ export class BikeVisual {
     this.rightChain.visible = false;
     this.rightArmPivot.add(this.rightChain);
 
-    // Procedural custom comedy weapons for pixel mode (3: stool, 4: pan, 5: scallion, 6: deliverybox)
-    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind }[] = [
+    // Procedural custom comedy weapons for pixel mode (3: stool, 4: pan, 5: scallion, 6: deliverybox, 7: wand)
+    const customDefs: readonly { id: WeaponType; kind: CustomWeaponKind; scale?: number }[] = [
       { id: 3, kind: 'stool' },
       { id: 4, kind: 'pan' },
       { id: 5, kind: 'scallion' },
       { id: 6, kind: 'deliverybox' },
+      { id: 7, kind: 'wand', scale: 1.08 },
     ];
     for (const def of customDefs) {
       const wL = cloneCustomWeaponMesh(def.kind);
+      if (def.scale) wL.scale.setScalar(def.scale);
       wL.position.set(-0.04, -0.32, -0.32);
       wL.rotation.x = Math.PI * 0.58;
       wL.visible = false;
@@ -865,6 +883,7 @@ export class BikeVisual {
       this.leftCustomWeapons[def.id] = wL;
 
       const wR = cloneCustomWeaponMesh(def.kind);
+      if (def.scale) wR.scale.setScalar(def.scale);
       wR.position.set(0.04, -0.32, -0.32);
       wR.rotation.x = Math.PI * 0.58;
       wR.visible = false;
@@ -1504,9 +1523,17 @@ export class BikeVisual {
     this.updateSkidmarks(state);
 
     const hqOn = this.isHqActive();
+    const wEnv = evaluateWandCollapseEnvelope(
+      state.wandSlow ?? 0,
+      state.wandCollapse ?? 0,
+      state.wandCollapseElapsed,
+      timeSec,
+      this.wandEnv
+    );
     if (state.onFoot) {
       // Parked empty motorcycle resting gently on kickstand — hide seated rider & weapons!
       this.riderGroup.visible = false;
+      this.wandDizzy.group.visible = false;
       this.upperBodyMesh.visible = false;
       this.idleLegsMesh.visible = false;
       this.charFloatMesh.visible = false;
@@ -1518,7 +1545,7 @@ export class BikeVisual {
       this.rightBat.visible = false;
       this.leftChain.visible = false;
       this.rightChain.visible = false;
-      for (const k of [3, 4, 5, 6] as const) {
+      for (const k of [3, 4, 5, 6, 7] as const) {
         const wl = this.leftCustomWeapons[k];
         const wr = this.rightCustomWeapons[k];
         if (wl) wl.visible = false;
@@ -1526,8 +1553,14 @@ export class BikeVisual {
       }
       this.bikePivot.position.set(0, 0, 0);
       this.bikePivot.rotation.set(0, 0, -0.18);
+      this.torsoGroup.rotation.set(0, 0, 0);
+      this.torsoGroup.scale.set(1, 1, 1);
+      if (this.hqHumanRig) {
+        this.hqHumanRig.root.position.set(0, -0.78, -0.05);
+      }
     } else if (state.crashed) {
       this.riderGroup.visible = true;
+      this.wandDizzy.group.visible = false;
       this.upperBodyMesh.visible = !hqOn;
       this.idleLegsMesh.visible = !hqOn;
       this.charFloatMesh.visible = !hqOn && this.hasCharFloat;
@@ -1543,34 +1576,139 @@ export class BikeVisual {
         0.26 + t * 0.7
       );
       this.riderGroup.rotation.set(-t * 1.8, 0, t * 2.4);
+      this.torsoGroup.rotation.set(0, 0, 0);
+      this.torsoGroup.scale.set(1, 1, 1);
+      if (this.hqHumanRig) {
+        this.hqHumanRig.root.position.set(0, -0.78, -0.05);
+      }
     } else {
       this.riderGroup.visible = true;
       this.upperBodyMesh.visible = !hqOn;
       this.charFloatMesh.visible = !hqOn && this.hasCharFloat;
-      this.bikePivot.position.set(0, state.freeRoam ? 0 : state.y, 0);
+      const baseAirY = state.freeRoam ? 0 : state.y;
+      this.bikePivot.position.set(0, baseAirY, 0);
       this.bikePivot.rotation.y =
         state.spinOutTimer > 0 ? state.spinOutTimer * Math.PI * 3.8 : 0;
-      this.bikePivot.rotation.z = -state.lean;
-      const wheeliePitch = Math.max(state.wheelie * 0.42, state.wheelieCharge * 0.92);
-      this.bikePivot.rotation.x = wheeliePitch;
 
+      const wheeliePitch = Math.max(state.wheelie * 0.42, state.wheelieCharge * 0.92);
       const speedTuck = Math.min(1, Math.abs(state.speed) / 58);
-      this.riderGroup.position.set(state.lean * 0.24, 0.84 - speedTuck * 0.06, 0.26);
-      this.riderGroup.rotation.set(0, 0, -state.lean * 0.25);
-      this.torsoGroup.rotation.x = -speedTuck * 0.22;
+
+      if (wEnv.collapseW > 0.001) {
+        // 3-Phase Riding Collapse:
+        // Motorcycle leans gently (~22 deg to the left, away from slumping rider) while rider slides
+        // smoothly sideways off the saddle down onto the road (y = 0) beside the bike!
+        const bikeTiltZ = 0.38 * wEnv.bikeTiltW; // +0.38 rad ≈ +21.8°
+        const bikeZ = -state.lean * (1 - wEnv.bikeTiltW) + bikeTiltZ;
+        this.bikePivot.rotation.z = bikeZ;
+        this.bikePivot.rotation.x = wheeliePitch * (1 - wEnv.bikeTiltW);
+
+        const slideT = wEnv.slideOutT;
+        const outCurve = Math.sin(slideT * Math.PI * 0.5);
+        const startX = state.lean * 0.24;
+        const startY = 0.84 - speedTuck * 0.06;
+        const startZ = 0.26;
+        // Target ground anchor in root space beside bike (+X = right side of motorcycle)
+        const targetX = hqOn ? 0.96 : 0.98;
+        const targetY = hqOn ? 0.0 : 0.20 - wEnv.settleBounce * 0.03 + wEnv.bracePush * 0.14;
+        const targetZ = hqOn ? 0.18 : 0.22;
+
+        // Smooth arc off saddle: clears saddle lip slightly on exit then gravity-settles cleanly onto road
+        const dropBlend = Math.pow(slideT, 1.38);
+        const arcLift = Math.sin(slideT * Math.PI) * 0.07;
+        const wx = startX + (targetX - startX) * outCurve;
+        const wy = startY + (targetY - startY) * dropBlend + arcLift;
+        const wz = startZ + (targetZ - startZ) * slideT;
+
+        // Counter-rotate riderGroup inside bikePivot so slumped rider lies flat on the horizontal road (y = 0)!
+        const cosZ = Math.cos(-bikeZ);
+        const sinZ = Math.sin(-bikeZ);
+        this.riderGroup.position.set(wx * cosZ - wy * sinZ, wx * sinZ + wy * cosZ, wz);
+        this.riderGroup.rotation.set(0, 0, -state.lean * 0.25 * (1 - slideT) - bikeZ * slideT);
+
+        // Pixel / custom rider torso rolls limply onto right side on the asphalt with 1.6 Hz heavy breathing
+        const pw = wEnv.pelvisW;
+        const tw = wEnv.torsoW;
+        const brace = wEnv.bracePush;
+        this.torsoGroup.rotation.set(
+          -speedTuck * 0.22 * (1 - tw) + (0.28 - brace * 0.16) * tw + wEnv.shiverX * 0.03,
+          -0.22 * pw,
+          (-1.36 + brace * 0.26) * pw + wEnv.shiverZ * 0.03
+        );
+        const breathScale = 1 + wEnv.breath * 0.028;
+        this.torsoGroup.scale.set(breathScale, 1, breathScale);
+
+        if (this.hqHumanRig) {
+          // Smoothly lift rig root from seated saddle offset (-0.78) to exact road-plane (0.0) as rider slides off
+          this.hqHumanRig.root.position.set(
+            0,
+            -0.78 * (1 - slideT),
+            -0.05 * (1 - slideT)
+          );
+        }
+      } else {
+        const s = wEnv.slowEnv;
+        this.bikePivot.rotation.z = -state.lean + (s > 0 ? wEnv.shiverZ * 0.026 : 0);
+        this.bikePivot.rotation.x = wheeliePitch;
+        this.riderGroup.position.set(
+          state.lean * 0.24 + (s > 0 ? wEnv.shiverX * 0.015 : 0),
+          0.84 - speedTuck * 0.06 - s * 0.035,
+          0.26
+        );
+        this.riderGroup.rotation.set(0, 0, -state.lean * 0.25);
+        this.torsoGroup.rotation.set(
+          -speedTuck * 0.22 - s * 0.14 + (s > 0 ? wEnv.shiverX * 0.04 : 0),
+          s > 0 ? wEnv.shiverY * 0.035 : 0,
+          s > 0 ? wEnv.shiverZ * 0.065 + wEnv.headWobble * 0.06 : 0
+        );
+        this.torsoGroup.scale.set(1, 1, 1);
+        if (this.hqHumanRig) {
+          this.hqHumanRig.root.position.set(0, -0.78, -0.05);
+        }
+      }
+
+      // Sync weapons & pixel limbs before HQ rig posing so limp finger relaxation isn't overwritten
+      this.updateCombatLimbs(state.weapon, state.attackSide, state.attackPhase, timeSec, wEnv);
 
       if (hqOn && this.hqHumanRig) {
+        this.wandAnimState.wandSlow = state.wandSlow ?? 0;
+        this.wandAnimState.wandCollapse = state.wandCollapse ?? 0;
+        this.wandAnimState.wandCollapseElapsed = state.wandCollapseElapsed ?? 0;
+        this.wandAnimState.timeSec = timeSec;
         poseHqHumanRiding(
           this.hqHumanRig,
           speedTuck,
           state.weapon,
           state.attackSide,
           state.attackPhase,
-          state.lean
+          state.lean,
+          wEnv.active ? this.wandAnimState : undefined
         );
       }
 
-      this.updateCombatLimbs(state.weapon, state.attackSide, state.attackPhase);
+      // Delicate pinkish-white dizzy / tingle wave rings hovering cleanly above the rider's head
+      if (wEnv.active && wEnv.dizzyAlpha > 0.01) {
+        this.root.updateMatrixWorld(true);
+        const headBone = hqOn && this.hqHumanRig
+          ? (this.hqHumanRig.bones['head'] ?? this.hqHumanRig.bones['neck'] ?? this.hqHumanRig.bones['chest'])
+          : null;
+        if (headBone) {
+          headBone.getWorldPosition(this.tmpHeadWorld);
+          this.root.worldToLocal(this.tmpHeadWorld);
+        } else {
+          this.tmpHeadWorld.set(0, 0.78, -0.20);
+          this.torsoGroup.localToWorld(this.tmpHeadWorld);
+          this.root.worldToLocal(this.tmpHeadWorld);
+        }
+        this.wandDizzy.update(
+          wEnv,
+          this.tmpHeadWorld.x,
+          this.tmpHeadWorld.y,
+          this.tmpHeadWorld.z,
+          timeSec
+        );
+      } else {
+        this.wandDizzy.group.visible = false;
+      }
     }
 
     // Update nameplate sprite only when mounted (hidden while onFoot since nameplate moves to walking character!)
@@ -1610,7 +1748,7 @@ export class BikeVisual {
           );
           this.plateTex.needsUpdate = true;
         }
-        this.plateSprite.position.y = 2.48 + (state.freeRoam ? 0 : state.y);
+        this.plateSprite.position.y = 2.48 + (state.freeRoam ? 0 : state.y) - 0.72 * wEnv.pelvisW;
       }
     }
   }
@@ -1726,20 +1864,27 @@ export class BikeVisual {
     }
   }
 
-  private updateCombatLimbs(weapon: WeaponType, attackSide: 0 | 1 | 2, phase: number): void {
+  private updateCombatLimbs(
+    weapon: WeaponType,
+    attackSide: 0 | 1 | 2,
+    phase: number,
+    timeSec: number,
+    wEnv?: WandCollapseEnvelope
+  ): void {
     this.leftArmPivot.rotation.set(0, 0, 0);
     this.rightArmPivot.rotation.set(0, 0, 0);
     this.leftLegPivot.rotation.set(0, 0, 0);
     this.rightLegPivot.rotation.set(0, 0, 0);
 
     const hqOn = this.isHqActive();
+    const isCollapsed = Boolean(wEnv && wEnv.collapseW > 0.001);
     const showBat = !hqOn && weapon === 1;
     const showChain = !hqOn && weapon === 2;
     this.leftBat.visible = showBat && attackSide === 1;
     this.rightBat.visible = showBat && attackSide !== 1;
     this.leftChain.visible = showChain && attackSide === 1;
     this.rightChain.visible = showChain && attackSide !== 1;
-    for (const k of [3, 4, 5, 6] as const) {
+    for (const k of [3, 4, 5, 6, 7] as const) {
       const showCustom = !hqOn && weapon === k;
       const wl = this.leftCustomWeapons[k];
       const wr = this.rightCustomWeapons[k];
@@ -1751,27 +1896,83 @@ export class BikeVisual {
       setHqHumanWeaponVisual(this.hqHumanRig, weapon, attackSide, true);
     }
 
-    const isSwinging = attackSide !== 0 && phase > 0;
+    const isSwinging = !isCollapsed && attackSide !== 0 && phase > 0;
     const isKicking = isSwinging && weapon === 0;
 
+    // Comical high-frequency vibration/buzz shake on AV棒 dome head while attacking!
+    const wandBuzzing = weapon === 7 && isSwinging;
+    const buzzIntensity = wandBuzzing ? 0.65 + 0.65 * Math.sin(phase * Math.PI) : 0;
+    if (this.hqHumanRig) {
+      animateWandVibration(
+        this.hqHumanRig.weapons.leftWand,
+        wandBuzzing && attackSide === 1,
+        timeSec,
+        buzzIntensity
+      );
+      animateWandVibration(
+        this.hqHumanRig.weapons.rightWand,
+        wandBuzzing && attackSide !== 1,
+        timeSec,
+        buzzIntensity
+      );
+    }
+    animateWandVibration(
+      this.leftCustomWeapons[7],
+      !hqOn && wandBuzzing && attackSide === 1,
+      timeSec,
+      buzzIntensity
+    );
+    animateWandVibration(
+      this.rightCustomWeapons[7],
+      !hqOn && wandBuzzing && attackSide !== 1,
+      timeSec,
+      buzzIntensity
+    );
+
     // Fast path: 1 draw call for entire upper body (with baked idle arms) + 1 draw call for merged idle legs!
+    // During riding collapse on pixel/custom riders, switch to articulated arms & legs so all 4 limbs slump naturally!
     if (!hqOn) {
-      const targetUpper = isSwinging ? this.upperNoArmsGeo : this.upperWithArmsGeo;
+      const useArticulatedArms = isSwinging || isCollapsed;
+      const targetUpper = useArticulatedArms ? this.upperNoArmsGeo : this.upperWithArmsGeo;
       if (this.upperBodyMesh.geometry !== targetUpper) {
         this.upperBodyMesh.geometry = targetUpper;
       }
-      this.armLMesh.visible = isSwinging;
-      this.armRMesh.visible = isSwinging;
+      this.armLMesh.visible = useArticulatedArms;
+      this.armRMesh.visible = useArticulatedArms;
 
-      this.idleLegsMesh.visible = !isKicking;
-      this.legLMesh.visible = isKicking;
-      this.legRMesh.visible = isKicking;
+      const useArticulatedLegs = isKicking || isCollapsed;
+      this.idleLegsMesh.visible = !useArticulatedLegs;
+      this.legLMesh.visible = useArticulatedLegs;
+      this.legRMesh.visible = useArticulatedLegs;
     } else {
       this.armLMesh.visible = false;
       this.armRMesh.visible = false;
       this.idleLegsMesh.visible = false;
       this.legLMesh.visible = false;
       this.legRMesh.visible = false;
+    }
+
+    if (isCollapsed && wEnv) {
+      const aw = wEnv.armsW;
+      const kw = wEnv.kneeW;
+      const brace = wEnv.bracePush;
+      const sx = wEnv.shiverX;
+      const sz = wEnv.shiverZ;
+      // Splayed limp arms resting on road -> pulling in to brace in Phase 3
+      this.leftArmPivot.rotation.set(
+        (0.32 + brace * 0.45 + wEnv.breath * 0.06) * aw + sx * 0.06,
+        0.18 * aw,
+        (-0.88 + brace * 0.52) * aw - sz * 0.05
+      );
+      this.rightArmPivot.rotation.set(
+        (0.48 + brace * 0.42) * aw - sx * 0.06,
+        -0.22 * aw,
+        (0.96 - brace * 0.54) * aw + sz * 0.05
+      );
+      // Asymmetrically relaxed knees lying beside the bike
+      this.leftLegPivot.rotation.set(0.68 * kw, -0.18 * kw, -0.78 * kw);
+      this.rightLegPivot.rotation.set(0.42 * kw, 0.14 * kw, -1.12 * kw);
+      return;
     }
 
     if (!isSwinging) return;
@@ -1808,6 +2009,7 @@ export class BikeVisual {
 
   dispose(): void {
     // Only dispose per-instance resources — shared cached geometries & materials (including HqAssetBank) stay alive!
+    this.wandDizzy.dispose();
     this.auraMat.dispose();
     if (this.nitroSparks) {
       this.nitroSparks.geometry.dispose();

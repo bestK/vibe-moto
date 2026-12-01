@@ -147,7 +147,7 @@ export interface GarageModifiers {
 }
 
 const GARAGE_STORAGE_KEY = 'vibemoto_garage_v1';
-const BASE_WEAPONS: readonly WeaponType[] = [0, 1, 2];
+const BASE_WEAPONS: readonly WeaponType[] = [0, 1, 2, 7];
 
 export function createDefaultGarageState(): GarageState {
   return {

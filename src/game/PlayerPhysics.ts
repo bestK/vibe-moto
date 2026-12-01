@@ -14,7 +14,19 @@ import {
   wrapTrackS,
 } from './RoadMath';
 import { AVATAR_COUNT } from './PixelAvatars';
-import { FallenCargo, RiderRenderState, TrafficCar, WEAPONS, WeaponType } from './types';
+import {
+  FallenCargo,
+  RiderRenderState,
+  TrafficCar,
+  WAND_COLLAPSE_DURATION,
+  WAND_SLOW_DURATION,
+  WAND_SLOW_SPEED_MULT,
+  WAND_STACK_THRESHOLD,
+  WAND_STACK_WINDOW,
+  WEAPONS,
+  type WandHitResult,
+  WeaponType,
+} from './types';
 import { DEFAULT_GARAGE_MODIFIERS, type GarageModifiers } from './GarageSystem';
 import type { WeatherPhysicsMod } from './WeatherSystem';
 import {
@@ -176,9 +188,14 @@ export class PlayerPhysics {
   private slowBlockTimer = 0;
   private asphaltBoostTimer = 0;
   private voxelSupportY = 0;
+  private wandSlowTimer = 0;
+  private wandCollapseTimer = 0;
+  private wandCollapseElapsed = 0;
+  private wandHitStacks = 0;
+  private wandStackDecayTimer = 0;
   private speedMultiplier = 1.0;
   private garageMods: GarageModifiers = { ...DEFAULT_GARAGE_MODIFIERS };
-  private unlockedWeapons: WeaponType[] = [0, 1, 2];
+  private unlockedWeapons: WeaponType[] = [0, 1, 2, 7];
 
   // Open-world free-roam Euclidean pose
   private freeWx = 0;
@@ -228,6 +245,10 @@ export class PlayerPhysics {
       freeRoam: false,
       heading: 0,
       onFoot: false,
+      wandSlow: 0,
+      wandCollapse: 0,
+      wandCollapseElapsed: 0,
+      wandHitStacks: 0,
     };
   }
 
@@ -273,7 +294,7 @@ export class PlayerPhysics {
 
   setUnlockedWeapons(weapons: readonly WeaponType[]): void {
     const valid = weapons.filter((w) => w >= 0 && w < WEAPONS.length);
-    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2];
+    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2, 7];
     if (!this.unlockedWeapons.includes(this.state.weapon)) {
       this.state.weapon = this.unlockedWeapons[0];
     }
@@ -319,7 +340,7 @@ export class PlayerPhysics {
   }
 
   cycleWeapon(next?: WeaponType): WeaponType {
-    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2] as WeaponType[]);
+    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2, 7] as WeaponType[]);
     if (next !== undefined) {
       if (pool.includes(next)) {
         this.state.weapon = next;
@@ -377,6 +398,7 @@ export class PlayerPhysics {
     this.slowBlockTimer = 0;
     this.asphaltBoostTimer = 0;
     this.voxelSupportY = 0;
+    this.clearWandEffects();
     this.hitIdsThisSwing.clear();
     this.resetFeelTimers();
   }
@@ -545,6 +567,7 @@ export class PlayerPhysics {
     this.slowBlockTimer = 0;
     this.asphaltBoostTimer = 0;
     this.voxelSupportY = 0;
+    this.clearWandEffects();
     this.hitIdsThisSwing.clear();
     this.resetFeelTimers();
 
@@ -613,6 +636,113 @@ export class PlayerPhysics {
     this.state.nitro = 100;
     this.state.turboShieldTimer = Math.max(this.state.turboShieldTimer, duration);
     this.state.spinOutTimer = 0;
+    this.clearWandEffects();
+  }
+
+  isWandCollapsed(): boolean {
+    return this.wandCollapseTimer > 0;
+  }
+
+  clearWandEffects(): void {
+    this.wandSlowTimer = 0;
+    this.wandCollapseTimer = 0;
+    this.wandCollapseElapsed = 0;
+    this.wandHitStacks = 0;
+    this.wandStackDecayTimer = 0;
+    this.syncWandStateToRender();
+  }
+
+  private syncWandStateToRender(): void {
+    const st = this.state;
+    st.wandSlow = this.wandSlowTimer > 0 ? clamp(this.wandSlowTimer / WAND_SLOW_DURATION, 0, 1) : 0;
+    st.wandCollapse =
+      this.wandCollapseTimer > 0 ? clamp(this.wandCollapseTimer / WAND_COLLAPSE_DURATION, 0, 1) : 0;
+    st.wandCollapseElapsed =
+      this.wandCollapseTimer > 0 ? clamp(this.wandCollapseElapsed, 0, WAND_COLLAPSE_DURATION) : 0;
+    st.wandHitStacks = this.wandHitStacks;
+  }
+
+  private stepWandTimers(step: number): void {
+    if (this.wandCollapseTimer > 0) {
+      this.wandCollapseTimer = Math.max(0, this.wandCollapseTimer - step);
+      this.wandCollapseElapsed = Math.min(WAND_COLLAPSE_DURATION, this.wandCollapseElapsed + step);
+      if (this.wandCollapseTimer <= 0) {
+        this.wandCollapseElapsed = 0;
+      }
+    } else {
+      this.wandCollapseElapsed = 0;
+      if (this.wandSlowTimer > 0) {
+        this.wandSlowTimer = Math.max(0, this.wandSlowTimer - step);
+      }
+      if (this.wandStackDecayTimer > 0) {
+        this.wandStackDecayTimer = Math.max(0, this.wandStackDecayTimer - step);
+        if (this.wandStackDecayTimer <= 0) {
+          this.wandHitStacks = 0;
+        }
+      }
+    }
+    this.syncWandStateToRender();
+  }
+
+  applyWandHit(knockX = 0): WandHitResult {
+    const st = this.state;
+    if (st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) {
+      return {
+        applied: false,
+        ignoredBecauseCollapsed: false,
+        stacks: this.wandHitStacks,
+        triggeredCollapse: false,
+      };
+    }
+    if (this.wandCollapseTimer > 0) {
+      return {
+        applied: false,
+        ignoredBecauseCollapsed: true,
+        stacks: 0,
+        triggeredCollapse: false,
+      };
+    }
+
+    this.wandHitStacks = Math.min(WAND_STACK_THRESHOLD, this.wandHitStacks + 1);
+    this.wandStackDecayTimer = WAND_STACK_WINDOW;
+
+    if (!st.onFoot) {
+      st.vx = clamp(st.vx + knockX * 0.45, -18, 18);
+      st.speed = Math.max(0, st.speed * 0.85);
+    }
+
+    if (this.wandHitStacks >= WAND_STACK_THRESHOLD) {
+      this.wandHitStacks = 0;
+      this.wandStackDecayTimer = 0;
+      this.wandSlowTimer = 0;
+      this.wandCollapseTimer = WAND_COLLAPSE_DURATION;
+      this.wandCollapseElapsed = 0;
+      st.nitroActive = false;
+      st.wheelie = 0;
+      st.wheelieCharge = 0;
+      st.attackSide = 0;
+      st.attackPhase = 0;
+      this.attackTimer = 0;
+      this.pendingSwingSide = 0;
+      this.bufferedAttackSide = null;
+      this.bufferedAttackTimer = 0;
+      this.syncWandStateToRender();
+      return {
+        applied: true,
+        ignoredBecauseCollapsed: false,
+        stacks: WAND_STACK_THRESHOLD,
+        triggeredCollapse: true,
+      };
+    }
+
+    this.wandSlowTimer = WAND_SLOW_DURATION;
+    this.syncWandStateToRender();
+    return {
+      applied: true,
+      ignoredBecauseCollapsed: false,
+      stacks: this.wandHitStacks,
+      triggeredCollapse: false,
+    };
   }
 
   activateMagnet(duration = 5.0): void {
@@ -654,7 +784,7 @@ export class PlayerPhysics {
 
   triggerAttack(side: 0 | 1 | 2, targets: RiderRenderState[]): void {
     const st = this.state;
-    if (st.crashed || st.onFoot) return;
+    if (st.crashed || st.onFoot || this.wandCollapseTimer > 0) return;
     if (st.attackSide !== 0 || this.attackCooldown > 0) {
       // Buffer melee click so inputs slightly before cooldown finishes execute immediately when ready
       this.bufferedAttackSide = side;
@@ -686,16 +816,26 @@ export class PlayerPhysics {
         if (t.id === st.id || t.crashed) continue;
         let ds: number;
         let dx: number;
+        const tWs =
+          t.onFoot && t.footWs !== undefined
+            ? t.footWs
+            : t.freeRoam && t.worldS !== undefined
+              ? t.worldS
+              : t.s;
+        const tWx =
+          t.onFoot && t.footWx !== undefined
+            ? t.footWx
+            : t.freeRoam && t.worldX !== undefined
+              ? t.worldX
+              : roadX(tWs) + t.x;
         if (st.freeRoam) {
-          const tWs = t.freeRoam && t.worldS !== undefined ? t.worldS : t.s;
-          const tWx = t.freeRoam && t.worldX !== undefined ? t.worldX : roadX(tWs) + t.x;
           const dwx = tWx - this.freeWx;
           const dws = signedTrackDelta(tWs, this.freeWs);
           ds = dwx * fwdX + dws * fwdS;
           dx = dwx * rightX + dws * rightS;
         } else {
-          ds = signedTrackDelta(t.s, st.s);
-          dx = t.x - st.x;
+          ds = signedTrackDelta(tWs, st.s);
+          dx = (tWx - roadX(tWs)) - st.x;
         }
         if (ds < -4.2 || ds > 4.2) continue;
         const absDx = Math.abs(dx);
@@ -727,10 +867,12 @@ export class PlayerPhysics {
     const st = this.state;
     if (st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
 
-    const effectiveDmg = Math.max(1, Math.round(dmg * this.garageMods.damageTakenMul));
+    const effectiveDmg = dmg <= 0 ? 0 : Math.max(1, Math.round(dmg * this.garageMods.damageTakenMul));
     if (st.onFoot) {
-      st.hp = Math.max(0, st.hp - effectiveDmg);
-      if (forceKo || st.hp <= 0) {
+      if (effectiveDmg > 0) {
+        st.hp = Math.max(0, st.hp - effectiveDmg);
+      }
+      if (forceKo || (effectiveDmg > 0 && st.hp <= 0)) {
         st.hp = 0;
         st.spinOutTimer = 0;
         st.invulnTimer = REMOUNT_INVULN;
@@ -739,11 +881,13 @@ export class PlayerPhysics {
       return false;
     }
 
-    st.hp = Math.max(0, st.hp - effectiveDmg);
+    if (effectiveDmg > 0) {
+      st.hp = Math.max(0, st.hp - effectiveDmg);
+    }
     st.vx = clamp(st.vx + knockX * (1 - this.garageMods.crashBarLevel * 0.08), -24, 24);
     st.speed = Math.max(10, st.speed * 0.9);
 
-    if (forceKo || st.hp <= 0) {
+    if (forceKo || (effectiveDmg > 0 && st.hp <= 0)) {
       this.startCrash(knockX);
       return true;
     }
@@ -771,6 +915,7 @@ export class PlayerPhysics {
     this.slowBlockTimer = 0;
     this.asphaltBoostTimer = 0;
     this.voxelSupportY = 0;
+    this.clearWandEffects();
     this.hitIdsThisSwing.clear();
     this.resetFeelTimers();
   }
@@ -876,6 +1021,7 @@ export class PlayerPhysics {
     if (this.asphaltBoostTimer > 0) {
       this.asphaltBoostTimer = Math.max(0, this.asphaltBoostTimer - step);
     }
+    this.stepWandTimers(step);
 
     sampleRoadFrame(st.s, this._frame);
 
@@ -911,6 +1057,40 @@ export class PlayerPhysics {
         st.x = clamp(st.x, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
         this.vy = 0;
         this.resetFeelTimers();
+      }
+      return;
+    }
+
+    // Handle AV wand 3.0s limp collapse while riding on highway: lock throttle/boost/attack & smoothly stop
+    if (this.wandCollapseTimer > 0) {
+      st.nitroActive = false;
+      st.wheelieCharge = 0;
+      st.wheelie = Math.max(0, st.wheelie - 6.0 * step);
+      st.attackSide = 0;
+      st.attackPhase = 0;
+      this.attackTimer = 0;
+      this.pendingSwingSide = 0;
+      this.bufferedAttackSide = null;
+      this.bufferedAttackTimer = 0;
+      st.braking = st.speed > 0.5;
+      st.speed = Math.max(0, st.speed - 28.0 * step);
+      st.vx *= Math.exp(-7.0 * step);
+      st.lean *= Math.exp(-6.0 * step);
+      if (st.y > 0 || this.vy > 0) {
+        st.y += this.vy * step;
+        this.vy -= GRAVITY * step;
+        if (st.y <= 0) {
+          st.y = 0;
+          this.vy = 0;
+        }
+      }
+      const prevS = st.s;
+      const prevX = st.x;
+      st.s += (st.speed / this._frame.tangentLen) * step;
+      st.x = clamp(st.x + st.vx * step, -MAX_LATERAL, MAX_LATERAL);
+      st.wheelAngle = (st.wheelAngle + (st.speed / WHEEL_RADIUS) * step) % (Math.PI * 2);
+      if (voxels && voxels.getBlockCount() > 0) {
+        this.handleHighwayVoxels(step, prevS, prevX, cb, voxels);
       }
       return;
     }
@@ -1127,6 +1307,9 @@ export class PlayerPhysics {
     if (st.spinOutTimer > 0) {
       topSpeed = Math.min(topSpeed, 22.0);
     }
+    if (this.wandSlowTimer > 0 && st.turboShieldTimer <= 0) {
+      topSpeed *= WAND_SLOW_SPEED_MULT;
+    }
 
     st.braking = inp.brake && st.speed > 0.5;
 
@@ -1154,16 +1337,17 @@ export class PlayerPhysics {
       if (this.boostPadTimer > 0) accel += 26.0;
       if (st.turboShieldTimer > 0) accel += 36.0;
       if (onShoulder && !st.nitroActive && st.turboShieldTimer <= 0) accel *= 0.55;
+      if (this.wandSlowTimer > 0 && st.turboShieldTimer <= 0) accel *= 0.65;
       accel *= accelGarageMul;
 
       if (st.speed < topSpeed) {
         st.speed = Math.min(topSpeed, st.speed + accel * step);
       } else {
-        const decay = onShoulder ? 22.0 : 9.5;
+        const decay = this.wandSlowTimer > 0 ? 48.0 : onShoulder ? 22.0 : 9.5;
         st.speed = Math.max(topSpeed, st.speed - decay * step);
       }
     } else {
-      const coastDrag = onShoulder ? 16.0 : st.speed > 18 ? 6.5 : 2.8;
+      const coastDrag = this.wandSlowTimer > 0 ? 34.0 : onShoulder ? 16.0 : st.speed > 18 ? 6.5 : 2.8;
       st.speed = Math.max(0, st.speed - coastDrag * step);
     }
 
@@ -1431,18 +1615,25 @@ export class PlayerPhysics {
           if (t.id === st.id || t.crashed || t.invulnTimer > 0) continue;
           if (this.hitIdsThisSwing.has(t.id)) continue;
 
-          const ds = signedTrackDelta(t.s, st.s);
+          const tS = t.onFoot && t.footWs !== undefined ? t.footWs : t.s;
+          const tX =
+            t.onFoot && t.footWx !== undefined ? t.footWx - roadX(tS) : t.x;
+          const tY =
+            t.onFoot && t.footWy !== undefined
+              ? Math.max(0, t.footWy - openWorldGroundY(t.footWx ?? roadX(tS), tS))
+              : t.y;
+          const ds = signedTrackDelta(tS, st.s);
           if (Math.abs(ds) >= 3.5) continue;
-          if (Math.abs(t.y - st.y) > 1.5) continue;
+          if (Math.abs(tY - st.y) > 1.5) continue;
 
-          const signedDx = t.x - st.x;
+          const signedDx = tX - st.x;
           const sideDist = side === 1 ? -signedDx : signedDx;
           if (sideDist < 0.45 || sideDist > spec.reach) continue;
 
           this.hitIdsThisSwing.add(t.id);
-          const dmg = spec.damage;
+          const dmg = st.weapon === 7 ? 0 : spec.damage;
           const knockX = knockDir * spec.knockback;
-          const ko = t.hp - dmg <= 0;
+          const ko = st.weapon === 7 || dmg <= 0 ? false : t.hp - dmg <= 0;
 
           const bonusN2o = spec.bonusNitro ?? 0;
           if (ko) {
@@ -2054,6 +2245,7 @@ export class PlayerPhysics {
     if (this.blockBoostFeedbackTimer > 0) this.blockBoostFeedbackTimer = Math.max(0, this.blockBoostFeedbackTimer - step);
     if (this.slowBlockTimer > 0) this.slowBlockTimer = Math.max(0, this.slowBlockTimer - step);
     if (this.asphaltBoostTimer > 0) this.asphaltBoostTimer = Math.max(0, this.asphaltBoostTimer - step);
+    this.stepWandTimers(step);
 
     // Handle wipeout tumble & auto-remount in free-roam mode
     if (st.crashed) {
@@ -2096,6 +2288,64 @@ export class PlayerPhysics {
         this.vy = 0;
         this.resetFeelTimers();
       }
+      return;
+    }
+
+    // Handle AV wand 3.0s limp collapse in free-roam: lock controls & smoothly brake to a halt
+    if (this.wandCollapseTimer > 0) {
+      st.nitroActive = false;
+      st.wheelieCharge = 0;
+      st.wheelie = Math.max(0, st.wheelie - 6.0 * step);
+      st.attackSide = 0;
+      st.attackPhase = 0;
+      this.attackTimer = 0;
+      this.pendingSwingSide = 0;
+      this.bufferedAttackSide = null;
+      this.bufferedAttackTimer = 0;
+      st.braking = Math.abs(st.speed) > 0.5;
+      if (st.speed > 0) {
+        st.speed = Math.max(0, st.speed - 28.0 * step);
+      } else if (st.speed < 0) {
+        st.speed = Math.min(0, st.speed + 28.0 * step);
+      }
+      st.lean *= Math.exp(-6.0 * step);
+      const fwdX = -Math.sin(this.freeYaw);
+      const fwdS = Math.cos(this.freeYaw);
+      const tryWx = this.freeWx + fwdX * st.speed * step;
+      const tryWs = this.freeWs + fwdS * st.speed * step;
+      if (!voxels || !voxels.overlapsBox(tryWx, this.freeWy + 0.22, this.freeWs, 0.55, 1.45, 0.55)) {
+        this.freeWx = tryWx;
+      }
+      if (!voxels || !voxels.overlapsBox(this.freeWx, this.freeWy + 0.22, tryWs, 0.55, 1.45, 0.55)) {
+        this.freeWs = tryWs;
+      }
+      const gY = openWorldGroundY(this.freeWx, this.freeWs);
+      const supY = voxels
+        ? Math.max(gY, voxels.getSupportHeight(this.freeWx, this.freeWs, 0.52, 0.52, this.freeWy + 0.35))
+        : gY;
+      if (this.freeWy > supY || this.vy > 0) {
+        this.freeWy += this.vy * step;
+        this.vy -= GRAVITY * step;
+        if (this.freeWy <= supY) {
+          this.freeWy = supY;
+          this.vy = 0;
+        }
+      } else {
+        this.freeWy = supY;
+        this.vy = 0;
+      }
+      st.wheelAngle = (st.wheelAngle + (st.speed / WHEEL_RADIUS) * step) % (Math.PI * 2);
+      st.s = this.freeWs;
+      st.x = this.freeWx - roadX(this.freeWs);
+      st.y = Math.max(0, this.freeWy - gY);
+      st.vx = fwdX * st.speed;
+      st.heading = this.freeYaw;
+      st.worldX = this.freeWx;
+      st.worldY = this.freeWy;
+      st.worldS = this.freeWs;
+      st.worldVx = fwdX * st.speed;
+      st.worldVy = this.vy;
+      st.worldVs = fwdS * st.speed;
       return;
     }
 
@@ -2178,6 +2428,9 @@ export class PlayerPhysics {
     if (this.slowBlockTimer > 0 && st.turboShieldTimer <= 0) {
       topOffroad = Math.min(topOffroad, 26.0 * spdMul);
     }
+    if (this.wandSlowTimer > 0 && st.turboShieldTimer <= 0) {
+      topOffroad *= WAND_SLOW_SPEED_MULT;
+    }
     const weatherBrake = weatherMod ? weatherMod.brakeMul : 1.0;
     st.braking = inp.brake && st.speed > 0.6;
 
@@ -2185,16 +2438,21 @@ export class PlayerPhysics {
       if (st.speed < 0) {
         st.speed = Math.min(0, st.speed + 36.0 * step);
       } else {
-        const speedRatio = clamp(st.speed / topOffroad, 0, 1);
-        let accel = (st.nitroActive ? 44.0 : 25.5) * (1.1 - 0.55 * Math.pow(speedRatio, 0.9));
+        const speedRatio = clamp(st.speed / Math.max(1, topOffroad), 0, 1.2);
+        let accel = (st.nitroActive ? 44.0 : 25.5) * (1.1 - 0.55 * Math.pow(Math.min(1, speedRatio), 0.9));
         if (this.throttleKickTimer > 0 && inp.throttle) {
           accel += 8.5 * (this.throttleKickTimer / 0.16);
         }
         if (st.nitroActive && this.nitroKickTimer > 0) {
           accel += 16.0 * (this.nitroKickTimer / 0.24);
         }
+        if (this.wandSlowTimer > 0 && st.turboShieldTimer <= 0) accel *= 0.65;
         accel *= accelFreeMul;
-        st.speed = Math.min(topOffroad, st.speed + accel * step);
+        if (st.speed <= topOffroad) {
+          st.speed = Math.min(topOffroad, st.speed + accel * step);
+        } else {
+          st.speed = Math.max(topOffroad, st.speed - 48.0 * step);
+        }
       }
     } else if (inp.brake) {
       if (st.speed > 0.4) {
@@ -2202,10 +2460,11 @@ export class PlayerPhysics {
         st.speed = Math.max(0, st.speed - 38.0 * brakeBite * weatherBrake * step);
       } else {
         // Gentle reverse gear so players can back out of buildings / garages
-        st.speed = Math.max(-9.5, st.speed - 14.0 * step);
+        const maxRev = this.wandSlowTimer > 0 ? -9.5 * WAND_SLOW_SPEED_MULT : -9.5;
+        st.speed = Math.max(maxRev, st.speed - 14.0 * step);
       }
     } else {
-      const drag = Math.abs(st.speed) > 10 ? 11.0 : 8.5;
+      const drag = this.wandSlowTimer > 0 ? 32.0 : Math.abs(st.speed) > 10 ? 11.0 : 8.5;
       if (st.speed > 0) st.speed = Math.max(0, st.speed - drag * step);
       else if (st.speed < 0) st.speed = Math.min(0, st.speed + drag * step);
     }
@@ -2594,9 +2853,24 @@ export class PlayerPhysics {
           if (t.id === st.id || t.crashed || t.invulnTimer > 0) continue;
           if (this.hitIdsThisSwing.has(t.id)) continue;
 
-          const tWs = t.freeRoam && t.worldS !== undefined ? t.worldS : t.s;
-          const tWx = t.freeRoam && t.worldX !== undefined ? t.worldX : roadX(tWs) + t.x;
-          const tWy = t.freeRoam && t.worldY !== undefined ? t.worldY : openWorldGroundY(tWx, tWs) + t.y;
+          const tWs =
+            t.onFoot && t.footWs !== undefined
+              ? t.footWs
+              : t.freeRoam && t.worldS !== undefined
+                ? t.worldS
+                : t.s;
+          const tWx =
+            t.onFoot && t.footWx !== undefined
+              ? t.footWx
+              : t.freeRoam && t.worldX !== undefined
+                ? t.worldX
+                : roadX(tWs) + t.x;
+          const tWy =
+            t.onFoot && t.footWy !== undefined
+              ? t.footWy
+              : t.freeRoam && t.worldY !== undefined
+                ? t.worldY
+                : openWorldGroundY(tWx, tWs) + t.y;
           if (Math.abs(tWy - this.freeWy) > 2.2) continue;
 
           const dwx = tWx - this.freeWx;
@@ -2609,9 +2883,9 @@ export class PlayerPhysics {
           if (sideDist < 0.25 || sideDist > spec.reach + 0.35) continue;
 
           this.hitIdsThisSwing.add(t.id);
-          const dmg = spec.damage;
+          const dmg = st.weapon === 7 ? 0 : spec.damage;
           const knockX = knockDir * spec.knockback;
-          const ko = t.hp - dmg <= 0;
+          const ko = st.weapon === 7 || dmg <= 0 ? false : t.hp - dmg <= 0;
 
           const bonusN2o = spec.bonusNitro ?? 0;
           if (ko) {

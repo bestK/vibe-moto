@@ -11,7 +11,18 @@ import {
   wrapTrackS,
 } from './RoadMath';
 import { AVATAR_COUNT } from './PixelAvatars';
-import { RiderRenderState, TrafficCar, WEAPONS, WeaponType } from './types';
+import {
+  RiderRenderState,
+  TrafficCar,
+  WAND_COLLAPSE_DURATION,
+  WAND_SLOW_DURATION,
+  WAND_SLOW_SPEED_MULT,
+  WAND_STACK_THRESHOLD,
+  WAND_STACK_WINDOW,
+  WEAPONS,
+  type WandHitResult,
+  WeaponType,
+} from './types';
 import {
   BLOCK_SPEC_BY_ID,
   VoxelVehicleImpact,
@@ -52,6 +63,11 @@ interface BotAgent {
   rageTimer: number;
   enragedKoCount: number;
   voxelHitCooldown: number;
+  wandSlowTimer: number;
+  wandCollapseTimer: number;
+  wandCollapseElapsed: number;
+  wandHitStacks: number;
+  wandStackDecayTimer: number;
 }
 
 // 3 pack bots (yield as real players join) + 2 permanent Chinese delivery riders (always cruising!)
@@ -177,6 +193,11 @@ export class AiRivals {
         rageTimer: 0,
         enragedKoCount: 0,
         voxelHitCooldown: 0,
+        wandSlowTimer: 0,
+        wandCollapseTimer: 0,
+        wandCollapseElapsed: 0,
+        wandHitStacks: 0,
+        wandStackDecayTimer: 0,
         state: {
           id: p.id,
           name: p.deliveryRole ? deliveryName(p.deliveryRole) : p.name,
@@ -213,6 +234,10 @@ export class AiRivals {
           deliveryRole: p.deliveryRole ?? null,
           enraged: false,
           enragedTargetId: null,
+          wandSlow: 0,
+          wandCollapse: 0,
+          wandCollapseElapsed: 0,
+          wandHitStacks: 0,
         },
       });
     }
@@ -286,7 +311,12 @@ export class AiRivals {
       }
 
       const maxRoamDist = isDelivery && !bot.state.enraged ? 380 : 165;
-      if (!bot.active || (!isDelivery && Math.abs(signedTrackDelta(bot.state.s, local.s)) > maxRoamDist)) {
+      if (
+        !bot.active ||
+        (!isDelivery &&
+          bot.wandCollapseTimer <= 0 &&
+          Math.abs(signedTrackDelta(bot.state.s, local.s)) > maxRoamDist)
+      ) {
         this.spawnBotNear(bot, local);
         bot.active = true;
       }
@@ -296,6 +326,96 @@ export class AiRivals {
     }
 
     return this.activeList;
+  }
+
+  private syncBotWandState(bot: BotAgent): void {
+    const st = bot.state;
+    st.wandSlow = bot.wandSlowTimer > 0 ? clamp(bot.wandSlowTimer / WAND_SLOW_DURATION, 0, 1) : 0;
+    st.wandCollapse =
+      bot.wandCollapseTimer > 0 ? clamp(bot.wandCollapseTimer / WAND_COLLAPSE_DURATION, 0, 1) : 0;
+    st.wandCollapseElapsed =
+      bot.wandCollapseTimer > 0 ? clamp(bot.wandCollapseElapsed, 0, WAND_COLLAPSE_DURATION) : 0;
+    st.wandHitStacks = bot.wandHitStacks;
+  }
+
+  private clearBotWandEffects(bot: BotAgent): void {
+    bot.wandSlowTimer = 0;
+    bot.wandCollapseTimer = 0;
+    bot.wandCollapseElapsed = 0;
+    bot.wandHitStacks = 0;
+    bot.wandStackDecayTimer = 0;
+    this.syncBotWandState(bot);
+  }
+
+  clearAllWandEffects(): void {
+    for (let i = 0; i < this.bots.length; i++) {
+      this.clearBotWandEffects(this.bots[i]);
+    }
+  }
+
+  applyWandHit(botId: string, knockX = 0): WandHitResult {
+    for (let i = 0; i < this.bots.length; i++) {
+      const bot = this.bots[i];
+      if (bot.state.id !== botId) continue;
+      const st = bot.state;
+      if (!bot.active || st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) {
+        return {
+          applied: false,
+          ignoredBecauseCollapsed: false,
+          stacks: bot.wandHitStacks,
+          triggeredCollapse: false,
+        };
+      }
+      if (bot.wandCollapseTimer > 0) {
+        return {
+          applied: false,
+          ignoredBecauseCollapsed: true,
+          stacks: 0,
+          triggeredCollapse: false,
+        };
+      }
+
+      // AV wand deals 0 HP damage and NEVER triggers crash/KO!
+      bot.wandHitStacks = Math.min(WAND_STACK_THRESHOLD, bot.wandHitStacks + 1);
+      bot.wandStackDecayTimer = WAND_STACK_WINDOW;
+      st.vx = clamp(st.vx + knockX * 0.4, -14, 14);
+      st.attackSide = 0;
+      st.attackPhase = 0;
+      bot.attackTimer = 0;
+      bot.attackCooldown = Math.max(bot.attackCooldown, 0.55);
+
+      if (bot.wandHitStacks >= WAND_STACK_THRESHOLD) {
+        bot.wandHitStacks = 0;
+        bot.wandStackDecayTimer = 0;
+        bot.wandSlowTimer = 0;
+        bot.wandCollapseTimer = WAND_COLLAPSE_DURATION;
+        bot.wandCollapseElapsed = 0;
+        st.nitroActive = false;
+        this.syncBotWandState(bot);
+        return {
+          applied: true,
+          ignoredBecauseCollapsed: false,
+          stacks: WAND_STACK_THRESHOLD,
+          triggeredCollapse: true,
+        };
+      }
+
+      bot.wandSlowTimer = WAND_SLOW_DURATION;
+      st.speed = Math.max(4.0, st.speed * 0.72);
+      this.syncBotWandState(bot);
+      return {
+        applied: true,
+        ignoredBecauseCollapsed: false,
+        stacks: bot.wandHitStacks,
+        triggeredCollapse: false,
+      };
+    }
+    return {
+      applied: false,
+      ignoredBecauseCollapsed: false,
+      stacks: 0,
+      triggeredCollapse: false,
+    };
   }
 
   applyHit(botId: string, dmg: number, knockX: number): boolean {
@@ -309,7 +429,9 @@ export class AiRivals {
         this.triggerDeliveryRage(botId);
       }
 
-      st.hp = Math.max(0, st.hp - dmg);
+      if (dmg > 0) {
+        st.hp = Math.max(0, st.hp - dmg);
+      }
       st.vx = clamp(st.vx + knockX, -22, 22);
       st.speed = Math.max(12, st.speed * 0.87);
       st.attackSide = 0;
@@ -317,12 +439,13 @@ export class AiRivals {
       bot.attackTimer = 0;
       bot.attackCooldown = Math.max(bot.attackCooldown, st.enraged ? 0.38 : 0.85);
 
-      if (st.hp <= 0) {
+      if (dmg > 0 && st.hp <= 0) {
         st.crashed = true;
         st.crashTimer = 0;
         st.nitroActive = false;
         st.braking = false;
         st.spinOutTimer = 0;
+        this.clearBotWandEffects(bot);
         if (st.enraged) {
           bot.enragedKoCount++;
           if (bot.enragedKoCount >= 1) {
@@ -414,6 +537,7 @@ export class AiRivals {
     bot.attackCooldown = 2.0;
     bot.didHitThisSwing = false;
     bot.duelTimer = 0;
+    this.clearBotWandEffects(bot);
   }
 
   private updateBot(
@@ -459,6 +583,27 @@ export class AiRivals {
       }
     }
 
+    // Step AV wand slow/collapse timers & sync render state
+    if (bot.wandCollapseTimer > 0) {
+      bot.wandCollapseTimer = Math.max(0, bot.wandCollapseTimer - dt);
+      bot.wandCollapseElapsed = Math.min(WAND_COLLAPSE_DURATION, bot.wandCollapseElapsed + dt);
+      if (bot.wandCollapseTimer <= 0) {
+        bot.wandCollapseElapsed = 0;
+      }
+    } else {
+      bot.wandCollapseElapsed = 0;
+      if (bot.wandSlowTimer > 0) {
+        bot.wandSlowTimer = Math.max(0, bot.wandSlowTimer - dt);
+      }
+      if (bot.wandStackDecayTimer > 0) {
+        bot.wandStackDecayTimer = Math.max(0, bot.wandStackDecayTimer - dt);
+        if (bot.wandStackDecayTimer <= 0) {
+          bot.wandHitStacks = 0;
+        }
+      }
+    }
+    this.syncBotWandState(bot);
+
     sampleRoadFrame(st.s, this._frame);
 
     // Handle bot wipeout slide & recovery (also clamped against placed solid voxels!)
@@ -490,6 +635,29 @@ export class AiRivals {
         st.speed = st.enraged
           ? clamp(local.speed * 0.96, 38, 56)
           : clamp(local.speed * 0.82, 18, 40);
+      }
+      return;
+    }
+
+    // Handle AV wand 3.0s limp collapse on ground: smoothly brake to 0, lock steering/accel/attack
+    if (bot.wandCollapseTimer > 0) {
+      const prevColS = st.s;
+      const prevColX = st.x;
+      st.nitroActive = false;
+      st.attackSide = 0;
+      st.attackPhase = 0;
+      bot.attackTimer = 0;
+      st.braking = st.speed > 0.5;
+      st.speed = Math.max(0, st.speed - 32.0 * dt);
+      st.vx *= Math.exp(-7.0 * dt);
+      st.lean *= Math.exp(-6.0 * dt);
+      st.s += (st.speed / this._frame.tangentLen) * dt;
+      st.x = clamp(st.x + st.vx * dt, -MAX_LATERAL, MAX_LATERAL);
+      st.wheelAngle = (st.wheelAngle + (st.speed / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+      if (hasVoxels && voxels) {
+        this.resolveBotVoxels(bot, prevColS, prevColX, voxels, onVoxelImpact, true);
+      } else if (st.y > 0) {
+        st.y = Math.max(0, st.y - 8.0 * dt);
       }
       return;
     }
@@ -533,15 +701,25 @@ export class AiRivals {
       desiredSpeed = clamp(pacedBase + catchup, 18.0, 47.0);
     }
 
+    if (bot.wandSlowTimer > 0 && st.turboShieldTimer <= 0) {
+      desiredSpeed *= WAND_SLOW_SPEED_MULT;
+    }
+
     const speedDiff = desiredSpeed - st.speed;
-    const maxAccel = isEnraged ? 34.0 : 22.0;
-    const accel = speedDiff >= 0 ? Math.min(maxAccel, speedDiff * 2.4) : Math.max(-30.0, speedDiff * 2.8);
-    st.speed = Math.max(10.0, st.speed + accel * dt);
+    const maxAccel = bot.wandSlowTimer > 0 ? 14.0 : isEnraged ? 34.0 : 22.0;
+    const maxDecel = bot.wandSlowTimer > 0 ? -44.0 : -30.0;
+    const accel =
+      speedDiff >= 0
+        ? Math.min(maxAccel, speedDiff * 2.4)
+        : Math.max(maxDecel, speedDiff * (bot.wandSlowTimer > 0 ? 4.5 : 2.8));
+    const minBotSpeed = bot.wandSlowTimer > 0 ? 4.0 : 10.0;
+    st.speed = Math.max(minBotSpeed, st.speed + accel * dt);
     st.braking = speedDiff < -7.0;
     st.nitroActive =
-      st.turboShieldTimer > 0 ||
-      isEnraged ||
-      (errS > 48.0 && local.speed > 40.0 && st.speed > 42.0);
+      bot.wandSlowTimer <= 0 &&
+      (st.turboShieldTimer > 0 ||
+        isEnraged ||
+        (errS > 48.0 && local.speed > 40.0 && st.speed > 42.0));
 
     // Lane selection & traffic/voxel weaving (plus gentle bias toward road '?' crates!)
     bot.laneTimer -= dt;

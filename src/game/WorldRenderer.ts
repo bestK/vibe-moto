@@ -23,6 +23,7 @@ import {
 import { getPixelAtlas } from './PixelTextures';
 import { getChinaAtlas } from './ChinaTextures';
 import {
+  evaluateWandCollapseEnvelope,
   getHqAssetBankSync,
   getHqVehicleContactShadowSpec,
   loadHqAssetBank,
@@ -3944,7 +3945,10 @@ export class WorldRenderer {
         isFirstPerson,
         onFoot.grounded,
         onFoot.vy,
-        Math.max(0, onFoot.wy - onFoot.supportY)
+        Math.max(0, onFoot.wy - onFoot.supportY),
+        local.wandSlow ?? 0,
+        local.wandCollapse ?? 0,
+        local.wandCollapseElapsed
       );
       if (isFirstPerson) {
         this.charVisual.root.visible = false;
@@ -5985,7 +5989,10 @@ export class WorldRenderer {
             false,
             remoteGrounded,
             anim.smoothVy,
-            remoteGrounded ? 0 : remoteClearance
+            remoteGrounded ? 0 : remoteClearance,
+            r.wandSlow ?? 0,
+            r.wandCollapse ?? 0,
+            r.wandCollapseElapsed
           );
           worldAbsToLocal(r.footWx, r.footWy, r.footWs, originS, originX, originY, pos);
           charVis.root.position.copy(pos);
@@ -6402,7 +6409,21 @@ export class WorldRenderer {
         this.camera.fov = this.currentFov;
         this.camera.updateProjectionMatrix();
       }
-      this.currentCamRoll += (0 - this.currentCamRoll) * (1 - Math.exp(-12.0 * safeDt));
+      const camWandEnv = evaluateWandCollapseEnvelope(
+        local.wandSlow ?? 0,
+        local.wandCollapse ?? 0,
+        local.wandCollapseElapsed,
+        timeSec
+      );
+      const targetFootRoll =
+        footCamMode === 0
+          ? camWandEnv.collapseW > 0.001
+            ? -0.68 * camWandEnv.headW + camWandEnv.shiverZ * 0.032
+            : camWandEnv.slowEnv > 0.001
+              ? camWandEnv.shiverZ * 0.022
+              : 0
+          : 0;
+      this.currentCamRoll += (targetFootRoll - this.currentCamRoll) * (1 - Math.exp(-14.0 * safeDt));
 
       // Subtle vertical walk bob in 1st-person only + damped landing dip spring (rock-steady in 3rd-person!)
       if (onFoot.grounded && !this.footWasGrounded) {
@@ -6426,18 +6447,23 @@ export class WorldRenderer {
       }
 
       const footSpringY = (footCamMode === 0 ? this.footWalkBob : 0) + this.footLandDip * (footCamMode === 0 ? 1.0 : 0.55);
+      const fpCollapseEyeDrop =
+        footCamMode === 0
+          ? -1.16 * camWandEnv.pelvisW - 0.16 * camWandEnv.kneeW * (1 - camWandEnv.pelvisW) + camWandEnv.breath * 0.024 - 0.08 * camWandEnv.slowEnv
+          : 0;
 
       const cp = Math.cos(onFoot.pitch);
       const lookX = -Math.sin(onFoot.yaw) * cp;
       const lookY = Math.sin(onFoot.pitch);
       const lookS = Math.cos(onFoot.yaw) * cp;
-      const eyeWy = onFoot.wy + 1.54 + footSpringY;
+      const eyeWy = onFoot.wy + 1.54 + footSpringY + fpCollapseEyeDrop;
 
       if (footCamMode === 0) {
-        // First-Person camera
+        // First-Person camera (smoothly dips & rolls during AV棒 collapse without dipping below asphalt!)
         this.camOccludePull = 0;
         this.camOccludeLift = 0;
-        worldAbsToLocal(onFoot.wx, eyeWy, onFoot.ws, originS, originX, originY, this._v1);
+        const safeFpWy = Math.max(onFoot.wy + 0.34, eyeWy);
+        worldAbsToLocal(onFoot.wx, safeFpWy, onFoot.ws, originS, originX, originY, this._v1);
         this._v2.set(this._v1.x + lookX * 10, this._v1.y + lookY * 10, this._v1.z - lookS * 10);
       } else if (footCamMode === 1) {
         // Third-Person Rear camera with anti-clipping occlusion check
@@ -6511,7 +6537,8 @@ export class WorldRenderer {
           originY,
           this._v1
         );
-        worldAbsToLocal(onFoot.wx, onFoot.wy + 1.26 + footSpringY * 0.5, onFoot.ws, originS, originX, originY, this._v2);
+        const selfieLookY = onFoot.wy + 1.26 - 0.72 * camWandEnv.pelvisW + footSpringY * 0.5;
+        worldAbsToLocal(onFoot.wx, selfieLookY, onFoot.ws, originS, originX, originY, this._v2);
       }
 
       if (this.shakeTime > 0) {
@@ -6523,6 +6550,9 @@ export class WorldRenderer {
 
       this.camera.position.copy(this._v1);
       this.camera.lookAt(this._v2);
+      if (Math.abs(this.currentCamRoll) > 0.0005) {
+        this.camera.rotateZ(this.currentCamRoll);
+      }
       return;
     }
 

@@ -1821,8 +1821,26 @@ html[data-layout-tier='mobile-portrait'] .vfx-action-btn {
 
 /* Glass surfaces */
 html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
-.vfx-skill-dock.is-collapsed .vfx-utility-strip,
-.vfx-skill-bar,
+.vfx-skill-dock.is-collapsed .vfx-utility-strip {
+  background: rgba(16, 22, 34, 0.32);
+  border: none;
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.24);
+  color: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+}
+
+.vfx-skill-bar {
+  background: rgba(16, 22, 34, 0.44);
+  border: none;
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 18px rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+}
+
 .vfx-relic-hud,
 .vfx-announcement,
 .vfx-coop-invite {
@@ -1833,11 +1851,6 @@ html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
   color: var(--vm-text);
   -webkit-backdrop-filter: blur(12px) saturate(1.35);
   backdrop-filter: blur(12px) saturate(1.35);
-}
-
-html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
-.vfx-skill-dock.is-collapsed .vfx-utility-strip {
-  border-radius: 999px;
 }
 
 .vfx-upgrade-card,
@@ -1912,87 +1925,88 @@ html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
   letter-spacing: 0.12em;
 }
 
-/* Pill buttons */
+/* Pill buttons (unified borderless frosted glass) */
 .vfx-pill-btn,
 .vfx-util-btn,
 .vfx-action-btn {
-  background: var(--vfx-glass-sheen), rgba(15, 23, 38, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 22, 34, 0.44);
+  border: none;
   border-radius: 999px;
-  box-shadow: var(--vm-shadow-sm);
-  color: var(--vm-text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 18px rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.94);
   font-weight: 650;
   letter-spacing: 0.04em;
-  -webkit-backdrop-filter: blur(12px) saturate(1.35);
-  backdrop-filter: blur(12px) saturate(1.35);
-  transition: transform 120ms ease, border-color 140ms ease, background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  transition: transform 90ms ease, background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .vfx-pill-btn:hover,
 .vfx-util-btn:hover,
 .vfx-action-btn:hover {
-  background: linear-gradient(180deg, rgba(255, 122, 24, 0.2), rgba(255, 122, 24, 0.05)), rgba(24, 36, 58, 0.72);
-  border-color: rgba(255, 122, 24, 0.55);
+  background: rgba(255, 255, 255, 0.16);
+  border: none;
   color: #ffffff;
   transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 
 .vfx-pill-btn:active,
 .vfx-action-btn:active {
-  transform: translateY(0);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4);
+  transform: scale(0.92);
+  background: rgba(255, 255, 255, 0.24);
+  border: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 3px 10px rgba(0, 0, 0, 0.32);
+  color: #ffffff;
 }
 
 .vfx-pill-btn:focus-visible {
-  outline: 2px solid var(--vm-cyan);
+  outline: 2px solid rgba(255, 255, 255, 0.65);
   outline-offset: 2px;
 }
 
 .vfx-pill-btn kbd {
-  background: rgba(8, 14, 26, 0.66);
-  border: 1px solid rgba(255, 122, 24, 0.3);
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
   border-radius: 5px;
-  color: var(--vm-gold);
+  color: rgba(255, 255, 255, 0.92);
   font-family: inherit;
 }
 
 .vfx-pill-btn--tray,
-.vfx-pill-btn--quick {
-  border-color: rgba(255, 122, 24, 0.5);
-  background: linear-gradient(180deg, rgba(255, 122, 24, 0.2), rgba(255, 122, 24, 0.04)), rgba(15, 23, 38, 0.58);
-  color: #ffc88f;
+.vfx-pill-btn--quick,
+.vfx-pill-btn--relic,
+.vfx-pill-btn--mode {
+  border: none;
+  background: rgba(16, 22, 34, 0.44);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 18px rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.94);
 }
 
 .vfx-pill-btn--tray:hover,
-.vfx-pill-btn--quick:hover {
-  border-color: rgba(255, 236, 190, 0.85);
+.vfx-pill-btn--quick:hover,
+.vfx-pill-btn--relic:hover,
+.vfx-pill-btn--mode:hover {
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
   color: #ffffff;
 }
 
-.vfx-pill-btn--tray.is-active {
-  border-color: rgba(56, 226, 255, 0.7);
-  background: linear-gradient(180deg, rgba(56, 226, 255, 0.22), rgba(56, 226, 255, 0.05)), rgba(15, 23, 38, 0.58);
-  color: var(--vm-cyan);
-}
-
-.vfx-pill-btn--relic {
-  border-color: rgba(56, 226, 255, 0.5);
-  background: linear-gradient(180deg, rgba(56, 226, 255, 0.18), rgba(56, 226, 255, 0.03)), rgba(15, 23, 38, 0.58);
-  color: var(--vm-cyan);
-}
-
-.vfx-pill-btn--relic:hover {
-  border-color: rgba(160, 244, 255, 0.9);
-  color: #effcff;
-}
-
+.vfx-pill-btn--tray.is-active,
 .vfx-pill-btn--relic.is-active,
+.vfx-pill-btn--mode.is-on {
+  border: none;
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 4px 12px rgba(0, 0, 0, 0.3);
+  color: #ffffff;
+}
+
 .vfx-util-btn.is-active,
 .vfx-util-btn.is-relic-active,
 .vfx-coop-invite__join,
 .vfx-action-btn--primary {
   background: linear-gradient(180deg, #8cecff 0%, #1fbfe6 100%);
-  border-color: rgba(226, 251, 255, 0.9);
+  border: none;
   color: #06222a;
   box-shadow: 0 0 16px rgba(56, 226, 255, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.6);
 }
@@ -2004,23 +2018,18 @@ html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
 }
 
 .vfx-action-btn--secondary {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--vm-text);
 }
 
-.vfx-pill-btn--mode.is-on {
-  border-color: rgba(111, 227, 168, 0.65);
-  background: linear-gradient(180deg, rgba(111, 227, 168, 0.2), rgba(111, 227, 168, 0.04)), rgba(15, 23, 38, 0.58);
-  color: var(--vm-green);
-}
-
 .vfx-pill-btn--perf {
-  color: var(--vm-dim);
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .vfx-perf-tier {
   border-radius: 5px;
-  background: rgba(8, 14, 26, 0.6);
+  border: none;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 /* Skill bar */
@@ -2029,37 +2038,37 @@ html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
 }
 
 .vfx-skill-slot {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  border: none;
   border-radius: 11px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  color: var(--vm-text);
-  transition: transform 120ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.94);
+  transition: transform 90ms ease, background 120ms ease, box-shadow 120ms ease;
 }
 
 .vfx-skill-slot:hover,
 .vfx-skill-slot.is-armed,
 .vfx-skill-slot.is-ready:hover {
-  background: rgba(255, 122, 24, 0.13);
-  border-color: var(--vfx-accent, rgba(255, 122, 24, 0.6));
-  color: var(--vm-text);
+  background: rgba(255, 255, 255, 0.16);
+  border: none;
+  color: #ffffff;
 }
 
 .vfx-skill-slot.is-selected {
-  background: linear-gradient(180deg, rgba(255, 122, 24, 0.26), rgba(255, 122, 24, 0.08));
-  border-color: var(--vfx-accent, #ffc88f);
-  box-shadow: 0 0 0 1px var(--vfx-accent, rgba(255, 122, 24, 0.55)), 0 0 16px rgba(255, 122, 24, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.24);
+  border: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 4px 12px rgba(0, 0, 0, 0.28);
 }
 
 .vfx-skill-slot.is-cooling {
-  border-color: rgba(255, 255, 255, 0.08);
+  border: none;
 }
 
 .vfx-skill-slot__key {
-  background: rgba(8, 14, 26, 0.72);
-  border: 1px solid rgba(255, 122, 24, 0.3);
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
   border-radius: 5px;
-  color: var(--vm-gold);
+  color: rgba(255, 255, 255, 0.92);
   font-family: inherit;
 }
 
@@ -2169,4 +2178,10 @@ html[data-skill-tray='collapsed'] .vfx-skill-dock .vfx-utility-strip,
 
 .vfx-coop-invite__dismiss {
   border-radius: 999px;
+}
+
+/* Mobile / coarse-pointer: skills live inside the Attack/Break radial wheel; keep desktop (fine) intact */
+html[data-pointer='coarse'] .vfx-skill-dock {
+  display: none !important;
+  pointer-events: none !important;
 }
