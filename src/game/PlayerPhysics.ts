@@ -56,6 +56,7 @@ export type ParticleKind = 'spark' | 'smoke' | 'dust' | 'nitro' | 'crash' | 'wat
 
 export interface PlayerCallbacks {
   onAttackSwing(side: 1 | 2, weapon: WeaponType): void;
+  onHighwayMeleeContact?(side: 1 | 2, weapon: WeaponType, reach: number): boolean;
   onHitLanded(
     target: RiderRenderState,
     dmg: number,
@@ -154,6 +155,7 @@ export class PlayerPhysics {
   };
 
   private readonly hitIdsThisSwing = new Set<string>();
+  private hitPatrolThisSwing = false;
 
   private vy = 0;
   private hopCooldown = 0;
@@ -225,7 +227,13 @@ export class PlayerPhysics {
     bank: 0,
   };
 
-  constructor(id: string, name: string, colorIdx: number, avatarIdx = 0) {
+  constructor(
+    id: string,
+    name: string,
+    colorIdx: number,
+    avatarIdx = 0,
+    private readonly pickHighwayCounterSide?: (reach: number) => 0 | 1 | 2
+  ) {
     this.state = {
       id,
       name,
@@ -793,11 +801,12 @@ export class PlayerPhysics {
     return false;
   }
 
-  applyPoliceDrag(dt: number, shoveX: number): void {
+  applyPoliceDrag(dt: number, shoveX: number): boolean {
     const st = this.state;
-    if (st.onFoot || st.crashed || st.turboShieldTimer > 0) return;
+    if (st.onFoot || st.crashed || st.turboShieldTimer > 0) return false;
     st.speed = Math.max(11, st.speed * Math.exp(-1.55 * dt));
     st.vx = clamp(st.vx + shoveX * dt, -16, 16);
+    return true;
   }
 
   triggerAttack(side: 0 | 1 | 2, targets: RiderRenderState[]): void {
@@ -814,12 +823,10 @@ export class PlayerPhysics {
     this.bufferedAttackTimer = 0;
 
     const spec = WEAPONS[st.weapon];
-    let chosenSide: 1 | 2;
-
-    if (side === 1 || side === 2) {
-      chosenSide = side;
-    } else {
-      // Auto-pick nearest live target on left or right within reach
+    let chosenSide = side;
+    if (!chosenSide && !st.freeRoam) chosenSide = this.pickHighwayCounterSide?.(spec.reach) ?? 0;
+    if (!chosenSide) {
+      // Auto-pick nearest live rider on left or right if there's no counter target.
       let bestDistSq = Infinity;
       let bestSide: 0 | 1 | 2 = 0;
       const maxLat = spec.reach + 1.4;
@@ -870,14 +877,15 @@ export class PlayerPhysics {
       } else {
         chosenSide = this.lastAutoSide === 1 ? 2 : 1;
       }
-      this.lastAutoSide = chosenSide;
     }
+    if (side === 0) this.lastAutoSide = chosenSide;
 
     st.attackSide = chosenSide;
     st.attackPhase = 0;
     this.attackTimer = 0;
     this.attackCooldown = spec.cooldown;
     this.hitIdsThisSwing.clear();
+    this.hitPatrolThisSwing = false;
     this.pendingSwingSide = chosenSide;
   }
 
@@ -1664,6 +1672,9 @@ export class PlayerPhysics {
       if (st.attackPhase >= 0.3 && st.attackPhase <= 0.68) {
         const side = st.attackSide;
         const knockDir = side === 1 ? -1 : 1;
+        if (!this.hitPatrolThisSwing && cb.onHighwayMeleeContact?.(side, st.weapon, spec.reach)) {
+          this.hitPatrolThisSwing = true;
+        }
 
         for (let i = 0; i < targets.length; i++) {
           const t = targets[i];

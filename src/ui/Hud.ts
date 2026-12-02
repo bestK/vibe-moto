@@ -596,6 +596,11 @@ export class Hud {
   private readonly dangerLockTextEl: HTMLSpanElement;
   private readonly enragedWarnEl: HTMLDivElement;
   private readonly enragedWarnTextEl: HTMLSpanElement;
+  private readonly streetPursuitEl: HTMLDivElement;
+  private readonly streetPursuitStarsEl: HTMLSpanElement;
+  private readonly streetPursuitStatsEl: HTMLSpanElement;
+  private readonly streetPursuitCounterEl: HTMLSpanElement;
+  private streetPursuitKey = '';
   private readonly sniperPickerEl: HTMLDivElement;
   private readonly sniperEscBtnEl: HTMLButtonElement;
   private readonly sniperCards: SniperCardRefs[] = [];
@@ -1656,7 +1661,26 @@ export class Hud {
     this.enragedWarnTextEl = document.createElement('span');
     this.enragedWarnEl.append(enragedIcon, this.enragedWarnTextEl);
 
-    alertStack.append(this.dangerLockEl, this.enragedWarnEl);
+    this.streetPursuitEl = document.createElement('div');
+    this.streetPursuitEl.className = 'vm-street-pursuit is-hidden';
+    this.streetPursuitEl.dataset.hudPanel = 'street-pursuit';
+    this.streetPursuitEl.dataset.stars = '0';
+    this.streetPursuitEl.dataset.counterSide = '0';
+    const pursuitIcon = document.createElement('span');
+    pursuitIcon.className = 'vm-pursuit-icon';
+    pursuitIcon.innerHTML = getPixelIconSvg('item_police', 'vm-icon-sm');
+    this.streetPursuitStarsEl = document.createElement('span');
+    this.streetPursuitStarsEl.className = 'vm-pursuit-stars';
+    this.streetPursuitStarsEl.setAttribute('role', 'img');
+    this.streetPursuitStarsEl.innerHTML = getPixelIconSvg('star', 'vm-icon-xs').repeat(3);
+    this.streetPursuitStatsEl = document.createElement('span');
+    this.streetPursuitStatsEl.className = 'vm-pursuit-stats';
+    this.streetPursuitCounterEl = document.createElement('span');
+    this.streetPursuitCounterEl.className = 'vm-pursuit-counter';
+    this.streetPursuitEl.append(
+      pursuitIcon, this.streetPursuitStarsEl, this.streetPursuitStatsEl, this.streetPursuitCounterEl
+    );
+    alertStack.append(this.dangerLockEl, this.enragedWarnEl, this.streetPursuitEl);
 
     // Sniper Target Selector Strip (5 pooled candidate cards + ESC)
     this.sniperPickerEl = document.createElement('div');
@@ -3460,6 +3484,43 @@ export class Hud {
     }
     this.enragedWarnTextEl.textContent = t('rageHunt', { name: next });
     this.enragedWarnEl.classList.remove('is-hidden');
+  }
+
+  setStreetPursuit(
+    stars: number, counterSide: 0 | 1 | 2, nearestM: number | null, escapeProgress: number, catchProgress: number
+  ): void {
+    const panel = this.streetPursuitEl;
+    if (!stars && !counterSide) {
+      if (this.streetPursuitKey) {
+        panel.classList.add('is-hidden');
+        panel.dataset.stars = '0';
+        panel.dataset.counterSide = '0';
+        this.streetPursuitKey = '';
+      }
+      return;
+    }
+
+    const touch = document.documentElement.dataset.pointer === 'coarse';
+    const distance = nearestM === null ? null : Math.round(nearestM / 2) * 2;
+    const escapePct = Math.ceil(escapeProgress * 20) * 5;
+    const catchPct = Math.ceil(catchProgress * 20) * 5;
+    const key = `${getLang()}:${touch}:${stars}:${counterSide}:${distance}:${escapePct}:${catchPct}`;
+    if (key === this.streetPursuitKey) return;
+    this.streetPursuitKey = key;
+
+    panel.dataset.stars = String(stars);
+    panel.dataset.counterSide = String(counterSide);
+    panel.dataset.pressure = catchPct ? 'catch' : escapePct ? 'escape' : 'none';
+    this.streetPursuitStarsEl.setAttribute('aria-label', t('pursuitWanted', { stars }));
+    const progress = catchPct
+      ? t('pursuitCatch', { progress: catchPct })
+      : escapePct ? t('pursuitEscape', { progress: escapePct }) : '';
+    const range = distance === null ? t('pursuitIncoming') : t('pursuitNearest', { distance });
+    this.streetPursuitStatsEl.textContent = stars ? (progress ? `${range} · ${progress}` : range) : t('pursuitIntercept');
+    this.streetPursuitCounterEl.textContent = counterSide === 1
+      ? t(touch ? 'pursuitCounterLeftTouch' : 'pursuitCounterLeft')
+      : counterSide === 2 ? t(touch ? 'pursuitCounterRightTouch' : 'pursuitCounterRight') : '';
+    panel.classList.remove('is-hidden');
   }
 
   flashTapAttack(side: 'left' | 'right'): void {

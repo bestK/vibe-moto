@@ -147,6 +147,7 @@ import {
   RelicLastStandManager,
   type RelicStateSnapshot,
 } from './gameplay/relic/RelicLastStandManager';
+import { StreetPursuit, type CounterSide } from './gameplay/StreetPursuit';
 
 const STORAGE_NAME_KEY = 'vibemoto_name';
 const STORAGE_COLOR_KEY = 'vibemoto_color';
@@ -241,6 +242,7 @@ const audio = new RetroAudio();
 const traffic = new TrafficSystem('global');
 const ai = new AiRivals();
 const items = new ItemSystem();
+const streetPursuit = new StreetPursuit();
 const animals = new AnimalSystem('global');
 const weather = new WeatherSystem('global');
 const voxels = new VoxelWorld('global');
@@ -416,7 +418,14 @@ let handleIncomingSkillEventRef: ((ev: SkillNetEvent) => void) | null = null;
 let handleIncomingRelicEventRef: ((ev: RelicNetEvent) => void) | null = null;
 let handleIncomingWeatherEventRef: ((ev: WeatherNetEvent) => void) | null = null;
 
+function resetStreetPursuit(): void {
+  streetPursuit.reset();
+  items.clearPoliceCounterTargets();
+  hud?.setStreetPursuit(0, 0, null, 0, 0);
+}
+
 function spawnPackWarpFx(target: PackSpawnTarget): void {
+  resetStreetPursuit();
   if (onFoot.state.active) {
     exitPointerLockSafe();
     onFoot.mountBike();
@@ -566,7 +575,7 @@ if (initialCustomAvatar) {
   setCustomAvatar(mqtt.clientId, initialCustomAvatar);
 }
 
-player = new PlayerPhysics(mqtt.clientId, initialName, colorIdx, initialAvatar);
+player = new PlayerPhysics(mqtt.clientId, initialName, colorIdx, initialAvatar, getStreetPursuitCounterSide);
 
 let vfxCombatModalState: 'none' | 'upgrade' | 'gameover' = 'none';
 const layoutManager = new LayoutManager();
@@ -658,6 +667,13 @@ function isUiBlockingGameplay(): boolean {
     Boolean(arcadeCityModal?.isOpen()) ||
     Boolean(vfxHud?.isModalOpen())
   );
+}
+
+function getStreetPursuitCounterSide(reach: number): CounterSide {
+  if (relicManager?.isActive() || isUiBlockingGameplay()) return 0;
+  const rider = player.state;
+  const car = items.findPoliceCounter(rider, reach) ?? streetPursuit.findCounter(rider, reach);
+  return car ? (car.x < rider.x ? 1 : 2) : 0;
 }
 
 function updateRoomUrlParam(roomSlug: string): void {
@@ -787,6 +803,7 @@ function toggleDismount(): void {
         onFoot.selectBlock(savedBlock);
       }
     }
+    resetStreetPursuit();
     const bikePose = player.parkForDismount();
     onFoot.dismountFromBike(bikePose.wx, bikePose.wy, bikePose.ws, bikePose.yaw, voxels);
     hud.setOnFootCameraMode(onFoot.state.cameraMode);
@@ -834,6 +851,7 @@ function toggleDismount(): void {
 
 function returnToTrack(): void {
   audio.unlock();
+  resetStreetPursuit();
   if (onFoot.state.active) {
     exitPointerLockSafe();
     onFoot.mountBike();
@@ -1420,6 +1438,7 @@ async function teleportPlayerTo(
     }
     if (res.state) syncEconomyUi(res.state);
   }
+  resetStreetPursuit();
   if (onFoot.state.active) {
     onFoot.teleportTo(wx, ws, voxels);
     if (typeof headingRad === 'number' && Number.isFinite(headingRad)) {
@@ -2073,6 +2092,7 @@ async function joinGameRoom(
   const roomInfo = mqtt.getRoomInfo();
   hud.setRoomInfo(roomInfo.room, roomInfo.locked, roomInfo.title, roomInfo.isHost);
   hud.closeHomeModal(true);
+  resetStreetPursuit();
   items.resetActiveEffects();
   player.state.incomingLockName = null;
   pendingCoopInvite = null;
@@ -2894,6 +2914,7 @@ playersModal = new PlayersModal(hudContainer, {
 const arcadeCityModalOptions = {
   onOpenChange(open: boolean) {
     if (open) {
+      resetStreetPursuit();
       hud.closeDrawer();
       exitPointerLockSafe();
       clearHeldInputs();
@@ -3319,7 +3340,7 @@ itemCallbacks = {
     }
   },
   onLocalPoliceDrag(dt, shoveX) {
-    player.applyPoliceDrag(dt, shoveX);
+    return player.applyPoliceDrag(dt, shoveX);
   },
   onLocalActivateTurbo(duration) {
     player.activateTurboShield(duration);
@@ -3416,6 +3437,22 @@ const playerCallbacks: PlayerCallbacks = {
         }
       }
     }
+  },
+  onHighwayMeleeContact(side, weapon, reach) {
+    if (relicManager?.isActive() || isUiBlockingGameplay()) return false;
+    const rider = player.state;
+    const car = items.counterPolice(rider, reach, side) ?? streetPursuit.counterPatrol(rider, reach, side);
+    if (!car) return false;
+
+    streetPursuit.registerCounter(rider);
+    rider.nitro = Math.min(100, rider.nitro + 18);
+    spawnParticlePreset('spark', car.s, car.x, 1.0, rider.speed * 0.4);
+    spawnParticlePreset('smoke', car.s, car.x, 0.8, rider.speed * 0.3);
+    world.triggerShake(0.22, 0.16);
+    audio.playHit(weapon, false);
+    audio.playSiren();
+    hud.showToast(t('pursuitCounterHit'), 'gold', 'item_police');
+    return true;
   },
   onHitLanded(
     target: RiderRenderState,
@@ -4421,6 +4458,7 @@ let dismissedCoopRunId = '';
 
 function joinPendingCoopRelic(): boolean {
   if (!pendingCoopInvite) return false;
+  resetStreetPursuit();
   audio.unlock();
   const inv = pendingCoopInvite;
 
@@ -4562,6 +4600,7 @@ function startRelicMode(): void {
     return;
   }
 
+  resetStreetPursuit();
   const pose = getLocalPoseForVfx();
   const site = findOffRoadMeadowRelicSite(pose.wx, pose.ws);
 
@@ -7193,10 +7232,29 @@ function frame(nowPerfMs: number): void {
     allRiders.push(currentBots[i]);
   }
 
-  // 4. Update 8 powerup items, projectiles, bomber jets, sniper scope, hazards & cargo truck reactions
+  // 4. Update powerups and the local street pursuit after rider movement.
   if (hitstopTimer <= 0) {
     items.update(dt, player.state, combatTargets, allRiders, itemCallbacks, currentTraffic);
+    const outcome = streetPursuit.update(dt, player.state);
+    if (streetPursuit.dragDirection) {
+      player.applyPoliceDrag(dt * 0.48, streetPursuit.dragDirection * 4.5);
+    }
+    if (outcome === 'escaped') {
+      audio.playLapComplete();
+      hud.showToast(t('pursuitEscaped'), 'cyan', 'item_police');
+    } else if (outcome) {
+      if (outcome === 'busted') player.state.speed = Math.min(player.state.speed, 11);
+      items.clearPoliceCounterTargets();
+      hud.showToast(t(outcome === 'busted' ? 'pursuitBusted' : 'pursuitCrash'), 'red', 'item_police');
+    }
   }
+  hud.setStreetPursuit(
+    streetPursuit.stars,
+    getStreetPursuitCounterSide(WEAPONS[player.state.weapon].reach),
+    streetPursuit.nearestM,
+    streetPursuit.escapeProgress,
+    streetPursuit.catchProgress
+  );
 
   // 4b. Step GLSL AbilitySystem, Open-World Relic: Last Stand, & Ground Aim Indicators
   const vfxPose = getLocalPoseForVfx();
@@ -7301,7 +7359,8 @@ function frame(nowPerfMs: number): void {
       intruderSitesBuf,
       namedBuildingsBuf,
       navTarget,
-      hideVoxelGuide
+      hideVoxelGuide,
+      streetPursuit.patrols
     );
   }
 

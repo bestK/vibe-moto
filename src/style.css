@@ -1796,7 +1796,7 @@ html[data-combat='relic'] .vm-toast {
   display: none !important;
 }
 
-/* Top-Center Danger Alert Stack (Sniper Lock + Enraged Delivery Hunter) */
+/* Top-center warnings for sniper locks, enraged riders, and the local pursuit. */
 .vm-alert-stack {
   position: relative;
   display: flex;
@@ -1855,6 +1855,49 @@ html[data-combat='relic'] .vm-toast {
 .vm-enraged-warn.is-hidden {
   display: none;
 }
+
+.vm-street-pursuit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 7px;
+  row-gap: 2px;
+  width: max-content;
+  max-width: min(94vw, 460px);
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 209, 102, 0.52);
+  border-radius: 7px;
+  background: rgba(16, 20, 30, 0.94);
+  color: #fff3d4;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.44);
+  font: 700 11px/1.35 var(--vm-font-ui), sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.vm-street-pursuit.is-hidden,
+.vm-street-pursuit[data-stars='0'] .vm-pursuit-stars,
+.vm-street-pursuit[data-counter-side='0'] .vm-pursuit-counter {
+  display: none;
+}
+
+.vm-pursuit-icon,
+.vm-pursuit-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  color: var(--vm-gold);
+}
+
+.vm-pursuit-stars > svg { opacity: 0.34; }
+.vm-street-pursuit:not([data-stars='0']) .vm-pursuit-stars > svg:first-child,
+.vm-street-pursuit:is([data-stars='2'], [data-stars='3']) .vm-pursuit-stars > svg:nth-child(2),
+.vm-street-pursuit[data-stars='3'] .vm-pursuit-stars > svg:nth-child(3) { opacity: 1; }
+
+.vm-pursuit-counter { color: #ffdf85; }
+.vm-street-pursuit[data-pressure='catch'] .vm-pursuit-stats { color: #ffabb5; }
+.vm-street-pursuit[data-pressure='escape'] .vm-pursuit-stats { color: #a9f1dc; }
 
 /* ==========================================================================
    SNIPER TARGET SELECTOR & PIXEL CROSSHAIR SCOPE OVERLAY

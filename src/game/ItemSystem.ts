@@ -21,6 +21,12 @@ import {
   TrafficCar,
 } from './types';
 import type { CarItemEffectKind } from './TrafficSystem';
+import {
+  canCounterOnHighway,
+  patrolMeleeDistanceSq,
+  type CounterSide,
+  type PatrolPose,
+} from '../gameplay/StreetPursuit';
 
 export interface RoadCrateVisual {
   slot: number;
@@ -84,6 +90,7 @@ export interface InterceptorVisual {
   speed: number;
   life: number;
   sirenTimer: number;
+  hasInterceptedLocal: boolean;
 }
 
 export interface HazardVisual {
@@ -149,7 +156,7 @@ export interface ItemCallbacks {
     icon?: PixelIconId
   ): void;
   onLocalSpinOut(duration: number, dmg: number, sourceLabel: string): void;
-  onLocalPoliceDrag(dt: number, shoveX: number): void;
+  onLocalPoliceDrag(dt: number, shoveX: number): boolean;
   onLocalActivateTurbo(duration: number): void;
   onLocalActivateMagnet(duration: number): void;
   onSfx(
@@ -176,7 +183,7 @@ const BOT_MAX_HELD_ITEMS = 2;
 const MAX_ROCKETS = 8;
 const MAX_JETS = 3;
 const MAX_BOMBS = 16;
-const MAX_INTERCEPTORS = 4;
+export const MAX_INTERCEPTORS = 4;
 const MAX_HAZARDS = 24;
 const SNIPER_AIM_SEC = 1.15;
 const BOT_SNIPER_AIM_SEC = 1.55;
@@ -414,6 +421,7 @@ export class ItemSystem {
         speed: 55,
         life: 0,
         sirenTimer: 0,
+        hasInterceptedLocal: false,
       });
     }
     for (let i = 0; i < MAX_HAZARDS; i++) {
@@ -465,6 +473,31 @@ export class ItemSystem {
     this.remoteLaserFromId = null;
     this.remoteLaserToId = null;
     this.botSniper.active = false;
+  }
+
+  clearPoliceCounterTargets(): void {
+    for (const cop of this.interceptors) cop.hasInterceptedLocal = false;
+  }
+
+  findPoliceCounter(local: RiderRenderState, reach: number, side: CounterSide = 0): InterceptorVisual | null {
+    if (!canCounterOnHighway(local)) return null;
+    let best: InterceptorVisual | null = null;
+    let bestDistance = Infinity;
+    for (const cop of this.interceptors) {
+      if (!cop.active || !cop.hasInterceptedLocal || cop.targetId !== local.id || cop.ownerId === local.id) continue;
+      const distance = patrolMeleeDistanceSq(local, cop, reach, side);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = cop;
+      }
+    }
+    return best;
+  }
+
+  counterPolice(local: RiderRenderState, reach: number, side: 1 | 2): PatrolPose | null {
+    const cop = this.findPoliceCounter(local, reach, side);
+    if (cop) cop.active = false;
+    return cop;
   }
 
   isSniperSelecting(): boolean {
@@ -1901,7 +1934,10 @@ export class ItemSystem {
           const shoveX = tp.wx >= copWx ? 7.5 : -7.5;
           if (target.id === local.id) {
             const scale = cop.isBotOwner ? 0.65 : 1.0;
-            cb.onLocalPoliceDrag(dt * scale, shoveX * scale);
+            const applied = cb.onLocalPoliceDrag(dt * scale, shoveX * scale);
+            if (applied && cop.ownerId !== local.id && canCounterOnHighway(local)) {
+              cop.hasInterceptedLocal = true;
+            }
           } else if (cop.ownerId === local.id) {
             cb.onPoliceDragRival(target, dt, shoveX);
           }
@@ -2332,6 +2368,7 @@ export class ItemSystem {
         cop.speed = 62;
         cop.life = isBotOwner ? 3.5 : 4.5;
         cop.sirenTimer = 0.1;
+        cop.hasInterceptedLocal = false;
         return;
       }
     }

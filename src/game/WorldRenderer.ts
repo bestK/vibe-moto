@@ -50,7 +50,8 @@ import { CrossingAnimal } from './AnimalSystem';
 import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './BlueprintSystem';
 import { getPeerCustomSkin } from './CustomAvatarSystem';
-import { ItemVisuals } from './ItemSystem';
+import { MAX_INTERCEPTORS, type ItemVisuals } from './ItemSystem';
+import { PURSUIT_PATROL_CAPACITY, type PatrolVisual } from '../gameplay/StreetPursuit';
 import { ON_FOOT_SWING_SEC, type OnFootState } from './OnFootController';
 import type { EmoteId } from './HumanoidAnimLibrary';
 import { PlayerCharacterVisual } from './PlayerCharacterVisual';
@@ -2022,7 +2023,7 @@ export class WorldRenderer {
     this.interceptorInst = this.makeInstanced(
       interceptorGeo,
       interceptorMat,
-      4
+      MAX_INTERCEPTORS + PURSUIT_PATROL_CAPACITY
     );
 
     const trapGeo = mergeBoxGeometries(
@@ -3852,7 +3853,8 @@ export class WorldRenderer {
     intruderSites?: readonly IntruderSiteVisual[],
     namedBuildings?: readonly NamedBuildingVisual[],
     navTarget?: NavTargetVisual | null,
-    hideVoxelGuide = false
+    hideVoxelGuide = false,
+    pursuitPatrols?: readonly PatrolVisual[]
   ): void {
     // Self-healing zero-stretch & HiDPI guard: keeps camera.aspect, CSS size & WebGL backing buffer synced
     const dom = this.renderer.domElement;
@@ -3999,7 +4001,7 @@ export class WorldRenderer {
 
     // 4. Update instanced powerups, fallen truck cargo & crossing animals
     if (itemVisuals) {
-      this.updateItemVisuals(itemVisuals, originS, originX, originY, timeSec);
+      this.updateItemVisuals(itemVisuals, originS, originX, originY, timeSec, pursuitPatrols);
     }
     if (fallenCargo) {
       this.updateFallenCargoVisuals(fallenCargo, originS, originX, originY, timeSec);
@@ -6062,7 +6064,8 @@ export class WorldRenderer {
     originS: number,
     originX: number,
     originY: number,
-    timeSec: number
+    timeSec: number,
+    pursuitPatrols: readonly PatrolVisual[] = []
   ): void {
     const f = this._f;
     const pos = this._v1;
@@ -6150,10 +6153,11 @@ export class WorldRenderer {
       this.lastBombCount = bombC;
     }
 
-    // 5. Interceptor police cruisers
+    // 5. Item interceptors and local pursuit patrols share the police model, not their pools.
     let copC = 0;
-    for (let i = 0; i < vis.interceptors.length && copC < 4; i++) {
-      const cop = vis.interceptors[i];
+    const itemCopCount = vis.interceptors.length;
+    for (let i = 0; i < itemCopCount + pursuitPatrols.length; i++) {
+      const cop = i < itemCopCount ? vis.interceptors[i] : pursuitPatrols[i - itemCopCount];
       if (!cop.active) continue;
       const ds = signedTrackDelta(cop.s, originS);
       if (ds < -35 || ds > 290) continue;

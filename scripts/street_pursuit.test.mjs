@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { createServer } from 'vite';
+
+// Use the game's Vite resolution for extensionless TypeScript imports without opening a port.
+const vite = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true, include: [] },
+  appType: 'custom',
+});
+after(() => vite.close());
+const [{ ItemSystem }, { PlayerPhysics }, { StreetPursuit }, { signedTrackDelta, wrapTrackS }] = await Promise.all([
+  vite.ssrLoadModule('/src/game/ItemSystem.ts'),
+  vite.ssrLoadModule('/src/game/PlayerPhysics.ts'),
+  vite.ssrLoadModule('/src/gameplay/StreetPursuit.ts'),
+  vite.ssrLoadModule('/src/game/RoadMath.ts'),
+]);
+
+const noop = () => {};
+const STEP = 0.02;
+const FIST_REACH = 2.55;
+
+function riderAt(s = 100, x = 0, speed = 25, autoSide) {
+  const player = new PlayerPhysics('local', 'Player', 0, 0, autoSide);
+  player.spawnAt(s, x, speed);
+  return player;
+}
+
+function itemCallbacks(player, onDrag = noop) {
+  return {
+    onBroadcast: noop, onToast: noop, onLocalDamage: noop, onLocalSpinOut: noop,
+    onPoliceDragRival: noop, onHitRival: noop, onSfx: noop,
+    onLocalActivateTurbo: noop, onLocalActivateMagnet: noop, onParticles: noop,
+    onPopup: noop, onShake: noop,
+    onPublishNetEvent: () => assert.fail('Inbound item/pursuit action published a new event'),
+    onLocalPoliceDrag(dt, shove) {
+      const applied = player.applyPoliceDrag(dt, shove);
+      if (applied) onDrag();
+      return applied;
+    },
+  };
+}
+
+function spawnItemCop(items, player, cb, overrides = {}) {
+  const local = player.state;
+  items.handleNetEvent({
+    t: 'item_use', item: 'police', from: 'rival', fromName: 'Rival', to: local.id,
+    s: wrapTrackS(local.s + 1.1), x: local.x + 1.85, ts: 1, ...overrides,
+  }, local, cb);
+}
+
+function advance(pursuit, rider, seconds, speed = rider.speed) {
+  let result = null;
+  rider.speed = speed;
+  for (let i = 0; i < Math.round(seconds / STEP) && !result; i++) {
+    rider.s = wrapTrackS(rider.s + rider.speed * STEP);
+    result = pursuit.update(STEP, rider);
+  }
+  return result;
+}
+
+function repelPatrol(pursuit, rider) {
+  for (let i = 0; i < 250; i++) {
+    const car = pursuit.findCounter(rider, FIST_REACH);
+    if (car) {
+      const side = car.x < rider.x ? 1 : 2;
+      assert.ok(pursuit.counterPatrol(rider, FIST_REACH, side));
+      pursuit.registerCounter(rider);
+      return;
+    }
+    assert.equal(advance(pursuit, rider, STEP), null);
+  }
+  assert.fail('A following patrol never came into counter range');
+}
+
+test('only a successful same-vehicle intercept opens a melee counter, including over the lap seam', () => {
+  const player = riderAt(2399, 0);
+  const local = player.state;
+  const items = new ItemSystem();
+  let drags = 0;
+  const cb = itemCallbacks(player, () => drags++);
+  const other = { ...local, id: 'other' };
+  const step = () => items.update(STEP, local, [], [local, other], cb);
+
+  spawnItemCop(items, player, cb, { from: local.id });
+  spawnItemCop(items, player, cb, { to: other.id });
+  spawnItemCop(items, player, cb, { s: local.s - 12 });
+  step();
+  // The first car is our own and cannot start a pursuit, even if an event names us as its target.
+  assert.equal(items.findPoliceCounter(local, FIST_REACH), null);
+
+  spawnItemCop(items, player, cb);
+  assert.equal(items.counterPolice(local, FIST_REACH, 2), null);
+  local.turboShieldTimer = 1;
+  step();
+  assert.equal(items.findPoliceCounter(local, FIST_REACH), null);
+  local.turboShieldTimer = 0;
+  const speedBefore = local.speed;
+  step();
+  assert.ok(drags > 0 && local.speed < speedBefore, 'ordinary police drag still applies');
+  assert.equal(items.counterPolice(local, FIST_REACH, 1), null, 'wrong side');
+  assert.equal(items.counterPolice(local, 1, 2), null, 'out of reach');
+  local.y = 1.8;
+  assert.equal(items.counterPolice(local, FIST_REACH, 2), null, 'too high');
+  local.y = 0;
+  local.freeRoam = true;
+  assert.equal(items.counterPolice(local, FIST_REACH, 2), null, 'off the highway');
+  local.freeRoam = false;
+  const hit = items.counterPolice(local, FIST_REACH, 2);
+  assert.ok(hit && hit.s < 4, 'a wrapped car can be hit across s=2400');
+  assert.equal(items.counterPolice(local, FIST_REACH, 2), null, 'the same car cannot count twice');
+
+  spawnItemCop(items, player, cb);
+  assert.equal(items.counterPolice(local, FIST_REACH, 2), null, 'reused slot has not intercepted yet');
+  step();
+  assert.ok(items.findPoliceCounter(local, FIST_REACH));
+  items.resetActiveEffects();
+  assert.equal(items.findPoliceCounter(local, FIST_REACH), null);
+});
+
+test('an AI with the existing police item can intercept a solo rider without starting a pursuit', () => {
+  const player = riderAt();
+  const local = player.state;
+  const bot = { ...riderAt(88, -1.9).state, id: 'bot', isBot: true, heldItems: [{ type: 'police', ttl: 30 }] };
+  const items = new ItemSystem();
+  const pursuit = new StreetPursuit();
+  const cb = itemCallbacks(player);
+
+  for (let i = 0; i < 425 && !items.findPoliceCounter(local, FIST_REACH); i++) {
+    items.update(STEP, local, [bot], [local, bot], cb);
+    pursuit.update(STEP, local);
+  }
+  assert.equal(bot.heldItems.length, 0);
+  assert.equal(items.findPoliceCounter(local, FIST_REACH)?.ownerId, 'bot');
+  assert.equal(pursuit.stars, 0);
+  for (let i = 0; i < 200; i++) items.update(STEP, local, [], [local, bot], cb);
+  assert.equal(items.findPoliceCounter(local, FIST_REACH), null, 'no swing leaves normal expiration intact');
+  assert.equal(pursuit.stars, 0);
+});
+
+test('automatic side selection and the normal active swing permit at most one police counter', () => {
+  const pursuit = new StreetPursuit();
+  const items = new ItemSystem();
+  const player = riderAt(100, 0, 15, (reach) => {
+    const cop = items.findPoliceCounter(player.state, reach);
+    return cop ? (cop.x < player.state.x ? 1 : 2) : 0;
+  });
+  const local = player.state;
+  const icb = itemCallbacks(player);
+  spawnItemCop(items, player, icb);
+  spawnItemCop(items, player, icb, { from: 'second-rival' });
+  items.update(STEP, local, [], [local], icb);
+  let landed = 0;
+  const pcb = {
+    onAttackSwing: noop, onHitLanded: noop, onBoostPad: noop, onNearMiss: noop,
+    onCrash: noop, onParticles: noop,
+    onHighwayMeleeContact(side, _weapon, reach) {
+      if (!items.counterPolice(local, reach, side)) return false;
+      landed++;
+      pursuit.registerCounter(local);
+      return true;
+    },
+  };
+
+  player.triggerAttack(0, []);
+  assert.equal(local.attackSide, 2);
+  for (let i = 0; i < 3; i++) player.update(STEP, [], [], pcb);
+  assert.equal(landed, 0, 'windup is not a hit');
+  for (let i = 0; i < 10; i++) player.update(STEP, [], [], pcb);
+  assert.equal(landed, 1);
+  assert.equal(pursuit.stars, 1);
+  assert.equal(items.visuals.interceptors.filter((cop) => cop.active).length, 1);
+});
+
+test('countering patrols escalates up to three stars and never uses more than two patrol slots', () => {
+  const rider = riderAt(2396, 0, 32).state;
+  const pursuit = new StreetPursuit();
+  pursuit.registerCounter(rider);
+  assert.equal(pursuit.stars, 1);
+  assert.equal(pursuit.patrols.filter((car) => car.active).length, 1);
+  assert.equal(signedTrackDelta(pursuit.patrols[0].s, rider.s), -16);
+  repelPatrol(pursuit, rider);
+  assert.equal(pursuit.stars, 2);
+  repelPatrol(pursuit, rider);
+  assert.equal(pursuit.stars, 3);
+  repelPatrol(pursuit, rider);
+  assert.equal(pursuit.stars, 3);
+  assert.equal(advance(pursuit, rider, 1.8), null);
+  assert.equal(pursuit.patrols.filter((car) => car.active).length, 2);
+});
+
+test('escape must stay clear continuously, including across a lap, and settles only once', () => {
+  const rider = riderAt(2388, 0, 30).state;
+  const pursuit = new StreetPursuit();
+  pursuit.registerCounter(rider);
+  assert.equal(advance(pursuit, rider, 1.15, 75), null);
+  assert.ok(pursuit.escapeProgress > 0);
+  assert.equal(advance(pursuit, rider, 1, 24), null);
+  assert.equal(pursuit.escapeProgress, 0, 'a pursuer closing the gap resets progress');
+  assert.equal(advance(pursuit, rider, 4, 75), 'escaped');
+  assert.equal(advance(pursuit, rider, 0.2), null);
+  assert.equal(pursuit.stars, 0);
+  assert.equal(pursuit.nearestM, null);
+  assert.ok(pursuit.patrols.every((car) => !car.active));
+});
+
+test('continuous boxing can bust the rider; crashes and cancellation clear the chase', () => {
+  const rider = riderAt(100, 0, 24).state;
+  const pursuit = new StreetPursuit();
+  pursuit.registerCounter(rider);
+  repelPatrol(pursuit, rider);
+  assert.equal(pursuit.stars, 2);
+  assert.equal(advance(pursuit, rider, 9), 'busted');
+  assert.equal(pursuit.dragDirection, 0);
+  pursuit.registerCounter(rider);
+  rider.crashed = true;
+  assert.equal(pursuit.update(STEP, rider), 'crashed');
+  assert.equal(pursuit.update(STEP, rider), null);
+  assert.ok(pursuit.patrols.every((car) => !car.active));
+  rider.crashed = false;
+  pursuit.registerCounter(rider);
+  rider.onFoot = true;
+  assert.equal(pursuit.update(STEP, rider), null);
+  assert.equal(pursuit.stars, 0);
+  assert.ok(pursuit.patrols.every((car) => !car.active));
+});
