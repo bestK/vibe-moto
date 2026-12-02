@@ -8598,7 +8598,7 @@ html[data-layout-tier='mobile-portrait'] .vm-weapons {
   position: absolute;
   left: max(14px, var(--vm-safe-left));
   transform: none;
-  bottom: calc(max(20px, calc(var(--vm-safe-bottom) + 12px)) + var(--vm-joy-size) + 44px);
+  bottom: calc(max(20px, calc(var(--vm-safe-bottom) + 12px)) + 178px);
   z-index: var(--vm-z-dock);
 }
 

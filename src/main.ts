@@ -155,6 +155,9 @@ import {
   type RelicStateSnapshot,
 } from './gameplay/relic/RelicLastStandManager';
 import { StreetPursuit, type CounterSide } from './gameplay/StreetPursuit';
+import { CombatFeel, combatImpactTier, MELEE_BUFFER_SEC, SOLO_MELEE_REACH_BONUS, type CombatImpactTier } from './game/CombatFeel';
+import { FixedStepClock, FIXED_STEP_SEC } from './game/FixedStepClock';
+import { RenderInterpolation } from './game/RenderInterpolation';
 
 const STORAGE_NAME_KEY = 'vibemoto_name';
 const STORAGE_COLOR_KEY = 'vibemoto_color';
@@ -163,7 +166,7 @@ const STORAGE_CUSTOM_AVATAR_KEY = 'vibemoto_custom_avatar';
 const STORAGE_ONBOARDING_REWARD_KEY = 'vibemoto_onboarding_reward_v2';
 const ONBOARDING_REWARD_COINS = 150;
 const HIGHWAY_SKILL_NITRO_COST = 28;
-const HITSTOP_DURATION = 0.042;
+const WEAPON_WHEEL_TIME_SCALE = 0.38;
 const NEARBY_REAL_RANGE_M = 180;
 
 function readStorage(key: string): string | null {
@@ -237,7 +240,7 @@ const hudContainer = document.getElementById('hud') as HTMLElement | null;
 if (!canvas || !hudContainer) {
   throw new Error('Missing #game-canvas or #hud root elements');
 }
-getBootLoader();
+const bootLoader = getBootLoader();
 
 const initialName = loadOrCreatePlayerName();
 const savedColor = loadSavedColorIdx();
@@ -246,6 +249,10 @@ const initialCustomAvatar = loadSavedCustomAvatar();
 
 const world = new WorldRenderer(canvas);
 const audio = new RetroAudio();
+audio.prepareSamples();
+const combatFeel = new CombatFeel();
+const simulationClock = new FixedStepClock();
+const motionInterpolation = new RenderInterpolation();
 const traffic = new TrafficSystem('global');
 const ai = new AiRivals();
 const items = new ItemSystem();
@@ -292,30 +299,27 @@ const footTouchState = {
   jump: false,
   sprint: false,
 };
-let mobileJumpPulseTimer: number | null = null;
+let mobileJumpHoldSec = 0;
+let mobileJumpPressedPulse = false;
 
 function clearMobileJumpPulse(): void {
-  if (mobileJumpPulseTimer !== null) {
-    window.clearTimeout(mobileJumpPulseTimer);
-    mobileJumpPulseTimer = null;
-  }
+  mobileJumpHoldSec = 0;
+  mobileJumpPressedPulse = false;
   footTouchState.jump = false;
 }
 
-function triggerMobileFootJumpPulse(): void {
+function triggerMobileFootJumpPulse(heldMs: number): void {
   if (!onFoot.state.active || isUiBlockingGameplay()) return;
   audio.unlock();
-  footTouchState.jump = true;
-  if (mobileJumpPulseTimer !== null) {
-    window.clearTimeout(mobileJumpPulseTimer);
-  }
-  mobileJumpPulseTimer = window.setTimeout(() => {
-    mobileJumpPulseTimer = null;
-    footTouchState.jump = false;
-  }, 110);
+  // The shared button reserves a full long press for the action wheel.
+  // Brief presses still distinguish a tap-hop from a committed high jump.
+  mobileJumpHoldSec = heldMs >= 90 ? 0.17 : 0;
+  mobileJumpPressedPulse = true;
 }
 let pendingLookYaw = 0;
 let pendingLookPitch = 0;
+let pendingFootJump = false;
+let pendingRideWheelie = false;
 let dragLookPointerId: number | null = null;
 let dragLookLastX = 0;
 let dragLookLastY = 0;
@@ -381,7 +385,6 @@ let lastLap = 1;
 const combatTargets: RiderRenderState[] = [];
 const allRiders: RiderRenderState[] = [];
 
-let hitstopTimer = 0;
 let lastOnlineCount = 1;
 let lastConnStatus: ConnectionStatus = 'connecting';
 
@@ -450,6 +453,15 @@ let restoredSessionOnBoot = false;
 let sessionPersistenceReady = false;
 let lastSessionAutosaveMs = 0;
 
+function resetCombatFlow(): void {
+  combatFeel.reset();
+  motionInterpolation.reset();
+  player.clearAttackBuffer();
+  onFootMeleeCooldown = footMeleeBuffer = footMeleeContact = 0;
+  pendingFootJump = pendingRideWheelie = false;
+  clearMobileJumpPulse();
+}
+
 function resetStreetPursuit(): void {
   streetPursuit.reset();
   items.clearPoliceCounterTargets();
@@ -458,6 +470,7 @@ function resetStreetPursuit(): void {
 
 function spawnPackWarpFx(target: PackSpawnTarget): void {
   resetStreetPursuit();
+  resetCombatFlow();
   if (onFoot.state.active) {
     exitPointerLockSafe();
     onFoot.mountBike();
@@ -501,15 +514,21 @@ const mqtt = new MqttSync(
         applyLocalWandHit(ev.knockX);
         return;
       }
-      const causedKo = player.applyExternalHit(ev.dmg, ev.knockX, ev.ko);
-      const isKo = causedKo || ev.ko;
+      if (!player.canTakeCombatHit()) return;
+      const isKo = player.applyExternalHit(ev.dmg, ev.knockX, ev.ko);
+      const attacker = mqtt.getRemoteRiders().find((r) => r.id === ev.from);
+      if (attacker) {
+        const source = getRiderWorldPos(attacker);
+        showLocalDamageFrom(source.wx, source.ws, isKo || ev.dmg >= 38);
+      } else {
+        showLocalDamageDirection(ev.knockX, 0, isKo);
+      }
       if (onFoot.state.active) {
         onFoot.applyKnockback(ev.knockX * 0.65, 0, isKo ? 6.4 : 4.2);
         world.triggerLocalHitReaction(isKo || ev.dmg >= 25);
       }
 
-      hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
-      audio.playHit(ev.weapon, isKo);
+      audio.playCombatImpact(ev.weapon, combatImpactTier(ev.dmg, isKo));
       audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
       if (isKo) {
         audio.playCrash();
@@ -771,6 +790,9 @@ function clearHeldInputs(): void {
   dragLookPointerId = null;
   pendingLookYaw = 0;
   pendingLookPitch = 0;
+  pendingFootJump = pendingRideWheelie = false;
+  footMeleeBuffer = footMeleeContact = 0;
+  player.clearAttackBuffer();
   inputState.throttle = false;
   inputState.brake = false;
   inputState.left = false;
@@ -831,6 +853,9 @@ function toggleDismount(): void {
   if (isUiBlockingGameplay()) return;
   if (onFoot.isWandCollapsed() || player.isWandCollapsed()) return;
   hud.cancelRadialWheels();
+  motionInterpolation.reset();
+  pendingFootJump = pendingRideWheelie = false;
+  onFootMeleeCooldown = footMeleeBuffer = footMeleeContact = 0;
   if (!onFoot.state.active) {
     if (hud.hasStoredMaterialWheelSelection()) {
       const savedBlock = hud.getSavedMaterialBlock();
@@ -888,6 +913,7 @@ function toggleDismount(): void {
 function returnToTrack(): void {
   audio.unlock();
   resetStreetPursuit();
+  resetCombatFlow();
   if (onFoot.state.active) {
     exitPointerLockSafe();
     onFoot.mountBike();
@@ -1476,6 +1502,7 @@ async function teleportPlayerTo(
     if (res.state) syncEconomyUi(res.state);
   }
   resetStreetPursuit();
+  resetCombatFlow();
   if (onFoot.state.active) {
     onFoot.teleportTo(wx, ws, voxels);
     if (typeof headingRad === 'number' && Number.isFinite(headingRad)) {
@@ -1760,6 +1787,7 @@ function handleContextInteract(): boolean {
     const res = resourceNodes.harvestNode(node.id);
     if (res) {
       audio.playHarvest();
+      playPickupChain();
       const s = node.ws;
       const lat = node.wx - roadX(s);
       world.spawnParticles(s, lat, 1.0, 14, node.colorHex, 6.0, 0.16, 0.45, 10, 0);
@@ -1784,99 +1812,99 @@ function handleContextInteract(): boolean {
 }
 
 let onFootMeleeCooldown = 0;
+let footMeleeBuffer = 0;
+let footMeleeContact = 0;
+let footMeleeWeapon: WeaponType = 0;
+const footMeleePoint = new THREE.Vector3();
 
-function performOnFootWeaponAttack(onlyIfTargetHit = false): boolean {
-  if (!onFoot.state.active || onFoot.isWandCollapsed()) return false;
-
-  const weapon = player.state.weapon;
-  const spec = WEAPONS[weapon] ?? WEAPONS[0];
-  const fx = -Math.sin(onFoot.state.yaw);
-  const fs = Math.cos(onFoot.state.yaw);
-
-  // Find nearest rival/bot in weapon reach & forward arc before committing swing
-  const maxReach = weapon === 7 ? Math.max(3.5, spec.reach + 0.5) : spec.reach + 1.1;
+function findFootMeleeTarget(weapon: WeaponType, includeProtected = false): RiderRenderState | null {
+  const st = onFoot.state;
+  const reach = WEAPONS[weapon].reach + (weapon === 7 ? 0.5 : 1.1);
+  const solo = canUseSoloCombatFeel();
+  const fx = -Math.sin(st.yaw);
+  const fs = Math.cos(st.yaw);
   let bestTarget: RiderRenderState | null = null;
-  let bestDist = maxReach;
+  let bestDist = Infinity;
   for (let i = 0; i < combatTargets.length; i++) {
     const target = combatTargets[i];
-    if (target.crashed || target.id === player.state.id) continue;
+    if (target.crashed || (!includeProtected && (target.invulnTimer > 0 || target.turboShieldTimer > 0))) continue;
     const tp = getRiderWorldPos(target);
-    const dx = tp.wx - onFoot.state.wx;
-    const ds = signedTrackDelta(tp.ws, onFoot.state.ws);
-    const dy = Math.abs(tp.wy - onFoot.state.wy);
+    const dx = tp.wx - st.wx;
+    const ds = signedTrackDelta(tp.ws, st.ws);
     const dist = Math.hypot(dx, ds);
-    if (dist > bestDist || dy > 2.6) continue;
-    const dot = dist > 0.01 ? (dx * fx + ds * fs) / dist : 1;
-    if (dist > 1.7 && dot < 0.15) continue;
+    const bonus = solo && target.isBot ? SOLO_MELEE_REACH_BONUS : 0;
+    if (dist > reach + bonus || dist > bestDist || Math.abs(tp.wy - st.wy) > 2.6) continue;
+    if (dist > 1.7 && (dx * fx + ds * fs) / dist < 0.15) continue;
     bestDist = dist;
     bestTarget = target;
   }
+  return bestTarget;
+}
 
-  // While cooling down from a melee swing, keep absorbing clicks aimed at an in-range enemy
-  // so rapid left-clicking during a fight never accidentally breaks blocks behind them.
-  if (onFootMeleeCooldown > 0) {
-    return onlyIfTargetHit && bestTarget !== null;
-  }
+function getFootMeleePoint(weapon: WeaponType): THREE.Vector3 {
+  const st = onFoot.state;
+  const ahead = Math.min(2.6, WEAPONS[weapon].reach * 0.72);
+  return world.worldAbsToVfxLocal(
+    st.wx - Math.sin(st.yaw) * ahead,
+    st.wy + 0.9,
+    st.ws + Math.cos(st.yaw) * ahead,
+    footMeleePoint
+  );
+}
 
-  let relicHit = false;
-  if (relicManager?.isActive()) {
-    const hitVfx = world.worldAbsToVfxLocal(
-      onFoot.state.wx + fx * Math.min(2.6, spec.reach * 0.72),
-      onFoot.state.wy + 0.9,
-      onFoot.state.ws + fs * Math.min(2.6, spec.reach * 0.72)
-    );
-    const report = relicManager.applyWeaponOrItemHit(
-      hitVfx,
-      spec.reach + 1.4,
-      spec.damage * 1.15,
-      '#fde047'
-    );
-    if (report.hitCount > 0) relicHit = true;
-  }
+function getRelicMeleeRadius(weapon: WeaponType, extra: number): number {
+  return WEAPONS[weapon].reach + extra + (canUseSoloCombatFeel() ? SOLO_MELEE_REACH_BONUS : 0);
+}
 
-  const landed = relicHit || bestTarget !== null;
-  if (onlyIfTargetHit && !landed) {
-    return false;
-  }
-
-  onFootMeleeCooldown = spec.cooldown;
-  onFoot.triggerSwing(weapon === PALM_FAN_WEAPON_ID);
-  guideMeleeCount++;
+function playMeleeWindup(weapon: WeaponType): void {
+  const heavy = combatImpactTier(WEAPONS[weapon].damage) === 'heavy';
+  if (heavy) audio.cueHeavyWindup();
   audio.playSwing(weapon);
-  if (weapon !== 7) {
-    audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
-  }
+  if (weapon !== 7) audio.playAttackVoice(heavy, getLocalVoiceAvatarIdx());
+}
 
-  if (bestTarget) {
-    const tp = getRiderWorldPos(bestTarget);
-    const knockDir = tp.wx >= onFoot.state.wx ? 1 : -1;
-    const dmg = weapon === 7 ? 0 : spec.damage;
-    const ko = weapon === 7 || dmg <= 0 ? false : bestTarget.hp - dmg <= 0;
-    playerCallbacks.onHitLanded(
-      bestTarget,
-      dmg,
-      2,
-      weapon,
-      knockDir * spec.knockback,
-      ko
-    );
-  } else if (relicHit && weapon === 7) {
-    audio.playHit(weapon, false);
+function stepFootMelee(dt: number, blocked: boolean): void {
+  onFootMeleeCooldown = Math.max(0, onFootMeleeCooldown - dt);
+  if (blocked || !onFoot.state.active || onFoot.isWandCollapsed() || onFoot.state.knockStunTimer > 0 || player.state.hp <= 0) {
+    footMeleeContact = footMeleeBuffer = 0;
+    return;
   }
-
-  return landed;
+  if (footMeleeContact > 0) {
+    footMeleeContact = Math.max(0, footMeleeContact - dt);
+    if (footMeleeContact === 0 && footMeleeWeapon === player.state.weapon) {
+      const spec = WEAPONS[footMeleeWeapon];
+      const target = findFootMeleeTarget(footMeleeWeapon);
+      if (target) {
+        const tp = getRiderWorldPos(target);
+        const side = tp.wx < onFoot.state.wx ? 1 : 2;
+        playerCallbacks.onHitLanded(target, spec.damage, side, footMeleeWeapon, (side === 1 ? -1 : 1) * spec.knockback, spec.damage > 0 && target.hp <= spec.damage);
+      }
+      hitRelicWithMelee(footMeleeWeapon, getFootMeleePoint(footMeleeWeapon), getRelicMeleeRadius(footMeleeWeapon, 1.4));
+    }
+  }
+  if (footMeleeBuffer > 0 && onFootMeleeCooldown === 0 && onFoot.state.rollTimer <= 0) {
+    footMeleeBuffer = 0;
+    footMeleeWeapon = player.state.weapon;
+    const spec = WEAPONS[footMeleeWeapon];
+    onFootMeleeCooldown = spec.cooldown;
+    footMeleeContact = combatImpactTier(spec.damage) === 'heavy' ? 0.1 : 0.065;
+    onFoot.triggerSwing(footMeleeWeapon === PALM_FAN_WEAPON_ID);
+    guideMeleeCount++;
+    playMeleeWindup(footMeleeWeapon);
+  } else {
+    footMeleeBuffer = Math.max(0, footMeleeBuffer - dt);
+  }
 }
 
 function breakAimedBlock(): boolean {
   if (!onFoot.state.active || onFoot.isWandCollapsed()) return false;
-  // When wielding melee weapons on foot, left-click/J prioritizes hitting rivals & monsters first!
-  if (player.state.weapon !== 0 && performOnFootWeaponAttack(true)) {
-    return true;
-  }
+  const weapon = player.state.weapon;
   const hit = onFoot.state.aimHit;
-  if (!hit || hit.hitType !== 'block') {
-    performOnFootWeaponAttack(false);
-    return false;
+  if (hit?.hitType !== 'block' || (weapon !== 0 && (findFootMeleeTarget(weapon, true) ||
+      relicManager?.hasWeaponTarget(getFootMeleePoint(weapon), getRelicMeleeRadius(weapon, 1.4))))) {
+    // Queue melee, never an unintended block break when the weapon recovers.
+    footMeleeBuffer = MELEE_BUFFER_SEC;
+    return true;
   }
   onFoot.triggerSwing();
   if (player.state.weapon === 7) {
@@ -2131,6 +2159,7 @@ async function joinGameRoom(
   hud.setRoomInfo(roomInfo.room, roomInfo.locked, roomInfo.title, roomInfo.isHost);
   hud.closeHomeModal(true);
   resetStreetPursuit();
+  resetCombatFlow();
   items.resetActiveEffects();
   player.state.incomingLockName = null;
   pendingCoopInvite = null;
@@ -2336,27 +2365,30 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     if (patch.right !== undefined) touchState.right = patch.right;
     if (patch.brake !== undefined) touchState.brake = patch.brake;
     if (patch.nitro !== undefined) touchState.nitro = patch.nitro;
-    if (patch.wheelie !== undefined) touchState.wheelie = patch.wheelie;
+    if (patch.wheelie !== undefined) {
+      if (patch.wheelie && !touchState.wheelie && !onFoot.state.active && !isUiBlockingGameplay()) pendingRideWheelie = true;
+      touchState.wheelie = patch.wheelie;
+    }
     if ('analogSteer' in patch) {
       touchState.analogSteer = patch.analogSteer ?? null;
     }
     if (patch.attackLeft !== undefined) {
       if (patch.attackLeft && !touchState.attackLeft && !isUiBlockingGameplay()) {
-        player.triggerAttack(1, combatTargets);
+        player.queueAttack(1);
         hud.flashTapAttack('left');
       }
       touchState.attackLeft = patch.attackLeft;
     }
     if (patch.attackRight !== undefined) {
       if (patch.attackRight && !touchState.attackRight && !isUiBlockingGameplay()) {
-        player.triggerAttack(2, combatTargets);
+        player.queueAttack(2);
         hud.flashTapAttack('right');
       }
       touchState.attackRight = patch.attackRight;
     }
     if (patch.attackAuto !== undefined) {
       if (patch.attackAuto && !isUiBlockingGameplay()) {
-        player.triggerAttack(0, combatTargets);
+        player.queueAttack(0);
         hud.flashTapAttack(player.state.attackSide === 1 ? 'left' : 'right');
       }
       // One-shot center tap strike; reset cleanly so it never repeats unintentionally
@@ -2395,7 +2427,10 @@ hud = new Hud(hudContainer, initialName, colorIdx, initialAvatar, {
     touchModeActive = true;
     if (patch.forward !== undefined) footTouchState.forward = patch.forward;
     if (patch.strafe !== undefined) footTouchState.strafe = patch.strafe;
-    if (patch.jump !== undefined) footTouchState.jump = patch.jump;
+    if (patch.jump !== undefined) {
+      if (patch.jump && !footTouchState.jump && onFoot.state.active && !isUiBlockingGameplay()) pendingFootJump = true;
+      footTouchState.jump = patch.jump;
+    }
     if (patch.sprint !== undefined) footTouchState.sprint = patch.sprint;
   },
   onServerModalToggle(open: boolean) {
@@ -3533,30 +3568,35 @@ itemCallbacks = {
   onToast(text, accent = 'gold', icon?: PixelIconId) {
     hud.showToast(text, accent, icon);
   },
+  onPickup(label, icon) {
+    playPickupChain();
+    vfxHud.showCombatNotice(label, icon);
+  },
   onPublishNetEvent(ev) {
     mqtt.publishItemEvent(ev);
   },
-  onHitRival(target, _item: ItemType, dmg, knockX, ko, spinOut) {
-    hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
+  onHitRival(target, _item: ItemType, dmg, knockX, ko, spinOut, fromBot = false) {
+    if (target.invulnTimer > 0 || target.turboShieldTimer > 0) return;
+    const impactPose = getRiderWorldPos(target);
     let confirmedKo = ko;
     if (target.isBot) {
       const botKo = spinOut
         ? ai.applySpinOut(target.id, 1.3, dmg)
         : ai.applyHit(target.id, dmg, knockX);
       confirmedKo = ko || botKo;
-      if (confirmedKo) {
+      if (confirmedKo && !fromBot) {
         player.state.kos += 1;
         player.state.nitro = Math.min(100, player.state.nitro + 32);
         awardRaceCoins('ko', 60);
       }
-    } else if (ko) {
+    } else if (ko && !fromBot) {
       player.state.kos += 1;
       player.state.nitro = Math.min(100, player.state.nitro + 32);
       awardRaceCoins('ko', 60);
     }
+    if (!fromBot) playRiderImpact(1, combatImpactTier(dmg, confirmedKo), target, impactPose);
     if (damageNumbers) {
-      const wp = getRiderWorldPos(target);
-      const vfxPos = world.worldAbsToVfxLocal(wp.wx, wp.wy, wp.ws);
+      const vfxPos = world.worldAbsToVfxLocal(impactPose.wx, impactPose.wy, impactPose.ws);
       damageNumbers.spawnDamage(vfxPos, dmg, {
         targetId: target.id,
         color: '#ffbe3b',
@@ -3598,28 +3638,29 @@ itemCallbacks = {
       hud.showToast(msg, accent, icon);
     }
   },
-  onLocalDamage(dmg, knockX, ko, sourceLabel, popup, icon?: PixelIconId) {
-    const causedKo = player.applyExternalHit(dmg, knockX, ko);
-    const isKo = causedKo || (ko && player.state.crashed);
+  onLocalDamage(dmg, knockX, ko, sourceLabel, popup, icon, source) {
+    if (!player.canTakeCombatHit()) return;
+    const before = player.state.hp;
+    const isKo = player.applyExternalHit(dmg, knockX, ko, Boolean(source?.isBot && canUseSoloCombatFeel()));
+    const strong = isKo || dmg >= 38;
+    if (source) showLocalDamageFrom(source.wx, source.ws, strong);
+    else showLocalDamageDirection(knockX, 0, strong);
     if (onFoot.state.active) {
       onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.5 : 4.4);
       world.triggerLocalHitReaction(isKo || dmg >= 25);
     }
-    hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
     audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
     if (isKo) {
       audio.playCrash();
     }
     world.triggerShake(isKo ? 0.68 : 0.36, isKo ? 0.38 : 0.22);
-    world.triggerFlash(0xff2a54, isKo ? 0.52 : 0.26);
-    world.triggerChromaticPulse(isKo ? 0.78 : 0.36);
     if (damageNumbers) {
       const pPose = onFoot.state.active
         ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws }
         : player.getWorldPose();
       damageNumbers.spawnPlayerHit(
         world.worldAbsToVfxLocal(pPose.wx, pPose.wy, pPose.ws),
-        dmg
+        before - player.state.hp
       );
     }
     const fxS = onFoot.state.active ? onFoot.state.ws : player.state.s;
@@ -3632,8 +3673,11 @@ itemCallbacks = {
       isKo ? 'skull' : (icon ?? 'blast')
     );
   },
-  onLocalSpinOut(duration, dmg, sourceLabel) {
-    const causedKo = player.applySpinOut(duration, dmg);
+  onLocalSpinOut(duration, dmg, sourceLabel, source) {
+    if (!player.canTakeCombatHit()) return;
+    const causedKo = player.applySpinOut(duration, dmg, Boolean(source?.isBot && canUseSoloCombatFeel()));
+    if (source) showLocalDamageFrom(source.wx, source.ws, causedKo);
+    else showLocalDamageDirection(0, 1, causedKo);
     if (onFoot.state.active) {
       onFoot.applyKnockback((Math.random() - 0.5) * 8, 0, 5.0);
       world.triggerLocalHitReaction(causedKo);
@@ -3712,12 +3756,11 @@ itemCallbacks = {
 };
 
 const playerCallbacks: PlayerCallbacks = {
-  onAttackSwing(side: 1 | 2, weapon: WeaponType) {
-    audio.playSwing(weapon);
-    if (weapon !== 7) {
-      audio.playAttackVoice(weapon !== 0, getLocalVoiceAvatarIdx());
-    }
-    if (relicManager?.isActive()) {
+  onAttackSwing(_side: 1 | 2, weapon: WeaponType) {
+    playMeleeWindup(weapon);
+  },
+  onMeleeContact(side, weapon) {
+    if (relicManager.isActive()) {
       const pose = onFoot.state.active
         ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
         : player.getWorldPose();
@@ -3731,19 +3774,8 @@ const playerCallbacks: PlayerCallbacks = {
         pose.wy + 0.8,
         pose.ws + fwdS * 1.6 + rightS * sideSign * 1.5
       );
-      const spec = WEAPONS[weapon] ?? WEAPONS[0];
-      const report = relicManager.applyWeaponOrItemHit(
-        hitVfx,
-        spec.reach + 1.5,
-        spec.damage * 1.15,
-        '#fde047'
-      );
-      if (report.hitCount > 0) {
-        player.state.nitro = Math.min(100, player.state.nitro + 8 * report.hitCount);
-        if (weapon === 7) {
-          audio.playHit(weapon, false);
-        }
-      }
+      const hits = hitRelicWithMelee(weapon, hitVfx, getRelicMeleeRadius(weapon, 1.5));
+      if (hits > 0) player.state.nitro = Math.min(100, player.state.nitro + 8 * hits);
     }
   },
   onHighwayMeleeContact(side, weapon, reach) {
@@ -3756,8 +3788,8 @@ const playerCallbacks: PlayerCallbacks = {
     rider.nitro = Math.min(100, rider.nitro + 18);
     spawnParticlePreset('spark', car.s, car.x, 1.0, rider.speed * 0.4);
     spawnParticlePreset('smoke', car.s, car.x, 0.8, rider.speed * 0.3);
-    world.triggerShake(0.22, 0.16);
-    audio.playHit(weapon, false);
+    const pose = roadToWorldAbs(car.s, car.x, 1.0, _vfxAbsTmp);
+    playLandedImpact(weapon, combatImpactTier(WEAPONS[weapon].damage), world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, combatImpactPos));
     audio.playSiren();
     hud.showToast(t('pursuitCounterHit'), 'gold', 'item_police');
     return true;
@@ -3770,8 +3802,9 @@ const playerCallbacks: PlayerCallbacks = {
     knockX: number,
     ko: boolean
   ) {
+    if (target.invulnTimer > 0 || target.turboShieldTimer > 0) return;
+    const impactPose = getRiderWorldPos(target);
     if (weapon === 7) {
-      hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION * 0.65);
       const wandRes = target.isBot
         ? ai.applyWandHit(target.id, knockX)
         : mqtt.applyLocalWandHitToPeer(target.id);
@@ -3795,7 +3828,8 @@ const playerCallbacks: PlayerCallbacks = {
         });
       }
 
-      audio.playHit(7, false);
+      if (!wandRes.applied) return;
+      playRiderImpact(7, wandRes.triggeredCollapse ? 'heavy' : 'light', target, impactPose);
       if (wandRes.triggeredCollapse) {
         audio.playWandCollapseVoice();
         world.triggerShake(0.34, 0.24);
@@ -3823,12 +3857,17 @@ const playerCallbacks: PlayerCallbacks = {
       return;
     }
 
-    hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
-
     let confirmedKo = ko;
     if (target.isBot) {
-      const botKo = ai.applyHit(target.id, dmg, knockX);
-      confirmedKo = ko || botKo;
+      if (target.onFoot) {
+        const pose = getLocalPoseForVfx();
+        const dx = impactPose.wx - pose.wx;
+        const ds = signedTrackDelta(impactPose.ws, pose.ws);
+        const scale = Math.abs(knockX) / (Math.hypot(dx, ds) || 1);
+        confirmedKo = ai.applyHit(target.id, dmg, dx * scale, ds * scale);
+      } else {
+        confirmedKo = ai.applyHit(target.id, dmg, knockX);
+      }
     } else {
       mqtt.publishHit({
         to: target.id,
@@ -3842,11 +3881,10 @@ const playerCallbacks: PlayerCallbacks = {
       });
     }
 
-    audio.playHit(weapon, confirmedKo);
+    playRiderImpact(weapon, combatImpactTier(dmg, confirmedKo), target, impactPose);
     audio.playHurtVoice(confirmedKo, true, target.avatarIdx);
-    world.triggerShake(confirmedKo ? 0.56 : 0.28, confirmedKo ? 0.32 : 0.18);
     if (damageNumbers) {
-      const wp = getRiderWorldPos(target);
+      const wp = impactPose;
       damageNumbers.spawnDamage(
         world.worldAbsToVfxLocal(wp.wx, wp.wy, wp.ws),
         dmg,
@@ -3893,7 +3931,7 @@ const playerCallbacks: PlayerCallbacks = {
     }
   },
   onWheelieSlamHit(target: RiderRenderState, dmg: number, knockX: number, ko: boolean) {
-    hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
+    const impactPose = getRiderWorldPos(target);
     let confirmedKo = ko;
     if (target.isBot) {
       const botKo = ai.applyHit(target.id, dmg, knockX);
@@ -3910,7 +3948,7 @@ const playerCallbacks: PlayerCallbacks = {
         x: target.x,
       });
     }
-    audio.playHit(1, confirmedKo);
+    playRiderImpact(1, confirmedKo ? 'finisher' : 'heavy', target, impactPose);
     audio.playHurtVoice(confirmedKo, true, target.avatarIdx);
     world.spawnHitPopup(confirmedKo ? 'KO' : 'SLAM', target.s, target.x, target.y + 1.75);
     hud.pushBroadcast(
@@ -4115,9 +4153,11 @@ const animalCallbacks: AnimalCallbacks = {
     hud.showToast(text, 'gold', icon);
   },
   onPlayerHit(species: AnimalSpecies, x: number) {
+    if (!player.canTakeCombatHit()) return;
     audio.playAnimalSound(species);
     const knockDir = player.state.x >= x ? 1 : -1;
-    const causedKo = player.applyExternalHit(24, knockDir * 11, false);
+    const causedKo = player.applyExternalHit(24, knockDir * 11, false, canUseSoloCombatFeel());
+    showLocalDamageDirection(knockDir, 0, causedKo);
     audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
     if (causedKo) {
       audio.playCrash();
@@ -4134,13 +4174,19 @@ const animalCallbacks: AnimalCallbacks = {
   },
 };
 
-function handleBotHitPlayer(dmg: number, knockX: number, botName: string): void {
-  const causedKo = player.applyExternalHit(dmg, knockX, false);
+function handleBotHitPlayer(dmg: number, knockX: number, bot: RiderRenderState): void {
+  if (!player.canTakeCombatHit()) return;
+  const source = getRiderWorldPos(bot);
+  const causedKo = player.applyExternalHit(dmg, knockX, false, canUseSoloCombatFeel());
+  showLocalDamageFrom(source.wx, source.ws, causedKo || dmg >= 25);
   if (onFoot.state.active) {
+    const dx = onFoot.state.wx - source.wx;
+    const ds = signedTrackDelta(onFoot.state.ws, source.ws);
+    const scale = 4 / (Math.hypot(dx, ds) || 1);
+    onFoot.applyKnockback(dx * scale, ds * scale, causedKo ? 5.2 : 2.9);
     world.triggerLocalHitReaction(causedKo || dmg >= 25);
   }
-  hitstopTimer = Math.max(hitstopTimer, 0.036);
-  audio.playHit(0, causedKo);
+  audio.playCombatImpact(0, combatImpactTier(dmg, causedKo));
   audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
   if (causedKo) {
     audio.playCrash();
@@ -4160,7 +4206,7 @@ function handleBotHitPlayer(dmg: number, knockX: number, botName: string): void 
   );
   world.spawnHitPopup(causedKo ? 'KO' : 'SMACK', player.state.s, player.state.x, 1.7);
   hud.showToast(
-    causedKo ? t('koBy', { name: botName }) : t('hitBy', { name: botName }),
+    causedKo ? t('koBy', { name: bot.name }) : t('hitBy', { name: bot.name }),
     'red',
     causedKo ? 'skull' : 'warning'
   );
@@ -4206,6 +4252,67 @@ function getLocalPoseForVfx(): {
   const fwdX = -Math.sin(pose.yaw);
   const fwdZ = -Math.cos(pose.yaw);
   return { wx: pose.wx, wy: pose.wy, ws: pose.ws, yaw: pose.yaw, fwdX, fwdZ };
+}
+
+function canUseSoloCombatFeel(): boolean {
+  return mqtt.getOnlineCount() <= 1 && (!relicManager?.isActive() || relicManager.canUseSoloAssist());
+}
+
+const combatImpactPos = new THREE.Vector3();
+const combatImpactDir = new THREE.Vector3();
+
+function playLandedImpact(
+  weapon: WeaponType,
+  tier: CombatImpactTier,
+  pos: THREE.Vector3,
+  victimId?: string,
+  hitCount = 1
+): void {
+  const pose = getLocalPoseForVfx();
+  const hit = world.vfxLocalToWorldAbs(pos);
+  combatImpactDir.set(hit.wx - pose.wx, 0, -signedTrackDelta(hit.ws, pose.ws));
+  if (combatImpactDir.lengthSq() < 0.001) combatImpactDir.set(pose.fwdX, 0, pose.fwdZ);
+  const chain = combatFeel.addHits(hitCount);
+  if (canUseSoloCombatFeel()) combatFeel.impact(tier);
+  world.playCombatImpact(tier, pos, combatImpactDir, victimId, chain >= 8 ? 2 : chain >= 4 ? 1 : 0);
+  audio.playCombatImpact(weapon, tier);
+  audio.playComboStep(chain, 'hit');
+}
+
+function playRiderImpact(weapon: WeaponType, tier: CombatImpactTier, target: RiderRenderState, wp = getRiderWorldPos(target)): void {
+  playLandedImpact(weapon, tier, world.worldAbsToVfxLocal(wp.wx, wp.wy + 0.85, wp.ws, combatImpactPos), target.id);
+}
+
+function hitRelicWithMelee(weapon: WeaponType, point: THREE.Vector3, radius: number): number {
+  if (!relicManager.isActive()) return 0;
+  const damage = WEAPONS[weapon].damage;
+  const hit = relicManager.applyWeaponOrItemHit(point, radius, damage * 1.15, '#fde047');
+  if (hit.hitCount > 0) {
+    playLandedImpact(weapon, combatImpactTier(damage, hit.killCount > 0), point, undefined, hit.hitCount);
+  }
+  return hit.hitCount;
+}
+
+function playPickupChain(): void {
+  audio.playComboStep(combatFeel.addPickup(), 'pickup');
+}
+
+let localDamageCueCount = 0;
+function showLocalDamageDirection(awayX: number, awayS: number, strong = false): void {
+  // Camera-space bearing, corrected for the rectangular screen's conic gradient.
+  const camera = world.getVfxCamera();
+  const m = camera.matrixWorld.elements;
+  const right = -awayX * m[0] + awayS * m[2];
+  const forward = awayX * m[8] - awayS * m[10];
+  vfxHud.showDamageDirection(Math.atan2(right * camera.aspect, forward), strong);
+  world.flashCombatRider(player.state.id);
+  audio.cueDamageFocus();
+  localDamageCueCount++;
+}
+
+function showLocalDamageFrom(wx: number, ws: number, strong: boolean): void {
+  const p = getLocalPoseForVfx();
+  showLocalDamageDirection(p.wx - wx, signedTrackDelta(p.ws, ws), strong);
 }
 
 function testPointInHitZone(pos: THREE.Vector3, zone: AbilityHitZone): boolean {
@@ -4260,8 +4367,8 @@ function handleTrafficCarHorn(car: TrafficCar, distM: number, isLocalHazard: boo
 function handleLocalFootHitByCar(
   _car: TrafficCar,
   impactSpeed: number,
-  _dirX: number,
-  _dirS: number
+  dirX: number,
+  dirS: number
 ): void {
   const nowMs = performance.now();
   audio.playCrash();
@@ -4270,9 +4377,8 @@ function handleLocalFootHitByCar(
   lastTrafficHornSfxMs = nowMs;
 
   const safeSpeed = Math.max(4.5, Number.isFinite(impactSpeed) ? impactSpeed : 12);
-  world.triggerShake(Math.min(0.75, 0.36 + safeSpeed * 0.016), 0.32);
-  world.triggerFlash(0xff2a54, 0.34);
-  world.triggerChromaticPulse(0.48);
+  world.triggerShake(Math.min(0.62, 0.29 + safeSpeed * 0.012), 0.28);
+  showLocalDamageDirection(dirX, dirS, safeSpeed >= 14);
 
   const footS = onFoot.state.ws;
   const footLat = onFoot.state.wx - roadX(footS);
@@ -4445,20 +4551,23 @@ relicManager = new RelicLastStandManager(
       awardRelicCoins(amount);
     },
     onPlayerDamaged(amount: number, enemyPos: THREE.Vector3) {
+      if (!player.canTakeCombatHit()) return;
       const pose = getLocalPoseForVfx();
       const playerVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
-      const knockDir = playerVfx.x >= enemyPos.x ? 1 : -1;
-      const causedKo = player.applyExternalHit(amount, knockDir * 6.5, false);
+      const dx = playerVfx.x - enemyPos.x;
+      const ds = enemyPos.z - playerVfx.z;
+      const impulse = 4.5 / (Math.hypot(dx, ds) || 1);
+      const before = player.state.hp;
+      const causedKo = player.applyExternalHit(amount, (dx < 0 ? -1 : 1) * 6.5, false, canUseSoloCombatFeel());
+      showLocalDamageDirection(dx, ds, causedKo || amount >= 22);
       if (onFoot.state.active) {
-        onFoot.applyKnockback(knockDir * 4.5, 0, causedKo ? 5.6 : 3.2);
+        onFoot.applyKnockback(dx * impulse, ds * impulse, causedKo ? 5.6 : 3.2);
         world.triggerLocalHitReaction(causedKo || amount >= 22);
       }
-      audio.playHit(0, causedKo);
+      audio.playCombatImpact(0, combatImpactTier(amount, causedKo));
       audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
       world.triggerShake(causedKo ? 0.55 : 0.26, causedKo ? 0.3 : 0.18);
-      world.triggerFlash(0xff244f, causedKo ? 0.48 : 0.24);
-      world.triggerChromaticPulse(causedKo ? 0.65 : 0.3);
-      damageNumbers.spawnPlayerHit(playerVfx, amount);
+      damageNumbers.spawnPlayerHit(playerVfx, before - player.state.hp);
     },
     onPlayerHealed(amount: number, fullHeal?: boolean) {
       const mods = relicManager.getModifiers();
@@ -4478,7 +4587,25 @@ relicManager = new RelicLastStandManager(
       syncUpgradeModifiersToControllers(mods);
     },
     onAnnouncement(payload) {
-      vfxHud.announce(payload);
+      if (!/^(wave-clear|coop-clear|upgrade)-/.test(payload.key)) vfxHud.announce(payload);
+    },
+    onWaveClear(wave, coins) {
+      audio.playSkillSfx('relic_wave_clear');
+      vfxHud.showCombatNotice(getLang() === 'zh' ? `第 ${wave} 波肃清 · +${coins} 金币` : `Wave ${wave} cleared · +${coins} coins`, 'trophy');
+      world.getVfxContext().particles.emitBurst('spark', relicManager.getRelicPosition(), 22, {
+        color: 0xffdc8a, colorAlt: 0xa7f3d0, speedMin: 3, speedMax: 9,
+        upBias: 0.7, spread: 0.7, lifeMin: 0.32, lifeMax: 0.62, sizeMin: 0.13, sizeMax: 0.24,
+      });
+    },
+    onUpgradeSelected({ card }) {
+      if (!audio.playSkillSfx('relic_upgrade')) audio.playPickup();
+      const pose = getLocalPoseForVfx();
+      const at = world.worldAbsToVfxLocal(pose.wx, pose.wy + 0.35, pose.ws, combatImpactPos);
+      world.getVfxContext().particles.emitBurst('spark', at, 16, {
+        color: 0x9ef0ef, colorAlt: 0xffefb1, speedMin: 2.5, speedMax: 7,
+        upBias: 0.85, spread: 0.52, lifeMin: 0.3, lifeMax: 0.55, sizeMin: 0.11, sizeMax: 0.21,
+      });
+      vfxHud.showCombatNotice(getLang() === 'zh' ? `已强化：${card.titleZh}` : `Upgrade: ${card.titleEn}`, card.icon);
     },
     onEnemyDeathVfx(pos, archetype, isVolatile) {
       if (isVolatile || archetype === 'elite') {
@@ -4506,10 +4633,7 @@ relicManager = new RelicLastStandManager(
       }
     },
     onRelicDamagedVfx(pos, _amount, critical) {
-      world.triggerShake(critical ? 0.42 : 0.2, 0.22);
-      if (critical) {
-        world.triggerFlash(0xff244f, 0.32);
-      }
+      world.triggerShake(critical ? 0.35 : 0.16, 0.18);
       const ctx = world.getVfxContext();
       ctx.particles.emitBurst('spark', pos, 12, {
         color: 0x4cecff,
@@ -4525,15 +4649,7 @@ relicManager = new RelicLastStandManager(
       });
     },
     onStateChange(snapshot: RelicStateSnapshot) {
-      const wasUpgrading = vfxHud.isModalOpen();
       vfxHud.syncRelicState(snapshot);
-      if (snapshot.phase === 'upgrading' && !wasUpgrading) {
-        audio.playSkillSfx('relic_wave_clear');
-      }
-      if (snapshot.phase === 'upgrading' || snapshot.phase === 'gameover') {
-        clearHeldInputs();
-        exitPointerLockSafe();
-      }
     },
     onCoopEmit(ev) {
       mqtt.publishRelicEvent(ev);
@@ -4668,8 +4784,12 @@ function castLocalAbility(
     return false;
   }
 
-  // Regular highway riding requires nitro energy so melee/near-miss/wheelie fuels ultimates;
-  // Relic Last Stand & On-Foot Build modes remain free-cast!
+  if (!opts?.ignoreNitroCost && combatFeel.overheated) {
+    vfxHud.showCombatNotice(getLang() === 'zh' ? '技能过热，冷却后再放' : 'Skills overheated — wait for cooling', 'warning');
+    return false;
+  }
+
+  // Highway still spends nitro; off-road and Relic casts only build heat.
   const needsHighwayNitro =
     !relicManager.isActive() &&
     !onFoot.state.active &&
@@ -4697,6 +4817,7 @@ function castLocalAbility(
   );
   if (!castParams) return false;
   guideSkillCastCount++;
+  if (!opts?.ignoreNitroCost) combatFeel.addHeat(ABILITY_BY_ID[id].baseDamage);
 
   if (needsHighwayNitro) {
     player.state.nitro = Math.max(0, player.state.nitro - HIGHWAY_SKILL_NITRO_COST);
@@ -4909,6 +5030,7 @@ function startRelicMode(): void {
   }
 
   resetStreetPursuit();
+  resetCombatFlow();
   const pose = getLocalPoseForVfx();
   const site = findOffRoadMeadowRelicSite(pose.wx, pose.ws);
 
@@ -5021,22 +5143,12 @@ vfxHud = new VfxCombatHud({
     }
   },
   onPickUpgrade(id: string) {
-    const res = relicManager.selectUpgrade(id);
-    if (!res) {
-      const direct = relicManager.getUpgradeSystem().applyUpgrade(id);
-      if (direct) {
-        syncUpgradeModifiersToControllers(direct.modifiers);
-        if (direct.instantPlayerHealFull) {
-          player.state.hp = player.getMaxHp();
-        }
-      }
-    }
-    if (!audio.playSkillSfx('relic_upgrade')) {
-      audio.playPickup();
-    }
+    audio.unlock();
+    relicManager.selectUpgrade(id);
   },
   onRetryRelic() {
     audio.unlock();
+    resetCombatFlow();
     relicManager.retry();
     if (!audio.playSkillSfx('relic_start')) {
       audio.playSpawnChime();
@@ -5066,8 +5178,9 @@ syncHudState();
 world.setAbilityHitHandler((zone: AbilityHitZone) => {
   const spec = ABILITY_BY_ID[zone.abilityId];
 
-  // 1. Open-World Relic: Last Stand PvE horde combat
-  relicManager.applyAbilityHitZone(zone);
+  // Periodic damage keeps numbers and color feedback without farming the combo meter.
+  const relicHits = relicManager.applyAbilityHitZone(zone);
+  let comboHits = zone.isLocal && !zone.isDot ? relicHits.hitCount : 0;
 
   // 2. Healing abilities (e.g. Worldroot Bloom) heal local player & spawn floating green number
   if (zone.healAmount && zone.healAmount > 0 && zone.isLocal) {
@@ -5093,6 +5206,7 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
     const wp = getRiderWorldPos(target);
     world.worldAbsToVfxLocal(wp.wx, wp.wy, wp.ws, _vfxEntityTmp);
     if (!testPointInHitZone(_vfxEntityTmp, zone)) continue;
+    if (zone.isLocal && !zone.isDot && target.invulnTimer <= 0 && target.turboShieldTimer <= 0) comboHits++;
 
     const dmg = Math.max(4, Math.round(zone.damage * (zone.isDot ? 0.52 : 0.88)));
     const outward = _vfxEntityTmp.x >= zone.center.x ? 1 : -1;
@@ -5162,6 +5276,8 @@ world.setAbilityHitHandler((zone: AbilityHitZone) => {
       isDot: zone.isDot,
     });
   }
+
+  if (comboHits > 0) audio.playComboStep(combatFeel.addHits(comboHits), 'hit');
 
   // 4. Crossing Animals scatter on primary bursts (traffic cars handled by abilitySystem.onTrafficEffect)
   if (!zone.isDot) {
@@ -5289,22 +5405,19 @@ handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
     return;
   }
 
-  if (ev.t === 'skill_hit' && ev.to === mqtt.clientId) {
+  if (ev.t === 'skill_hit' && ev.to === mqtt.clientId && player.canTakeCombatHit()) {
     const dmg = Math.max(4, Math.round(ev.dmg ?? spec.baseDamage * 0.7));
     const knockX = ev.knockX ?? 10;
-    const causedKo = player.applyExternalHit(dmg, knockX, Boolean(ev.ko));
-    const isKo = causedKo || Boolean(ev.ko);
+    const isKo = player.applyExternalHit(dmg, knockX, Boolean(ev.ko));
+    showLocalDamageFrom(ev.ox, ev.oz, isKo || dmg >= 38);
     if (onFoot.state.active) {
       onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.4 : 4.2);
       world.triggerLocalHitReaction(isKo || dmg >= 25);
     }
-    hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
-    audio.playHit(2, isKo);
+    audio.playCombatImpact(2, combatImpactTier(dmg, isKo));
     audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
     if (isKo) audio.playCrash();
-    world.triggerShake(isKo ? 0.68 : 0.36, isKo ? 0.38 : 0.22);
-    world.triggerFlash(spec.accentHex, isKo ? 0.55 : 0.32);
-    world.triggerChromaticPulse(isKo ? 0.85 : 0.45);
+    world.triggerShake(isKo ? 0.58 : 0.28, isKo ? 0.3 : 0.18);
     const pose = getLocalPoseForVfx();
     const playerVfx = world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, _vfxOriginTmp);
     damageNumbers.spawnPlayerHit(playerVfx, dmg);
@@ -5337,6 +5450,7 @@ const PREVENT_DEFAULT_CODES = new Set([
 
 window.addEventListener('keydown', (e: KeyboardEvent) => {
   if (isUiBlockingGameplay()) return;
+  if (vfxHud.handleUpgradeShortcut(e)) return;
 
   if (PREVENT_DEFAULT_CODES.has(e.code)) {
     e.preventDefault();
@@ -5344,6 +5458,10 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 
   pressedKeys.add(e.code);
   if (e.repeat) return;
+  if (e.code === 'Space') {
+    if (onFoot.state.active) pendingFootJump = true;
+    else pendingRideWheelie = true;
+  }
 
   // Emote Wheel open: Esc / B closes cleanly, 1-8 quick-pick an emote
   if (emoteWheel.isOpen()) {
@@ -5568,6 +5686,12 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   }
 
   switch (e.code) {
+    case 'KeyJ':
+      player.queueAttack(1);
+      break;
+    case 'KeyK':
+      player.queueAttack(2);
+      break;
     case 'KeyE':
       handleContextInteract();
       break;
@@ -5721,13 +5845,13 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     touchModeActive = true;
     const fracX = e.clientX / Math.max(1, window.innerWidth);
     if (fracX < 0.42) {
-      player.triggerAttack(1, combatTargets);
+      player.queueAttack(1);
       hud.flashTapAttack('left');
     } else if (fracX > 0.58) {
-      player.triggerAttack(2, combatTargets);
+      player.queueAttack(2);
       hud.flashTapAttack('right');
     } else {
-      player.triggerAttack(0, combatTargets);
+      player.queueAttack(0);
       hud.flashTapAttack(player.state.attackSide === 1 ? 'left' : 'right');
     }
     return;
@@ -5735,10 +5859,10 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
 
   // Desktop Riding: PUBG PC LMB = smart primary melee, RMB = right melee, MMB = quick-cast GLSL skill
   if (e.button === 0) {
-    player.triggerAttack(0, combatTargets);
+    player.queueAttack(0);
     hud.flashTapAttack(player.state.attackSide === 1 ? 'left' : 'right');
   } else if (e.button === 2) {
-    player.triggerAttack(2, combatTargets);
+    player.queueAttack(2);
     hud.flashTapAttack('right');
   } else if (e.button === 1) {
     // Middle-click while riding: instant quick-cast currently selected GLSL skill!
@@ -5854,6 +5978,8 @@ if (typeof ResizeObserver !== 'undefined') {
 
 function syncInputState(): void {
   if (isUiBlockingGameplay()) {
+    pendingRideWheelie = false;
+    player.clearAttackBuffer();
     inputState.throttle = false;
     inputState.brake = false;
     inputState.left = false;
@@ -5880,7 +6006,8 @@ function syncInputState(): void {
   inputState.analogSteer = touchState.analogSteer !== null ? touchState.analogSteer : (gyroSteer ?? 0);
   inputState.nitro =
     pressedKeys.has('ShiftLeft') || pressedKeys.has('ShiftRight') || touchState.nitro;
-  inputState.wheelie = pressedKeys.has('Space') || touchState.wheelie;
+  inputState.wheelie = pressedKeys.has('Space') || touchState.wheelie || pendingRideWheelie;
+  pendingRideWheelie = false;
   inputState.attackLeft = pressedKeys.has('KeyJ') || touchState.attackLeft;
   inputState.attackRight = pressedKeys.has('KeyK') || touchState.attackRight;
   inputState.attackAuto = touchState.attackAuto;
@@ -7133,9 +7260,284 @@ document.addEventListener('visibilitychange', () => {
     prevPerfMs = performance.now();
     perfWindowStartMs = prevPerfMs;
     perfFrameCount = 0;
+    simulationClock.reset();
+    motionInterpolation.reset();
     scheduleNextFrame();
   }
 });
+
+function syncRiderLists(remoteRiders: readonly RiderRenderState[]): void {
+  combatTargets.length = 0;
+  for (const rider of remoteRiders) combatTargets.push(rider);
+  for (const bot of currentBots) combatTargets.push(bot);
+  allRiders.length = 0;
+  allRiders.push(player.state, ...combatTargets);
+}
+
+const renderRiders: RiderRenderState[] = [];
+let avatarsPrepared = false;
+let abilitiesWarmed = false;
+let warmupTurn = 0;
+
+function stepBootWarmup(): void {
+  if (!bootLoader.isLoading()) return;
+  if (!abilitiesWarmed && (avatarsPrepared || warmupTurn++ % 2 === 0)) {
+    abilitiesWarmed = abilitySystem.warmupFrame(world.precompileVfx);
+  } else if (!avatarsPrepared) {
+    avatarsPrepared = world.warmupFrame(player.state.avatarIdx);
+  }
+  if (avatarsPrepared && abilitiesWarmed) bootLoader.reportSceneWarmed();
+}
+
+function stepSimulation(
+  nowUtcSec: number,
+  timeSec: number,
+  remoteRiders: readonly RiderRenderState[],
+  nearbyRealCount: number,
+  solo: boolean
+): void {
+  const dt = FIXED_STEP_SEC;
+  syncLocalOnFootToPlayerState();
+  motionInterpolation.capture(player.state, onFoot.state, currentBots, currentTraffic);
+  if (combatFeel.consumeHitstop(solo)) return;
+  // Lane phases and crossing schedules use the same UTC clock on every client.
+  const hpBefore = player.state.hp;
+  const cuesBefore = localDamageCueCount;
+  syncInputState();
+  const simOriginS = onFoot.state.active ? onFoot.state.ws : player.state.s;
+
+  // Collect pedestrian & slow-rider hazards for natural highway car horns & caution braking
+  trafficHazardsBuf.length = 0;
+  if (onFoot.state.active) {
+    trafficHazardsBuf.push({
+      wx: onFoot.state.wx,
+      ws: onFoot.state.ws,
+      isLocal: true,
+      speed: onFoot.state.moveSpeed,
+    });
+  } else if (!player.state.crashed && Math.abs(player.state.speed) < 6.0) {
+    const pPose = player.getWorldPose();
+    trafficHazardsBuf.push({
+      wx: pPose.wx,
+      ws: pPose.ws,
+      isLocal: true,
+      speed: Math.abs(player.state.speed),
+    });
+  }
+  for (let i = 0; i < currentBots.length; i++) {
+    const b = currentBots[i];
+    if (b.onFoot && b.footWx !== undefined && b.footWs !== undefined) {
+      trafficHazardsBuf.push({
+        wx: b.footWx,
+        ws: b.footWs,
+        isLocal: false,
+        speed: 0,
+      });
+    }
+  }
+  for (let i = 0; i < remoteRiders.length; i++) {
+    const r = remoteRiders[i];
+    if (r.onFoot && r.footWx !== undefined && r.footWs !== undefined) {
+      trafficHazardsBuf.push({
+        wx: r.footWx,
+        ws: r.footWs,
+        isLocal: false,
+        speed: 0,
+      });
+    }
+  }
+
+  currentTraffic = traffic.update(
+    simOriginS,
+    nowUtcSec,
+    dt,
+    voxels,
+    handleVehicleVoxelImpact,
+    trafficHazardsBuf,
+    handleTrafficCarHorn
+  );
+  currentBots = ai.update(
+    dt,
+    player.state,
+    currentTraffic,
+    nearbyRealCount,
+    handleBotHitPlayer,
+    items.visuals.crates,
+    voxels,
+    handleVehicleVoxelImpact,
+    aiOpenWorldCtx,
+    solo
+  );
+
+  syncRiderLists(remoteRiders);
+
+  if (!onFoot.state.active && player.state.freeRoam) {
+    const bikePose = player.getWorldPose();
+    collectNearbyStaticObstacles(bikePose.wx, bikePose.ws, 24, nearbyRideObsBuf);
+  } else {
+    nearbyRideObsBuf.length = 0;
+  }
+
+  player.update(
+    dt,
+    combatTargets,
+    currentTraffic,
+    playerCallbacks,
+    traffic.getFallenCargo(),
+    weather.physics,
+    voxels,
+    nearbyRideObsBuf,
+    solo
+  );
+
+  // Step Minecraft-style On-Foot movement & raycasting when dismounted
+  if (onFoot.state.active) {
+    const blocked = isUiBlockingGameplay();
+    const keyFwd =
+      (pressedKeys.has('KeyW') ? 1 : 0) - (pressedKeys.has('KeyS') ? 1 : 0);
+    const keyStrafe =
+      (pressedKeys.has('KeyD') ? 1 : 0) - (pressedKeys.has('KeyA') ? 1 : 0);
+    const keyTurnYaw =
+      ((pressedKeys.has('ArrowLeft') ? 1 : 0) - (pressedKeys.has('ArrowRight') ? 1 : 0)) *
+      2.15 *
+      dt;
+    const keyTurnPitch =
+      ((pressedKeys.has('ArrowUp') ? 1 : 0) - (pressedKeys.has('ArrowDown') ? 1 : 0)) *
+      1.65 *
+      dt;
+
+    footInputBuf.forward = blocked
+      ? 0
+      : keyFwd !== 0
+        ? keyFwd
+        : footTouchState.forward;
+    footInputBuf.strafe = blocked
+      ? 0
+      : keyStrafe !== 0
+        ? keyStrafe
+        : footTouchState.strafe;
+    footInputBuf.jump = !blocked && (pressedKeys.has('Space') || footTouchState.jump || mobileJumpHoldSec > 0);
+    footInputBuf.jumpPressed = !blocked && (pendingFootJump || mobileJumpPressedPulse);
+    pendingFootJump = mobileJumpPressedPulse = false;
+    mobileJumpHoldSec = Math.max(0, mobileJumpHoldSec - dt);
+    footInputBuf.sprint =
+      !blocked &&
+      (pressedKeys.has('ShiftLeft') || pressedKeys.has('ShiftRight') || footTouchState.sprint);
+    footInputBuf.lookYawDelta = blocked ? 0 : pendingLookYaw + keyTurnYaw;
+    footInputBuf.lookPitchDelta = blocked ? 0 : pendingLookPitch + keyTurnPitch;
+    pendingLookYaw = 0;
+    pendingLookPitch = 0;
+
+    collectNearbyStaticObstacles(onFoot.state.wx, onFoot.state.ws, 18, nearbyFootObsBuf);
+    onFoot.update(
+      dt,
+      footInputBuf,
+      voxels,
+      {
+        onFootstep: (sprinting, surface) => audio.playFootstep(sprinting, surface),
+        onJump: (sprinting) => audio.playJump(sprinting),
+        onLand: (impactSpeed, surface) =>
+          audio.playLand(impactSpeed, surface, getLocalVoiceAvatarIdx()),
+      },
+      {
+        trafficCars: traffic.getCars(),
+        otherRiders: combatTargets,
+        staticObstacles: nearbyFootObsBuf,
+        onHitByCar: handleLocalFootHitByCar,
+      }
+    );
+    stepFootMelee(dt, blocked);
+  } else {
+    pendingLookYaw = pendingLookPitch = 0;
+    pendingFootJump = false;
+    footMeleeBuffer = footMeleeContact = onFootMeleeCooldown = 0;
+  }
+  syncLocalOnFootToPlayerState();
+
+  // Crossing village animals on the Chinese National Highway (only hit when riding on road)
+  currentAnimals = animals.update(
+    dt,
+    player.state.s,
+    player.state.x,
+    player.state.y,
+    player.state.speed,
+    player.state.crashed || Boolean(player.state.freeRoam) || onFoot.state.active,
+    player.state.invulnTimer > 0,
+    player.state.turboShieldTimer > 0,
+    animalCallbacks,
+    nowUtcSec
+  );
+
+  // Chinese Gas Station ("中国加油") drive-by right-shoulder nitro bonus (+25% N2O, 12s cooldown)
+  if (gasRefillCooldown > 0) {
+    gasRefillCooldown = Math.max(0, gasRefillCooldown - dt);
+  } else if (!player.state.crashed && player.state.x > 5.2) {
+    for (let i = 0; i < GAS_STATION_STOPS.length; i++) {
+      if (Math.abs(signedTrackDelta(GAS_STATION_STOPS[i], player.state.s)) < 12.0) {
+        gasRefillCooldown = 12.0;
+        player.state.nitro = Math.min(100, player.state.nitro + 25);
+        audio.playFuelChime();
+        playPickupChain();
+        spawnParticlePreset('nitro', player.state.s, player.state.x, 0.7, player.state.speed * 0.4);
+        hud.showToast(t('fuelToast'), 'cyan', 'fuel');
+        hud.pushBroadcast(t('fuelFeed', { name: player.state.name }), 'cyan', 'fuel');
+        break;
+      }
+    }
+  }
+
+  // Detect lap completion across 2400m cyclic circuit
+  const curLap = getLapNumber(player.state.s);
+  if (curLap > lastLap) {
+    lastLap = curLap;
+    audio.playLapComplete();
+    const lapLabel = t('lapToast', { lap: curLap });
+    hud.showToast(`${lapLabel} +200 金币`, 'gold', 'flag');
+    hud.pushBroadcast(`${player.state.name} ${lapLabel}`, 'gold', 'flag');
+    awardRaceCoins('lap', 200);
+  }
+
+  items.update(dt, player.state, combatTargets, allRiders, itemCallbacks, currentTraffic);
+  const outcome = streetPursuit.update(dt, player.state);
+  if (streetPursuit.dragDirection) {
+    player.applyPoliceDrag(dt * 0.48, streetPursuit.dragDirection * 4.5);
+  }
+  if (outcome === 'escaped') {
+    audio.playLapComplete();
+    hud.showToast(t('pursuitEscaped'), 'cyan', 'item_police');
+  } else if (outcome) {
+    if (outcome === 'busted') player.state.speed = Math.min(player.state.speed, 11);
+    items.clearPoliceCounterTargets();
+    hud.showToast(t(outcome === 'busted' ? 'pursuitBusted' : 'pursuitCrash'), 'red', 'item_police');
+  }
+
+  const vfxPose = getLocalPoseForVfx();
+  if (
+    !relicManager.isActive() &&
+    world.getVfxAnchorDistance(vfxPose.wx, vfxPose.ws) > 450
+  ) {
+    world.recenterVfxAnchor(vfxPose.wx, vfxPose.wy, vfxPose.ws);
+    damageNumbers.clear();
+  }
+  abilitySystem.update(dt, timeSec);
+  const playerVfxPos = world.worldAbsToVfxLocal(vfxPose.wx, vfxPose.wy, vfxPose.ws, _vfxOriginTmp);
+  _vfxCamTmp.copy(world.getVfxCamera().position).sub(world.vfxWorldRoot.position);
+  relicManager.update(
+    dt,
+    timeSec,
+    playerVfxPos,
+    !player.state.crashed && player.state.hp > 0,
+    (vx, vz) => world.getVfxGroundY(vx, vz),
+    _vfxCamTmp
+  );
+
+  resourceNodes.update(dt, vfxPose.wx, vfxPose.ws);
+  if (solo && hpBefore > 0 && player.state.hp <= 0) relicManager.recordSoloPlayerKo();
+  // Ambient collision damage written directly by driving physics has no attacker event.
+  if (player.state.hp < hpBefore && cuesBefore === localDamageCueCount) {
+    showLocalDamageDirection(-vfxPose.fwdX, vfxPose.fwdZ, player.state.crashed);
+  }
+}
 
 function frame(nowPerfMs: number): void {
   rafId = null;
@@ -7146,8 +7548,7 @@ function frame(nowPerfMs: number): void {
   prevPerfMs = nowPerfMs;
   const dt = rawDt > 0.05 ? 0.05 : rawDt < 0.0001 ? 0.0001 : rawDt;
   const timeSec = nowPerfMs / 1000;
-
-  syncInputState();
+  stepBootWarmup();
 
   // 1. Advance smooth remote rider snapshot interpolation before local combat/AI queries
   mqtt.stepRemote(nowPerfMs, dt);
@@ -7169,428 +7570,205 @@ function frame(nowPerfMs: number): void {
   }
 
   const nowUtcMs = Date.now();
-  const nowUtcSec = nowUtcMs * 0.001;
   weather.update(dt, weatherCallbacks, nowUtcMs);
+  combatFeel.update(Math.max(0, rawDt));
 
-  // 2. Step gameplay simulation (pauses briefly during 42ms melee hitstop)
-  if (hitstopTimer > 0) {
-    hitstopTimer = Math.max(0, hitstopTimer - dt);
-    syncLocalOnFootToPlayerState();
-    mqtt.publishLocal(player.state, nowPerfMs);
+  const solo = canUseSoloCombatFeel();
+  simulationClock.advance(rawDt, solo && hud.isWeaponWheelOpen() ? WEAPON_WHEEL_TIME_SCALE : 1);
+  while (simulationClock.takeStep()) {
+    const remaining = simulationClock.pendingSeconds;
+    stepSimulation(nowUtcMs * 0.001 - remaining, timeSec - remaining, remoteRiders, nearbyRealCount, solo);
+  }
+  syncLocalOnFootToPlayerState();
+  syncRiderLists(remoteRiders);
+  mqtt.publishLocal(player.state, nowPerfMs);
+  if (sessionPersistenceReady && nowPerfMs - lastSessionAutosaveMs >= 1500) saveCurrentSessionState();
+
+  // Interactive New Player Onboarding Guide (auto-starts after boot loader dismissal)
+  stepOnboardingGuide(nowPerfMs);
+
+  // Blueprint placement stays batched per paint; the world objects tick at 60 Hz.
+  stepPendingBuildQueue();
+  const curPose = onFoot.state.active
+    ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
+    : player.getWorldPose();
+  serverClient.sendPlayerPosition(curPose.wx, curPose.wy, curPose.ws, onFoot.state.active);
+
+  // Active Navigation Waypoint distance, relative compass angle & arrival detection
+  if (navTarget) {
+    const dx = navTarget.wx - curPose.wx;
+    const ds = signedTrackDelta(navTarget.ws, curPose.ws);
+    const dist = Math.hypot(dx, ds);
+    if (dist < 8.5) {
+      const arrivedName = navTarget.name;
+      navTarget = null;
+      hud.setNavigationHud(null);
+      audio.playFuelChime();
+      hud.showToast(t('navArrivedToast', { label: arrivedName }), 'gold', 'flag');
+    } else {
+      const fwdX = -Math.sin(curPose.yaw);
+      const fwdS = Math.cos(curPose.yaw);
+      const rightX = Math.cos(curPose.yaw);
+      const rightS = Math.sin(curPose.yaw);
+      const dotFwd = dx * fwdX + ds * fwdS;
+      const dotRight = dx * rightX + ds * rightS;
+      hud.setNavigationHud({
+        name: navTarget.name,
+        distanceM: dist,
+        relativeAngleRad: Math.atan2(dotRight, dotFwd),
+      });
+    }
+  }
+
+  // Hide race/track HUD automatically after leaving the highway for 10 continuous seconds
+  const isOffTrackNow = Boolean(player.state.freeRoam || onFoot.state.active);
+  if (isOffTrackNow) {
+    offTrackElapsedSec += dt;
+    if (offTrackElapsedSec >= 10.0 && !trackInfoHidden) {
+      trackInfoHidden = true;
+      hud.setTrackInfoHidden(true);
+      hud.showToast(t('offTrackQuietToast'), 'cyan', 'map');
+    }
   } else {
-    const simOriginS = onFoot.state.active ? onFoot.state.ws : player.state.s;
-
-    // Collect pedestrian & slow-rider hazards for natural highway car horns & caution braking
-    trafficHazardsBuf.length = 0;
-    if (onFoot.state.active) {
-      trafficHazardsBuf.push({
-        wx: onFoot.state.wx,
-        ws: onFoot.state.ws,
-        isLocal: true,
-        speed: onFoot.state.moveSpeed,
-      });
-    } else if (!player.state.crashed && Math.abs(player.state.speed) < 6.0) {
-      const pPose = player.getWorldPose();
-      trafficHazardsBuf.push({
-        wx: pPose.wx,
-        ws: pPose.ws,
-        isLocal: true,
-        speed: Math.abs(player.state.speed),
-      });
+    offTrackElapsedSec = 0;
+    if (trackInfoHidden) {
+      trackInfoHidden = false;
+      hud.setTrackInfoHidden(false);
     }
-    for (let i = 0; i < currentBots.length; i++) {
-      const b = currentBots[i];
-      if (b.onFoot && b.footWx !== undefined && b.footWs !== undefined) {
-        trafficHazardsBuf.push({
-          wx: b.footWx,
-          ws: b.footWs,
-          isLocal: false,
-          speed: 0,
-        });
-      }
+  }
+
+  // Live WorldMapModal, PlayersModal & HUD Minimap refresh
+  if (worldMapModal.isOpen() || playersModal.isOpen()) {
+    mapUiRefreshAccum += dt;
+    if (mapUiRefreshAccum >= 0.16) {
+      mapUiRefreshAccum = 0;
+      const snap = buildWorldMapSnapshot(remoteRiders);
+      if (worldMapModal.isOpen()) worldMapModal.updateData(snap);
+      if (playersModal.isOpen()) playersModal.updateData(snap);
     }
-    for (let i = 0; i < remoteRiders.length; i++) {
-      const r = remoteRiders[i];
-      if (r.onFoot && r.footWx !== undefined && r.footWs !== undefined) {
-        trafficHazardsBuf.push({
-          wx: r.footWx,
-          ws: r.footWs,
-          isLocal: false,
-          speed: 0,
-        });
-      }
+    mapNetRefreshAccum += dt;
+    if (mapNetRefreshAccum >= 4.0) {
+      mapNetRefreshAccum = 0;
+      void refreshMapAndIntruders();
     }
-
-    currentTraffic = traffic.update(
-      simOriginS,
-      nowUtcSec,
-      dt,
-      voxels,
-      handleVehicleVoxelImpact,
-      trafficHazardsBuf,
-      handleTrafficCarHorn
-    );
-    currentBots = ai.update(
-      dt,
-      player.state,
-      currentTraffic,
-      nearbyRealCount,
-      handleBotHitPlayer,
-      items.visuals.crates,
-      voxels,
-      handleVehicleVoxelImpact,
-      aiOpenWorldCtx
-    );
-
-    combatTargets.length = 0;
-    for (let i = 0; i < remoteRiders.length; i++) {
-      combatTargets.push(remoteRiders[i]);
-    }
-    for (let i = 0; i < currentBots.length; i++) {
-      combatTargets.push(currentBots[i]);
-    }
-
-    if (!onFoot.state.active && player.state.freeRoam) {
-      const bikePose = player.getWorldPose();
-      collectNearbyStaticObstacles(bikePose.wx, bikePose.ws, 24, nearbyRideObsBuf);
-    } else {
-      nearbyRideObsBuf.length = 0;
-    }
-
-    player.update(
-      dt,
-      combatTargets,
-      currentTraffic,
-      playerCallbacks,
-      traffic.getFallenCargo(),
-      weather.physics,
-      voxels,
-      nearbyRideObsBuf
-    );
-
-    // Step Minecraft-style On-Foot movement & raycasting when dismounted
-    if (onFoot.state.active) {
-      if (onFootMeleeCooldown > 0) {
-        onFootMeleeCooldown = Math.max(0, onFootMeleeCooldown - dt);
-      }
-      const blocked = isUiBlockingGameplay();
-      const keyFwd =
-        (pressedKeys.has('KeyW') ? 1 : 0) - (pressedKeys.has('KeyS') ? 1 : 0);
-      const keyStrafe =
-        (pressedKeys.has('KeyD') ? 1 : 0) - (pressedKeys.has('KeyA') ? 1 : 0);
-      const keyTurnYaw =
-        ((pressedKeys.has('ArrowLeft') ? 1 : 0) - (pressedKeys.has('ArrowRight') ? 1 : 0)) *
-        2.15 *
-        dt;
-      const keyTurnPitch =
-        ((pressedKeys.has('ArrowUp') ? 1 : 0) - (pressedKeys.has('ArrowDown') ? 1 : 0)) *
-        1.65 *
-        dt;
-
-      footInputBuf.forward = blocked
-        ? 0
-        : keyFwd !== 0
-          ? keyFwd
-          : footTouchState.forward;
-      footInputBuf.strafe = blocked
-        ? 0
-        : keyStrafe !== 0
-          ? keyStrafe
-          : footTouchState.strafe;
-      footInputBuf.jump = !blocked && (pressedKeys.has('Space') || footTouchState.jump);
-      footInputBuf.sprint =
-        !blocked &&
-        (pressedKeys.has('ShiftLeft') || pressedKeys.has('ShiftRight') || footTouchState.sprint);
-      footInputBuf.lookYawDelta = blocked ? 0 : pendingLookYaw + keyTurnYaw;
-      footInputBuf.lookPitchDelta = blocked ? 0 : pendingLookPitch + keyTurnPitch;
-      pendingLookYaw = 0;
-      pendingLookPitch = 0;
-
-      collectNearbyStaticObstacles(onFoot.state.wx, onFoot.state.ws, 18, nearbyFootObsBuf);
-      onFoot.update(
-        dt,
-        footInputBuf,
-        voxels,
-        {
-          onFootstep: (sprinting, surface) => audio.playFootstep(sprinting, surface),
-          onJump: (sprinting) => audio.playJump(sprinting),
-          onLand: (impactSpeed, surface) =>
-            audio.playLand(impactSpeed, surface, getLocalVoiceAvatarIdx()),
-        },
-        {
-          trafficCars: traffic.getCars(),
-          otherRiders: combatTargets,
-          staticObstacles: nearbyFootObsBuf,
-          onHitByCar: handleLocalFootHitByCar,
-        }
-      );
-    } else {
-      pendingLookYaw = 0;
-      pendingLookPitch = 0;
-    }
-
-    // Publish post-simulation local pose immediately (eliminates 1-frame outbound latency)
-    syncLocalOnFootToPlayerState();
-    mqtt.publishLocal(player.state, nowPerfMs);
-    if (sessionPersistenceReady && nowPerfMs - lastSessionAutosaveMs >= 1500) {
-      saveCurrentSessionState();
-    }
-
-    // Crossing village animals on the Chinese National Highway (only hit when riding on road)
-    currentAnimals = animals.update(
-      dt,
-      player.state.s,
-      player.state.x,
-      player.state.y,
-      player.state.speed,
-      player.state.crashed || Boolean(player.state.freeRoam) || onFoot.state.active,
-      player.state.invulnTimer > 0,
-      player.state.turboShieldTimer > 0,
-      animalCallbacks,
-      nowUtcSec
-    );
-
-    // Chinese Gas Station ("中国加油") drive-by right-shoulder nitro bonus (+25% N2O, 12s cooldown)
-    if (gasRefillCooldown > 0) {
-      gasRefillCooldown = Math.max(0, gasRefillCooldown - dt);
-    } else if (!player.state.crashed && player.state.x > 5.2) {
-      for (let i = 0; i < GAS_STATION_STOPS.length; i++) {
-        if (Math.abs(signedTrackDelta(GAS_STATION_STOPS[i], player.state.s)) < 12.0) {
-          gasRefillCooldown = 12.0;
-          player.state.nitro = Math.min(100, player.state.nitro + 25);
-          audio.playFuelChime();
-          spawnParticlePreset('nitro', player.state.s, player.state.x, 0.7, player.state.speed * 0.4);
-          hud.showToast(t('fuelToast'), 'cyan', 'fuel');
-          hud.pushBroadcast(t('fuelFeed', { name: player.state.name }), 'cyan', 'fuel');
-          break;
-        }
-      }
-    }
-
-    // Detect lap completion across 2400m cyclic circuit
-    const curLap = getLapNumber(player.state.s);
-    if (curLap > lastLap) {
-      lastLap = curLap;
-      audio.playLapComplete();
-      const lapLabel = t('lapToast', { lap: curLap });
-      hud.showToast(`${lapLabel} +200 金币`, 'gold', 'flag');
-      hud.pushBroadcast(`${player.state.name} ${lapLabel}`, 'gold', 'flag');
-      awardRaceCoins('lap', 200);
-    }
-
-    // Interactive New Player Onboarding Guide (auto-starts after boot loader dismissal)
-    stepOnboardingGuide(nowPerfMs);
-
-    // Step queued AI / blueprint block placement & natural resource nodes
-    stepPendingBuildQueue();
-    const curPose = onFoot.state.active
-      ? { wx: onFoot.state.wx, wy: onFoot.state.wy, ws: onFoot.state.ws, yaw: onFoot.state.yaw }
-      : player.getWorldPose();
-    resourceNodes.update(dt, curPose.wx, curPose.ws);
-    serverClient.sendPlayerPosition(curPose.wx, curPose.wy, curPose.ws, onFoot.state.active);
-
-    // Active Navigation Waypoint distance, relative compass angle & arrival detection
-    if (navTarget) {
-      const dx = navTarget.wx - curPose.wx;
-      const ds = signedTrackDelta(navTarget.ws, curPose.ws);
-      const dist = Math.hypot(dx, ds);
-      if (dist < 8.5) {
-        const arrivedName = navTarget.name;
-        navTarget = null;
-        hud.setNavigationHud(null);
-        audio.playFuelChime();
-        hud.showToast(t('navArrivedToast', { label: arrivedName }), 'gold', 'flag');
-      } else {
-        const fwdX = -Math.sin(curPose.yaw);
-        const fwdS = Math.cos(curPose.yaw);
-        const rightX = Math.cos(curPose.yaw);
-        const rightS = Math.sin(curPose.yaw);
-        const dotFwd = dx * fwdX + ds * fwdS;
-        const dotRight = dx * rightX + ds * rightS;
-        hud.setNavigationHud({
-          name: navTarget.name,
-          distanceM: dist,
-          relativeAngleRad: Math.atan2(dotRight, dotFwd),
-        });
-      }
-    }
-
-    // Hide race/track HUD automatically after leaving the highway for 10 continuous seconds
-    const isOffTrackNow = Boolean(player.state.freeRoam || onFoot.state.active);
-    if (isOffTrackNow) {
-      offTrackElapsedSec += dt;
-      if (offTrackElapsedSec >= 10.0 && !trackInfoHidden) {
-        trackInfoHidden = true;
-        hud.setTrackInfoHidden(true);
-        hud.showToast(t('offTrackQuietToast'), 'cyan', 'map');
-      }
-    } else {
-      offTrackElapsedSec = 0;
-      if (trackInfoHidden) {
-        trackInfoHidden = false;
-        hud.setTrackInfoHidden(false);
-      }
-    }
-
-    // Live WorldMapModal, PlayersModal & HUD Minimap refresh
-    if (worldMapModal.isOpen() || playersModal.isOpen()) {
-      mapUiRefreshAccum += dt;
-      if (mapUiRefreshAccum >= 0.16) {
-        mapUiRefreshAccum = 0;
-        const snap = buildWorldMapSnapshot(remoteRiders);
-        if (worldMapModal.isOpen()) worldMapModal.updateData(snap);
-        if (playersModal.isOpen()) playersModal.updateData(snap);
-      }
-      mapNetRefreshAccum += dt;
-      if (mapNetRefreshAccum >= 4.0) {
-        mapNetRefreshAccum = 0;
-        void refreshMapAndIntruders();
-      }
-    } else {
-      mapUiRefreshAccum += dt;
-      if (mapUiRefreshAccum >= 0.066) {
-        mapUiRefreshAccum = 0;
-        const rivalDots: MinimapRivalDot[] = [];
-        let nearestGap: number | null = null;
-        let nearestAbs = Infinity;
-        for (let i = 0; i < currentBots.length; i++) {
-          const b = currentBots[i];
-          const bWs = wrapTrackS(b.s);
-          const bWx = roadX(bWs) + b.x;
-          const color =
-            b.deliveryRole === 'meituan'
-              ? '#ffc300'
-              : b.deliveryRole === 'eleme'
-                ? '#00a8ff'
-                : '#ff6b6b';
-          rivalDots.push({ wx: bWx, ws: bWs, color, isDelivery: Boolean(b.deliveryRole) });
-          if (!player.state.freeRoam && !onFoot.state.active) {
-            const gap = signedTrackDelta(b.s, player.state.s);
-            if (Math.abs(gap) < nearestAbs) {
-              nearestAbs = Math.abs(gap);
-              nearestGap = gap;
-            }
-          }
-        }
+  } else {
+    mapUiRefreshAccum += dt;
+    if (mapUiRefreshAccum >= 0.066) {
+      mapUiRefreshAccum = 0;
+      const rivalDots: MinimapRivalDot[] = [];
+      let nearestGap: number | null = null;
+      let nearestAbs = Infinity;
+      for (let i = 0; i < currentBots.length; i++) {
+        const b = currentBots[i];
+        const bWs = wrapTrackS(b.s);
+        const bWx = roadX(bWs) + b.x;
+        const color =
+          b.deliveryRole === 'meituan'
+            ? '#ffc300'
+            : b.deliveryRole === 'eleme'
+              ? '#00a8ff'
+              : '#ff6b6b';
+        rivalDots.push({ wx: bWx, ws: bWs, color, isDelivery: Boolean(b.deliveryRole) });
         if (!player.state.freeRoam && !onFoot.state.active) {
-          for (let i = 0; i < remoteRiders.length; i++) {
-            const gap = signedTrackDelta(remoteRiders[i].s, player.state.s);
-            if (Math.abs(gap) < nearestAbs) {
-              nearestAbs = Math.abs(gap);
-              nearestGap = gap;
-            }
+          const gap = signedTrackDelta(b.s, player.state.s);
+          if (Math.abs(gap) < nearestAbs) {
+            nearestAbs = Math.abs(gap);
+            nearestGap = gap;
           }
         }
-        minimapHud.update(
-          buildWorldMapSnapshot(remoteRiders),
-          nowPerfMs,
-          rivalDots,
-          nearestAbs <= 180 ? nearestGap : null
-        );
       }
-    }
-
-    // Update live blueprint hologram origin when previewing
-    const activeBp = blueprints.getActivePreview();
-    if (activeBp) {
-      const bpOrigin = getBuildOriginForPlayer();
-      blueprints.setPreviewOrigin(bpOrigin.gx, bpOrigin.gy, bpOrigin.gz);
-    }
-
-    // Context interact prompt (blueprint stamp > WebSSH computer terminal > nearby resource node)
-    if (activeBp) {
-      if (lastInteractKind !== 'blueprint' || lastInteractNodeId !== activeBp.id) {
-        lastInteractKind = 'blueprint';
-        lastInteractNodeId = activeBp.id;
-        hud.setInteractPrompt(
-          getLang() === 'zh' ? `重建「${activeBp.name}」 [E]` : `REBUILD "${activeBp.name}" [E]`,
-          'blueprint'
-        );
-      }
-    } else if (
-      onFoot.state.active &&
-      onFoot.state.aimHit?.hitType === 'block' &&
-      onFoot.state.aimHit.blockType === 10
-    ) {
-      if (lastInteractKind !== 'computer') {
-        lastInteractKind = 'computer';
-        lastInteractNodeId = null;
-        hud.setInteractPrompt(t('computerPrompt'), 'terminal');
-      }
-    } else if (isNearArcadeCity(curPose.wx, curPose.ws)) {
-      if (lastInteractKind !== 'arcade') {
-        lastInteractKind = 'arcade';
-        lastInteractNodeId = null;
-        hud.setInteractPrompt(t('arcadePrompt'), 'arcade');
-      }
-    } else {
-      const nearNode = resourceNodes.getNearbyNode(curPose.wx, curPose.ws, 5.2);
-      if (nearNode && nearNode.cooldown <= 0) {
-        if (lastInteractKind !== 'resource' || lastInteractNodeId !== nearNode.id) {
-          lastInteractKind = 'resource';
-          lastInteractNodeId = nearNode.id;
-          const nName = getLang() === 'zh' ? nearNode.zhName : nearNode.enName;
-          hud.setInteractPrompt(t('harvestPrompt', { name: nName }), 'harvest');
+      if (!player.state.freeRoam && !onFoot.state.active) {
+        for (let i = 0; i < remoteRiders.length; i++) {
+          const gap = signedTrackDelta(remoteRiders[i].s, player.state.s);
+          if (Math.abs(gap) < nearestAbs) {
+            nearestAbs = Math.abs(gap);
+            nearestGap = gap;
+          }
         }
-      } else if (lastInteractKind !== 'none') {
-        lastInteractKind = 'none';
-        lastInteractNodeId = null;
-        hud.setInteractPrompt(null);
       }
+      minimapHud.update(
+        buildWorldMapSnapshot(remoteRiders),
+        nowPerfMs,
+        rivalDots,
+        nearestAbs <= 180 ? nearestGap : null
+      );
     }
+  }
 
-    // Smoothly tick shield countdown pill in HUD once per second
-    shieldHudTickAccum += dt;
-    if (shieldHudTickAccum >= 1.0) {
-      shieldHudTickAccum = 0;
-      const remShield = getShieldRemainingSeconds(economyState.shieldUntil);
-      if (remShield > 0) {
-        hud.setEconomyHud(
-          economyState.coins,
-          remShield,
-          economyState.bagCapacity,
-          economyState.savedItems.length
-        );
+  // Update live blueprint hologram origin when previewing
+  const activeBp = blueprints.getActivePreview();
+  if (activeBp) {
+    const bpOrigin = getBuildOriginForPlayer();
+    blueprints.setPreviewOrigin(bpOrigin.gx, bpOrigin.gy, bpOrigin.gz);
+  }
+
+  // Context interact prompt (blueprint stamp > WebSSH computer terminal > nearby resource node)
+  if (activeBp) {
+    if (lastInteractKind !== 'blueprint' || lastInteractNodeId !== activeBp.id) {
+      lastInteractKind = 'blueprint';
+      lastInteractNodeId = activeBp.id;
+      hud.setInteractPrompt(
+        getLang() === 'zh' ? `重建「${activeBp.name}」 [E]` : `REBUILD "${activeBp.name}" [E]`,
+        'blueprint'
+      );
+    }
+  } else if (
+    onFoot.state.active &&
+    onFoot.state.aimHit?.hitType === 'block' &&
+    onFoot.state.aimHit.blockType === 10
+  ) {
+    if (lastInteractKind !== 'computer') {
+      lastInteractKind = 'computer';
+      lastInteractNodeId = null;
+      hud.setInteractPrompt(t('computerPrompt'), 'terminal');
+    }
+  } else if (isNearArcadeCity(curPose.wx, curPose.ws)) {
+    if (lastInteractKind !== 'arcade') {
+      lastInteractKind = 'arcade';
+      lastInteractNodeId = null;
+      hud.setInteractPrompt(t('arcadePrompt'), 'arcade');
+    }
+  } else {
+    const nearNode = resourceNodes.getNearbyNode(curPose.wx, curPose.ws, 5.2);
+    if (nearNode && nearNode.cooldown <= 0) {
+      if (lastInteractKind !== 'resource' || lastInteractNodeId !== nearNode.id) {
+        lastInteractKind = 'resource';
+        lastInteractNodeId = nearNode.id;
+        const nName = getLang() === 'zh' ? nearNode.zhName : nearNode.enName;
+        hud.setInteractPrompt(t('harvestPrompt', { name: nName }), 'harvest');
       }
-    }
-
-    // Periodic roadside building passive income check (auto-payout every 60s when player owns structures)
-    buildingIncomeTickAccum += dt;
-    if (buildingIncomeTickAccum >= 5.0) {
-      buildingIncomeTickAccum = 0;
-      const inc = getBuildingIncomeSummary();
-      if (inc.ratePerMin > 0 && inc.nextClaimInSec <= 0 && inc.pendingCoins > 0) {
-        void handleClaimBuildingIncome(true);
-      }
+    } else if (lastInteractKind !== 'none') {
+      lastInteractKind = 'none';
+      lastInteractNodeId = null;
+      hud.setInteractPrompt(null);
     }
   }
 
-  // 3. Assemble render list (local + live remote peers + local bots + delivery riders)
-  allRiders.length = 0;
-  allRiders.push(player.state);
-  for (let i = 0; i < remoteRiders.length; i++) {
-    allRiders.push(remoteRiders[i]);
-  }
-  for (let i = 0; i < currentBots.length; i++) {
-    allRiders.push(currentBots[i]);
+  // Smoothly tick shield countdown pill in HUD once per second
+  shieldHudTickAccum += dt;
+  if (shieldHudTickAccum >= 1.0) {
+    shieldHudTickAccum = 0;
+    const remShield = getShieldRemainingSeconds(economyState.shieldUntil);
+    if (remShield > 0) {
+      hud.setEconomyHud(
+        economyState.coins,
+        remShield,
+        economyState.bagCapacity,
+        economyState.savedItems.length
+      );
+    }
   }
 
-  // 4. Update powerups and the local street pursuit after rider movement.
-  if (hitstopTimer <= 0) {
-    items.update(dt, player.state, combatTargets, allRiders, itemCallbacks, currentTraffic);
-    const outcome = streetPursuit.update(dt, player.state);
-    if (streetPursuit.dragDirection) {
-      player.applyPoliceDrag(dt * 0.48, streetPursuit.dragDirection * 4.5);
-    }
-    if (outcome === 'escaped') {
-      audio.playLapComplete();
-      hud.showToast(t('pursuitEscaped'), 'cyan', 'item_police');
-    } else if (outcome) {
-      if (outcome === 'busted') player.state.speed = Math.min(player.state.speed, 11);
-      items.clearPoliceCounterTargets();
-      hud.showToast(t(outcome === 'busted' ? 'pursuitBusted' : 'pursuitCrash'), 'red', 'item_police');
+  // Periodic roadside building passive income check (auto-payout every 60s when player owns structures)
+  buildingIncomeTickAccum += dt;
+  if (buildingIncomeTickAccum >= 5.0) {
+    buildingIncomeTickAccum = 0;
+    const inc = getBuildingIncomeSummary();
+    if (inc.ratePerMin > 0 && inc.nextClaimInSec <= 0 && inc.pendingCoins > 0) {
+      void handleClaimBuildingIncome(true);
     }
   }
+
   hud.setStreetPursuit(
     streetPursuit.stars,
     getStreetPursuitCounterSide(WEAPONS[player.state.weapon].reach),
@@ -7599,27 +7777,8 @@ function frame(nowPerfMs: number): void {
     streetPursuit.catchProgress
   );
 
-  // 4b. Step GLSL AbilitySystem, Open-World Relic: Last Stand, & Ground Aim Indicators
   const vfxPose = getLocalPoseForVfx();
-  if (
-    !relicManager.isActive() &&
-    world.getVfxAnchorDistance(vfxPose.wx, vfxPose.ws) > 450
-  ) {
-    world.recenterVfxAnchor(vfxPose.wx, vfxPose.wy, vfxPose.ws);
-    damageNumbers.clear();
-  }
   const playerVfxPos = world.worldAbsToVfxLocal(vfxPose.wx, vfxPose.wy, vfxPose.ws, _vfxOriginTmp);
-  abilitySystem.update(dt, timeSec);
-  _vfxCamTmp.copy(world.getVfxCamera().position).sub(world.vfxWorldRoot.position);
-  relicManager.update(
-    dt,
-    timeSec,
-    playerVfxPos,
-    !player.state.crashed,
-    (vx, vz) => world.getVfxGroundY(vx, vz),
-    _vfxCamTmp
-  );
-
   const armedAbilityId = abilitySystem.getArmedAbility();
   if (radialSkillAimState && !isUiBlockingGameplay()) {
     radialAimRevealTimer += dt;
@@ -7638,7 +7797,7 @@ function frame(nowPerfMs: number): void {
       spec.accentHex,
       timeSec,
       Math.min(1, radialAimRevealTimer / 0.16),
-      abilitySystem.canCast(radialSkillAimState.abilityId)
+      !combatFeel.overheated && abilitySystem.canCast(radialSkillAimState.abilityId)
     );
   } else if (armedAbilityId && !isUiBlockingGameplay()) {
     aimRevealTimer += dt;
@@ -7663,7 +7822,7 @@ function frame(nowPerfMs: number): void {
       spec.accentHex,
       timeSec,
       Math.min(1, aimRevealTimer / 0.18),
-      abilitySystem.canCast(armedAbilityId)
+      !combatFeel.overheated && abilitySystem.canCast(armedAbilityId)
     );
   } else {
     world.hideAimPreview();
@@ -7677,6 +7836,12 @@ function frame(nowPerfMs: number): void {
     dt
   );
   audio.updateWeatherAmbience(weather.render.ambienceMode, weather.render.ambienceLevel, dt);
+  const hpRatio = player.state.hp / player.getMaxHp();
+  const combatVisible = !arcadeCityModal.isHallOpen();
+  audio.updateCombatMusic(combatFeel.hitChain, combatVisible ? hpRatio : 1, dt,
+    combatVisible && (relicManager.getPhase() === 'fighting' || combatFeel.hitChain > 0));
+  world.setLowHealth(hpRatio > 0 ? Math.max(0, 1 - hpRatio / 0.3) : 0);
+  vfxHud.setCombatFeedback(combatFeel.hitChain, combatFeel.heat, combatFeel.overheated);
   // The opaque indoor view has its own camera; only the outdoor simulation
   // (not its WebGL pass) needs to stay live while the hall is visible.
   if (!arcadeCityModal.isHallOpen()) {
@@ -7685,10 +7850,14 @@ function frame(nowPerfMs: number): void {
       armedAbilityId !== null ||
       radialSkillAimState !== null ||
       abilitySystem.hasLocalActiveAbility();
+    const motion = motionInterpolation.sample(player.state, onFoot.state, currentBots, currentTraffic,
+      solo && combatFeel.inHitstop ? 1 : simulationClock.alpha);
+    renderRiders.length = 0;
+    renderRiders.push(motion.local, ...remoteRiders, ...motion.bots);
     world.renderFrame(
-      player.state,
-      allRiders,
-      currentTraffic,
+      motion.local,
+      renderRiders,
+      motion.traffic,
       dt,
       timeSec,
       items.visuals,
@@ -7696,14 +7865,15 @@ function frame(nowPerfMs: number): void {
       currentAnimals,
       weather.render,
       voxels,
-      onFoot.state,
+      motion.foot,
       resourceNodes.getActiveNodes(),
       blueprints,
       intruderSitesBuf,
       namedBuildingsBuf,
       navTarget,
       hideVoxelGuide,
-      streetPursuit.patrols
+      streetPursuit.patrols,
+      !bootLoader.isLoading()
     );
   }
 

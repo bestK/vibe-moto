@@ -14,6 +14,7 @@ import {
   wrapTrackS,
 } from './RoadMath';
 import { AVATAR_COUNT } from './PixelAvatars';
+import { MELEE_BUFFER_SEC, SOLO_MELEE_REACH_BONUS, SoloSurvival } from './CombatFeel';
 import {
   FallenCargo,
   RiderRenderState,
@@ -56,6 +57,7 @@ export type ParticleKind = 'spark' | 'smoke' | 'dust' | 'nitro' | 'crash' | 'wat
 
 export interface PlayerCallbacks {
   onAttackSwing(side: 1 | 2, weapon: WeaponType): void;
+  onMeleeContact?(side: 1 | 2, weapon: WeaponType): void;
   onHighwayMeleeContact?(side: 1 | 2, weapon: WeaponType, reach: number): boolean;
   onHitLanded(
     target: RiderRenderState,
@@ -104,7 +106,6 @@ const REMOUNT_INVULN = 1.8;
 const SPAWN_INVULN = 1.6;
 const GRAVITY = 25.0;
 const HOP_VELOCITY = 8.4; // peak height ~1.41m
-const ATTACK_BUFFER_WINDOW = 0.14; // melee input buffer window before cooldown finishes
 const COUNTER_STEER_MULTIPLIER = 1.65; // crisp snap responsiveness when reversing steer direction
 const DRIFT_FX_MIN_SPEED = 32.0;
 const DRIFT_FX_MIN_STEER = 0.65;
@@ -155,6 +156,7 @@ export class PlayerPhysics {
   };
 
   private readonly hitIdsThisSwing = new Set<string>();
+  private readonly soloSurvival = new SoloSurvival();
   private hitPatrolThisSwing = false;
 
   private vy = 0;
@@ -775,9 +777,10 @@ export class PlayerPhysics {
     this.state.magnetTimer = Math.max(this.state.magnetTimer, duration);
   }
 
-  applySpinOut(duration = 1.3, dmg = 22): boolean {
+  applySpinOut(duration = 1.3, dmg = 22, soloAssist = false): boolean {
     const st = this.state;
-    if (st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
+    if (!this.canTakeCombatHit()) return false;
+    if (soloAssist) dmg = this.soloSurvival.damage(st.hp, this.getMaxHp(), dmg);
     if (st.onFoot) {
       st.spinOutTimer = Math.max(st.spinOutTimer, duration);
       st.hp = Math.max(0, st.hp - dmg);
@@ -809,18 +812,26 @@ export class PlayerPhysics {
     return true;
   }
 
+  queueAttack(side: 0 | 1 | 2): void {
+    if (this.state.crashed || this.state.onFoot || this.wandCollapseTimer > 0) return;
+    this.bufferedAttackSide = side;
+    this.bufferedAttackTimer = MELEE_BUFFER_SEC;
+  }
+
+  clearAttackBuffer(): void {
+    this.bufferedAttackSide = null;
+    this.bufferedAttackTimer = 0;
+  }
+
   triggerAttack(side: 0 | 1 | 2, targets: RiderRenderState[]): void {
     const st = this.state;
     if (st.crashed || st.onFoot || this.wandCollapseTimer > 0) return;
     if (st.attackSide !== 0 || this.attackCooldown > 0) {
-      // Buffer melee click so inputs slightly before cooldown finishes execute immediately when ready
-      this.bufferedAttackSide = side;
-      this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+      this.queueAttack(side);
       return;
     }
 
-    this.bufferedAttackSide = null;
-    this.bufferedAttackTimer = 0;
+    this.clearAttackBuffer();
 
     const spec = WEAPONS[st.weapon];
     let chosenSide = side;
@@ -889,11 +900,17 @@ export class PlayerPhysics {
     this.pendingSwingSide = chosenSide;
   }
 
-  applyExternalHit(dmg: number, knockX: number, forceKo: boolean): boolean {
+  canTakeCombatHit(): boolean {
     const st = this.state;
-    if (st.crashed || st.invulnTimer > 0 || st.turboShieldTimer > 0) return false;
+    return !st.crashed && st.invulnTimer <= 0 && st.turboShieldTimer <= 0;
+  }
 
-    const effectiveDmg = dmg <= 0 ? 0 : Math.max(1, Math.round(dmg * this.garageMods.damageTakenMul));
+  applyExternalHit(dmg: number, knockX: number, forceKo: boolean, soloAssist = false): boolean {
+    const st = this.state;
+    if (!this.canTakeCombatHit()) return false;
+
+    const armored = dmg <= 0 ? 0 : Math.max(1, Math.round(dmg * this.garageMods.damageTakenMul));
+    const effectiveDmg = soloAssist && !forceKo ? this.soloSurvival.damage(st.hp, this.getMaxHp(), armored) : armored;
     if (st.onFoot) {
       if (effectiveDmg > 0) {
         st.hp = Math.max(0, st.hp - effectiveDmg);
@@ -954,7 +971,8 @@ export class PlayerPhysics {
     fallenCargo?: readonly FallenCargo[],
     weatherMod?: WeatherPhysicsMod,
     voxels?: VoxelWorld,
-    extraStaticObstacles?: readonly StaticObstacle[]
+    extraStaticObstacles?: readonly StaticObstacle[],
+    soloAssist = false
   ): void {
     const step = dt > 0.05 ? 0.05 : dt < 0.0001 ? 0.0001 : dt;
     const st = this.state;
@@ -985,7 +1003,7 @@ export class PlayerPhysics {
     }
 
     if (st.freeRoam) {
-      this.updateFreeRoam(step, targets, traffic, cb, fallenCargo, weatherMod, voxels, extraStaticObstacles);
+      this.updateFreeRoam(step, targets, traffic, cb, fallenCargo, weatherMod, voxels, extraStaticObstacles, soloAssist);
       return;
     }
 
@@ -1133,13 +1151,13 @@ export class PlayerPhysics {
     if (st.attackSide !== 0 || this.attackCooldown > 0) {
       if (atkLeftPressed) {
         this.bufferedAttackSide = 1;
-        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+        this.bufferedAttackTimer = MELEE_BUFFER_SEC;
       } else if (atkRightPressed) {
         this.bufferedAttackSide = 2;
-        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+        this.bufferedAttackTimer = MELEE_BUFFER_SEC;
       } else if (atkAutoPressed) {
         this.bufferedAttackSide = 0;
-        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+        this.bufferedAttackTimer = MELEE_BUFFER_SEC;
       }
     }
 
@@ -1239,7 +1257,7 @@ export class PlayerPhysics {
         let slamHits = 0;
         for (let i = 0; i < targets.length; i++) {
           const t = targets[i];
-          if (t.id === st.id || t.crashed || t.invulnTimer > 0) continue;
+          if (t.id === st.id || t.crashed || t.invulnTimer > 0 || t.turboShieldTimer > 0) continue;
           const ds = signedTrackDelta(t.s, st.s);
           if (ds < -2.2 || ds > 4.4) continue;
           if (Math.abs(t.x - st.x) >= 2.9) continue;
@@ -1666,11 +1684,13 @@ export class PlayerPhysics {
     // Active melee attack progression & hit detection (cyclic across laps!)
     if (st.attackSide !== 0) {
       const spec = WEAPONS[st.weapon];
+      const inWindup = st.attackPhase < 0.3;
       this.attackTimer += step;
       st.attackPhase = Math.min(1, this.attackTimer / spec.duration);
 
       if (st.attackPhase >= 0.3 && st.attackPhase <= 0.68) {
         const side = st.attackSide;
+        if (inWindup) cb.onMeleeContact?.(side, st.weapon);
         const knockDir = side === 1 ? -1 : 1;
         if (!this.hitPatrolThisSwing && cb.onHighwayMeleeContact?.(side, st.weapon, spec.reach)) {
           this.hitPatrolThisSwing = true;
@@ -1694,7 +1714,8 @@ export class PlayerPhysics {
 
           const signedDx = tX - st.x;
           const sideDist = side === 1 ? -signedDx : signedDx;
-          if (sideDist < 0.45 || sideDist > spec.reach) continue;
+          const bonusReach = soloAssist && t.isBot ? SOLO_MELEE_REACH_BONUS : 0;
+          if (sideDist < 0.45 || sideDist > spec.reach + bonusReach || t.turboShieldTimer > 0) continue;
 
           this.hitIdsThisSwing.add(t.id);
           const dmg = st.weapon === 7 ? 0 : spec.damage;
@@ -2301,7 +2322,8 @@ export class PlayerPhysics {
     fallenCargo?: readonly FallenCargo[],
     weatherMod?: WeatherPhysicsMod,
     voxels?: VoxelWorld,
-    extraStaticObstacles?: readonly StaticObstacle[]
+    extraStaticObstacles?: readonly StaticObstacle[],
+    soloAssist = false
   ): void {
     const st = this.state;
     const inp = this.input;
@@ -2451,13 +2473,13 @@ export class PlayerPhysics {
     if (st.attackSide !== 0 || this.attackCooldown > 0) {
       if (atkLeftPressed) {
         this.bufferedAttackSide = 1;
-        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+        this.bufferedAttackTimer = MELEE_BUFFER_SEC;
       } else if (atkRightPressed) {
         this.bufferedAttackSide = 2;
-        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+        this.bufferedAttackTimer = MELEE_BUFFER_SEC;
       } else if (atkAutoPressed) {
         this.bufferedAttackSide = 0;
-        this.bufferedAttackTimer = ATTACK_BUFFER_WINDOW;
+        this.bufferedAttackTimer = MELEE_BUFFER_SEC;
       }
     }
 
@@ -3133,11 +3155,13 @@ export class PlayerPhysics {
     // Active melee swing timer, hit detection & clean recovery in free-roam
     if (st.attackSide !== 0) {
       const spec = WEAPONS[st.weapon];
+      const inWindup = st.attackPhase < 0.3;
       this.attackTimer += step;
       st.attackPhase = Math.min(1, this.attackTimer / spec.duration);
 
       if (st.attackPhase >= 0.3 && st.attackPhase <= 0.68) {
         const side = st.attackSide;
+        if (inWindup) cb.onMeleeContact?.(side, st.weapon);
         const knockDir = side === 1 ? -1 : 1;
         const rightX = Math.cos(this.freeYaw);
         const rightS = Math.sin(this.freeYaw);
@@ -3174,7 +3198,8 @@ export class PlayerPhysics {
 
           const signedRight = dwx * rightX + dws * rightS;
           const sideDist = side === 1 ? -signedRight : signedRight;
-          if (sideDist < 0.25 || sideDist > spec.reach + 0.35) continue;
+          const bonusReach = soloAssist && t.isBot ? SOLO_MELEE_REACH_BONUS : 0;
+          if (sideDist < 0.25 || sideDist > spec.reach + 0.35 + bonusReach || t.turboShieldTimer > 0) continue;
 
           this.hitIdsThisSwing.add(t.id);
           const dmg = st.weapon === 7 ? 0 : spec.damage;

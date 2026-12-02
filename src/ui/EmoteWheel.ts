@@ -319,7 +319,7 @@ export class EmoteWheel {
    * - Quick Tap (< 180ms): fires `onJumpTap()` with zero extra buttons
    * - Long-Press (>= 180ms) + Drag + Release: opens the 2-ring concentric SVG fan
    */
-  public bindMobileJumpTrigger(jumpBtn: HTMLButtonElement | null, onJumpTap: () => void): void {
+  public bindMobileJumpTrigger(jumpBtn: HTMLButtonElement | null, onJumpTap: (heldMs: number) => void): void {
     this.unbindMobileJumpTrigger();
     if (!jumpBtn) return;
 
@@ -351,9 +351,9 @@ export class EmoteWheel {
       startAngleDeg: ACTION_WHEEL_START_ANGLE_DEG,
       endAngleDeg: ACTION_WHEEL_END_ANGLE_DEG,
       canOpenWheel: () => this.onFootVisible,
-      onTap: () => {
+      onTap: (heldMs) => {
         if (!this.onFootVisible) return;
-        onJumpTap();
+        onJumpTap(heldMs);
       },
       onSelect: (selection) => {
         this.handleActionWheelSelect(selection);
@@ -400,11 +400,9 @@ export class EmoteWheel {
   private refreshBoundJumpLabel(): void {
     if (!this.boundJumpBtn) return;
     const zh = getLang() === 'zh';
-    this.boundJumpBtn.title = zh ? '跳跃 / 长按切换姿态与表情' : 'Jump / Hold for Actions';
-    this.boundJumpBtn.setAttribute(
-      'aria-label',
-      zh ? '跳跃 (长按扇形切换姿态与表情)' : 'Jump · Hold for Actions'
-    );
+    const label = zh ? '轻点小跳 / 稍按再松高跳 / 长按打开动作轮盘' : 'Tap to hop / press briefly for a higher jump / hold for actions';
+    this.boundJumpBtn.title = label;
+    this.boundJumpBtn.setAttribute('aria-label', label);
   }
 
   private buildActionWheelLayers(): readonly RadialWheelLayer[] {

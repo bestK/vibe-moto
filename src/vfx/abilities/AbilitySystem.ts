@@ -82,6 +82,7 @@ export class AbilitySystem {
   private readonly cooldownRemaining = new Map<AbilityId, number>();
   private readonly cooldownTotal = new Map<AbilityId, number>();
   private modifiers: AbilityUpgradeModifiers = { ...DEFAULT_UPGRADE_MODIFIERS };
+  private warmupIndex = 0;
 
   constructor(ctx: VfxCoreContext) {
     this.ctx = ctx;
@@ -102,6 +103,15 @@ export class AbilitySystem {
       this.cooldownRemaining.set(spec.id, 0);
       this.cooldownTotal.set(spec.id, spec.cooldown);
     }
+  }
+
+  /** Compile one existing pooled ability per title frame, without casting or emitting gameplay events. */
+  warmupFrame(compile: (root: THREE.Object3D) => void): boolean {
+    if (this.warmupIndex >= ABILITY_SPECS.length) return true;
+    const ability = this.pools.get(ABILITY_SPECS[this.warmupIndex].id)![0];
+    compile(ability.group);
+    this.warmupIndex++;
+    return this.warmupIndex >= ABILITY_SPECS.length;
   }
 
   setTrafficEffectHandler(fn: ((query: AbilityTrafficQuery) => number) | undefined): void {

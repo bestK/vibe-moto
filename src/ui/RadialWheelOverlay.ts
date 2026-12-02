@@ -94,8 +94,8 @@ export interface RadialWheelCloseInfo {
 }
 
 export interface RadialWheelBindOptions {
-  /** Fired on quick tap (pointerup before longPressMs) */
-  onTap?: () => void;
+  /** Fired on quick tap (pointerup before longPressMs), with the actual press duration. */
+  onTap?: (heldMs: number) => void;
   /** Optional per-trigger override for selection callback */
   onSelect?: (selection: RadialWheelSelection, aim?: RadialWheelAim | null) => void;
   /** Optional per-trigger long-press threshold override (ms) */
@@ -333,6 +333,7 @@ export class RadialWheelOverlay implements RadialWheelController {
   // Gesture / interaction state
   private activePointerId: number | null = null;
   private activeBinding: TriggerBinding | null = null;
+  private pressedAtMs = 0;
   private longPressTimer: number | null = null;
   private liveRefreshTimer: number | null = null;
   private activationTimer: number | null = null;
@@ -418,7 +419,7 @@ export class RadialWheelOverlay implements RadialWheelController {
     this.releaseGesture(true);
 
     if (!wasOpen) {
-      binding?.options.onTap?.();
+      binding?.options.onTap?.(Math.max(0, e.timeStamp - this.pressedAtMs));
       return;
     }
 
@@ -583,6 +584,7 @@ export class RadialWheelOverlay implements RadialWheelController {
         this.activePointerId = e.pointerId;
         RadialWheelOverlay.activePointerIds.add(e.pointerId);
         this.activeBinding = binding;
+        this.pressedAtMs = e.timeStamp;
         this.pointerX = e.clientX;
         this.pointerY = e.clientY;
 

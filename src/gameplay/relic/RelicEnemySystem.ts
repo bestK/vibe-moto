@@ -859,7 +859,8 @@ export class RelicEnemySystem {
     playerAlive: boolean,
     relicPos: THREE.Vector3,
     getGroundY: (x: number, z: number) => number,
-    cameraPos?: THREE.Vector3
+    cameraPos?: THREE.Vector3,
+    playerAttackRangeMargin = 0
   ): void {
     const clampedDt = Math.min(dt, 0.08);
     this.grid.rebuild(this.activeList);
@@ -938,7 +939,7 @@ export class RelicEnemySystem {
       const toX = targetX - enemy.position.x;
       const toZ = targetZ - enemy.position.z;
       const distToTarget = Math.hypot(toX, toZ);
-      const stopRange = targetingPlayer ? enemy.attackRange : enemy.attackRange + 1.45;
+      const stopRange = targetingPlayer ? Math.max(0, enemy.attackRange - playerAttackRangeMargin) : enemy.attackRange + 1.45;
 
       let moveX = 0;
       let moveZ = 0;

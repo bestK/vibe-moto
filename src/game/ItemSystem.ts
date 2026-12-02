@@ -136,6 +136,7 @@ export interface SniperCandidate {
 export interface ItemCallbacks {
   onBroadcast(text: string, accent?: 'gold' | 'cyan' | 'red' | 'green', icon?: PixelIconId): void;
   onToast(text: string, accent?: 'gold' | 'cyan' | 'red', icon?: PixelIconId): void;
+  onPickup?(label: string, icon: PixelIconId): void;
   onPublishNetEvent(ev: Omit<ItemNetEvent, 'from' | 'fromName' | 'ts'>): void;
   onHitRival(
     target: RiderRenderState,
@@ -143,7 +144,8 @@ export interface ItemCallbacks {
     dmg: number,
     knockX: number,
     ko: boolean,
-    spinOut: boolean
+    spinOut: boolean,
+    fromBot?: boolean
   ): void;
   onPoliceDragRival(target: RiderRenderState, dt: number, shoveX: number): void;
   onAffectTraffic?(car: TrafficCar, kind: CarItemEffectKind, dirX: number): void;
@@ -153,9 +155,10 @@ export interface ItemCallbacks {
     ko: boolean,
     sourceLabel: string,
     popup: string,
-    icon?: PixelIconId
+    icon?: PixelIconId,
+    source?: { wx: number; ws: number; isBot?: boolean }
   ): void;
-  onLocalSpinOut(duration: number, dmg: number, sourceLabel: string): void;
+  onLocalSpinOut(duration: number, dmg: number, sourceLabel: string, source?: { wx: number; ws: number; isBot?: boolean }): void;
   onLocalPoliceDrag(dt: number, shoveX: number): boolean;
   onLocalActivateTurbo(duration: number): void;
   onLocalActivateMagnet(duration: number): void;
@@ -1142,7 +1145,8 @@ export class ItemSystem {
         const pickedLabel = itemName(spec.id);
         cb.onSfx('pickup');
         cb.onParticles('nitro', crateS, crateX, 1.0, local.speed * 0.4);
-        cb.onToast(pickedLabel, 'gold', ITEM_ICON_MAP[spec.id]);
+        if (cb.onPickup) cb.onPickup(pickedLabel, ITEM_ICON_MAP[spec.id]);
+        else cb.onToast(pickedLabel, 'gold', ITEM_ICON_MAP[spec.id]);
         cb.onBroadcast(t('itemPickFeed', { from: local.name, item: pickedLabel }), 'green', 'crate');
         cb.onPublishNetEvent({
           t: 'item_pick',
@@ -1258,11 +1262,12 @@ export class ItemSystem {
               false,
               `${this.botSniper.botName} ${itemName('sniper')}`,
               'SNIPED',
-              'item_sniper'
+              'item_sniper',
+              { wx: sp.wx, ws: sp.ws, isBot: true }
             );
           } else {
             cb.onPopup('SNIPED', tp.ws, tRelX, Math.max(1.85, tp.wy - roadY(tp.ws) + 1.85));
-            cb.onHitRival(target, 'sniper', 60, knockX, true, false);
+            cb.onHitRival(target, 'sniper', 60, knockX, true, false, true);
           }
           cb.onBroadcast(
             t('sniperKoFeed', { from: this.botSniper.botName, to: target.name }),
@@ -1752,7 +1757,8 @@ export class ItemSystem {
           if (r.isBotOwner) {
             // Softened bot RPG (~37% less damage, no instant full-HP wipeout)
             const knockX = dx >= 0 ? 10.5 : -10.5;
-            cb.onLocalDamage(38, knockX, false, `${r.ownerName} ${itemName('rpg')}`, 'BOOM', 'blast');
+            cb.onLocalDamage(38, knockX, false, `${r.ownerName} ${itemName('rpg')}`, 'BOOM', 'blast',
+              { wx: rWx, ws: r.s, isBot: true });
             cb.onBroadcast(
               t('itemHitFeed', { from: r.ownerName, item: itemName('rpg'), to: local.name }),
               'red',
@@ -1865,7 +1871,8 @@ export class ItemSystem {
               !b.isBotOwner,
               `${b.ownerName} ${itemName('airstrike')}`,
               'BOOM',
-              'item_airstrike'
+              'item_airstrike',
+              { wx: bWx, ws: b.s, isBot: b.isBotOwner }
             );
           }
         }
@@ -2024,7 +2031,8 @@ export class ItemSystem {
           const spinDur = h.isBotOwner ? 0.95 : 1.3;
           const spinDmg = h.isBotOwner ? 14 : 22;
           cb.onSfx('bananaSlip');
-          cb.onLocalSpinOut(spinDur, spinDmg, `${h.ownerName} ${label}`);
+          cb.onLocalSpinOut(spinDur, spinDmg, `${h.ownerName} ${label}`,
+            { wx: hWx, ws: h.s, isBot: h.isBotOwner });
           cb.onBroadcast(
             t('itemHitFeed', { from: h.ownerName, item: label, to: local.name }),
             'gold',
@@ -2053,7 +2061,8 @@ export class ItemSystem {
             !h.isBotOwner,
             `${h.ownerName} ${label}`,
             'KO',
-            'item_trap'
+            'item_trap',
+            { wx: hWx, ws: h.s, isBot: h.isBotOwner }
           );
           cb.onBroadcast(
             t('itemHitFeed', { from: h.ownerName, item: label, to: local.name }),

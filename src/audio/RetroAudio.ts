@@ -270,6 +270,14 @@ export class RetroAudio {
   private masterGain: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private engineBus: GainNode | null = null;
+  private musicInput: GainNode | null = null;
+  private musicDuck: GainNode | null = null;
+  private musicFocus: BiquadFilterNode | null = null;
+  private nextHeartbeat = 0;
+  private nextCombatDrum = 0;
+  private nextMusicNote = 0;
+  private musicStep = 0;
+  private combatMusicUntil = 0;
 
   // Upgraded dual-oscillator + harmonic boxer/sportbike engine nodes
   private engineOscSaw: OscillatorNode | null = null;
@@ -310,6 +318,8 @@ export class RetroAudio {
   private skillSamples = new Map<string, AudioBuffer>();
   private wandVoiceSamples = new Map<WandVoiceKey, AudioBuffer>();
   private preloadStarted = false;
+  private preparationStarted = false;
+  private sampleLoads = new Map<SfxKey, Promise<void>>();
   private lastPlayedMs = new Map<SfxKey, number>();
   private lastSkillPlayedMs = new Map<string, number>();
   private lastWandVoicePlayedMs = new Map<WandVoiceKey, number>();
@@ -373,6 +383,19 @@ export class RetroAudio {
         engineBus.gain.value = 0.84;
         engineBus.connect(master);
         this.engineBus = engineBus;
+
+        // Music is isolated from effects so combat processing never muffles gameplay cues.
+        const musicInput = ctx.createGain();
+        const musicFocus = ctx.createBiquadFilter();
+        musicFocus.type = 'lowpass';
+        musicFocus.frequency.value = 20000;
+        const musicDuck = ctx.createGain();
+        musicInput.connect(musicFocus);
+        musicFocus.connect(musicDuck);
+        musicDuck.connect(master);
+        this.musicInput = musicInput;
+        this.musicFocus = musicFocus;
+        this.musicDuck = musicDuck;
 
         // Shared 2-second white noise buffer (allocated once, reused by exhaust, nitro & procedural fallbacks)
         const sampleCount = Math.floor(ctx.sampleRate * 2.0);
@@ -569,25 +592,55 @@ export class RetroAudio {
     }
   }
 
+  /** Decode a small combat bank without creating or resuming a live AudioContext. */
+  prepareSamples(): void {
+    if (this.preparationStarted) return;
+    const OfflineCtx = window.OfflineAudioContext ||
+      (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+    if (!OfflineCtx) return;
+    let decoder: OfflineAudioContext;
+    try {
+      decoder = new OfflineCtx(1, 1, 44100);
+    } catch {
+      return; // unlock() still loads the complete bank using its live context.
+    }
+    this.preparationStarted = true;
+    const keys: SfxKey[] = ['swing', 'hit_punch', 'hit_bat', 'hit_chain', 'ko_impact', 'pickup'];
+    void (async () => {
+      // Sequential fetch/decode keeps title-screen work bounded.
+      for (const key of keys) await this.loadSample(key, decoder);
+    })();
+  }
+
+  private loadSample(key: SfxKey, decoder: BaseAudioContext): Promise<void> {
+    if (this.samples.has(key)) return Promise.resolve();
+    const pending = this.sampleLoads.get(key);
+    if (pending) return pending;
+    const load = (async () => {
+      try {
+        const res = await fetch(resolveSfxUrl(SFX_MANIFEST[key]), { cache: 'force-cache' });
+        if (!res.ok) return;
+        const decoded = await decoder.decodeAudioData(await res.arrayBuffer());
+        this.samples.set(key, decoded);
+        if (key === 'engine_idle' || key === 'engine_high') this.startSampledEngineIfReady();
+      } catch {
+        // unlock() can retry, and procedural SFX remain available.
+      }
+    })();
+    this.sampleLoads.set(key, load);
+    void load.then(() => this.sampleLoads.delete(key));
+    return load;
+  }
+
   private async preloadSamples(): Promise<void> {
     const ctx = this.ctx;
     if (!ctx) return;
 
     await Promise.allSettled(
       SFX_KEYS.map(async (key) => {
-        try {
-          const res = await fetch(resolveSfxUrl(SFX_MANIFEST[key]), { cache: 'force-cache' });
-          if (!res.ok) return;
-          const raw = await res.arrayBuffer();
-          if (!this.ctx) return;
-          const decoded = await this.ctx.decodeAudioData(raw.slice(0));
-          this.samples.set(key, decoded);
-          if (key === 'engine_idle' || key === 'engine_high') {
-            this.startSampledEngineIfReady();
-          }
-        } catch {
-          // Offline or decode issue: silently retain procedural Web Audio fallback
-        }
+        await this.loadSample(key, ctx);
+        // An offline preparation may have failed; retry with the live decoder.
+        if (!this.samples.has(key)) await this.loadSample(key, ctx);
       })
     );
 
@@ -2398,6 +2451,112 @@ export class RetroAudio {
       breathAirHz: [3120, 1980],
       pan,
     });
+  }
+
+  /** Connect a music source from this instance's AudioContext after unlock(). */
+  getMusicInput(): AudioNode | null {
+    return this.musicInput;
+  }
+
+  playCombatImpact(weapon: WeaponType, tier: 'light' | 'heavy' | 'finisher'): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    this.playHit(weapon, tier === 'finisher');
+    const strength = tier === 'light' ? 0.12 : tier === 'heavy' ? 0.24 : 0.34;
+    this.playSubPunch(tier === 'light' ? 115 : 150, 45, 0.14, strength);
+    if (!this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    src.buffer = this.noiseBuffer;
+    filter.type = 'highpass';
+    filter.frequency.value = 2600;
+    gain.gain.setValueAtTime(strength * 0.55, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxBus);
+    src.start(now, 0, 0.05);
+  }
+
+  cueHeavyWindup(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.musicDuck) return;
+    const t = this.ctx.currentTime;
+    this.combatMusicUntil = t + 1.2;
+    const gain = this.musicDuck.gain;
+    gain.cancelScheduledValues(t);
+    gain.setValueAtTime(gain.value, t);
+    gain.linearRampToValueAtTime(0.48, t + 0.035);
+    gain.linearRampToValueAtTime(1, t + 0.3);
+  }
+
+  cueDamageFocus(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.musicFocus) return;
+    const t = this.ctx.currentTime;
+    this.combatMusicUntil = t + 1.2;
+    const freq = this.musicFocus.frequency;
+    freq.cancelScheduledValues(t);
+    freq.setValueAtTime(freq.value, t);
+    freq.exponentialRampToValueAtTime(650, t + 0.025);
+    freq.exponentialRampToValueAtTime(20000, t + 0.4);
+  }
+
+  playComboStep(step: number, kind: 'hit' | 'pickup'): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus || !Number.isFinite(step)) return;
+    const scale = [0, 2, 4, 7, 9, 12, 14, 16];
+    const index = Math.max(0, Math.min(scale.length - 1, Math.floor(step) - 1));
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = (kind === 'pickup' ? 660 : 440) * Math.pow(2, scale[index] / 12);
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.075, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+    osc.connect(gain);
+    gain.connect(this.sfxBus);
+    osc.start(t);
+    osc.stop(t + 0.14);
+  }
+
+  /** Call each frame; hpRatio is 0..1 and dt is in seconds. */
+  updateCombatMusic(combo: number, hpRatio: number, _dt: number, combatActive: boolean): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.musicInput) return;
+    const t = this.ctx.currentTime;
+    if (combatActive) this.combatMusicUntil = t + 0.2;
+    const active = combatActive || t < this.combatMusicUntil;
+    if (active && t >= this.nextMusicNote) {
+      const notes = [110, 130.81, 164.81, 146.83, 110, 130.81, 196, 164.81];
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = notes[this.musicStep++ % notes.length];
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.045, t + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(gain);
+      gain.connect(this.musicInput);
+      osc.start(t);
+      osc.stop(t + 0.35);
+      this.nextMusicNote = t + 0.4;
+    }
+    if (hpRatio > 0 && hpRatio <= 0.3 && t >= this.nextHeartbeat) {
+      this.playSubPunch(88, 45, 0.12, 0.18);
+      this.nextHeartbeat = t + (hpRatio <= 0.15 ? 0.65 : 0.9);
+    }
+    if (active && combo >= 5 && t >= this.nextCombatDrum) {
+      const drum = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      drum.frequency.setValueAtTime(105, t);
+      drum.frequency.exponentialRampToValueAtTime(55, t + 0.09);
+      gain.gain.setValueAtTime(0.06, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+      drum.connect(gain);
+      gain.connect(this.musicInput);
+      drum.start(t);
+      drum.stop(t + 0.11);
+      this.nextCombatDrum = t + 0.8;
+    }
   }
 
   playSwing(weapon?: WeaponType): void {

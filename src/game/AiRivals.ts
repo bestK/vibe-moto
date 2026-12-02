@@ -803,17 +803,21 @@ export class AiRivals {
     return result;
   }
 
+  private soloCombatAssist = false;
+
   update(
     dt: number,
     local: RiderRenderState,
     traffic: TrafficCar[],
     nearbyRealCount: number,
-    onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
+    onBotHitPlayer: (dmg: number, knockX: number, attacker: RiderRenderState) => void,
     crates?: readonly CrateHint[],
     voxels?: VoxelWorld,
     onVoxelImpact?: (ev: VoxelVehicleImpact) => void,
-    openWorldCtx?: AiOpenWorldContext
+    openWorldCtx?: AiOpenWorldContext,
+    soloAssist = false
   ): RiderRenderState[] {
+    this.soloCombatAssist = soloAssist;
     const step = dt > 0.05 ? 0.05 : dt < 0.0001 ? 0.0001 : dt;
     this.time += step;
     this.activeList.length = 0;
@@ -1053,7 +1057,7 @@ export class AiRivals {
     };
   }
 
-  applyHit(botId: string, dmg: number, knockX: number): boolean {
+  applyHit(botId: string, dmg: number, knockX: number, knockS = 0): boolean {
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
       if (bot.state.id !== botId) continue;
@@ -1072,8 +1076,13 @@ export class AiRivals {
       if (dmg > 0) {
         st.hp = Math.max(0, st.hp - dmg);
       }
-      st.vx = clamp(st.vx + knockX, -22, 22);
-      st.speed = Math.max(12, st.speed * 0.87);
+      if (st.onFoot) {
+        st.footVx = clamp((st.footVx ?? 0) + knockX, -14, 14);
+        st.footVs = clamp((st.footVs ?? 0) + knockS, -14, 14);
+      } else {
+        st.vx = clamp(st.vx + knockX, -22, 22);
+        st.speed = Math.max(12, st.speed * 0.87);
+      }
       st.attackSide = 0;
       st.attackPhase = 0;
       bot.attackTimer = 0;
@@ -1550,7 +1559,7 @@ export class AiRivals {
     dt: number,
     local: RiderRenderState,
     traffic: TrafficCar[],
-    onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
+    onBotHitPlayer: (dmg: number, knockX: number, attacker: RiderRenderState) => void,
     crates?: readonly CrateHint[],
     voxels?: VoxelWorld,
     onVoxelImpact?: (ev: VoxelVehicleImpact) => void,
@@ -1829,7 +1838,7 @@ export class AiRivals {
     bot: BotAgent,
     dt: number,
     local: RiderRenderState,
-    onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
+    onBotHitPlayer: (dmg: number, knockX: number, attacker: RiderRenderState) => void,
     voxels: VoxelWorld | undefined,
     ctx: AiOpenWorldContext | undefined
   ): void {
@@ -1965,14 +1974,14 @@ export class AiRivals {
       walkTargetWs = wrapTrackS(this._playerAbs.ws);
       desiredWalkSpeed = 4.9;
       lookOverrideYaw = Math.atan2(-playerDx, playerDs);
-      if (playerDist < 2.65 && bot.attackCooldown <= 0 && local.invulnTimer <= 0) {
+      if (playerDist < (this.soloCombatAssist ? 2.4 : 2.65) && bot.attackCooldown <= 0 && local.invulnTimer <= 0) {
         st.attackSide = 2;
         st.attackPhase = 0;
         bot.attackTimer = 0;
         st.footSwing = 0.26;
         bot.attackCooldown = 1.35;
         const knockDir = playerDx >= 0 ? 1 : -1;
-        onBotHitPlayer(10, knockDir * 5.5, st.name);
+        onBotHitPlayer(10, knockDir * 5.5, st);
       }
     } else if (bot.footSubMode === 'building' && voxels) {
       // Hold build block visibly in hand while actively constructing (weapon 0 shows held voxel block!)
@@ -2210,7 +2219,7 @@ export class AiRivals {
     dt: number,
     local: RiderRenderState,
     traffic: TrafficCar[],
-    onBotHitPlayer: (dmg: number, knockX: number, botName: string) => void,
+    onBotHitPlayer: (dmg: number, knockX: number, attacker: RiderRenderState) => void,
     crates: readonly CrateHint[] | undefined,
     voxels: VoxelWorld | undefined,
     hasVoxels: boolean,
@@ -2562,15 +2571,16 @@ export class AiRivals {
       st.attackPhase = Math.min(1, bot.attackTimer / spec.duration);
 
       if (!bot.didHitThisSwing && st.attackPhase >= 0.36 && st.attackPhase <= 0.68) {
+        const reachInset = this.soloCombatAssist ? 0.23 : 0;
         const side = st.attackSide;
         const sideDist = side === 1 ? st.x - local.x : local.x - st.x;
         if (
           !local.crashed &&
           local.invulnTimer <= 0 &&
-          Math.abs(signedTrackDelta(st.s, local.s)) < (isEnraged ? 3.3 : 2.9) &&
+          Math.abs(signedTrackDelta(st.s, local.s)) < (isEnraged ? 3.3 : 2.9) - reachInset &&
           Math.abs(local.y - st.y) < 1.1 &&
           sideDist >= 0.45 &&
-          sideDist <= effectiveReach
+          sideDist <= effectiveReach - reachInset
         ) {
           bot.didHitThisSwing = true;
           const knockDir = side === 1 ? -1 : 1;
@@ -2584,7 +2594,7 @@ export class AiRivals {
                   ? 12
                   : 10;
           const knockX = knockDir * (isEnraged ? 11.0 : spec.knockback * 0.45);
-          onBotHitPlayer(dmg, knockX, st.name);
+          onBotHitPlayer(dmg, knockX, st);
         }
       }
 

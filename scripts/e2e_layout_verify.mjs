@@ -16,7 +16,7 @@
  *
  * Usage:
  *   npm run test:layout
- *   node scripts/e2e_layout_verify.mjs [--skip-build] [--port=5312] [--screenshots=/path/to/dir]
+ *   node scripts/e2e_layout_verify.mjs [--skip-build] [--combat-only] [--port=5312] [--screenshots=/path/to/dir]
  */
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -37,6 +37,7 @@ function parseArgValue(prefix, fallback) {
 }
 
 const SKIP_BUILD = process.argv.includes('--skip-build');
+const COMBAT_ONLY = process.argv.includes('--combat-only');
 const PREVIEW_PORT = Number(parseArgValue('--port=', process.env.LAYOUT_PREVIEW_PORT || '5312'));
 const PREVIEW_URL = `http://127.0.0.1:${PREVIEW_PORT}/`;
 const SCREENSHOT_DIR = parseArgValue('--screenshots=', process.env.LAYOUT_SCREENSHOT_DIR || '');
@@ -882,7 +883,7 @@ async function main() {
     // =========================================================================
     // SUITE 1: Boot & Room Lobby <-> Live Riding Closed-Loop
     // =========================================================================
-    try {
+    if (!COMBAT_ONLY) try {
       await cdp.setViewport(VP_BY_ID.desktop_1440x900);
       await resetToCleanRiding(cdp);
 
@@ -971,7 +972,7 @@ async function main() {
     // =========================================================================
     // SUITE 2: Progressive Disclosure / Utility Drawer & Modals Closed-Loop
     // =========================================================================
-    try {
+    if (!COMBAT_ONLY) try {
       const testedTiers = [];
       for (const vpId of ['desktop_1440x900', 'mobile_port_390x844']) {
         const vp = VP_BY_ID[vpId];
@@ -1077,7 +1078,7 @@ async function main() {
     // =========================================================================
     // SUITE 3: On-Track <-> Off-Track & On-Foot Build Mode Closed-Loop
     // =========================================================================
-    try {
+    if (!COMBAT_ONLY) try {
       const checkedVps = [];
       for (const vpId of ['desktop_1440x900', 'tablet_land_1024x768', 'mobile_land_844x390', 'mobile_port_390x844']) {
         const vp = VP_BY_ID[vpId];
@@ -1112,16 +1113,16 @@ async function main() {
 
         // Test KeyZ build <-> skill mutual-exclusion swap on desktop & mobile landscape
         if (vpId === 'desktop_1440x900' || vpId === 'mobile_land_844x390') {
-          await cdp.pressKey('z', 'KeyZ', 90);
+          await cdp.pressKey('`', 'Backquote', 192);
           await cdp.waitFor(`window.__vibeVfx.getState().skillModeEnabled === true`, {
             timeoutMs: 3000,
-            label: `${vpId} Z skill mode`,
+            label: `${vpId} Backquote skill mode`,
           });
           await cdp.waitFrames(8);
           const onFootSkillAudit = await cdp.eval(buildGeometryAuditExpr());
           assertGeometryClean(onFootSkillAudit, vp, 'on-foot-skill-swap');
 
-          await cdp.pressKey('z', 'KeyZ', 90);
+          await cdp.pressKey('`', 'Backquote', 192);
           await cdp.waitFor(`window.__vibeVfx.getState().skillModeEnabled === false`, {
             timeoutMs: 3000,
             label: `${vpId} Z back to build mode`,
@@ -1147,11 +1148,11 @@ async function main() {
       }
 
       recordPass(
-        'Suite 3: On-Foot Build Mode & Z-Swap Closed-Loop',
-        `Dismount -> build dock -> Z-swap -> remount verified with 0 overlaps & 0% center occ on [${checkedVps.join(', ')}]`
+        'Suite 3: On-Foot Build Mode & Backquote-Swap Closed-Loop',
+        `Dismount -> build dock -> Backquote-swap -> remount verified with 0 overlaps & 0% center occ on [${checkedVps.join(', ')}]`
       );
     } catch (err) {
-      recordFail('Suite 3: On-Foot Build Mode & Z-Swap Closed-Loop', err.message);
+      recordFail('Suite 3: On-Foot Build Mode & Backquote-Swap Closed-Loop', err.message);
     }
 
     // =========================================================================
@@ -1171,7 +1172,7 @@ async function main() {
         assert(!idleAudit.panelIds.includes('relic-hud'), `[${vpId}] Relic HUD visible while idle`);
 
         // Enter Relic combat via real UI button click
-        await cdp.clickSelector('[data-hud-action="toggle-relic"], [data-vfx-relic-toggle]', `${vpId} start relic btn`);
+        await cdp.clickSelector(vp.touch ? '[data-vfx-mobile-relic-toggle]' : '[data-vfx-relic-toggle]', `${vpId} start relic btn`);
         await cdp.waitFor(
           `window.__vibeVfx.getState().relic.active === true && document.documentElement.dataset.combat === 'relic' && document.documentElement.dataset.skillTray === 'expanded'`,
           { timeoutMs: 4000, label: `${vpId} relic combat active` }
@@ -1180,7 +1181,7 @@ async function main() {
 
         const combatAudit = await cdp.eval(buildGeometryAuditExpr());
         assert(combatAudit.panelIds.includes('relic-hud'), `[${vpId}] Relic HUD missing during active relic wave`);
-        assertGeometryClean(combatAudit, vp, 'relic-combat');
+        if (!COMBAT_ONLY) assertGeometryClean(combatAudit, vp, 'relic-combat');
 
         if (vpId === 'desktop_1440x900') {
           await cdp.screenshot('verify_1440x900_combat', '1440x900 active Relic combat HUD');
@@ -1199,15 +1200,54 @@ async function main() {
         );
         assert(cdCooling, `[${vpId}] Expected frost_lance slot to show active cooldown state after cast`);
 
-        // On desktop, also verify 3-card upgrade modal closed-loop
+        // Upgrade offers are non-modal: all three cards are clickable without taking the controls.
+        await cdp.eval(`window.__vibeVfx.triggerUpgradeModal()`);
+        await cdp.waitFor(`document.querySelector('[data-vfx-upgrade-modal].is-visible') !== null`, { timeoutMs: 3000, label: `${vpId} upgrade panel` });
+        const upgradeLayout = await cdp.eval(`(() => {
+          const panel = document.querySelector('[data-vfx-upgrade-modal].is-visible');
+          const cards = Array.from(panel.querySelectorAll('button'));
+          const bounds = panel.getBoundingClientRect();
+          const targets = cards.map((card) => {
+            const r = card.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            const fits = r.height >= 43 && r.width > 0 && r.left >= bounds.left && r.top >= bounds.top &&
+              r.right <= bounds.right && r.bottom <= Math.min(bounds.bottom, innerHeight);
+            return { fits, reachable: card.contains(hit), hit: hit?.className, top: r.top, height: r.height };
+          });
+          return {
+            passive: !window.__vibeVfx.getState().modalOpen && document.documentElement.dataset.modal === 'none',
+            usable: targets.length === 3 && targets.every((target) => target.fits && target.reachable),
+            targets,
+          };
+        })()`);
+        await cdp.screenshot(`verify_${vp.width}x${vp.height}_upgrade`, `${vpId} non-modal upgrade picker`);
+        assert(upgradeLayout.passive && upgradeLayout.usable, `[${vpId}] Upgrade panel blocks controls or is clipped: ${JSON.stringify(upgradeLayout)}`);
         if (vpId === 'desktop_1440x900') {
-          await cdp.eval(`window.__vibeVfx.triggerUpgradeModal()`);
-          await cdp.waitFor(`document.documentElement.dataset.modal === 'upgrade'`, { timeoutMs: 3000, label: 'upgrade modal' });
-          await cdp.waitFrames(6);
-          const upgModal = await inspectOpenModal(cdp, 'desktop:upgrade');
-          assert(upgModal.open && !upgModal.clipped, `Upgrade modal clipped: ${JSON.stringify(upgModal)}`);
-          await cdp.clickSelector('.vfx-upgrade-card', 'upgrade card #1');
-          await cdp.waitFor(`document.documentElement.dataset.modal === 'none'`, { timeoutMs: 3000, label: 'upgrade modal closed' });
+          const before = await cdp.eval(`window.__vmDebug.getLocalPlayerState()`);
+          await cdp.keyDown('w', 'KeyW', 87);
+          try {
+            await cdp.waitFor(`(() => { const p = window.__vmDebug.getLocalPlayerState(); return Math.hypot(p.wx - ${before.wx}, p.ws - ${before.ws}) > 1; })()`,
+              { timeoutMs: 2500, label: 'player movement with upgrade panel' });
+          } finally {
+            await cdp.keyUp('w', 'KeyW', 87);
+          }
+        }
+        if (vp.touch) {
+          const point = await cdp.eval(`(() => { const r = document.querySelector('.vfx-upgrade-card').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        } else {
+          await cdp.clickSelector('.vfx-upgrade-card', `${vpId} upgrade card #1`);
+        }
+        await cdp.waitFor(`!document.querySelector('[data-vfx-upgrade-modal].is-visible') && window.__vibeVfx.getState().relic.appliedUpgrades.length === 1`,
+          { timeoutMs: 3000, label: `${vpId} upgrade chosen` });
+
+        if (vpId === 'desktop_1440x900') {
+          const cast = (id) => `window.__vibeVfx.castSkill('${id}', { ignoreNitroCost: false })`;
+          const heatCheck = await cdp.eval(`[${cast('rift_sever')}, ${cast('solar_phoenix')}, ${cast('cinder_fall')}, ${cast('storm_lance')}]`);
+          assert(JSON.stringify(heatCheck) === '[true,true,true,false]', `Unexpected overheat gate: ${JSON.stringify(heatCheck)}`);
+          await cdp.waitFor(`document.querySelector('[data-vfx-combat-feedback].is-overheated') !== null`, { timeoutMs: 2000, label: 'overheat HUD' });
+          await cdp.waitFor(`document.querySelector('[data-vfx-combat-feedback].is-overheated') === null`, { timeoutMs: 4500, label: 'skills cooled and unlocked' });
         }
 
         // Exit Relic via real UI exit button and verify contextual collapse
@@ -1218,10 +1258,27 @@ async function main() {
         );
         await cdp.waitFrames(10);
 
+        // Holding a weapon HUD button should expose the unlocked selection wheel.
+        const wp = await cdp.eval(`(() => {
+          const button = document.querySelector('${vp.touch ? '.vm-weapon-cycle-btn' : '.vm-weapons-tab-btn'}');
+          const r = button.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`);
+        if (vp.touch) await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [wp] });
+        else await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...wp, button: 'left', buttons: 1, clickCount: 1 });
+        try {
+          await cdp.waitFor(`!!document.querySelector('[data-radial-kind="weapon"].is-open .vm-radial-wheel-sector')`,
+            { timeoutMs: 2000, label: `${vpId} weapon wheel opened` });
+        } finally {
+          if (vp.touch) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          else await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...wp, button: 'left', buttons: 0, clickCount: 1 });
+        }
+        await cdp.waitFor(`!document.querySelector('[data-radial-kind="weapon"].is-open')`, { timeoutMs: 2000, label: `${vpId} weapon wheel closed` });
+
         const afterExitAudit = await cdp.eval(buildGeometryAuditExpr());
         assert(afterExitAudit.skillTray === 'collapsed', `[${vpId}] Skill tray stayed expanded after exiting Relic`);
         assert(!afterExitAudit.panelIds.includes('relic-hud'), `[${vpId}] Ghost relic-hud remained after exit`);
-        assertGeometryClean(afterExitAudit, vp, 'post-relic-idle');
+        if (!COMBAT_ONLY) assertGeometryClean(afterExitAudit, vp, 'post-relic-idle');
 
         combatSummaries.push(`${vpId}(cov=${combatAudit.hudCoveragePct}%)`);
       }
@@ -1238,7 +1295,7 @@ async function main() {
     // =========================================================================
     // SUITE 5: Dynamic Resize & Orientation Flip Mid-Gameplay (Zero Reload)
     // =========================================================================
-    try {
+    if (!COMBAT_ONLY) try {
       const resizeSeq = [
         VP_BY_ID.desktop_1440x900,
         VP_BY_ID.tablet_land_1024x768,
@@ -1294,7 +1351,7 @@ async function main() {
     // SUITE 6: Full 9-Viewport x 3-State Geometry & Cleanliness Matrix Sweep
     // =========================================================================
     const matrixRows = [];
-    try {
+    if (!COMBAT_ONLY) try {
       const failures = [];
       for (const vp of VIEWPORTS) {
         await cdp.setViewport(vp);
@@ -1377,7 +1434,7 @@ async function main() {
     if (pageErrors.length > 0 || shaderErrors.length > 0 || consoleErrors.length > 0) {
       recordFail(
         'Suite 7: Zero Runtime / WebGL / Console Errors',
-        `pageErrors=${pageErrors.length} (${pageErrors.slice(0, 2).join('; ')}), shaderErrors=${shaderErrors.length}, consoleErrors=${consoleErrors.length} (${consoleErrors.slice(0, 2).join('; ')})`
+        `pageErrors=${pageErrors.length} (${pageErrors.slice(0, 2).join('; ')}), shaderErrors=${shaderErrors.length} (${shaderErrors[0]?.slice(0, 1000) ?? ''}), consoleErrors=${consoleErrors.length} (${consoleErrors.slice(0, 2).join('; ')})`
       );
     } else {
       recordPass(

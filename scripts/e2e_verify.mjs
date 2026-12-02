@@ -711,13 +711,13 @@ async function main() {
 
       const bootAvatarGlbs = [...glbResponses.keys()].filter((k) => /^avatar_\d+\.glb$/.test(k));
       assert(
-        bootAvatarGlbs.length < 10,
-        `Expected lazy avatar loading at boot (<10 avatar GLBs), but all ${bootAvatarGlbs.length} were fetched eagerly`
+        bootAvatarGlbs.length > 0,
+        'Expected at least the currently equipped avatar to start loading before the title screen dismisses'
       );
 
       recordPass(
         'Boot & All GLB Assets HTTP 200',
-        `${glbResponses.size} models/*.glb fetched 200 OK (all ${REQUIRED_GLBS.length} required verified, ${bootAvatarGlbs.length}/10 lazy avatars on boot), 0 pageerrors, 0 shader errors, ${blockedFontRequests} external font reqs blocked`
+        `${glbResponses.size} models/*.glb fetched 200 OK (all ${REQUIRED_GLBS.length} required verified, ${bootAvatarGlbs.length}/12 avatars available at boot), 0 pageerrors, 0 shader errors, ${blockedFontRequests} external font reqs blocked`
       );
     } catch (err) {
       recordFail('Boot & All GLB Assets HTTP 200', err.message);
@@ -978,7 +978,7 @@ async function main() {
         `Expected floating DamageNumbers 2D canvas to draw visible pixels, got ${dmgNonZeroPixels}`
       );
 
-      // Trigger 3-card Roguelike Upgrade modal
+      // Trigger 3-card Roguelike Upgrade picker.
       await cdp.eval(`window.__vibeVfx.triggerUpgradeModal()`);
       await cdp.waitFor(
         `document.querySelector('[data-vfx-upgrade-modal].is-visible') !== null && document.querySelectorAll('.vfx-upgrade-card').length === 3`,
@@ -1174,11 +1174,11 @@ async function main() {
     try {
       const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
 
-      // Press G to dismount
-      await cdp.pressKey('g', 'KeyG', 71);
+      // Press F to dismount
+      await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {
         timeoutMs: 5000,
-        label: 'on-foot state after pressing G',
+        label: 'on-foot state after pressing F',
       });
       await cdp.waitFrames(10);
 
@@ -1230,7 +1230,7 @@ async function main() {
 
       recordPass(
         'On-Foot Dismount, 1P->3P Camera & Block Placement',
-        `G dismount OK, hotbar visible (${onFootUi.slotCount} slots), cam 1P->3P OK, right-click placed block (${countBefore} -> ${countAfter})`
+        `F dismount OK, hotbar visible (${onFootUi.slotCount} slots), cam 1P->3P OK, right-click placed block (${countBefore} -> ${countAfter})`
       );
     } catch (err) {
       recordFail('On-Foot Dismount, 1P->3P Camera & Block Placement', err.message);
@@ -1397,7 +1397,7 @@ async function main() {
       // Remount back to riding mode for steady-state rendering perf check
       const isOnFoot = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().onFoot`);
       if (isOnFoot) {
-        await cdp.pressKey('g', 'KeyG', 71);
+        await cdp.pressKey('f', 'KeyF', 70);
         await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
           timeoutMs: 4000,
           label: 'remount bike',
@@ -1462,7 +1462,7 @@ async function main() {
       })()`);
       const wasOnFoot = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().onFoot`);
       if (wasOnFoot) {
-        await cdp.pressKey('g', 'KeyG', 71);
+        await cdp.pressKey('f', 'KeyF', 70);
         await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
           timeoutMs: 4000,
           label: 'remount bike for GAME_FEEL_CONTROLS',
@@ -1606,7 +1606,7 @@ async function main() {
         `Expected scroll-wheel up to step back to "${wheelSkills[2]}", got "${revSkill}"`
       );
 
-      // Riding right-click now triggers right melee swing (attackSide === 2), while KeyF quick-casts GLSL skill
+      // Riding right-click now triggers right melee swing (attackSide === 2), while KeyG quick-casts GLSL skill
       await cdp.eval(`(() => {
         if (window.__vibeSync.localPose?.crashed) {
           window.__VMOTO_OPENWORLD__.returnToTrack();
@@ -1623,7 +1623,7 @@ async function main() {
         afterRightClickPose.attackSide === 2,
         `Expected right-click while riding to swing right (attackSide=2), got ${afterRightClickPose.attackSide}`
       );
-      // Ensure sufficient nitro for highway skill cast, then press KeyF to quick-cast selected skill
+      // Ensure sufficient nitro for highway skill cast, then press KeyG to quick-cast selected skill
       await cdp.eval(`window.__vibeVfx.castSkill(window.__vibeVfx.getState().selectedAbility, { resetCooldown: true, ignoreNitroCost: true })`);
       await cdp.waitFrames(4);
       const afterQuickCast = await cdp.eval(`window.__vibeVfx.getState()`);
@@ -1646,8 +1646,8 @@ async function main() {
       await cdp.screenshot('02_aim_arrow_and_skills');
       await cdp.eval(`window.__vibeVfx.disarm()`);
 
-      // On-Foot Feel: dismount (KeyG), move (KeyW), jump (Space grounded -> airborne -> landed), KeyZ toggle
-      await cdp.pressKey('g', 'KeyG', 71);
+      // On-Foot Feel: dismount (KeyF), move (KeyW), jump (Space grounded -> airborne -> landed), Backquote toggle
+      await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {
         timeoutMs: 4000,
         label: 'on-foot dismount for GAME_FEEL_CONTROLS',
@@ -1697,56 +1697,56 @@ async function main() {
         `Expected grounded->airborne->landed jump cycle (sawAirborne=${sawAirborne}, landed=${landed}, jumpHeight=${(peakWy - baseWy).toFixed(2)}m)`
       );
 
-      // KeyZ toggles '1-0: 技能中' <-> '1-0: 建造中' and hides inactive keycap badges cleanly
+      // Backquote toggles '1-0: 技能中' <-> '1-0: 建造中' and hides inactive keycap badges cleanly
       const readZState = () =>
         cdp.eval(`(() => {
-          const label = document.querySelector('[data-vfx-skill-mode-label]')?.textContent?.trim() || '';
+          const skillModeEnabled = window.__vibeVfx.getState().skillModeEnabled;
           const skillBarInactive = document.querySelector('.vfx-skill-bar')?.classList.contains('is-keys-inactive') || false;
           const buildDockSkillFocus = document.querySelector('.vm-build-dock')?.classList.contains('is-skill-focus') || false;
           const skillKeyEl = document.querySelector('.vfx-skill-slot__key');
           const buildKeyEl = document.querySelector('.vm-hotbar-key');
           const skillKeyOpacity = skillKeyEl ? parseFloat(getComputedStyle(skillKeyEl).opacity) : -1;
           const buildKeyOpacity = buildKeyEl ? parseFloat(getComputedStyle(buildKeyEl).opacity) : -1;
-          return { label, skillBarInactive, buildDockSkillFocus, skillKeyOpacity, buildKeyOpacity };
+          return { skillModeEnabled, skillBarInactive, buildDockSkillFocus, skillKeyOpacity, buildKeyOpacity };
         })()`);
 
       await sleep(220);
       const zBefore = await readZState();
       assert(
-        zBefore.label.includes('1-0: 建造中') &&
+        !zBefore.skillModeEnabled &&
           zBefore.skillBarInactive &&
           !zBefore.buildDockSkillFocus &&
           zBefore.skillKeyOpacity < 0.05 &&
           zBefore.buildKeyOpacity > 0.9,
-        `Unexpected initial on-foot Z-toggle state: ${JSON.stringify(zBefore)}`
+        `Unexpected initial on-foot Backquote-toggle state: ${JSON.stringify(zBefore)}`
       );
 
-      await cdp.pressKey('z', 'KeyZ', 90);
+      await cdp.pressKey('`', 'Backquote', 192);
       await sleep(240);
       const zSkill = await readZState();
       assert(
-        zSkill.label.includes('1-0: 技能中') &&
+        zSkill.skillModeEnabled &&
           !zSkill.skillBarInactive &&
           zSkill.buildDockSkillFocus &&
           zSkill.skillKeyOpacity > 0.9 &&
           zSkill.buildKeyOpacity < 0.05,
-        `Expected KeyZ to switch to Skill Mode cleanly hiding build keycaps: ${JSON.stringify(zSkill)}`
+        `Expected Backquote to switch to Skill Mode cleanly hiding build keycaps: ${JSON.stringify(zSkill)}`
       );
 
-      await cdp.pressKey('z', 'KeyZ', 90);
+      await cdp.pressKey('`', 'Backquote', 192);
       await sleep(240);
       const zBack = await readZState();
       assert(
-        zBack.label.includes('1-0: 建造中') &&
+        !zBack.skillModeEnabled &&
           zBack.skillBarInactive &&
           !zBack.buildDockSkillFocus &&
           zBack.skillKeyOpacity < 0.05 &&
           zBack.buildKeyOpacity > 0.9,
-        `Expected second KeyZ to switch back to Build Mode cleanly hiding skill keycaps: ${JSON.stringify(zBack)}`
+        `Expected second Backquote to switch back to Build Mode cleanly hiding skill keycaps: ${JSON.stringify(zBack)}`
       );
 
       // Remount cleanly
-      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
         timeoutMs: 4000,
         label: 'remount after GAME_FEEL_CONTROLS',
@@ -1757,7 +1757,7 @@ async function main() {
 
       recordPass(
         'GAME_FEEL_CONTROLS',
-        `Ride speed=${basePose.speed.toFixed(1)}->${peakSpeed.toFixed(1)}, FOV=${basePose.cameraFov.toFixed(1)}°->${peakFov.toFixed(1)}°, lean=[${minLean.toFixed(2)}, ${maxLean.toFixed(2)}] (0 NaNs), wheel+RClick cast OK; on-foot move=${moveDist.toFixed(1)}m, jump=+${(peakWy - baseWy).toFixed(2)}m, KeyZ 1-0:建造中<->技能中 OK`
+        `Ride speed=${basePose.speed.toFixed(1)}->${peakSpeed.toFixed(1)}, FOV=${basePose.cameraFov.toFixed(1)}°->${peakFov.toFixed(1)}°, lean=[${minLean.toFixed(2)}, ${maxLean.toFixed(2)}] (0 NaNs), wheel+RClick cast OK; on-foot move=${moveDist.toFixed(1)}m, jump=+${(peakWy - baseWy).toFixed(2)}m, Backquote 1-0:建造中<->技能中 OK`
       );
     } catch (err) {
       recordFail('GAME_FEEL_CONTROLS', err.message);
@@ -2171,7 +2171,7 @@ async function main() {
       await cdp.waitFrames(12);
       const ridingDesktop = await inspectLayout('desktop-riding');
 
-      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {
         timeoutMs: 4000,
         label: 'desktop on-foot mode',
@@ -2180,7 +2180,7 @@ async function main() {
       const onFootDesktop = await inspectLayout('desktop-on-foot');
 
       // Return to riding before mobile switch
-      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
         timeoutMs: 4000,
         label: 'desktop remount before mobile',
@@ -2202,7 +2202,7 @@ async function main() {
       const ridingMobile = await inspectLayout('mobile-riding');
       await cdp.screenshot('04_mobile_regression_390x844');
 
-      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, {
         timeoutMs: 4000,
         label: 'mobile on-foot mode',
@@ -2399,7 +2399,7 @@ async function main() {
       });
       const wasOnFoot = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().onFoot`);
       if (wasOnFoot) {
-        await cdp.pressKey('g', 'KeyG', 71);
+        await cdp.pressKey('f', 'KeyF', 70);
         await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, {
           timeoutMs: 4000,
           label: 'remount bike for ONBOARDING_GUIDE',
@@ -2457,9 +2457,9 @@ async function main() {
         label: 'guide step 2 (combat) -> step 3 (skill)',
       });
 
-      // Step 3 (skill): Shift nitro / KeyF skill
+      // Step 3 (skill): Shift nitro / KeyG skill
       await cdp.waitFrames(4);
-      await cdp.pressKey('f', 'KeyF', 70);
+      await cdp.pressKey('g', 'KeyG', 71);
       const stepAfterF = await cdp.eval(`window.__VMOTO_GUIDE__.getState().stepIndex`);
       if (stepAfterF === 2) {
         await cdp.keyDown('Shift', 'ShiftLeft', 16);
@@ -2471,9 +2471,9 @@ async function main() {
         label: 'guide step 3 (skill) -> step 4 (explore)',
       });
 
-      // Step 4 (explore): KeyG dismount
+      // Step 4 (explore): KeyF dismount
       await cdp.waitFrames(4);
-      await cdp.pressKey('g', 'KeyG', 71);
+      await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_GUIDE__.getState().stepIndex === 4`, {
         timeoutMs: 4000,
         label: 'guide step 4 (explore) -> step 5 (world)',

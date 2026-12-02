@@ -56,6 +56,7 @@ export const GradeShader = {
     uTime: { value: 0 },
     uAberration: { value: 0 },
     uVignette: { value: 0.05 },
+    uLowHealth: { value: 0 },
     /** Filmic S-curve contrast amount (0 = neutral, ~0.15-0.25 = cinematic). */
     uContrast: { value: 0.16 },
     uSaturation: { value: 1.07 },
@@ -93,6 +94,7 @@ export const GradeShader = {
     uniform float uTime;
     uniform float uAberration;
     uniform float uVignette;
+    uniform float uLowHealth;
     uniform float uContrast;
     uniform float uSaturation;
     uniform float uVibrance;
@@ -181,6 +183,8 @@ export const GradeShader = {
       float sat = maxC - minC;
       float effSat = uSaturation + uVibrance * (1.0 - clamp(sat * 1.4, 0.0, 1.0));
       color = mix(vec3(luma), color, effSat);
+
+      color = mix(color, vec3(dot(color, vec3(0.2126, 0.7152, 0.0722))), uLowHealth * 0.65);
 
       // 6. Split-tone: clean cool-blue shadow fill + faintly warm sunlit highlights (golden at sunset)
       float shadowW = 1.0 - smoothstep(0.0, 0.42, luma);
@@ -279,6 +283,7 @@ export class VfxPostProcessing {
 
   private elapsed = 0;
   private flashStrength = 0;
+  private lowHealth = 0;
   private readonly flashColor = new THREE.Color(1, 1, 1);
   private chromaticPulse = 0;
   private speedIntensity = 0;
@@ -386,6 +391,11 @@ export class VfxPostProcessing {
     this.applyQualityAndLighting();
   }
 
+  setLowHealth(amount: number): void {
+    this.lowHealth = THREE.MathUtils.clamp(amount, 0, 1);
+    this.gradePass.uniforms.uLowHealth.value = this.lowHealth;
+  }
+
   triggerFlash(colorHex: number, strength = 0.45): void {
     this.flashColor.setHex(colorHex);
     this.flashStrength = Math.max(this.flashStrength, THREE.MathUtils.clamp(strength, 0, 1));
@@ -435,6 +445,17 @@ export class VfxPostProcessing {
     this.updateTexelUniforms();
   }
 
+  precompile(object: THREE.Object3D): void {
+    const previousTarget = this.renderer.getRenderTarget();
+    // Programs compiled for the backbuffer and linear composer buffers differ.
+    this.renderer.setRenderTarget(this.quality === 'low' ? null : this.composer.readBuffer);
+    try {
+      this.renderer.compile(object, this.camera, this.scene);
+    } finally {
+      this.renderer.setRenderTarget(previousTarget);
+    }
+  }
+
   render(dt: number): void {
     const safeDt = Math.min(Math.max(dt, 0), 0.1);
     this.elapsed += safeDt;
@@ -450,7 +471,7 @@ export class VfxPostProcessing {
     }
 
     // Low quality bypasses EffectComposer completely for maximum 60 FPS headroom
-    if (this.quality === 'low') {
+    if (this.quality === 'low' && this.lowHealth <= 0) {
       this.renderer.render(this.scene, this.camera);
       return;
     }

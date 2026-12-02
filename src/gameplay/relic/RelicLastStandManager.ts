@@ -100,6 +100,9 @@ export interface RelicLastStandCallbacks {
     critical: boolean
   ) => void;
   onStateChange?: (snapshot: RelicStateSnapshot) => void;
+  /** Notification only: rewards have already been paid; do not award them again. */
+  onWaveClear?: (wave: number, coins: number) => void;
+  onUpgradeSelected?: (result: UpgradeApplyResult) => void;
   onCoopEmit?: (ev: Omit<RelicNetEvent, 'from' | 'fromName' | 'ts'>) => void;
 }
 
@@ -358,6 +361,11 @@ export class RelicLastStandManager {
   private runElapsed = 0;
   private countdownRemaining = 0;
   private spawnTimer = 0;
+  private soloFailures = 0;
+  private runAssistLevel = 0;
+  private runRecovered = false;
+  private runHadCoopPeer = false;
+  private lastClientClearWave = 0;
   private waveTotalEnemies = 0;
   private readonly pendingSpawns: PendingSpawn[] = [];
   private upgradeChoices: RelicUpgradeCard[] = [];
@@ -400,7 +408,8 @@ export class RelicLastStandManager {
 
     this.enemies = new RelicEnemySystem(scene, {
       onAttackPlayer: (dmg, enemy) => {
-        this.callbacks.onPlayerDamaged?.(dmg, enemy.position);
+        const assist = this.canUseSoloAssist() ? this.runAssistLevel : 0;
+        this.callbacks.onPlayerDamaged?.(Math.max(1, Math.round(dmg * (1 - assist * 0.04))), enemy.position);
       },
       onAttackRelic: (dmg, enemy) => {
         this.damageRelic(dmg, enemy.position);
@@ -477,6 +486,10 @@ export class RelicLastStandManager {
     this.upgradeChoices = [];
     this.multiKillCount = 0;
     this.multiKillTimer = 0;
+    this.runAssistLevel = this.soloFailures;
+    this.runHadCoopPeer = false;
+    this.runRecovered = false;
+    this.lastClientClearWave = 0;
 
     // Configure co-op host metadata
     this.coopPeers.clear();
@@ -557,6 +570,8 @@ export class RelicLastStandManager {
     this.callbacks.onModifiersChanged?.(this.upgrades.getModifiers());
 
     this.coopRole = 'client';
+    this.runAssistLevel = 0;
+    this.lastClientClearWave = 0;
     this.coopRunId = runId;
     this.coopHostId = hostId;
     this.coopHostName = hostName;
@@ -596,6 +611,18 @@ export class RelicLastStandManager {
     this.emitStateChange();
   }
 
+  /** Only a genuinely solo run may use solo-only assistance. */
+  public canUseSoloAssist(): boolean {
+    return this.phase !== 'idle' && this.coopRole !== 'client' && !this.runHadCoopPeer;
+  }
+
+  public recordSoloPlayerKo(): void {
+    if (!this.canUseSoloAssist() || this.phase !== 'fighting') return;
+    this.soloFailures = Math.min(4, this.soloFailures + 1);
+    if (this.soloFailures >= 2) this.runAssistLevel = this.soloFailures;
+    this.runRecovered = false;
+  }
+
   public isCoopClient(): boolean {
     return this.coopRole === 'client';
   }
@@ -617,6 +644,10 @@ export class RelicLastStandManager {
     }
 
     if (this.coopRole === 'host') {
+      if ((ev.t === 'relic_join' || (ev.t === 'relic_dmg' && typeof ev.enemyId === 'number' && typeof ev.dmg === 'number')) && ev.from && ev.from !== this.coopHostId) {
+        this.runHadCoopPeer = true;
+        this.spawnTimer = Math.min(this.spawnTimer, Math.max(0.32, 1.15 - this.wave * 0.06));
+      }
       if (ev.t === 'relic_join') {
         const isNew = !this.coopPeers.has(ev.from);
         this.coopPeers.set(ev.from, { name: ev.fromName, lastSeenMs: performance.now() });
@@ -693,8 +724,11 @@ export class RelicLastStandManager {
       if (ev.t === 'relic_wave_clear') {
         this.coopLastHostPacketMs = performance.now();
         const clearedWave = ev.wave ?? this.wave;
+        if (clearedWave <= this.lastClientClearWave) return;
+        this.lastClientClearWave = clearedWave;
         const bonus = Math.round((ev.bonusCoins ?? 45 + clearedWave * 20) * this.upgrades.getModifiers().coinMul);
         this.awardCoins(bonus, `联机第 ${clearedWave} 波肃清奖励`);
+        this.callbacks.onWaveClear?.(clearedWave, bonus);
         if (typeof ev.score === 'number') this.score = ev.score;
         if (typeof ev.kills === 'number') this.kills = ev.kills;
         this.phase = 'upgrading';
@@ -838,13 +872,14 @@ export class RelicLastStandManager {
   }
 
   public selectUpgrade(id: string): UpgradeApplyResult | null {
-    if (this.phase !== 'upgrading') return null;
+    if (this.phase !== 'upgrading' || !this.upgradeChoices.some((card) => card.id === id)) return null;
     const result = this.upgrades.applyUpgrade(id);
     if (!result) return null;
 
     this.upgradeChoices = [];
 
     this.callbacks.onModifiersChanged?.(result.modifiers);
+    this.callbacks.onUpgradeSelected?.(result);
 
     if (result.relicMaxHpBonus > 0) {
       this.relicMaxHp += result.relicMaxHpBonus;
@@ -1035,6 +1070,12 @@ export class RelicLastStandManager {
     return report;
   }
 
+  /** Check for a living target without applying damage or triggering rewards. */
+  public hasWeaponTarget(pos: THREE.Vector3, radius: number): boolean {
+    this.enemies.grid.queryRadius(pos, radius, _hitCandidates);
+    return _hitCandidates.some((enemy) => enemy.isAlive);
+  }
+
   public applyWeaponOrItemHit(
     pos: THREE.Vector3,
     radius: number,
@@ -1134,7 +1175,7 @@ export class RelicLastStandManager {
       }
     }
 
-    if (this.phase === 'upgrading' || this.phase === 'gameover') {
+    if (this.phase === 'gameover' || (this.phase === 'upgrading' && this.coopRole !== 'client')) {
       if (this.coopRole === 'host') {
         this.coopBroadcastTimer += clampedDt;
         if (this.coopBroadcastTimer >= 0.9) {
@@ -1220,7 +1261,14 @@ export class RelicLastStandManager {
           if (!next) break;
           this.spawnEnemyAroundRelic(next, getGroundY);
         }
-        this.spawnTimer = Math.max(0.32, 1.15 - this.wave * 0.06);
+        // Within each wave, the stream tightens as the queue empties; the
+        // remaining living enemies then form a distinct cleanup phase.
+        const progress = 1 - this.pendingSpawns.length / this.waveTotalEnemies;
+        const baseInterval = Math.max(0.32, 1.15 - this.wave * 0.06);
+        const assist = this.canUseSoloAssist() ? this.runAssistLevel : 0;
+        this.spawnTimer = this.canUseSoloAssist()
+          ? baseInterval * (1.35 - 0.55 * progress) * (1 + assist * 0.08)
+          : baseInterval;
       }
     }
 
@@ -1231,7 +1279,8 @@ export class RelicLastStandManager {
       playerAlive,
       this.pedestal.root.position,
       getGroundY,
-      cameraPos
+      cameraPos,
+      this.canUseSoloAssist() ? 0.25 : 0
     );
 
     // Host periodically broadcasts authoritative Relic & enemy snapshots (~4.5 Hz) to all co-op teammates
@@ -1483,6 +1532,12 @@ export class RelicLastStandManager {
     this.score += 350 + this.wave * 150;
     this.checkScoreRecord();
     this.awardCoins(clearBonusCoins, `第 ${this.wave} 波肃清奖励`);
+    if (this.canUseSoloAssist() && !this.runRecovered) {
+      this.soloFailures = Math.max(0, this.soloFailures - 1);
+      this.runAssistLevel = Math.min(this.runAssistLevel, this.soloFailures);
+      this.runRecovered = true;
+    }
+    this.callbacks.onWaveClear?.(this.wave, clearBonusCoins);
 
     // Pause wave spawning and roll 3 Roguelike upgrade choices
     this.phase = 'upgrading';
@@ -1576,6 +1631,7 @@ export class RelicLastStandManager {
   }
 
   private triggerGameOver(): void {
+    if (this.canUseSoloAssist()) this.soloFailures = Math.min(4, this.soloFailures + 1);
     this.phase = 'gameover';
     this.pendingSpawns.length = 0;
     this.checkScoreRecord();

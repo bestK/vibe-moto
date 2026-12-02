@@ -1840,9 +1840,14 @@ export function ensureHqAvatarLoaded(
   return null;
 }
 
+export async function prepareHqAvatar(bank: HqAssetBank, avatarIdx: number): Promise<void> {
+  if (ensureHqAvatarLoaded(bank, avatarIdx)) return;
+  await _avatarLoadPromises.get(avatarIdx);
+}
+
 /**
  * Asynchronously loads all core CC0 + Blender BVH-AO GLB models once.
- * Sculpted avatars (`avatar_0..11.glb`) are lazy-loaded on demand via `ensureHqAvatarLoaded`.
+ * Sculpted avatars share the same deduplicated cache for title warmup and model switches.
  */
 export function loadHqAssetBank(): Promise<HqAssetBank> {
   if (_cachedBank) return Promise.resolve(_cachedBank);

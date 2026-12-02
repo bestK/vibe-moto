@@ -1,4 +1,5 @@
 import { ABILITY_GLYPHS, ABILITY_SPECS } from '../vfx/abilities/AbilitySpecs';
+import { getLang } from '../i18n';
 import { getPixelIconSvg, type PixelIconId } from './PixelIcons';
 import type {
   AbilityId,
@@ -139,6 +140,13 @@ export class VfxCombatHud {
   // Modals
   private readonly upgradeModal: HTMLDivElement;
   private readonly upgradeGrid: HTMLDivElement;
+  private readonly damageDirection: HTMLElement;
+  private readonly combatFeedback: HTMLElement;
+  private readonly combatNotice: HTMLElement;
+  private combatNoticeTimer = 0;
+  private readonly comboText: HTMLElement;
+  private readonly heatFill: HTMLElement;
+  private readonly heatLabel: HTMLElement;
   private readonly gameoverModal: HTMLDivElement;
   private readonly gameoverCard: HTMLDivElement;
   private readonly goWaveEl: HTMLElement;
@@ -163,6 +171,11 @@ export class VfxCombatHud {
   private userPinnedExpanded = false;
   private perfVisible = false;
   private lastEmittedModal: VfxCombatModalState = 'none';
+  private lastComboShown = -1;
+  private lastHeatShown = -1;
+  private lastOverheated = false;
+  private lastFeedbackLang = '';
+  private damageAnimation: Animation | null = null;
 
   private readonly handleWindowResize = (): void => {
     this.syncOrientationAttr();
@@ -223,6 +236,12 @@ export class VfxCombatHud {
 
     this.upgradeModal = this.q<HTMLDivElement>('[data-vfx-upgrade-modal]');
     this.upgradeGrid = this.q<HTMLDivElement>('[data-vfx-upgrade-grid]');
+    this.damageDirection = this.q('[data-vfx-damage-direction]');
+    this.combatFeedback = this.q('[data-vfx-combat-feedback]');
+    this.combatNotice = this.q('[data-vfx-combat-notice]');
+    this.comboText = this.q('[data-vfx-combo]');
+    this.heatFill = this.q('[data-vfx-heat-fill]');
+    this.heatLabel = this.q('[data-vfx-heat-label]');
 
     this.gameoverModal = this.q<HTMLDivElement>('[data-vfx-gameover-modal]');
     this.gameoverCard = this.q<HTMLDivElement>('[data-vfx-gameover-card]');
@@ -281,6 +300,14 @@ export class VfxCombatHud {
     }).join('');
 
     return `
+      <div class="vfx-damage-direction" data-vfx-damage-direction aria-hidden="true"></div>
+      <div class="vfx-combat-edge">
+        <div class="vfx-combat-notice" data-vfx-combat-notice role="status"></div>
+        <div class="vfx-combat-feedback" data-vfx-combat-feedback>
+          <span class="vfx-combo" data-vfx-combo></span>
+          <div class="vfx-heat"><span data-vfx-heat-label>技能热量 0%</span><div class="vfx-heat-track" role="meter" aria-label="技能热量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="vfx-heat-fill" data-vfx-heat-fill></div></div></div>
+        </div>
+      </div>
       <!-- Top-Center Relic: Last Stand Live Wave HUD -->
       <section class="vfx-relic-hud" data-vfx-relic-hud data-hud-panel="relic-hud" aria-live="polite">
         <div class="vfx-relic-hud__top">
@@ -323,6 +350,10 @@ export class VfxCombatHud {
         <div class="vfx-announcement__main" data-vfx-ann-main></div>
         <div class="vfx-announcement__zh" data-vfx-ann-zh></div>
       </div>
+
+      <button type="button" class="vfx-pill-btn vfx-mobile-relic-entry" data-vfx-mobile-relic-toggle data-hud-action="toggle-relic" aria-label="遗迹守卫">
+        ${getPixelIconSvg('temple', 'vm-icon-sm')}<span>遗迹</span>
+      </button>
 
       <!-- Bottom Contextual 10-Skill Dock (Standby Pill <-> Expanded 10-Skill Bar) -->
       <div class="vfx-skill-dock is-collapsed" data-vfx-skill-dock data-hud-panel="skill-dock" data-skill-tray="collapsed">
@@ -386,11 +417,11 @@ export class VfxCombatHud {
       </div>
 
       <!-- 3-Card Roguelike Upgrade Picker Modal -->
-      <div class="vfx-modal-backdrop" data-vfx-upgrade-modal role="dialog" aria-modal="true" aria-label="选择强化卡牌">
+      <div class="vfx-upgrade-panel" data-vfx-upgrade-modal aria-label="选择强化卡牌">
         <div class="vfx-upgrade-header">
           <div class="vfx-upgrade-kicker">WAVE CLEARED · 波次肃清</div>
           <h2>选择你的力量</h2>
-          <p>按数字键 1 / 2 / 3 或点击卡牌领取强化</p>
+          <p>按 Alt + 1 / 2 / 3 或点击领取强化</p>
         </div>
         <div class="vfx-upgrade-grid" data-vfx-upgrade-grid></div>
       </div>
@@ -452,11 +483,13 @@ export class VfxCombatHud {
       }
     });
 
-    this.relicToggleBtn.addEventListener('click', (e) => {
+    const toggleRelic = (e: MouseEvent) => {
       e.stopPropagation();
       blurActiveElement();
       this.callbacks.onToggleRelicMode?.();
-    });
+    };
+    this.relicToggleBtn.addEventListener('click', toggleRelic);
+    this.q<HTMLButtonElement>('[data-vfx-mobile-relic-toggle]').addEventListener('click', toggleRelic);
 
     this.relicExitBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -530,22 +563,6 @@ export class VfxCombatHud {
       return;
     }
 
-    if (this.upgradeOpen) {
-      let pickIdx = -1;
-      if (e.code === 'Digit1' || e.key === '1') pickIdx = 0;
-      else if (e.code === 'Digit2' || e.key === '2') pickIdx = 1;
-      else if (e.code === 'Digit3' || e.key === '3') pickIdx = 2;
-
-      if (pickIdx >= 0 && pickIdx < this.upgradeOffers.length) {
-        e.preventDefault();
-        e.stopPropagation();
-        const picked = this.upgradeOffers[pickIdx];
-        this.hideUpgradeModal();
-        this.callbacks.onPickUpgrade?.(picked.id);
-      }
-      return;
-    }
-
     if (this.gameoverOpen) {
       if (e.code === 'KeyR' || e.code === 'Enter') {
         e.preventDefault();
@@ -562,11 +579,7 @@ export class VfxCombatHud {
   };
 
   private emitModalState(): void {
-    const next: VfxCombatModalState = this.gameoverOpen
-      ? 'gameover'
-      : this.upgradeOpen
-        ? 'upgrade'
-        : 'none';
+    const next: VfxCombatModalState = this.gameoverOpen ? 'gameover' : 'none';
     if (next !== this.lastEmittedModal) {
       this.lastEmittedModal = next;
       this.callbacks.onModalStateChange?.(next);
@@ -637,7 +650,60 @@ export class VfxCombatHud {
   }
 
   public isModalOpen(): boolean {
-    return this.upgradeOpen || this.gameoverOpen;
+    return this.gameoverOpen;
+  }
+
+  public isUpgradeOpen(): boolean {
+    return this.upgradeOpen;
+  }
+
+  public handleUpgradeShortcut(e: KeyboardEvent): boolean {
+    if (!this.upgradeOpen || this.gameoverOpen || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return false;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return false;
+    const index = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
+    const picked = this.upgradeOffers[index];
+    if (!picked) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    this.hideUpgradeModal();
+    this.callbacks.onPickUpgrade?.(picked.id);
+    return true;
+  }
+
+  public showDamageDirection(angleRad: number, strong: boolean): void {
+    if (!Number.isFinite(angleRad)) return;
+    this.damageDirection.style.setProperty('--damage-angle', `${angleRad}rad`);
+    this.damageAnimation?.cancel();
+    this.damageAnimation = this.damageDirection.animate(
+      [{ opacity: strong ? 0.8 : 0.58 }, { opacity: 0 }],
+      { duration: strong ? 650 : 420, easing: 'ease-out' }
+    );
+  }
+
+  public showCombatNotice(label: string, icon: PixelIconId): void {
+    setIconLabel(this.combatNotice, icon, label, 'vm-icon-xs');
+    window.clearTimeout(this.combatNoticeTimer);
+    this.combatNoticeTimer = window.setTimeout(() => this.combatNotice.replaceChildren(), 2100);
+  }
+
+  public setCombatFeedback(combo: number, heat: number, overheated: boolean): void {
+    const value = Math.round(100 * Math.max(0, Math.min(1, heat)));
+    const lang = getLang();
+    if (combo === this.lastComboShown && value === this.lastHeatShown && overheated === this.lastOverheated && lang === this.lastFeedbackLang) return;
+    const zh = lang === 'zh';
+    const status = overheated ? (zh ? '技能过热' : 'Overheated') : (zh ? '技能热量' : 'Skill heat');
+    this.comboText.textContent = combo > 1 ? (zh ? `${combo} 连击` : `${combo} hits`) : '';
+    this.heatLabel.textContent = `${status} ${value}%`;
+    this.heatFill.style.width = `${value}%`;
+    this.heatFill.parentElement?.setAttribute('aria-label', status);
+    this.heatFill.parentElement?.setAttribute('aria-valuenow', String(value));
+    this.combatFeedback.classList.toggle('is-overheated', overheated);
+    this.combatFeedback.classList.toggle('is-visible', combo > 1 || value > 0 || overheated);
+    this.lastComboShown = combo;
+    this.lastHeatShown = value;
+    this.lastOverheated = overheated;
+    this.lastFeedbackLang = lang;
   }
 
   public setVisible(visible: boolean): void {
@@ -936,7 +1002,7 @@ export class VfxCombatHud {
       btn.style.setProperty('--card-accent', card.accent);
       btn.innerHTML = `
         <div class="vfx-upgrade-card__top">
-          <span class="vfx-upgrade-key">${index + 1}</span>
+          <span class="vfx-upgrade-key"><span class="vfx-desktop-key">Alt ${index + 1}</span><span class="vfx-mobile-key">${index + 1}</span></span>
           <span class="vfx-upgrade-rarity">${rarityLabelZh(card.rarity)}</span>
         </div>
         <div class="vfx-upgrade-icon">${getPixelIconSvg(card.icon, 'vm-icon-md')}</div>
@@ -945,6 +1011,7 @@ export class VfxCombatHud {
         <p>${card.descriptionZh}</p>
         <small>${currentStacks > 0 ? `当前已叠加 Lv.${currentStacks} → Lv.${currentStacks + 1}` : card.descriptionEn}</small>
       `;
+      btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
       btn.addEventListener(
         'click',
         (e) => {
@@ -957,6 +1024,7 @@ export class VfxCombatHud {
       this.upgradeGrid.appendChild(btn);
     });
 
+    this.clearAnnouncements();
     this.upgradeOpen = true;
     this.upgradeModal.classList.add('is-visible');
     this.emitModalState();
@@ -969,7 +1037,8 @@ export class VfxCombatHud {
     this.upgradeOpen = false;
     this.upgradeOffers = [];
     this.upgradeModal.classList.remove('is-visible');
-    blurActiveElement();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && this.upgradeModal.contains(active)) active.blur();
     this.emitModalState();
   }
 
@@ -1055,6 +1124,8 @@ export class VfxCombatHud {
     }
     document.documentElement.style.setProperty('--vm-relic-hud-h', '0px');
     this.clearAnnouncements();
+    window.clearTimeout(this.combatNoticeTimer);
+    this.damageAnimation?.cancel();
     this.closeModals();
     this.slots.clear();
     this.cooldownState.clear();

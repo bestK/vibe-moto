@@ -29,6 +29,7 @@ class BootLoaderController {
   private texTotal = 21;
   private hdriDone = false;
   private modelsApplied = false;
+  private sceneWarmed = false;
   private displayedPct = 0;
   private stage: BootStage = 'engine';
   private postModelTimer: number | null = null;
@@ -100,6 +101,15 @@ class BootLoaderController {
     this.syncDom();
   }
 
+  isLoading(): boolean {
+    return !this.dismissed && !this.finishing;
+  }
+
+  reportSceneWarmed(): void {
+    this.sceneWarmed = true;
+    this.checkAutoFinish();
+  }
+
   reportHqModelsApplied(): void {
     if (this.dismissed) return;
     this.modelsApplied = true;
@@ -108,10 +118,10 @@ class BootLoaderController {
     this.syncDom();
     this.checkAutoFinish();
     if (!this.finishing && this.postModelTimer === null && typeof window !== 'undefined') {
-      // Never stall gameplay if a secondary texture or HDRI is slow on a weak network
+      // Give one small warmup job per painted frame, without waiting indefinitely for assets.
       this.postModelTimer = window.setTimeout(() => {
         this.finish();
-      }, 1500);
+      }, 2000);
     }
   }
 
@@ -129,7 +139,7 @@ class BootLoaderController {
   private checkAutoFinish(): void {
     if (this.dismissed || this.finishing) return;
     const texturesMostlyReady = this.texDone >= this.texTotal;
-    if (this.modelsApplied && texturesMostlyReady && this.hdriDone) {
+    if (this.sceneWarmed && this.modelsApplied && texturesMostlyReady && this.hdriDone) {
       this.finish();
     }
   }

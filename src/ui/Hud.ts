@@ -518,6 +518,8 @@ export class Hud {
   private pubgFootMountBtnEl: HTMLButtonElement | null = null;
   private materialWheel: RadialWheelOverlay | null = null;
   private skillWheel: RadialWheelOverlay | null = null;
+  private weaponWheel: RadialWheelOverlay | null = null;
+  private weaponTabBtnEl: HTMLButtonElement | null = null;
   private readonly blockInventoryCounts: Partial<Record<BlockType, number>> = {};
   private hasInventoryCounts = false;
   private lastPlaceSwatchBlock: BlockType | null = null;
@@ -2138,12 +2140,7 @@ export class Hud {
     tabKey.className = 'vm-weapons-tab-key';
     tabKey.textContent = 'TAB';
     weaponTabBtn.append(weaponTabIcon, tabKey);
-    weaponTabBtn.addEventListener('click', () => {
-      const next = this.getNextUnlockedWeapon();
-      this.callbacks.onSelectWeapon(next);
-      this.applyWeaponHighlight(next, false);
-      weaponTabBtn.blur();
-    });
+    this.weaponTabBtnEl = weaponTabBtn;
     weaponsEl.appendChild(weaponTabBtn);
 
     for (let i = 0; i < WEAPONS.length; i++) {
@@ -2184,14 +2181,6 @@ export class Hud {
     this.weaponCycleIconEl.className = 'vm-weapon-icon';
     this.weaponCycleIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
     this.weaponCycleBtnEl.append(this.weaponCycleIconEl);
-    this.weaponCycleBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-    this.weaponCycleBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const next = this.getNextUnlockedWeapon();
-      this.callbacks.onSelectWeapon(next);
-      this.applyWeaponHighlight(next, false);
-      this.weaponCycleBtnEl.blur();
-    });
     weaponsEl.appendChild(this.weaponCycleBtnEl);
 
     const bottomDock = document.createElement('div');
@@ -2581,14 +2570,6 @@ export class Hud {
     this.footWeaponIconEl.className = 'vm-weapon-icon';
     this.footWeaponIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
     this.footWeaponBtnEl.append(fwKey, this.footWeaponIconEl);
-    this.footWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-    this.footWeaponBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const next = this.getNextUnlockedWeapon();
-      this.callbacks.onSelectWeapon(next);
-      this.applyWeaponHighlight(next, false);
-      this.footWeaponBtnEl.blur();
-    });
 
     // On-foot held highway item pill (hidden when empty; icon + desktop R keycap)
     this.footItemBtnEl = document.createElement('button');
@@ -2631,14 +2612,6 @@ export class Hud {
     this.hotbarWeaponIconEl.className = 'vm-weapon-icon';
     this.hotbarWeaponIconEl.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[WEAPONS[0].id], 'vm-icon-sm');
     this.hotbarWeaponBtnEl.append(this.hotbarWeaponIconEl);
-    this.hotbarWeaponBtnEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-    this.hotbarWeaponBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const next = this.getNextUnlockedWeapon();
-      this.callbacks.onSelectWeapon(next);
-      this.applyWeaponHighlight(next, false);
-      this.hotbarWeaponBtnEl.blur();
-    });
     hotbar.appendChild(this.hotbarWeaponBtnEl);
 
     // Compact inline held-item trigger inside hotbar for mobile tiers (icon-only, hidden when empty)
@@ -3761,6 +3734,11 @@ export class Hud {
   cancelRadialWheels(): void {
     this.materialWheel?.cancel();
     this.skillWheel?.cancel();
+    this.weaponWheel?.cancel();
+  }
+
+  isWeaponWheelOpen(): boolean {
+    return this.weaponWheel?.isOpen() ?? false;
   }
 
   isRadialWheelOpen(): boolean {
@@ -5596,11 +5574,6 @@ export class Hud {
     );
     this.pubgFootWeaponBtnEl = footWeapon.btn;
     this.pubgFootWeaponIconEl = footWeapon.iconWrap;
-    bindTapBtn(footWeapon.btn, () => {
-      const next = this.getNextUnlockedWeapon();
-      this.callbacks.onSelectWeapon(next);
-      this.applyWeaponHighlight(next, false);
-    });
 
     const footInteract = makePubgBtn(
       'vm-pubg-btn vm-pubg-foot-interact is-hidden',
@@ -5704,6 +5677,50 @@ export class Hud {
   }
 
   private initRadialWheels(): void {
+    this.weaponWheel = new RadialWheelOverlay({
+      storageKey: 'vm-weapon-wheel-v1',
+      kind: 'weapon',
+      container: this.root,
+      getLayers: () => [{
+        label: 'WEAPON',
+        items: this.unlockedWeapons.map((id) => ({
+          id: String(id),
+          label: weaponName(id),
+          iconSvg: getPixelIconSvg(WEAPON_ICON_MAP[id], 'vm-icon-sm'),
+        })),
+      }],
+      onOpen: () => this.callbacks.onWheelOpen?.(),
+      onHoverChange: (sel, meta) => {
+        if (sel) this.callbacks.onWheelTick?.(sel.layer, Boolean(meta?.isLayerSwitch));
+      },
+      onClose: (info) => this.callbacks.onWheelClose?.(Boolean(info?.cancelled)),
+      onSelect: (sel) => {
+        const weapon = Number(sel.item.id) as WeaponType;
+        if (!this.unlockedWeapons.includes(weapon)) return;
+        this.callbacks.onWheelConfirm?.();
+        this.callbacks.onSelectWeapon(weapon);
+        this.applyWeaponHighlight(weapon, false);
+      },
+    });
+    for (const btn of [this.weaponTabBtnEl, this.weaponCycleBtnEl, this.footWeaponBtnEl, this.hotbarWeaponBtnEl, this.pubgFootWeaponBtnEl]) {
+      if (!btn) continue;
+      const cycle = () => {
+        const next = this.getNextUnlockedWeapon();
+        this.callbacks.onSelectWeapon(next);
+        this.applyWeaponHighlight(next, false);
+        btn.blur();
+      };
+      this.weaponWheel.bindTrigger(btn, {
+        canOpenWheel: () => !RadialWheelOverlay.isAnyWheelOpen(),
+        onTap: cycle,
+      });
+      // Native keyboard activation has no pointer gesture.
+      btn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (event.detail === 0) cycle();
+      });
+    }
+
     this.materialWheel = new RadialWheelOverlay({
       storageKey: MATERIAL_WHEEL_STORAGE_KEY,
       kind: 'material',
@@ -5738,7 +5755,7 @@ export class Hud {
         onTap: () => {
           this.callbacks.onPlaceBlock?.();
         },
-        canOpenWheel: () => this.isOnFoot,
+        canOpenWheel: () => this.isOnFoot && !this.isWeaponWheelOpen(),
       });
     }
 
@@ -5788,7 +5805,7 @@ export class Hud {
         onTap: () => {
           this.callbacks.onTouchInput?.({ attackAuto: true });
         },
-        canOpenWheel: () => !this.isOnFoot,
+        canOpenWheel: () => !this.isOnFoot && !this.isWeaponWheelOpen(),
       });
     }
 
@@ -5797,7 +5814,7 @@ export class Hud {
         onTap: () => {
           this.callbacks.onBreakBlock?.();
         },
-        canOpenWheel: () => this.isOnFoot,
+        canOpenWheel: () => this.isOnFoot && !this.isWeaponWheelOpen(),
       });
     }
   }

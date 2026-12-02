@@ -39,7 +39,8 @@ export interface OnFootCollisionContext {
 export interface OnFootInput {
   forward: number; // -1..1
   strafe: number; // -1..1 (right positive)
-  jump: boolean;
+  jump: boolean; // held state
+  jumpPressed?: boolean; // one-step press pulse, including a press already released
   sprint: boolean;
   lookYawDelta: number;
   lookPitchDelta: number;
@@ -172,6 +173,7 @@ export class OnFootController {
   };
 
   private prevJump = false;
+  private variableJump = false;
   private lastWantsSprint = false;
   private lastInputMoveX = 0;
   private lastInputMoveS = 0;
@@ -699,6 +701,7 @@ export class OnFootController {
           st.vs = dirS * knockHoriz;
           st.vy = Math.max(st.vy, clamp(4.5 + carSpeed * 0.14, 5.0, 9.5));
           st.grounded = false;
+          this.variableJump = false;
           this.coyoteTimer = 0;
           this.jumpBufferTimer = 0;
           this.knockStunTimer = 0.75;
@@ -848,6 +851,7 @@ export class OnFootController {
     st.swingTimer = 0;
     st.distToBike = 1.45;
     this.prevJump = false;
+    this.variableJump = false;
     this.coyoteTimer = COYOTE_TIME;
     this.jumpBufferTimer = 0;
     this.lastStepIndex = 0;
@@ -865,6 +869,7 @@ export class OnFootController {
     const st = this.state;
     st.active = false;
     st.aimHit = null;
+    this.variableJump = false;
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
     this.knockbackTimer = 0;
@@ -955,6 +960,7 @@ export class OnFootController {
     st.swingTimer = 0;
     st.aimHit = null;
     this.prevJump = false;
+    this.variableJump = false;
     this.coyoteTimer = COYOTE_TIME;
     this.jumpBufferTimer = 0;
     this.lastStepIndex = Math.floor((st.walkPhase + Math.PI * 0.5) / Math.PI);
@@ -1017,6 +1023,8 @@ export class OnFootController {
     if (Number.isFinite(jumpVy) && jumpVy > 0) {
       st.vy = Math.max(st.vy, clamp(jumpVy, 0, 12));
       st.grounded = false;
+      this.variableJump = false;
+      this.jumpBufferTimer = 0;
       this.coyoteTimer = 0;
     }
 
@@ -1341,8 +1349,9 @@ export class OnFootController {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - step);
     }
 
-    const jumpPressed = !controlsLocked && input.jump && !this.prevJump;
-    this.prevJump = !controlsLocked && input.jump;
+    const jumpPressed = !controlsLocked && (input.jumpPressed === true || (input.jump && !this.prevJump));
+    // Track physical hold even while locked, so unlocking cannot invent a new press.
+    this.prevJump = input.jump;
     if (controlsLocked) {
       this.jumpBufferTimer = 0;
     } else if (jumpPressed) {
@@ -1364,10 +1373,11 @@ export class OnFootController {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - step);
     }
 
-    if (!controlsLocked && this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
+    if (!controlsLocked && st.rollTimer <= 0.12 && this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
       st.stance = 'stand';
       st.slideTimer = 0;
       st.vy = JUMP_VEL;
+      this.variableJump = true;
       st.grounded = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
@@ -1375,6 +1385,13 @@ export class OnFootController {
       cb.onJump?.(wantsSprint && Math.hypot(st.vx, st.vs) > effBaseWalkSpeed * 0.9);
     }
     const jumpedThisFrame = wasGrounded && !st.grounded && st.vy > 0;
+
+    // Only player-initiated jumps are shortened; external launch impulses stay intact.
+    if (this.variableJump && (!input.jump || controlsLocked) && st.vy > 0) {
+      st.vy = Math.min(st.vy, JUMP_VEL * 0.5);
+      this.variableJump = false;
+    }
+    if (st.vy <= 0) this.variableJump = false;
 
     // 4. Gravity
     st.vy -= GRAVITY * step;
@@ -1498,11 +1515,12 @@ export class OnFootController {
       }
       this.peakFallSpeed = 0;
       this.coyoteTimer = COYOTE_TIME;
-      if (!controlsLocked && this.jumpBufferTimer > 0) {
+      if (!controlsLocked && st.rollTimer <= 0.12 && this.jumpBufferTimer > 0) {
         // Effortless buffered landing-jump combo immediately on touchdown!
         st.stance = 'stand';
         st.slideTimer = 0;
-        st.vy = JUMP_VEL;
+        st.vy = input.jump ? JUMP_VEL : JUMP_VEL * 0.5;
+        this.variableJump = input.jump;
         st.grounded = false;
         this.coyoteTimer = 0;
         this.jumpBufferTimer = 0;

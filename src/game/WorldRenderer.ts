@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { AVATAR_COUNT } from './PixelAvatars';
 import {
   CURB_WIDTH,
   ROAD_HALF_WIDTH,
@@ -27,6 +28,7 @@ import {
   getHqAssetBankSync,
   getHqVehicleContactShadowSpec,
   loadHqAssetBank,
+  prepareHqAvatar,
   type HqAssetBank,
 } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
@@ -938,6 +940,13 @@ export class WorldRenderer {
   private lastDpr = 0;
   private lastPixelScale = 0;
   private shakeTime = 0;
+  private readonly combatFlashes = new Map<string, number>();
+  private readonly combatFlashMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  private readonly combatFlashRestore: Array<{ mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }> = [];
+  private combatPushTime = 0;
+  private localRiderId = '';
+  private nextWarmupAvatar = 0;
+  private avatarWarmupPending = false;
   private shakeIntensity = 0;
   private currentFov = 68;
   private currentCamRoll = 0;
@@ -3243,6 +3252,53 @@ export class WorldRenderer {
     }
   }
 
+  precompileVfx = (object: THREE.Object3D): void => {
+    this.vfxPost.precompile(object);
+  };
+
+  /** Run during the title screen. The normal world render compiles the active scene; stage optional avatar decoding separately. */
+  warmupFrame(localAvatar: number): boolean {
+    if (!this.hqBank) return false;
+    if (!this.avatarWarmupPending && this.nextWarmupAvatar < AVATAR_COUNT) {
+      // Warm the next cycling option first; one additional download/decode in flight.
+      const variant = (localAvatar + ++this.nextWarmupAvatar) % AVATAR_COUNT;
+      this.avatarWarmupPending = true;
+      void prepareHqAvatar(this.hqBank, variant).catch(() => {
+        // Missing optional avatars still use the normal rig fallback.
+      }).finally(() => { this.avatarWarmupPending = false; });
+    }
+    return this.nextWarmupAvatar === AVATAR_COUNT && !this.avatarWarmupPending;
+  }
+
+  /** 0 disables desaturation, 1 is maximum low-health desaturation. */
+  setLowHealth(amount: number): void {
+    this.vfxPost.setLowHealth(amount);
+  }
+
+  flashCombatRider(id: string): void {
+    this.combatFlashes.set(id, 0.12);
+  }
+
+  /** Call only after a confirmed hit. Position and direction are in VFX-local space. */
+  playCombatImpact(tier: 'light' | 'heavy' | 'finisher', pos: THREE.Vector3, dir: THREE.Vector3, victimId?: string, comboTier = 0): void {
+    if (victimId) this.flashCombatRider(victimId);
+    const strength = tier === 'finisher' ? 3 : tier === 'heavy' ? 2 : 1;
+    const count = Math.min(28, 5 + strength * 4 + Math.max(0, Math.min(4, comboTier)));
+    this._vfxDir.copy(dir);
+    if (this._vfxDir.lengthSq() < 0.0001) this._vfxDir.set(0, 0, 1);
+    this._vfxDir.normalize();
+    for (let i = 0; i < count; i++) {
+      this._vfxTmp2.set(
+        this._vfxDir.x + (Math.random() - 0.5) * 0.9,
+        this._vfxDir.y + Math.random() * 0.8,
+        this._vfxDir.z + (Math.random() - 0.5) * 0.9,
+      ).normalize().multiplyScalar(2 + Math.random() * (2 + strength));
+      this.particleEngine.emit({ channel: 'debris', position: pos, velocity: this._vfxTmp2, color: i % 2 ? 0xffdba3 : 0xffffff, life: 0.24 + Math.random() * 0.2, size: 0.12 + strength * 0.035 });
+    }
+    this.triggerShake(0.025 * strength, 0.16);
+    if (tier === 'finisher') this.combatPushTime = 0.22;
+  }
+
   triggerShake(intensity: number, duration = 0.24): void {
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
     this.shakeTime = Math.max(this.shakeTime, duration);
@@ -3855,8 +3911,10 @@ export class WorldRenderer {
     namedBuildings?: readonly NamedBuildingVisual[],
     navTarget?: NavTargetVisual | null,
     hideVoxelGuide = false,
-    pursuitPatrols?: readonly PatrolVisual[]
+    pursuitPatrols?: readonly PatrolVisual[],
+    trackFramePerformance = true
   ): void {
+    this.localRiderId = local.id;
     // Self-healing zero-stretch & HiDPI guard: keeps camera.aspect, CSS size & WebGL backing buffer synced
     const dom = this.renderer.domElement;
     const { w: cw, h: ch } = this.measureCanvasCssSize();
@@ -4213,7 +4271,7 @@ export class WorldRenderer {
     this.particleEngine.update(timeSec, dt);
     this.lightPool.update(dt);
     this.groundDecals.update(dt, timeSec);
-    this.perfQuality.update(dt, true);
+    if (trackFramePerformance) this.perfQuality.update(dt, true);
 
     // Update shadow map every frame on foot (tier >= 1) to eliminate 30 Hz shadow strobe judder under the sprinting character;
     // keep 2-frame cadence on low tier or high-speed motorcycle riding to halve shadow-pass GPU cost.
@@ -4228,7 +4286,31 @@ export class WorldRenderer {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    this.vfxPost.render(dt);
+    if (this.combatPushTime > 0) {
+      this.combatPushTime = Math.max(0, this.combatPushTime - dt);
+      this.camera.getWorldDirection(this._vfxTmp2);
+      this.camera.position.addScaledVector(this._vfxTmp2, Math.sin((this.combatPushTime / 0.22) * Math.PI) * 0.12);
+    }
+    for (const [id, remaining] of this.combatFlashes) {
+      const footRoot = id === this.localRiderId ? this.charVisual.root : this.remoteCharMap.get(id)?.root;
+      // BikeVisual's riderGroup is the animated rider subtree; do not flash the bike itself.
+      const bike = this.bikeMap.get(id) as unknown as { riderGroup: THREE.Group } | undefined;
+      const root = footRoot?.visible ? footRoot : id === this.localRiderId && onFoot?.active ? null : bike?.riderGroup;
+      root?.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+        this.combatFlashRestore.push({ mesh, material: mesh.material });
+        mesh.material = this.combatFlashMaterial;
+      });
+      if (remaining <= dt) this.combatFlashes.delete(id);
+      else this.combatFlashes.set(id, remaining - dt);
+    }
+    try {
+      this.vfxPost.render(dt);
+    } finally {
+      for (const entry of this.combatFlashRestore) entry.mesh.material = entry.material;
+      this.combatFlashRestore.length = 0;
+    }
   }
 
   private applyWeatherAtmosphere(biome: number, w: WeatherRenderSnapshot, dt: number): void {
