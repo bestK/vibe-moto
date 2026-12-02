@@ -72,12 +72,12 @@
     0,
     0
   ],
-  "totalFrames": 1200,
+  "totalFrames": 1326,
   "quatScale": 32767,
   "quatsByteOffset": 0,
-  "quatsByteLength": 201600,
-  "hipsByteOffset": 201600,
-  "hipsByteLength": 14400,
+  "quatsByteLength": 222768,
+  "hipsByteOffset": 222768,
+  "hipsByteLength": 15912,
   "hipsSpace": "root",
   "clips": {
     "idle": {
@@ -122,173 +122,194 @@
       "duration": 2.0,
       "loop": true
     },
+    "slide": {
+      "source": "UAL2:Slide_Loop",
+      "frameOffset": 248,
+      "frameCount": 48,
+      "duration": 2.0,
+      "loop": true
+    },
     "jump_start": {
       "source": "UAL1:Jump_Start",
-      "frameOffset": 248,
+      "frameOffset": 296,
       "frameCount": 33,
       "duration": 1.3333,
       "loop": false
     },
     "jump_loop": {
       "source": "UAL1:Jump_Loop",
-      "frameOffset": 281,
+      "frameOffset": 329,
       "frameCount": 60,
       "duration": 2.5,
       "loop": true
     },
     "jump_land": {
       "source": "UAL1:Jump_Land",
-      "frameOffset": 341,
+      "frameOffset": 389,
       "frameCount": 31,
       "duration": 1.25,
       "loop": false
     },
     "sword_a": {
       "source": "UAL2:Sword_Regular_A",
-      "frameOffset": 372,
+      "frameOffset": 420,
       "frameCount": 11,
       "duration": 0.4333,
       "loop": false
     },
     "sword_b": {
       "source": "UAL2:Sword_Regular_B",
-      "frameOffset": 383,
+      "frameOffset": 431,
       "frameCount": 14,
       "duration": 0.5333,
       "loop": false
     },
     "sword_c": {
       "source": "UAL2:Sword_Regular_C",
-      "frameOffset": 397,
+      "frameOffset": 445,
       "frameCount": 49,
       "duration": 2.0,
       "loop": false
     },
     "sword_heavy": {
       "source": "UAL2:Sword_Heavy_Combo",
-      "frameOffset": 446,
+      "frameOffset": 494,
       "frameCount": 105,
       "duration": 4.3333,
       "loop": false
     },
     "punch_jab": {
       "source": "UAL1:Punch_Jab",
-      "frameOffset": 551,
+      "frameOffset": 599,
       "frameCount": 21,
       "duration": 0.8333,
       "loop": false
     },
     "punch_cross": {
       "source": "UAL1:Punch_Cross",
-      "frameOffset": 572,
+      "frameOffset": 620,
       "frameCount": 25,
       "duration": 1.0,
       "loop": false
     },
     "melee_hook": {
       "source": "UAL2:Melee_Hook",
-      "frameOffset": 597,
+      "frameOffset": 645,
       "frameCount": 12,
       "duration": 0.4667,
       "loop": false
     },
     "throw": {
       "source": "UAL2:OverhandThrow",
-      "frameOffset": 609,
+      "frameOffset": 657,
       "frameCount": 33,
       "duration": 1.3333,
       "loop": false
     },
     "hit_chest": {
       "source": "UAL1:Hit_Chest",
-      "frameOffset": 642,
+      "frameOffset": 690,
       "frameCount": 9,
       "duration": 0.3333,
       "loop": false
     },
     "hit_knockback": {
       "source": "UAL2:Hit_Knockback",
-      "frameOffset": 651,
+      "frameOffset": 699,
       "frameCount": 21,
       "duration": 0.8333,
       "loop": false
     },
     "death": {
       "source": "UAL1:Death01",
-      "frameOffset": 672,
+      "frameOffset": 720,
       "frameCount": 58,
       "duration": 2.375,
       "loop": false
     },
     "get_up": {
       "source": "UAL2:LayToIdle",
-      "frameOffset": 730,
+      "frameOffset": 778,
       "frameCount": 38,
       "duration": 1.5333,
       "loop": false
     },
     "roll": {
       "source": "UAL1:Roll",
-      "frameOffset": 768,
+      "frameOffset": 816,
       "frameCount": 36,
       "duration": 1.4583,
       "loop": false
     },
     "dance": {
       "source": "UAL1:Dance_Loop",
-      "frameOffset": 804,
+      "frameOffset": 852,
       "frameCount": 24,
       "duration": 1.0,
       "loop": true
     },
     "fold_arms": {
       "source": "UAL2:Idle_FoldArms_Loop",
-      "frameOffset": 828,
+      "frameOffset": 876,
       "frameCount": 60,
       "duration": 2.5,
       "loop": true
     },
     "phone": {
       "source": "UAL2:Idle_TalkingPhone_Loop",
-      "frameOffset": 888,
+      "frameOffset": 936,
       "frameCount": 70,
       "duration": 2.9333,
       "loop": true
     },
     "sit": {
       "source": "UAL1:Sitting_Idle_Loop",
-      "frameOffset": 958,
+      "frameOffset": 1006,
       "frameCount": 40,
       "duration": 1.6667,
       "loop": true
     },
     "yes": {
       "source": "UAL2:Yes",
-      "frameOffset": 998,
+      "frameOffset": 1046,
       "frameCount": 61,
       "duration": 2.5,
       "loop": false
     },
     "no": {
       "source": "UAL2:Idle_No_Loop",
-      "frameOffset": 1059,
+      "frameOffset": 1107,
       "frameCount": 60,
       "duration": 2.5,
       "loop": true
     },
     "zombie": {
       "source": "UAL2:Zombie_Walk_Fwd_Loop",
-      "frameOffset": 1119,
+      "frameOffset": 1167,
       "frameCount": 32,
       "duration": 1.3333,
       "loop": true
     },
     "interact": {
       "source": "UAL1:Interact",
-      "frameOffset": 1151,
+      "frameOffset": 1199,
       "frameCount": 49,
       "duration": 2.0,
       "loop": false
+    },
+    "prone_idle": {
+      "source": "PROCEDURAL:PUBG_Prone_Idle",
+      "frameOffset": 1248,
+      "frameCount": 48,
+      "duration": 2.0,
+      "loop": true
+    },
+    "prone_crawl": {
+      "source": "PROCEDURAL:PUBG_Prone_Crawl",
+      "frameOffset": 1296,
+      "frameCount": 30,
+      "duration": 1.25,
+      "loop": true
     }
   }
 }

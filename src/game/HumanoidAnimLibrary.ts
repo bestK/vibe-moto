@@ -146,6 +146,8 @@ export function getEmoteSpec(id: EmoteId): EmoteCatalogEntry {
   return EMOTE_SPEC_MAP[id];
 }
 
+export type TacticalStance = 'stand' | 'crouch' | 'prone';
+
 export type HumanoidClipId =
   | 'idle'
   | 'walk'
@@ -153,6 +155,9 @@ export type HumanoidClipId =
   | 'sprint'
   | 'crouch_idle'
   | 'crouch_walk'
+  | 'prone_idle'
+  | 'prone_crawl'
+  | 'slide'
   | 'jump_start'
   | 'jump_loop'
   | 'jump_land'
@@ -682,12 +687,20 @@ export class HumanoidAnimPlayer {
   private upperCrossElapsed = 1;
   private upperCrossDuration = 0.08;
 
-  // Emote & locomotion tracking
+  // Emote, tactical stance & locomotion tracking
   private activeEmote: EmoteId | null = null;
   private wasGrounded = true;
   private poseValid = false;
   private readyBlend = 0;
   private fullBodyOverrideBlend = 0;
+  private currentStance: TacticalStance = 'stand';
+  private isSliding = false;
+  private currentMoveSpeed = 0;
+  private stanceAnimTime = 0;
+  private tacticalPoseBlend = 0;
+  private crouchBlend = 0;
+  private slideBlend = 0;
+  private proneBlend = 0;
 
   // Pre-allocated quaternion & hips buffers (zero per-frame GC!)
   private readonly baseQuats: THREE.Quaternion[] = [];
@@ -729,6 +742,22 @@ export class HumanoidAnimPlayer {
     return this.baseClipId;
   }
 
+  getStance(): TacticalStance {
+    return this.currentStance;
+  }
+
+  isSlidingActive(): boolean {
+    return this.isSliding;
+  }
+
+  getFinalHipsDeltaY(): number {
+    return this.finalHips.y;
+  }
+
+  hasTacticalStance(): boolean {
+    return this.isSliding || this.currentStance !== 'stand';
+  }
+
   hasFullBodyOverride(): boolean {
     return (
       this.baseAction === 'emote' ||
@@ -742,9 +771,13 @@ export class HumanoidAnimPlayer {
     return this.upperClipId !== null && this.upperWeight > 0.01;
   }
 
-  /** True when an emote, roll, hit reaction, or 3-hit attack clip is actively driving the character. */
+  /** True when an emote, roll, hit reaction, tactical stance, or 3-hit attack clip is actively driving the character. */
   hasSpecialAction(): boolean {
-    return this.fullBodyOverrideBlend > 0.005 || this.upperWeight > 0.005;
+    return (
+      this.fullBodyOverrideBlend > 0.005 ||
+      this.tacticalPoseBlend > 0.005 ||
+      this.upperWeight > 0.005
+    );
   }
 
   /** True when full-body emote (not combat) is active and hands can relax slightly. */
@@ -879,11 +912,13 @@ export class HumanoidAnimPlayer {
 
   /** Triggers a full-body acrobatic dodge roll (auto-returns to locomotion). */
   triggerRoll(): void {
+    // Avoid restarting a roll that was just triggered on the same frame
+    if (this.baseAction === 'roll' && this.baseTime < 0.08) return;
     this.activeEmote = null;
     if (this.upperKind === 'emote') {
       this.stopUpper(0.08);
     }
-    this.transitionBase('roll', false, 1.65, 0.10, 'roll', true);
+    this.transitionBase('roll', false, 1.85, 0.10, 'roll', true);
   }
 
   /**
@@ -941,8 +976,8 @@ export class HumanoidAnimPlayer {
   }
 
   /**
-   * Advances animation timers, crossfades, locomotion state transitions, and caches
-   * the blended 21-bone pose for this frame. Zero allocations.
+   * Advances animation timers, crossfades, locomotion & tactical stance state transitions,
+   * and caches the blended 21-bone pose for this frame. Zero allocations.
    */
   updateLocomotion(
     dt: number,
@@ -951,15 +986,26 @@ export class HumanoidAnimPlayer {
     grounded: boolean,
     vy: number,
     airBlend: number,
-    landCompress: number
+    landCompress: number,
+    stance: TacticalStance = 'stand',
+    sliding = false
   ): void {
     const safeDt = clamp(dt, 0, 0.05);
     const lib = _cachedLibrary;
 
-    // 1. Auto-cancel emotes when player moves or leaves ground
+    this.currentStance = stance;
+    this.isSliding = sliding;
+    this.currentMoveSpeed = moveSpeed;
+    this.stanceAnimTime += safeDt;
+
+    const inTacticalStance = sliding || stance !== 'stand';
+
+    // 1. Auto-cancel incompatible emotes when player enters crouch/prone/slide, moves, or leaves ground
     if (this.activeEmote !== null) {
       const spec = EMOTE_SPEC_MAP[this.activeEmote];
       if (!grounded && !spec.upperBodyOnly) {
+        this.cancelEmote();
+      } else if (inTacticalStance && !spec.upperBodyOnly) {
         this.cancelEmote();
       } else if (spec.cancelOnMove && moveSpeed > 0.45) {
         this.cancelEmote();
@@ -971,11 +1017,16 @@ export class HumanoidAnimPlayer {
     const justLanded = !this.wasGrounded && grounded && landCompress > 0.14;
     this.wasGrounded = grounded;
 
+    if (this.baseAction === 'jump_land' && (sliding || stance === 'prone')) {
+      this.baseAction = 'none';
+    }
+
     if (justTookOff && this.baseAction !== 'roll' && this.baseAction !== 'hit_knockback') {
       if (this.baseAction === 'emote') this.cancelEmote();
       this.transitionBase('jump_start', false, 1.25, 0.08, 'jump_start', true);
     } else if (
       justLanded &&
+      !inTacticalStance &&
       moveSpeed < 2.4 &&
       this.baseAction !== 'roll' &&
       this.baseAction !== 'hit_knockback' &&
@@ -1020,7 +1071,7 @@ export class HumanoidAnimPlayer {
       }
     }
 
-    // 4. Select base locomotion clip when no blocking full-body action/emote is active
+    // 4. Select base locomotion / tactical stance clip when no blocking full-body action/emote is active
     if (this.baseAction === 'emote' && this.activeEmote === 'zombie') {
       // Zombie walk adapts cadence smoothly to movement speed
       this.baseSpeed = moveSpeed > 0.3 ? clamp(moveSpeed / 2.6, 0.85, 1.6) : 0.45;
@@ -1029,10 +1080,32 @@ export class HumanoidAnimPlayer {
       let targetSpeed = 1.0;
       let fadeSec = 0.18;
 
-      if (!grounded || airBlend > 0.38) {
+      if (!grounded || airBlend > 0.42) {
         targetClip = 'jump_loop';
         targetSpeed = 1.0;
         fadeSec = 0.14;
+      } else if (sliding) {
+        targetClip = !lib || lib.hasClip('slide') ? 'slide' : 'crouch_walk';
+        targetSpeed = 1.0;
+        fadeSec = 0.12;
+      } else if (stance === 'prone') {
+        if (moveSpeed > 0.18) {
+          targetClip = !lib || lib.hasClip('prone_crawl') ? 'prone_crawl' : 'crouch_walk';
+          targetSpeed = clamp(moveSpeed / 1.5, 0.55, 1.8);
+        } else {
+          targetClip = !lib || lib.hasClip('prone_idle') ? 'prone_idle' : 'crouch_idle';
+          targetSpeed = 1.0;
+        }
+        fadeSec = 0.22;
+      } else if (stance === 'crouch') {
+        if (moveSpeed > 0.25) {
+          targetClip = 'crouch_walk';
+          targetSpeed = clamp(moveSpeed / 2.5, 0.62, 1.6);
+        } else {
+          targetClip = 'crouch_idle';
+          targetSpeed = 1.0;
+        }
+        fadeSec = 0.16;
       } else if (moveSpeed < 0.28) {
         targetClip = 'idle';
         targetSpeed = 1.0;
@@ -1095,13 +1168,29 @@ export class HumanoidAnimPlayer {
       }
     }
 
-    // 6. Smooth full-body override blend (for Pixel/Custom voxel rig crossfade) & library ready ramp
+    // 6. Smooth full-body override & tactical stance blends (for Pixel/Custom voxel rig crossfade)
     const targetFullBody = this.hasFullBodyOverride() ? 1 : 0;
     if (targetFullBody > this.fullBodyOverrideBlend) {
       this.fullBodyOverrideBlend = Math.min(1, this.fullBodyOverrideBlend + safeDt / 0.16);
     } else if (targetFullBody < this.fullBodyOverrideBlend) {
       this.fullBodyOverrideBlend = Math.max(0, this.fullBodyOverrideBlend - safeDt / 0.18);
     }
+
+    const targetTactical = inTacticalStance && grounded && !this.hasFullBodyOverride() ? 1 : 0;
+    if (targetTactical > this.tacticalPoseBlend) {
+      this.tacticalPoseBlend = Math.min(1, this.tacticalPoseBlend + safeDt / 0.14);
+    } else if (targetTactical < this.tacticalPoseBlend) {
+      this.tacticalPoseBlend = Math.max(0, this.tacticalPoseBlend - safeDt / 0.16);
+    }
+
+    const targetSlide = sliding && grounded ? 1 : 0;
+    const targetProne = !sliding && stance === 'prone' && grounded ? 1 : 0;
+    const targetCrouch = !sliding && stance === 'crouch' && grounded ? 1 : 0;
+    const slideRate = 1 - Math.exp(-14.0 * safeDt);
+    const stanceRate = 1 - Math.exp(-9.5 * safeDt);
+    this.slideBlend += (targetSlide - this.slideBlend) * slideRate;
+    this.proneBlend += (targetProne - this.proneBlend) * stanceRate;
+    this.crouchBlend += (targetCrouch - this.crouchBlend) * stanceRate;
 
     // 7. Evaluate & cache final blended pose (21 quaternions + hips delta)
     if (!lib) {
@@ -1143,6 +1232,7 @@ export class HumanoidAnimPlayer {
     }
 
     // Blend upper-body masked overlay layer on top of base layer
+    // During prone or slide, attenuate spine/neck/head mask so strikes/flinches never break low-profile posture!
     if (this.upperClipId !== null && this.upperWeight > 0.001) {
       const upClip = lib.getClip(this.upperClipId);
       if (upClip) {
@@ -1161,10 +1251,21 @@ export class HumanoidAnimPlayer {
           }
         }
 
+        const lowPosture = Math.max(this.proneBlend, this.slideBlend);
         const wMaster = smoothstep01(this.upperWeight);
         for (let b = 0; b < boneCount; b++) {
-          const maskW = lib.upperBodyMask[b];
+          let maskW = lib.upperBodyMask[b];
           if (maskW > 0) {
+            if (lowPosture > 0.01) {
+              const key = lib.boneKeys[b];
+              let stanceAtten = 1.0;
+              if (key === 'abdomen') stanceAtten = 0.16;
+              else if (key === 'torso') stanceAtten = 0.22;
+              else if (key === 'chest') stanceAtten = 0.34;
+              else if (key === 'neck' || key === 'head') stanceAtten = 0.22;
+              else stanceAtten = this.slideBlend > this.proneBlend ? 0.65 : 0.78;
+              maskW *= 1 - lowPosture * (1 - stanceAtten);
+            }
             this.finalQuats[b].slerp(this.upperQuats[b], wMaster * maskW);
           }
         }
@@ -1205,8 +1306,9 @@ export class HumanoidAnimPlayer {
     }
 
     // Clamp hips translation defensively so root motion never drifts away from the physics capsule
+    // (lower Y allows full prone/slide ground drop down to -0.98m without floating)
     const dx = clamp(this.finalHips.x, -0.65, 0.65);
-    const dy = clamp(this.finalHips.y, -0.82, 0.65);
+    const dy = clamp(this.finalHips.y, -0.98, 0.65);
     const dz = clamp(this.finalHips.z, -0.65, 0.65);
 
     if (w >= 0.999) {
@@ -1224,157 +1326,311 @@ export class HumanoidAnimPlayer {
   /**
    * Projects the current blended 21-bone pose into clean character-space Euler angles
    * for Pixel & Custom voxel avatars (`bodyPivot`, `upperMesh`, `leftArmPivot`,
-   * `rightArmPivot`, `leftLegPivot`, `rightLegPivot`, `hipsY`).
+   * `rightArmPivot`, `leftLegPivot`, `rightLegPivot`, `hipsY`), with foot-origin-compensated
+   * tactical crouch, sprint-slide, and prone/belly-crawl poses.
    * Zero per-frame allocations.
    */
   samplePoseToVoxelRig(out: VoxelRigPose): boolean {
     const lib = _cachedLibrary;
-    if (!lib || !this.poseValid) return false;
+    const hasLibPose = Boolean(lib && this.poseValid);
+    const tacticalW = smoothstep01(this.tacticalPoseBlend);
+    if (!hasLibPose && tacticalW <= 0.005) return false;
 
-    const idx = lib.boneIndexByKey;
-    const iHips = idx.get('hips');
-    const iAbd = idx.get('abdomen');
-    const iTorso = idx.get('torso');
-    const iChest = idx.get('chest');
-    const iNeck = idx.get('neck');
-    const iHead = idx.get('head');
-    const iShL = idx.get('shoulderl');
-    const iUAL = idx.get('upperarml');
-    const iLAL = idx.get('lowerarml');
-    const iShR = idx.get('shoulderr');
-    const iUAR = idx.get('upperarmr');
-    const iLAR = idx.get('lowerarmr');
-    const iULL = idx.get('upperlegl');
-    const iLLL = idx.get('lowerlegl');
-    const iULR = idx.get('upperlegr');
-    const iLLR = idx.get('lowerlegr');
+    if (hasLibPose && lib) {
+      const idx = lib.boneIndexByKey;
+      const iHips = idx.get('hips');
+      const iAbd = idx.get('abdomen');
+      const iTorso = idx.get('torso');
+      const iChest = idx.get('chest');
+      const iNeck = idx.get('neck');
+      const iHead = idx.get('head');
+      const iShL = idx.get('shoulderl');
+      const iUAL = idx.get('upperarml');
+      const iLAL = idx.get('lowerarml');
+      const iShR = idx.get('shoulderr');
+      const iUAR = idx.get('upperarmr');
+      const iLAR = idx.get('lowerarmr');
+      const iULL = idx.get('upperlegl');
+      const iLLL = idx.get('lowerlegl');
+      const iULR = idx.get('upperlegr');
+      const iLLR = idx.get('lowerlegr');
 
-    // 1. Body (Hips + Abdomen + Torso) in character space
-    _tmpAccumQ.set(0, 0, 0, 1);
-    if (iHips !== undefined) {
-      toCharSpaceDelta(lib, iHips, this.finalQuats[iHips], _tmpCharQ);
-      _tmpAccumQ.multiply(_tmpCharQ);
-    }
-    if (iAbd !== undefined) {
-      toCharSpaceDelta(lib, iAbd, this.finalQuats[iAbd], _tmpCharQ);
-      _tmpAccumQ.multiply(_tmpCharQ);
-    }
-    if (iTorso !== undefined) {
-      toCharSpaceDelta(lib, iTorso, this.finalQuats[iTorso], _tmpCharQ);
-      _tmpAccumQ.multiply(_tmpCharQ);
-    }
-    _tmpEuler.setFromQuaternion(_tmpAccumQ, 'XYZ');
-    out.bodyX = _tmpEuler.x;
-    out.bodyY = _tmpEuler.y;
-    out.bodyZ = _tmpEuler.z;
+      // 1. Body (Hips + Abdomen + Torso) in character space
+      _tmpAccumQ.set(0, 0, 0, 1);
+      if (iHips !== undefined) {
+        toCharSpaceDelta(lib, iHips, this.finalQuats[iHips], _tmpCharQ);
+        _tmpAccumQ.multiply(_tmpCharQ);
+      }
+      if (iAbd !== undefined) {
+        toCharSpaceDelta(lib, iAbd, this.finalQuats[iAbd], _tmpCharQ);
+        _tmpAccumQ.multiply(_tmpCharQ);
+      }
+      if (iTorso !== undefined) {
+        toCharSpaceDelta(lib, iTorso, this.finalQuats[iTorso], _tmpCharQ);
+        _tmpAccumQ.multiply(_tmpCharQ);
+      }
+      _tmpEuler.setFromQuaternion(_tmpAccumQ, 'XYZ');
+      out.bodyX = _tmpEuler.x;
+      out.bodyY = _tmpEuler.y;
+      out.bodyZ = _tmpEuler.z;
 
-    // 2. Upper torso / Head (Chest + Neck + Head)
-    _tmpAccumQ.set(0, 0, 0, 1);
-    if (iChest !== undefined) {
-      toCharSpaceDelta(lib, iChest, this.finalQuats[iChest], _tmpCharQ);
-      _tmpAccumQ.multiply(_tmpCharQ);
-    }
-    if (iNeck !== undefined) {
-      toCharSpaceDelta(lib, iNeck, this.finalQuats[iNeck], _tmpCharQ);
-      _tmpAccumQ.multiply(_tmpCharQ);
-    }
-    if (iHead !== undefined) {
-      toCharSpaceDelta(lib, iHead, this.finalQuats[iHead], _tmpCharQ);
-      _tmpAccumQ.multiply(_tmpCharQ);
-    }
-    _tmpEuler.setFromQuaternion(_tmpAccumQ, 'XYZ');
-    out.headX = _tmpEuler.x;
-    out.headY = _tmpEuler.y;
-    out.headZ = _tmpEuler.z;
+      // 2. Upper torso / Head (Chest + Neck + Head)
+      _tmpAccumQ.set(0, 0, 0, 1);
+      if (iChest !== undefined) {
+        toCharSpaceDelta(lib, iChest, this.finalQuats[iChest], _tmpCharQ);
+        _tmpAccumQ.multiply(_tmpCharQ);
+      }
+      if (iNeck !== undefined) {
+        toCharSpaceDelta(lib, iNeck, this.finalQuats[iNeck], _tmpCharQ);
+        _tmpAccumQ.multiply(_tmpCharQ);
+      }
+      if (iHead !== undefined) {
+        toCharSpaceDelta(lib, iHead, this.finalQuats[iHead], _tmpCharQ);
+        _tmpAccumQ.multiply(_tmpCharQ);
+      }
+      _tmpEuler.setFromQuaternion(_tmpAccumQ, 'XYZ');
+      out.headX = _tmpEuler.x;
+      out.headY = _tmpEuler.y;
+      out.headZ = _tmpEuler.z;
 
-    // 3. Left Arm: rotate rest left-arm axis (-X) by Shoulder.L * UpperArm.L (and elbow blend LowerArm.L)
-    _tmpChainQ.set(0, 0, 0, 1);
-    if (iShL !== undefined) {
-      toCharSpaceDelta(lib, iShL, this.finalQuats[iShL], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-    }
-    if (iUAL !== undefined) {
-      toCharSpaceDelta(lib, iUAL, this.finalQuats[iUAL], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-    }
-    _tmpVecA.copy(_LEFT_X).applyQuaternion(_tmpChainQ);
-    if (iLAL !== undefined) {
-      toCharSpaceDelta(lib, iLAL, this.finalQuats[iLAL], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-      _tmpVecB.copy(_LEFT_X).applyQuaternion(_tmpChainQ);
-      _tmpVecA.multiplyScalar(0.55).addScaledVector(_tmpVecB, 0.45);
-    }
-    dirToVoxelEuler(_tmpVecA, _tmpEuler);
-    out.armLX = _tmpEuler.x;
-    out.armLY = _tmpEuler.y;
-    out.armLZ = _tmpEuler.z;
+      // 3. Left Arm: rotate rest left-arm axis (-X) by Shoulder.L * UpperArm.L (and elbow blend LowerArm.L)
+      _tmpChainQ.set(0, 0, 0, 1);
+      if (iShL !== undefined) {
+        toCharSpaceDelta(lib, iShL, this.finalQuats[iShL], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+      }
+      if (iUAL !== undefined) {
+        toCharSpaceDelta(lib, iUAL, this.finalQuats[iUAL], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+      }
+      _tmpVecA.copy(_LEFT_X).applyQuaternion(_tmpChainQ);
+      if (iLAL !== undefined) {
+        toCharSpaceDelta(lib, iLAL, this.finalQuats[iLAL], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+        _tmpVecB.copy(_LEFT_X).applyQuaternion(_tmpChainQ);
+        _tmpVecA.multiplyScalar(0.55).addScaledVector(_tmpVecB, 0.45);
+      }
+      dirToVoxelEuler(_tmpVecA, _tmpEuler);
+      out.armLX = _tmpEuler.x;
+      out.armLY = _tmpEuler.y;
+      out.armLZ = _tmpEuler.z;
 
-    // 4. Right Arm: rotate rest right-arm axis (+X) by Shoulder.R * UpperArm.R (and elbow blend LowerArm.R)
-    _tmpChainQ.set(0, 0, 0, 1);
-    if (iShR !== undefined) {
-      toCharSpaceDelta(lib, iShR, this.finalQuats[iShR], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-    }
-    if (iUAR !== undefined) {
-      toCharSpaceDelta(lib, iUAR, this.finalQuats[iUAR], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-    }
-    _tmpVecA.copy(_RIGHT_X).applyQuaternion(_tmpChainQ);
-    if (iLAR !== undefined) {
-      toCharSpaceDelta(lib, iLAR, this.finalQuats[iLAR], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-      _tmpVecB.copy(_RIGHT_X).applyQuaternion(_tmpChainQ);
-      _tmpVecA.multiplyScalar(0.55).addScaledVector(_tmpVecB, 0.45);
-    }
-    dirToVoxelEuler(_tmpVecA, _tmpEuler);
-    out.armRX = _tmpEuler.x;
-    out.armRY = _tmpEuler.y;
-    out.armRZ = _tmpEuler.z;
+      // 4. Right Arm: rotate rest right-arm axis (+X) by Shoulder.R * UpperArm.R (and elbow blend LowerArm.R)
+      _tmpChainQ.set(0, 0, 0, 1);
+      if (iShR !== undefined) {
+        toCharSpaceDelta(lib, iShR, this.finalQuats[iShR], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+      }
+      if (iUAR !== undefined) {
+        toCharSpaceDelta(lib, iUAR, this.finalQuats[iUAR], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+      }
+      _tmpVecA.copy(_RIGHT_X).applyQuaternion(_tmpChainQ);
+      if (iLAR !== undefined) {
+        toCharSpaceDelta(lib, iLAR, this.finalQuats[iLAR], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+        _tmpVecB.copy(_RIGHT_X).applyQuaternion(_tmpChainQ);
+        _tmpVecA.multiplyScalar(0.55).addScaledVector(_tmpVecB, 0.45);
+      }
+      dirToVoxelEuler(_tmpVecA, _tmpEuler);
+      out.armRX = _tmpEuler.x;
+      out.armRY = _tmpEuler.y;
+      out.armRZ = _tmpEuler.z;
 
-    // 5. Left Leg: rotate rest leg axis (-Y) by UpperLeg.L (and gentle knee blend LowerLeg.L)
-    _tmpChainQ.set(0, 0, 0, 1);
-    if (iULL !== undefined) {
-      toCharSpaceDelta(lib, iULL, this.finalQuats[iULL], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-    }
-    _tmpVecA.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
-    if (iLLL !== undefined) {
-      toCharSpaceDelta(lib, iLLL, this.finalQuats[iLLL], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-      _tmpVecB.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
-      _tmpVecA.multiplyScalar(0.72).addScaledVector(_tmpVecB, 0.28);
-    }
-    dirToVoxelEuler(_tmpVecA, _tmpEuler);
-    out.legLX = _tmpEuler.x;
-    out.legLY = _tmpEuler.y;
-    out.legLZ = _tmpEuler.z;
+      // 5. Left Leg: rotate rest leg axis (-Y) by UpperLeg.L (and gentle knee blend LowerLeg.L)
+      _tmpChainQ.set(0, 0, 0, 1);
+      if (iULL !== undefined) {
+        toCharSpaceDelta(lib, iULL, this.finalQuats[iULL], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+      }
+      _tmpVecA.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
+      if (iLLL !== undefined) {
+        toCharSpaceDelta(lib, iLLL, this.finalQuats[iLLL], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+        _tmpVecB.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
+        _tmpVecA.multiplyScalar(0.72).addScaledVector(_tmpVecB, 0.28);
+      }
+      dirToVoxelEuler(_tmpVecA, _tmpEuler);
+      out.legLX = _tmpEuler.x;
+      out.legLY = _tmpEuler.y;
+      out.legLZ = _tmpEuler.z;
 
-    // 6. Right Leg: rotate rest leg axis (-Y) by UpperLeg.R (and gentle knee blend LowerLeg.R)
-    _tmpChainQ.set(0, 0, 0, 1);
-    if (iULR !== undefined) {
-      toCharSpaceDelta(lib, iULR, this.finalQuats[iULR], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-    }
-    _tmpVecA.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
-    if (iLLR !== undefined) {
-      toCharSpaceDelta(lib, iLLR, this.finalQuats[iLLR], _tmpCharQ);
-      _tmpChainQ.multiply(_tmpCharQ);
-      _tmpVecB.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
-      _tmpVecA.multiplyScalar(0.72).addScaledVector(_tmpVecB, 0.28);
-    }
-    dirToVoxelEuler(_tmpVecA, _tmpEuler);
-    out.legRX = _tmpEuler.x;
-    out.legRY = _tmpEuler.y;
-    out.legRZ = _tmpEuler.z;
+      // 6. Right Leg: rotate rest leg axis (-Y) by UpperLeg.R (and gentle knee blend LowerLeg.R)
+      _tmpChainQ.set(0, 0, 0, 1);
+      if (iULR !== undefined) {
+        toCharSpaceDelta(lib, iULR, this.finalQuats[iULR], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+      }
+      _tmpVecA.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
+      if (iLLR !== undefined) {
+        toCharSpaceDelta(lib, iLLR, this.finalQuats[iLLR], _tmpCharQ);
+        _tmpChainQ.multiply(_tmpCharQ);
+        _tmpVecB.copy(_DOWN_Y).applyQuaternion(_tmpChainQ);
+        _tmpVecA.multiplyScalar(0.72).addScaledVector(_tmpVecB, 0.28);
+      }
+      dirToVoxelEuler(_tmpVecA, _tmpEuler);
+      out.legRX = _tmpEuler.x;
+      out.legRY = _tmpEuler.y;
+      out.legRZ = _tmpEuler.z;
 
-    // 7. Hips offset & layer weights
-    out.hipsX = clamp(this.finalHips.x, -0.55, 0.55);
-    out.hipsY = clamp(this.finalHips.y, -0.68, 0.55);
-    out.hipsZ = clamp(this.finalHips.z, -0.55, 0.55);
+      // 7. Hips offset
+      out.hipsX = clamp(this.finalHips.x, -0.55, 0.55);
+      out.hipsY = clamp(this.finalHips.y, -0.68, 0.55);
+      out.hipsZ = clamp(this.finalHips.z, -0.55, 0.55);
+    } else {
+      out.bodyX = 0;
+      out.bodyY = 0;
+      out.bodyZ = 0;
+      out.headX = 0;
+      out.headY = 0;
+      out.headZ = 0;
+      out.armLX = 0;
+      out.armLY = 0;
+      out.armLZ = 0;
+      out.armRX = 0;
+      out.armRY = 0;
+      out.armRZ = 0;
+      out.legLX = 0;
+      out.legLY = 0;
+      out.legLZ = 0;
+      out.legRX = 0;
+      out.legRY = 0;
+      out.legRZ = 0;
+      out.hipsX = 0;
+      out.hipsY = 0;
+      out.hipsZ = 0;
+    }
 
-    const lowerW = smoothstep01(this.fullBodyOverrideBlend);
+    // 8. Foot-origin-compensated PUBG tactical stances for Pixel & Custom Voxel rigs:
+    //    Crouch (lowered pelvis + bent knees), Slide (reclined low baseball slide),
+    //    and Prone / Prone Crawl (horizontal face-down with lifted head + contralateral arm/leg crawl).
+    const fullW = smoothstep01(this.fullBodyOverrideBlend);
+    const upperW = smoothstep01(this.upperWeight);
+    const stanceSum = this.crouchBlend + this.slideBlend + this.proneBlend;
+
+    if (tacticalW > 0.005 && stanceSum > 0.001 && fullW < 0.995) {
+      const invSum = 1 / stanceSum;
+      const cW = this.crouchBlend * invSum;
+      const sW = this.slideBlend * invSum;
+      const pW = this.proneBlend * invSum;
+
+      // Crouch & Crouch-Walk
+      const crouchMove = clamp(this.currentMoveSpeed / 2.5, 0, 1.25);
+      const cCycle = Math.sin(this.baseTime * 5.2) * crouchMove;
+      const cBodyX = -0.26 - crouchMove * 0.08;
+      const cBodyY = cCycle * 0.09;
+      const cBodyZ = Math.cos(this.baseTime * 5.2) * 0.03 * crouchMove;
+      const cHeadX = 0.22 + crouchMove * 0.06;
+      const cHipsY = -0.24 - Math.abs(cCycle) * 0.035;
+      const cHipsZ = 0.06;
+      const cLegLX = 0.54 + cCycle * 0.36;
+      const cLegRX = 0.40 - cCycle * 0.36;
+      const cLegLZ = -0.10;
+      const cLegRZ = 0.10;
+      const cArmLX = 0.24 - cCycle * 0.32;
+      const cArmRX = 0.44 + cCycle * 0.28;
+      const cArmLZ = -0.16;
+      const cArmRZ = 0.14;
+
+      // Tactical Sprint-Slide (reclined low slide with extended lead leg & tucked trail leg)
+      const sBodyX = 0.72;
+      const sBodyY = -0.18;
+      const sBodyZ = 0.10;
+      const sHeadX = -0.48;
+      const sHeadY = 0.16;
+      const sHipsY = -0.34;
+      const sHipsZ = -0.24;
+      const sLegLX = 0.88;
+      const sLegRX = 0.34;
+      const sLegLZ = -0.08;
+      const sLegRZ = 0.28;
+      const sArmLX = -0.42;
+      const sArmRX = 0.68;
+      const sArmLZ = -0.54;
+      const sArmRZ = 0.22;
+
+      // Prone Idle & Prone Crawl (face-down horizontal along -Z, chin lifted forward, alternating crawl)
+      const crawlAmp = this.currentMoveSpeed > 0.18 ? clamp(this.currentMoveSpeed / 1.5, 0.38, 1.15) : 0;
+      const crawlPhase = (this.baseTime / 1.25) * Math.PI * 2;
+      const sC = Math.sin(crawlPhase) * crawlAmp;
+      const cC = Math.cos(crawlPhase) * crawlAmp;
+      const proneBreath = Math.sin(this.stanceAnimTime * 2.1) * 0.014 * (1 - clamp(crawlAmp, 0, 1));
+      const pBodyX = -1.42;
+      const pBodyY = sC * 0.12;
+      const pBodyZ = cC * 0.11;
+      const pHeadX = 0.78 + proneBreath * 1.4;
+      const pHeadY = -sC * 0.10;
+      const pHipsY = 0.16 + proneBreath;
+      const pHipsZ = 0.62;
+      const pLegLX = -0.06 - sC * 0.22;
+      const pLegRX = -0.06 + sC * 0.22;
+      const pLegLZ = -0.16 - Math.max(0, -sC) * 0.28;
+      const pLegRZ = 0.16 + Math.max(0, sC) * 0.28;
+      const pArmLX = 2.62 + sC * 0.42;
+      const pArmLY = 0.18;
+      const pArmLZ = -0.34 - Math.max(0, sC) * 0.22;
+      const pArmRX = 2.62 - sC * 0.42;
+      const pArmRY = -0.18;
+      const pArmRZ = 0.34 + Math.max(0, -sC) * 0.22;
+
+      // Normalized blend across active tactical stance(s)
+      const tBodyX = cBodyX * cW + sBodyX * sW + pBodyX * pW;
+      const tBodyY = cBodyY * cW + sBodyY * sW + pBodyY * pW;
+      const tBodyZ = cBodyZ * cW + sBodyZ * sW + pBodyZ * pW;
+      const tHeadX = cHeadX * cW + sHeadX * sW + pHeadX * pW;
+      const tHeadY = sHeadY * sW + pHeadY * pW;
+      const tHipsY = cHipsY * cW + sHipsY * sW + pHipsY * pW;
+      const tHipsZ = cHipsZ * cW + sHipsZ * sW + pHipsZ * pW;
+      const tLegLX = cLegLX * cW + sLegLX * sW + pLegLX * pW;
+      const tLegRX = cLegRX * cW + sLegRX * sW + pLegRX * pW;
+      const tLegLZ = cLegLZ * cW + sLegLZ * sW + pLegLZ * pW;
+      const tLegRZ = cLegRZ * cW + sLegRZ * sW + pLegRZ * pW;
+      const tArmLX = cArmLX * cW + sArmLX * sW + pArmLX * pW;
+      const tArmLY = pArmLY * pW;
+      const tArmLZ = cArmLZ * cW + sArmLZ * sW + pArmLZ * pW;
+      const tArmRX = cArmRX * cW + sArmRX * sW + pArmRX * pW;
+      const tArmRY = pArmRY * pW;
+      const tArmRZ = cArmRZ * cW + sArmRZ * sW + pArmRZ * pW;
+
+      // Full-body overrides (roll / knockback) smoothly supersede tactical pose
+      const mix = 1 - fullW;
+      const invMix = 1 - mix;
+      out.hipsX = out.hipsX * invMix;
+      out.hipsY = out.hipsY * invMix + tHipsY * mix;
+      out.hipsZ = out.hipsZ * invMix + tHipsZ * mix;
+      out.bodyX = out.bodyX * invMix + tBodyX * mix;
+      out.bodyY = out.bodyY * invMix + tBodyY * mix;
+      out.bodyZ = out.bodyZ * invMix + tBodyZ * mix;
+      out.legLX = out.legLX * invMix + tLegLX * mix;
+      out.legLY = out.legLY * invMix;
+      out.legLZ = out.legLZ * invMix + tLegLZ * mix;
+      out.legRX = out.legRX * invMix + tLegRX * mix;
+      out.legRY = out.legRY * invMix;
+      out.legRZ = out.legRZ * invMix + tLegRZ * mix;
+
+      // Preserve upper-body overlays (3-hit melee combo / hit flinch / upper emotes) cleanly over crouch,
+      // and subtly over prone/slide without breaking the low-profile silhouette!
+      const upperKeep = hasLibPose ? upperW * (1 - 0.55 * Math.max(sW, pW)) : 0;
+      const armMix = mix * (1 - upperKeep);
+      const invArmMix = 1 - armMix;
+      const headKeep = hasLibPose ? upperW * (1 - 0.72 * Math.max(sW, pW)) : 0;
+      const headMix = mix * (1 - headKeep);
+      const invHeadMix = 1 - headMix;
+
+      out.headX = out.headX * invHeadMix + tHeadX * headMix;
+      out.headY = out.headY * invHeadMix + tHeadY * headMix;
+      out.headZ = out.headZ * invHeadMix;
+      out.armLX = out.armLX * invArmMix + tArmLX * armMix;
+      out.armLY = out.armLY * invArmMix + tArmLY * armMix;
+      out.armLZ = out.armLZ * invArmMix + tArmLZ * armMix;
+      out.armRX = out.armRX * invArmMix + tArmRX * armMix;
+      out.armRY = out.armRY * invArmMix + tArmRY * armMix;
+      out.armRZ = out.armRZ * invArmMix + tArmRZ * armMix;
+    }
+
+    const lowerW = Math.max(fullW, tacticalW);
     out.lowerBodyWeight = lowerW;
-    out.upperBodyWeight = Math.max(lowerW, smoothstep01(this.upperWeight));
+    out.upperBodyWeight = Math.max(lowerW, hasLibPose ? upperW : 0);
     return true;
   }
 }

@@ -46,13 +46,169 @@ html[data-drawer='open'] .vm-emote-root {
 }
 
 /* --------------------------------------------------------------------------
- * Floating Compact Circular Action Button (matches .vm-cam-minimap-btn glass)
- * Desktop / Wide / Compact: anchored cleanly on bottom-right above [Z] dock
+ * Floating On-Foot Tactical Stance Mini-Bar + Emote Wheel FAB Dock
+ * Matches .vm-cam-minimap-btn frosted-glass aesthetic
+ * Desktop / Wide / Compact: anchored cleanly on bottom-right above skill dock
  * -------------------------------------------------------------------------- */
-.vm-emote-fab {
+.vm-stance-dock {
   position: fixed;
   right: max(var(--vm-edge-gap, 12px), var(--vm-safe-right, 0px));
   bottom: calc(max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px)) + 56px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.vm-stance-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(13, 18, 30, 0.72);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(14px) saturate(1.3);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 8px 24px rgba(0, 0, 0, 0.36);
+  pointer-events: auto;
+}
+
+.vm-stance-btn {
+  position: relative;
+  appearance: none;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(236, 242, 252, 0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: pointer;
+  outline: none;
+  touch-action: manipulation;
+  transition:
+    transform 95ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 130ms ease,
+    border-color 130ms ease,
+    box-shadow 130ms ease,
+    color 130ms ease;
+}
+
+.vm-stance-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.vm-stance-btn:active {
+  transform: scale(0.9);
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.vm-stance-btn:focus-visible {
+  outline: 2px solid rgba(60, 216, 240, 0.78);
+  outline-offset: 1px;
+}
+
+/* Active tactical stance glow (Crouch / Prone) */
+.vm-stance-btn.is-active {
+  background: rgba(255, 180, 68, 0.24);
+  border-color: rgba(255, 180, 68, 0.72);
+  color: #ffd166;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 0 14px rgba(255, 180, 68, 0.34);
+}
+
+/* Sprint-Slide high-energy cyan glow */
+.vm-stance-btn--crouch.is-sliding {
+  background: rgba(60, 216, 240, 0.28);
+  border-color: rgba(60, 216, 240, 0.85);
+  color: #67e8f9;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 0 16px rgba(60, 216, 240, 0.45);
+}
+
+/* Dodge Roll active pulse */
+@keyframes vm-stance-roll-pulse {
+  0% {
+    transform: scale(0.94);
+    box-shadow: 0 0 0 0 rgba(60, 216, 240, 0.6);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 0 0 6px rgba(60, 216, 240, 0);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 14px rgba(60, 216, 240, 0.36);
+  }
+}
+
+.vm-stance-btn--roll.is-rolling {
+  background: rgba(60, 216, 240, 0.26);
+  border-color: rgba(60, 216, 240, 0.84);
+  color: #67e8f9;
+  animation: vm-stance-roll-pulse 420ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.vm-stance-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.vm-stance-svg {
+  width: 19px !important;
+  height: 19px !important;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+}
+
+.vm-stance-key {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: rgba(10, 14, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.44);
+  color: rgba(240, 245, 252, 0.92);
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.vm-stance-btn.is-active .vm-stance-key {
+  border-color: rgba(255, 180, 68, 0.72);
+  color: #ffd166;
+}
+
+.vm-stance-btn.is-sliding .vm-stance-key,
+.vm-stance-btn.is-rolling .vm-stance-key {
+  border-color: rgba(60, 216, 240, 0.8);
+  color: #67e8f9;
+}
+
+.vm-emote-fab {
+  position: relative;
+  flex-shrink: 0;
   width: 44px;
   height: 44px;
   padding: 0;
@@ -509,16 +665,31 @@ html[data-drawer='open'] .vm-emote-root {
 
 /* Hide keyboard hints on touch / coarse-pointer devices */
 :is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-emote-fab-key,
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-stance-key,
 :is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-emote-num,
 :is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-emote-hint {
   display: none;
 }
 
 /* Compact desktop */
+html[data-layout-tier='compact'] .vm-stance-dock {
+  bottom: calc(max(var(--vm-edge-gap, 10px), var(--vm-safe-bottom, 0px)) + 52px);
+  gap: 6px;
+}
+
+html[data-layout-tier='compact'] .vm-stance-btn {
+  width: 34px;
+  height: 34px;
+}
+
+html[data-layout-tier='compact'] .vm-stance-svg {
+  width: 17px !important;
+  height: 17px !important;
+}
+
 html[data-layout-tier='compact'] .vm-emote-fab {
   width: 40px;
   height: 40px;
-  bottom: calc(max(var(--vm-edge-gap, 10px), var(--vm-safe-bottom, 0px)) + 52px);
 }
 
 html[data-layout-tier='compact'] .vm-emote-panel {
@@ -527,8 +698,8 @@ html[data-layout-tier='compact'] .vm-emote-panel {
 }
 
 /* Tablet with touch controls: float cleanly above PUBG foot cluster */
-html[data-layout-tier='tablet'][data-pointer='coarse'] .vm-emote-fab {
-  bottom: calc(max(14px, var(--vm-safe-bottom, 0px)) + 206px);
+html[data-layout-tier='tablet'][data-pointer='coarse'] .vm-stance-dock {
+  bottom: calc(max(14px, var(--vm-safe-bottom, 0px)) + 216px);
 }
 
 html[data-layout-tier='tablet'][data-pointer='coarse'] .vm-emote-panel {
@@ -543,11 +714,30 @@ html[data-layout-tier='tablet'][data-pointer='coarse'] .vm-emote-root.is-open .v
   transform: translate(-50%, 0) scale(1);
 }
 
-/* Mobile Portrait (390x844, 375x667): FAB floats cleanly above right PUBG foot cluster,
+/* Mobile Portrait (390x844, 375x667): Stance mini-bar + Emote FAB sit cleanly above right PUBG foot cluster,
    panel opens as a centered frosted bottom sheet leaving the 3D character unobstructed */
+html[data-layout-tier='mobile-portrait'] .vm-stance-dock {
+  right: max(10px, var(--vm-safe-right, 0px));
+  bottom: calc(max(20px, calc(var(--vm-safe-bottom, 0px) + 12px)) + 212px);
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-stance-bar {
+  padding: 3px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-stance-btn {
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-stance-svg {
+  width: 19px !important;
+  height: 19px !important;
+}
+
 html[data-layout-tier='mobile-portrait'] .vm-emote-fab {
-  right: max(12px, var(--vm-safe-right, 0px));
-  bottom: calc(max(20px, calc(var(--vm-safe-bottom, 0px) + 12px)) + 208px);
   width: 42px;
   height: 42px;
 }
@@ -586,11 +776,30 @@ html[data-layout-tier='mobile-portrait'] .vm-emote-label {
   font-size: 10.5px;
 }
 
-/* Mobile Landscape (844x390, 667x375): FAB sits cleanly in right gap between minimap & foot cluster */
-html[data-layout-tier='mobile-landscape'] .vm-emote-fab {
+/* Mobile Landscape (844x390, 667x375): Dock sits cleanly in right gap between minimap & foot cluster */
+html[data-layout-tier='mobile-landscape'] .vm-stance-dock {
   top: calc(max(var(--vm-edge-gap, 5px), var(--vm-safe-top, 0px)) + 114px);
   bottom: auto;
   right: max(10px, var(--vm-safe-right, 0px));
+  gap: 5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-stance-bar {
+  padding: 2px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-stance-btn {
+  width: 32px;
+  height: 32px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-stance-svg {
+  width: 16px !important;
+  height: 16px !important;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-emote-fab {
   width: 38px;
   height: 38px;
 }

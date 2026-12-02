@@ -177,6 +177,7 @@ const RECENT_ROOMS_KEY = 'vibemoto_recent_rooms';
 const MAX_RECENT_ROOMS = 4;
 const MATERIAL_WHEEL_STORAGE_KEY = 'vm-material-wheel-v1';
 const SKILL_WHEEL_STORAGE_KEY = 'vm-skill-wheel-v1';
+const CROSSHAIR_STORAGE_KEY = 'vibe_moto_crosshair';
 
 const ABILITY_SHORT_ZH: Record<AbilityId, string> = {
   rift_sever: '裂隙',
@@ -419,6 +420,7 @@ export class Hud {
   private readonly drawerLaunchTitleEl: HTMLDivElement;
   private readonly drawerSettingsTitleEl: HTMLDivElement;
   private readonly keycapsToggleBtnEl: HTMLButtonElement;
+  private readonly crosshairToggleBtnEl: HTMLButtonElement;
   private readonly perfToggleBtnEl: HTMLButtonElement;
   private readonly tutorialBtnEl: HTMLButtonElement;
   private readonly tutorialLabelEl: HTMLSpanElement;
@@ -427,6 +429,7 @@ export class Hud {
   private readonly drawerPxBtnEl: HTMLButtonElement;
   private drawerOpen = false;
   private keycapsPinned = false;
+  private crosshairEnabled = false;
   private perfToggleActive = false;
 
   // Server & Game Account Modal
@@ -521,7 +524,7 @@ export class Hud {
   private isOnFoot = false;
   private isFreeRoam = false;
   private trackInfoHidden = false;
-  private onFootCamMode: 0 | 1 | 2 = 0;
+  private onFootCamMode: 0 | 1 | 2 = 1;
   private intruderBadgeCount = 0;
   private lastSelectedBlock: BlockType = 3;
   private lastBikeFar = false;
@@ -1414,6 +1417,17 @@ export class Hud {
       this.keycapsToggleBtnEl.blur();
     });
 
+    this.crosshairEnabled = this.loadCrosshairPreference();
+    this.crosshairToggleBtnEl = document.createElement('button');
+    this.crosshairToggleBtnEl.type = 'button';
+    this.crosshairToggleBtnEl.className = 'vm-btn vm-btn-keycaps-toggle vm-btn-crosshair-toggle';
+    this.crosshairToggleBtnEl.dataset.hudAction = 'toggle-crosshair';
+    this.crosshairToggleBtnEl.addEventListener('click', () => {
+      this.toggleCrosshairVisibility();
+      this.crosshairToggleBtnEl.blur();
+    });
+    this.syncCrosshairToggleUi();
+
     this.perfToggleBtnEl = document.createElement('button');
     this.perfToggleBtnEl.type = 'button';
     this.perfToggleBtnEl.className = 'vm-btn vm-btn-perf-toggle';
@@ -1551,6 +1565,7 @@ export class Hud {
       this.gyroBtnEl,
       this.regroupBtnEl,
       this.keycapsToggleBtnEl,
+      this.crosshairToggleBtnEl,
       this.perfToggleBtnEl,
       this.tutorialBtnEl,
       this.drawerPxBtnEl,
@@ -2493,6 +2508,7 @@ export class Hud {
     // -----------------------------------------------------------------------
     this.crosshairEl = document.createElement('div');
     this.crosshairEl.className = 'vm-crosshair is-hidden';
+    this.syncCrosshairVisibility();
 
     // Center-bottom clickable Context Interact Pill (resource nodes / computer terminal)
     this.interactPillEl = document.createElement('button');
@@ -3035,6 +3051,48 @@ export class Hud {
     this.keycapsToggleBtnEl.setAttribute('aria-pressed', String(this.keycapsPinned));
   }
 
+  private loadCrosshairPreference(): boolean {
+    try {
+      return window.localStorage.getItem(CROSSHAIR_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  private saveCrosshairPreference(): void {
+    try {
+      window.localStorage.setItem(CROSSHAIR_STORAGE_KEY, this.crosshairEnabled ? '1' : '0');
+    } catch {
+      // Ignore storage errors (private browsing / restricted storage)
+    }
+  }
+
+  private syncCrosshairVisibility(): void {
+    this.crosshairEl.classList.toggle('is-hidden', !this.isOnFoot || !this.crosshairEnabled);
+  }
+
+  private syncCrosshairToggleUi(): void {
+    const label = this.crosshairEnabled ? t('crosshairOnBtn') : t('crosshairOffBtn');
+    const title = t('crosshairBtnTitle');
+    this.crosshairToggleBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('ctl_aim', 'vm-icon-xs')}</span><span class="vm-btn-text">${label}</span>`;
+    this.crosshairToggleBtnEl.title = title;
+    this.crosshairToggleBtnEl.setAttribute('aria-label', `${title} (${label})`);
+    this.crosshairToggleBtnEl.setAttribute('aria-pressed', String(this.crosshairEnabled));
+    this.crosshairToggleBtnEl.classList.toggle('is-active', this.crosshairEnabled);
+  }
+
+  private toggleCrosshairVisibility(): void {
+    this.crosshairEnabled = !this.crosshairEnabled;
+    this.saveCrosshairPreference();
+    this.syncCrosshairVisibility();
+    this.syncCrosshairToggleUi();
+    this.showToast(
+      this.crosshairEnabled ? t('crosshairOnToast') : t('crosshairOffToast'),
+      this.crosshairEnabled ? 'cyan' : 'gold',
+      'ctl_aim'
+    );
+  }
+
   setConnectionStatus(status: ConnectionStatus, onlineCount: number): void {
     const safeCount = Math.max(1, Math.floor(onlineCount));
     if (this.connStatus !== status) {
@@ -3559,7 +3617,7 @@ export class Hud {
       this.isOnFoot = onFoot;
       this.lastBikeFar = bikeFar;
       this.root.classList.toggle('is-on-foot', onFoot);
-      this.crosshairEl.classList.toggle('is-hidden', !onFoot);
+      this.crosshairEl.classList.toggle('is-hidden', !onFoot || !this.crosshairEnabled);
       this.buildDockEl.classList.toggle('is-hidden', !onFoot);
       this.dismountBtnEl.classList.toggle('is-active', onFoot);
       this.dismountIconEl.innerHTML = getPixelIconSvg(
@@ -4160,6 +4218,7 @@ export class Hud {
     this.keycapsToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏键位提示' : 'Toggle Keycaps';
     this.perfToggleBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('bolt', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '性能' : 'PERF'}</span>`;
     this.perfToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏性能监控' : 'Toggle Perf Overlay';
+    this.syncCrosshairToggleUi();
     this.tutorialLabelEl.textContent = t('tutorialBtn');
     this.tutorialBtnEl.title = t('tutorialBtnTitle');
     this.buildSwitchBtnEl.title = getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';

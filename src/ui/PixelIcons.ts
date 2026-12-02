@@ -53,7 +53,10 @@ export type TacticalIconId =
   | 'emote_yes'
   | 'emote_no'
   | 'emote_roll'
-  | 'emote_zombie';
+  | 'emote_zombie'
+  | 'stance_crouch'
+  | 'stance_prone'
+  | 'stance_slide';
 
 type LegacyPixelIconId =
   | 'edit'
@@ -474,6 +477,30 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
     '<circle cx="9.2" cy="11.4" r="1.5" fill="currentColor"/>' +
     '<circle cx="14.8" cy="11.4" r="1.5" fill="currentColor"/>' +
     '<path d="M10.4 17.6v2.4M13.6 17.6v2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+
+  // Authentic PUBG crouching tactical silhouette over ground line (Crouch / Slide)
+  stance_crouch:
+    '<circle cx="14.2" cy="5.8" r="2.2" fill="currentColor"/>' +
+    '<path d="M13.2 8.9l-2.6 4.4" stroke="currentColor" stroke-width="3.0" stroke-linecap="round"/>' +
+    '<path d="M12.6 9.9l3.6 1.2 2.2-.5" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M10.6 13.3l4.6 1.2-1.2 4.3M10.2 13.5l-2.8 3.2 2.4 2.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M4.2 20.6h15.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.65"/>',
+
+  // Authentic PUBG prone / low-crawl silhouette near ground line (Prone / Crawl)
+  stance_prone:
+    '<circle cx="18.2" cy="11.2" r="2.1" fill="currentColor"/>' +
+    '<path d="M9.6 15.8l5.8-1.4" stroke="currentColor" stroke-width="3.0" stroke-linecap="round"/>' +
+    '<path d="M15.4 14.5l2.2 3.2 2.8-.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M9.6 15.8l-5.8 1.5M9.8 16.4l-4.6 2.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M3.2 20.2h17.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.65"/>',
+
+  // Tactical sprint-slide silhouette with extended lead leg & speed streak (Slide)
+  stance_slide:
+    '<circle cx="8.6" cy="7.4" r="2.1" fill="currentColor"/>' +
+    '<path d="M9.2 10.2l2.8 4.4" stroke="currentColor" stroke-width="2.9" stroke-linecap="round"/>' +
+    '<path d="M9.8 11.2l-3.4 2.4M10.4 11.4l3.8-.6" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M12.0 14.6l7.8 2.6M11.6 14.8l-1.4 3.4 3.4.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M2.6 16.4h4.2M3.6 20.2h16.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.68"/>',
 };
 
 /**

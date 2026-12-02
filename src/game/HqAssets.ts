@@ -16,7 +16,7 @@ import {
   evaluateAttackMotionFromTimer,
 } from './CombatMotionSystem';
 import { ON_FOOT_SWING_SEC } from './OnFootController';
-import type { HumanoidAnimPlayer } from './HumanoidAnimLibrary';
+import type { HumanoidAnimPlayer, TacticalStance } from './HumanoidAnimLibrary';
 
 const _hqAttackPose = createAttackMotionPose();
 
@@ -783,6 +783,10 @@ export interface HqJumpAnimState {
   timeSec: number;
   /** Optional smooth 0..1 grounded walk->sprint posture blend (auto-derived from moveSpeed if omitted) */
   sprintBlend?: number;
+  /** Optional PUBG tactical stance ('stand' | 'crouch' | 'prone') */
+  stance?: TacticalStance;
+  /** Optional tactical sprint-slide flag */
+  sliding?: boolean;
 }
 
 interface InstancedToonProfile {
@@ -3177,6 +3181,9 @@ export function poseHqHumanWalking(
   rig.model.scale.set(scaleXZ, clampedSY, scaleXZ);
   }
 
+  const stance: TacticalStance = jump?.stance ?? animPlayer?.getStance() ?? 'stand';
+  const sliding = Boolean(jump?.sliding ?? animPlayer?.isSlidingActive());
+
   if (animReady && animPlayer && animBlend > 0.001) {
     animPlayer.samplePoseToHqRig(rig, animBlend);
     const activeEmote = animPlayer.getActiveEmote();
@@ -3198,7 +3205,7 @@ export function poseHqHumanWalking(
           : Math.max(sprintFistL, swinging ? 0.88 : 0.48 + takeoff * 0.15)
       );
     }
-    if (!animPlayer.hasFullBodyOverride() && (air > 0.02 || land > 0.02)) {
+    if (!animPlayer.hasFullBodyOverride() && !sliding && stance === 'stand' && (air > 0.02 || land > 0.02)) {
       const stretchY = 1 + takeoff * 0.055 * air - land * 0.075;
       const clampedSY = Math.max(0.90, Math.min(1.06, stretchY));
       const scaleXZ = 1 / Math.sqrt(clampedSY);
@@ -3209,9 +3216,22 @@ export function poseHqHumanWalking(
   let shoeShadowAir = air;
   if (animReady && animPlayer) {
     const baseId = animPlayer.getBaseClipId();
-    if (baseId === 'roll' || baseId === 'hit_knockback' || baseId === 'get_up') {
+    const hipsDeltaY = animPlayer.getFinalHipsDeltaY();
+    if (
+      baseId === 'roll' ||
+      baseId === 'hit_knockback' ||
+      baseId === 'get_up' ||
+      baseId === 'prone_idle' ||
+      baseId === 'prone_crawl' ||
+      baseId === 'slide' ||
+      stance === 'prone' ||
+      sliding ||
+      hipsDeltaY < -0.45
+    ) {
       shoeShadowAir = 1;
     }
+  } else if (stance === 'prone' || sliding) {
+    shoeShadowAir = 1;
   }
   if (wand && (wand.wandCollapse > 0 || wand.wandSlow > 0)) {
     const env = applyHqHumanWandStatus(rig, wand, false);
@@ -3220,7 +3240,7 @@ export function poseHqHumanWalking(
     }
   }
 
-  // Soft grounded per-shoe contact shadows tracking the planted feet (hidden while collapsed on ground)
+  // Soft grounded per-shoe contact shadows tracking the planted feet (hidden while prone, sliding, rolling, or collapsed)
   updateHqShoeShadows(rig, shoeShadowAir < 0.55, shoeShadowAir);
 }
 

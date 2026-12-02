@@ -285,6 +285,11 @@ const ZH_DICT = {
   arcadeCs16Title: 'CS 1.6 竞技场',
   onlinePlayersTitle: '在线玩家 ({count}) · 点击查看玩家列表与位置',
   standingsClickTitle: '点击查看在线玩家与赛道车手列表',
+  crosshairOnBtn: '准星: 开',
+  crosshairOffBtn: '准星: 关',
+  crosshairBtnTitle: '显示/隐藏徒步中心十字准星',
+  crosshairOnToast: '十字准星已开',
+  crosshairOffToast: '十字准星已关',
 } as const;
 
 export type I18nKey = keyof typeof ZH_DICT;
@@ -569,6 +574,11 @@ const EN_DICT: Record<I18nKey, string> = {
   arcadeCs16Title: 'CS 1.6 ARENA',
   onlinePlayersTitle: 'Online Players ({count}) · Click for Player Roster',
   standingsClickTitle: 'Click to view Online Players & Track Riders',
+  crosshairOnBtn: 'Crosshair: On',
+  crosshairOffBtn: 'Crosshair: Off',
+  crosshairBtnTitle: 'Toggle on-foot center crosshair',
+  crosshairOnToast: 'CROSSHAIR ON',
+  crosshairOffToast: 'CROSSHAIR OFF',
 };
 
 const ITEM_NAMES: Readonly<Record<Lang, Readonly<Record<ItemType, string>>>> = {

@@ -2246,8 +2246,9 @@ export class WorldRenderer {
     this.itemGlslVfx = new ItemGlslVfx(this.vfxContext);
     this.applyUnifiedQuality(initialVfxQuality, false);
 
-    // Freeze local matrices on stationary world-root meshes (their geometries slide in local space)
-    for (const staticObj of [this.roadMesh, this.curbLMesh, this.curbRMesh, this.infiniteTerrainMesh]) {
+    // Freeze local matrices on stationary world-root meshes (their geometries slide in local space;
+    // infiniteTerrainMesh translates its floating-origin position every frame so its matrix must stay auto-updated)
+    for (const staticObj of [this.roadMesh, this.curbLMesh, this.curbRMesh]) {
       staticObj.updateMatrix();
       staticObj.matrixAutoUpdate = false;
     }
@@ -4020,6 +4021,11 @@ export class WorldRenderer {
       this.charVisual.setAvatar(local.avatarIdx, getPeerCustomSkin(local.id));
       this.charVisual.setHeldBlock(onFoot.selectedBlock);
       this.charVisual.setWeapon(local.weapon);
+      this.charVisual.setTacticalStance(
+        onFoot.stance,
+        onFoot.slideTimer > 0,
+        onFoot.rollTimer > 0
+      );
       this.charVisual.updateAnimation(
         onFoot.walkPhase,
         onFoot.moveSpeed,
@@ -4063,6 +4069,7 @@ export class WorldRenderer {
         this.bikeBeaconMesh.visible = false;
       }
     } else {
+      this.charVisual.setTacticalStance('stand', false, false);
       this.charVisual.root.visible = false;
       this.charVisual.root.matrixWorldAutoUpdate = false;
       this.charVisual.fpHandGroup.visible = false;
@@ -6862,7 +6869,13 @@ export class WorldRenderer {
       this.footLandDipVel += (-145.0 * this.footLandDip - 23.0 * this.footLandDipVel) * safeDt;
       this.footLandDip = THREE.MathUtils.clamp(this.footLandDip + this.footLandDipVel * safeDt, -0.12, 0.03);
 
-      if (footCamMode === 0 && onFoot.grounded && onFoot.moveSpeed > 0.45) {
+      if (
+        footCamMode === 0 &&
+        onFoot.grounded &&
+        onFoot.moveSpeed > 0.45 &&
+        onFoot.slideTimer <= 0 &&
+        onFoot.rollTimer <= 0
+      ) {
         const moveRatio = Math.min(1.0, onFoot.moveSpeed / 9.8);
         const targetBob = Math.sin(onFoot.walkPhase * 2.0) * 0.024 * moveRatio;
         this.footWalkBob += (targetBob - this.footWalkBob) * (1 - Math.exp(-14.0 * safeDt));
@@ -6880,7 +6893,10 @@ export class WorldRenderer {
       const lookX = -Math.sin(onFoot.yaw) * cp;
       const lookY = Math.sin(onFoot.pitch);
       const lookS = Math.cos(onFoot.yaw) * cp;
-      const eyeWy = onFoot.wy + 1.54 + footSpringY + fpCollapseEyeDrop;
+      const stanceEyeOffset = onFoot.eyeHeightOffset ?? 0;
+      const eyeWy = onFoot.wy + 1.54 + stanceEyeOffset + footSpringY + fpCollapseEyeDrop;
+      const camMinGroundClear = 0.55 + stanceEyeOffset * 0.18;
+      const occPivotWy = Math.max(onFoot.wy + 0.36, eyeWy);
 
       if (footCamMode === 0) {
         // First-Person camera (smoothly dips & rolls during AV棒 collapse without dipping below asphalt!)
@@ -6895,10 +6911,13 @@ export class WorldRenderer {
         const desiredWx = onFoot.wx - lookX * backDist;
         const desiredWs = wrapTrackS(onFoot.ws - lookS * backDist);
         const groundAtCam = openWorldGroundY(desiredWx, desiredWs);
-        const desiredWy = Math.max(groundAtCam + 0.55, eyeWy - lookY * backDist + 0.65);
+        const desiredWy = Math.max(
+          groundAtCam + camMinGroundClear,
+          eyeWy - lookY * backDist + 0.65 + stanceEyeOffset * 0.12
+        );
         this.resolveCameraOcclusion(
           onFoot.wx,
-          eyeWy,
+          occPivotWy,
           onFoot.ws,
           desiredWx,
           desiredWy,
@@ -6937,12 +6956,12 @@ export class WorldRenderer {
         const desiredWs = wrapTrackS(onFoot.ws + fwdS * horizDist);
         const groundAtCam = openWorldGroundY(desiredWx, desiredWs);
         const desiredWy = Math.max(
-          groundAtCam + 0.55,
+          groundAtCam + camMinGroundClear,
           eyeWy + 0.14 + frontDist * Math.sin(selfiePitch)
         );
         this.resolveCameraOcclusion(
           onFoot.wx,
-          eyeWy,
+          occPivotWy,
           onFoot.ws,
           desiredWx,
           desiredWy,
@@ -6961,7 +6980,8 @@ export class WorldRenderer {
           originY,
           this._v1
         );
-        const selfieLookY = onFoot.wy + 1.26 - 0.72 * camWandEnv.pelvisW + footSpringY * 0.5;
+        const selfieLookY =
+          onFoot.wy + 1.26 + stanceEyeOffset * 0.88 - 0.72 * camWandEnv.pelvisW + footSpringY * 0.5;
         worldAbsToLocal(onFoot.wx, selfieLookY, onFoot.ws, originS, originX, originY, this._v2);
       }
 

@@ -6,14 +6,25 @@ import {
 import { getLang, onLangChange } from '../i18n';
 import { getPixelIconSvg } from './PixelIcons';
 
+export type TacticalStance = 'stand' | 'crouch' | 'prone';
+
 export interface EmoteWheelCallbacks {
   onSelectEmote: (emote: EmoteId | null) => void;
   onOpenChange?: (open: boolean) => void;
+  onToggleCrouch?: () => void;
+  onToggleProne?: () => void;
+  onTriggerRoll?: () => void;
 }
 
 export class EmoteWheel {
   private readonly root: HTMLDivElement;
   private readonly backdrop: HTMLDivElement;
+  private readonly dock: HTMLDivElement;
+  private readonly stanceBar: HTMLDivElement;
+  private readonly crouchBtn: HTMLButtonElement;
+  private readonly crouchIconEl: HTMLSpanElement;
+  private readonly proneBtn: HTMLButtonElement;
+  private readonly rollBtn: HTMLButtonElement;
   private readonly fabBtn: HTMLButtonElement;
   private readonly panel: HTMLDivElement;
   private readonly titleEl: HTMLSpanElement;
@@ -29,6 +40,9 @@ export class EmoteWheel {
   private visible = false;
   private openState = false;
   private activeEmote: EmoteId | null = null;
+  private stance: TacticalStance = 'stand';
+  private sliding = false;
+  private rolling = false;
 
   constructor(container: HTMLElement, callbacks: EmoteWheelCallbacks) {
     this.callbacks = callbacks;
@@ -47,7 +61,82 @@ export class EmoteWheel {
     });
     this.root.appendChild(this.backdrop);
 
-    // Floating compact circular action button
+    // Unified bottom-right on-foot dock: compact tactical stance mini-bar + Emote Wheel FAB
+    this.dock = document.createElement('div');
+    this.dock.className = 'vm-stance-dock';
+    this.dock.setAttribute('role', 'toolbar');
+
+    this.stanceBar = document.createElement('div');
+    this.stanceBar.className = 'vm-stance-bar';
+    this.stanceBar.dataset.stance = 'stand';
+    this.stopCanvasPropagation(this.stanceBar);
+
+    // 1. Crouch / Sprint-Slide button (C)
+    this.crouchBtn = document.createElement('button');
+    this.crouchBtn.type = 'button';
+    this.crouchBtn.className = 'vm-stance-btn vm-stance-btn--crouch';
+    this.crouchBtn.dataset.stanceAction = 'crouch';
+    this.crouchBtn.setAttribute('aria-pressed', 'false');
+    this.crouchIconEl = document.createElement('span');
+    this.crouchIconEl.className = 'vm-stance-icon';
+    this.crouchIconEl.innerHTML = getPixelIconSvg('stance_crouch', 'vm-stance-svg');
+    const crouchKey = document.createElement('span');
+    crouchKey.className = 'vm-stance-key';
+    crouchKey.setAttribute('aria-hidden', 'true');
+    crouchKey.textContent = 'C';
+    this.crouchBtn.append(this.crouchIconEl, crouchKey);
+    this.crouchBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.crouchBtn.blur();
+      this.callbacks.onToggleCrouch?.();
+    });
+
+    // 2. Prone / Crawl button (Z)
+    this.proneBtn = document.createElement('button');
+    this.proneBtn.type = 'button';
+    this.proneBtn.className = 'vm-stance-btn vm-stance-btn--prone';
+    this.proneBtn.dataset.stanceAction = 'prone';
+    this.proneBtn.setAttribute('aria-pressed', 'false');
+    const proneIcon = document.createElement('span');
+    proneIcon.className = 'vm-stance-icon';
+    proneIcon.innerHTML = getPixelIconSvg('stance_prone', 'vm-stance-svg');
+    const proneKey = document.createElement('span');
+    proneKey.className = 'vm-stance-key';
+    proneKey.setAttribute('aria-hidden', 'true');
+    proneKey.textContent = 'Z';
+    this.proneBtn.append(proneIcon, proneKey);
+    this.proneBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.proneBtn.blur();
+      this.callbacks.onToggleProne?.();
+    });
+
+    // 3. Tactical Dodge Roll button (X)
+    this.rollBtn = document.createElement('button');
+    this.rollBtn.type = 'button';
+    this.rollBtn.className = 'vm-stance-btn vm-stance-btn--roll';
+    this.rollBtn.dataset.stanceAction = 'roll';
+    this.rollBtn.setAttribute('aria-pressed', 'false');
+    const rollIcon = document.createElement('span');
+    rollIcon.className = 'vm-stance-icon';
+    rollIcon.innerHTML = getPixelIconSvg('emote_roll', 'vm-stance-svg');
+    const rollKey = document.createElement('span');
+    rollKey.className = 'vm-stance-key';
+    rollKey.setAttribute('aria-hidden', 'true');
+    rollKey.textContent = 'X';
+    this.rollBtn.append(rollIcon, rollKey);
+    this.rollBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.rollBtn.blur();
+      this.callbacks.onTriggerRoll?.();
+    });
+
+    this.stanceBar.append(this.crouchBtn, this.proneBtn, this.rollBtn);
+
+    // Floating compact circular Emote Wheel action button
     this.fabBtn = document.createElement('button');
     this.fabBtn.type = 'button';
     this.fabBtn.className = 'vm-emote-fab';
@@ -62,9 +151,12 @@ export class EmoteWheel {
     this.fabBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      this.fabBtn.blur();
       this.toggle();
     });
-    this.root.appendChild(this.fabBtn);
+
+    this.dock.append(this.stanceBar, this.fabBtn);
+    this.root.appendChild(this.dock);
 
     // Frosted-glass 2x4 Emote Panel
     this.panel = document.createElement('div');
@@ -195,8 +287,15 @@ export class EmoteWheel {
   private refreshLabels(): void {
     const zh = getLang() === 'zh';
     this.titleEl.textContent = zh ? '动作表情' : 'EMOTES';
-    this.hintEl.textContent = zh ? '1-8 快捷 / X 翻滚' : '1-8 Pick / X Roll';
+    this.hintEl.textContent = zh ? '1-8 快捷 / C 蹲 / Z 趴 / X 滚' : '1-8 / C Crouch / Z Prone / X Roll';
     this.stopLabelEl.textContent = zh ? '停止' : 'Stop';
+    this.dock.setAttribute('aria-label', zh ? '战术姿态与动作' : 'Tactical Stances & Emotes');
+    this.crouchBtn.title = zh ? '下蹲 / 冲刺滑铲 [C]' : 'Crouch / Sprint Slide [C]';
+    this.crouchBtn.setAttribute('aria-label', zh ? '下蹲 / 滑铲' : 'Crouch / Slide');
+    this.proneBtn.title = zh ? '趴下 / 匍匐前进 [Z]' : 'Prone / Crawl [Z]';
+    this.proneBtn.setAttribute('aria-label', zh ? '趴下 / 匍匐' : 'Prone / Crawl');
+    this.rollBtn.title = zh ? '战术翻滚 [X]' : 'Dodge Roll [X]';
+    this.rollBtn.setAttribute('aria-label', zh ? '翻滚' : 'Dodge Roll');
     this.fabBtn.title = zh ? '动作表情 [B]' : 'Emotes [B]';
     this.fabBtn.setAttribute('aria-label', zh ? '动作表情' : 'Emotes');
     this.closeBtn.title = zh ? '关闭 [ESC]' : 'Close [ESC]';
@@ -215,6 +314,36 @@ export class EmoteWheel {
         cardEl.title = text;
       }
     }
+  }
+
+  public setStanceState(stance: TacticalStance, sliding: boolean, rolling: boolean): void {
+    if (this.stance === stance && this.sliding === sliding && this.rolling === rolling) {
+      return;
+    }
+    const prevSliding = this.sliding;
+    this.stance = stance;
+    this.sliding = sliding;
+    this.rolling = rolling;
+
+    this.stanceBar.dataset.stance = stance;
+    const crouchActive = stance === 'crouch' || sliding;
+    const proneActive = stance === 'prone';
+
+    this.crouchBtn.classList.toggle('is-active', crouchActive);
+    this.crouchBtn.classList.toggle('is-sliding', sliding);
+    this.crouchBtn.setAttribute('aria-pressed', crouchActive ? 'true' : 'false');
+    if (prevSliding !== sliding) {
+      this.crouchIconEl.innerHTML = getPixelIconSvg(
+        sliding ? 'stance_slide' : 'stance_crouch',
+        'vm-stance-svg'
+      );
+    }
+
+    this.proneBtn.classList.toggle('is-active', proneActive);
+    this.proneBtn.setAttribute('aria-pressed', proneActive ? 'true' : 'false');
+
+    this.rollBtn.classList.toggle('is-rolling', rolling);
+    this.rollBtn.setAttribute('aria-pressed', rolling ? 'true' : 'false');
   }
 
   public setVisible(visible: boolean): void {

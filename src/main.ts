@@ -2623,7 +2623,7 @@ const emoteWheel = new EmoteWheel(hudContainer, {
     audio.playUiClick();
     if (!onFoot.state.active) return;
     if (emote === 'roll') {
-      world.triggerLocalRoll();
+      onFoot.triggerRoll();
     } else {
       world.playLocalEmote(emote);
     }
@@ -2632,6 +2632,27 @@ const emoteWheel = new EmoteWheel(hudContainer, {
     if (open) {
       exitPointerLockSafe();
       audio.unlock();
+    }
+  },
+  onToggleCrouch() {
+    audio.unlock();
+    if (!onFoot.state.active || isUiBlockingGameplay()) return;
+    if (onFoot.toggleCrouch()) {
+      audio.playUiClick();
+    }
+  },
+  onToggleProne() {
+    audio.unlock();
+    if (!onFoot.state.active || isUiBlockingGameplay()) return;
+    if (onFoot.toggleProne()) {
+      audio.playUiClick();
+    }
+  },
+  onTriggerRoll() {
+    audio.unlock();
+    if (!onFoot.state.active || isUiBlockingGameplay()) return;
+    if (onFoot.triggerRoll()) {
+      audio.playUiClick();
     }
   },
 });
@@ -5060,8 +5081,21 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     return;
   }
 
-  // Toggle On-Foot Skill vs Build Hotbar (KeyZ) — Riding always has 1-9/0 dedicated to the 10 skills!
+  // PUBG PC iconic Z: On-foot Prone / Crawl toggle (riding retains Z hint untouched)
   if (e.code === 'KeyZ') {
+    if (onFoot.state.active) {
+      audio.unlock();
+      if (onFoot.toggleProne()) {
+        audio.playUiClick();
+      }
+      return;
+    }
+    hud.showToast('骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan', 'bike');
+    return;
+  }
+
+  // Toggle On-Foot Skill vs Build Hotbar (Backquote `~`) — HUD switcher button remains intact
+  if (e.code === 'Backquote') {
     if (!onFoot.state.active) {
       hud.showToast('骑行中 1-9/0 已直接对应 10 个技能，按 G / 中键快捷施法', 'cyan', 'bike');
       return;
@@ -5131,14 +5165,28 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
         returnToTrack();
       }
       return;
-    case 'KeyV':
-    case 'KeyC': {
-      // PUBG PC iconic V (with C secondary alias): FPP/TPP Camera Switch
+    case 'KeyV': {
+      // PUBG PC iconic V: FPP/TPP Camera Switch
       const mode = cycleCamera();
       if (!onFoot.state.active) {
         const labels = [t('camChase'), t('camLow'), t('camHood')];
         hud.showToast(labels[mode], 'gold');
       }
+      return;
+    }
+    case 'KeyC': {
+      if (onFoot.state.active) {
+        // PUBG PC iconic C: On-foot Crouch / Sprint-Slide
+        audio.unlock();
+        if (onFoot.toggleCrouch()) {
+          audio.playUiClick();
+        }
+        return;
+      }
+      // Riding secondary camera alias
+      const mode = cycleCamera();
+      const labels = [t('camChase'), t('camLow'), t('camHood')];
+      hud.showToast(labels[mode], 'gold');
       return;
     }
     case 'KeyM': {
@@ -5214,7 +5262,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     }
     if (e.code === 'KeyX') {
       audio.unlock();
-      world.triggerLocalRoll();
+      onFoot.triggerRoll();
       return;
     }
     if (e.code === 'KeyR') {
@@ -7407,6 +7455,11 @@ function frame(nowPerfMs: number): void {
   emoteWheel.setVisible(showEmoteWheel);
   if (showEmoteWheel) {
     emoteWheel.setActiveEmote(world.getLocalActiveEmote());
+    emoteWheel.setStanceState(
+      onFoot.state.stance,
+      onFoot.state.slideTimer > 0,
+      onFoot.state.rollTimer > 0
+    );
   }
   hud.update(player.state, allRiders, pressedKeys, dt);
 

@@ -3,9 +3,11 @@
 Offline CC0 Humanoid Animation Retargeter & Binary Pack Baker for Vibe Moto.
 
 Downloads (with local cache in /tmp/ual_cache) Quaternius's CC0 1.0 Public Domain
-Universal Animation Library 1 & 2, retargets 30 curated clips to the exact 21-bone
-humanoid skeleton of `public/models/avatar_0.glb` (shared by all 13 avatars
-`avatar_0..11.glb` and `character_human.glb`), and bakes them into:
+Universal Animation Library 1 & 2, retargets 31 curated clips (including tactical
+`slide`) plus synthesizes 2 PUBG-style tactical prone clips (`prone_idle`,
+`prone_crawl`) to the exact 21-bone humanoid skeleton of `public/models/avatar_0.glb`
+(shared by all 13 avatars `avatar_0..11.glb` and `character_human.glb`), and bakes
+all 33 clips into:
   - public/models/human_anims.json  (metadata & clip index)
   - public/models/human_anims.bin   (Int16 quantized localDeltaQ + Float32 root-space hipsDelta)
 
@@ -150,6 +152,7 @@ CURATED_CLIPS: List[Tuple[str, str, str, bool]] = [
     ("sprint", "UAL1", "Sprint_Loop", True),
     ("crouch_idle", "UAL1", "Crouch_Idle_Loop", True),
     ("crouch_walk", "UAL1", "Crouch_Fwd_Loop", True),
+    ("slide", "UAL2", "Slide_Loop", True),
     ("jump_start", "UAL1", "Jump_Start", False),
     ("jump_loop", "UAL1", "Jump_Loop", True),
     ("jump_land", "UAL1", "Jump_Land", False),
@@ -276,6 +279,119 @@ def v_lerp(a: Vec3, b: Vec3, t: float) -> Vec3:
         a[1] + t * (b[1] - a[1]),
         a[2] + t * (b[2] - a[2]),
     )
+
+
+def v_dot(a: Vec3, b: Vec3) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def v_cross(a: Vec3, b: Vec3) -> Vec3:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def v_scale(v: Vec3, s: float) -> Vec3:
+    return (v[0] * s, v[1] * s, v[2] * s)
+
+
+def v_len(v: Vec3) -> float:
+    return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+
+def v_proj_perp(v: Vec3, axis: Vec3) -> Vec3:
+    d = v_dot(v, axis)
+    return v_norm((v[0] - d * axis[0], v[1] - d * axis[1], v[2] - d * axis[2]))
+
+
+def q_axis_angle(axis: Vec3, rad: float) -> Quat:
+    ax = v_norm(axis)
+    h = 0.5 * rad
+    s = math.sin(h)
+    return (ax[0] * s, ax[1] * s, ax[2] * s, math.cos(h))
+
+
+def q_euler_yxz(yaw_deg: float, pitch_deg: float, roll_deg: float) -> Quat:
+    """Intrinsic Y (yaw) -> X (pitch) -> Z (roll) rotation in rig.root space."""
+    qy = q_axis_angle((0.0, 1.0, 0.0), math.radians(yaw_deg))
+    qx = q_axis_angle((1.0, 0.0, 0.0), math.radians(pitch_deg))
+    qz = q_axis_angle((0.0, 0.0, 1.0), math.radians(roll_deg))
+    return q_norm(q_mul(q_mul(qy, qx), qz))
+
+
+def mat3_to_quat(m: List[List[float]]) -> Quat:
+    """Convert a 3x3 proper rotation matrix (row-major) to unit quaternion (XYZW)."""
+    tr = m[0][0] + m[1][1] + m[2][2]
+    if tr > 0.0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        w = 0.25 * s
+        x = (m[2][1] - m[1][2]) / s
+        y = (m[0][2] - m[2][0]) / s
+        z = (m[1][0] - m[0][1]) / s
+    elif m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        s = math.sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2.0
+        w = (m[2][1] - m[1][2]) / s
+        x = 0.25 * s
+        y = (m[0][1] + m[1][0]) / s
+        z = (m[0][2] + m[2][0]) / s
+    elif m[1][1] > m[2][2]:
+        s = math.sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2.0
+        w = (m[0][2] - m[2][0]) / s
+        x = (m[0][1] + m[1][0]) / s
+        y = 0.25 * s
+        z = (m[1][2] + m[2][1]) / s
+    else:
+        s = math.sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2.0
+        w = (m[1][0] - m[0][1]) / s
+        x = (m[0][2] + m[2][0]) / s
+        y = (m[1][2] + m[2][1]) / s
+        z = 0.25 * s
+    return q_norm((x, y, z, w))
+
+
+def quat_from_basis_match(u0: Vec3, p0: Vec3, u1: Vec3, p1: Vec3) -> Quat:
+    """Exact rotation R mapping orthonormal frame [u0, p0_orth, u0 x p0_orth] -> [u1, p1_orth, u1 x p1_orth]."""
+    u0 = v_norm(u0)
+    p0 = v_proj_perp(p0, u0)
+    r0 = v_cross(u0, p0)
+    u1 = v_norm(u1)
+    p1 = v_proj_perp(p1, u1)
+    r1 = v_cross(u1, p1)
+    m = [
+        [u1[i] * u0[j] + p1[i] * p0[j] + r1[i] * r0[j] for j in range(3)]
+        for i in range(3)
+    ]
+    return mat3_to_quat(m)
+
+
+def solve_two_bone_ik(
+    pos_a: Vec3,
+    len1: float,
+    len2: float,
+    target_c: Vec3,
+    pole_dir: Vec3,
+) -> Tuple[Vec3, Vec3, Vec3]:
+    """Analytical 2-bone IK returning (joint_b, clamped_c, unit_bend_dir)."""
+    d_vec = v_sub(target_c, pos_a)
+    d = v_len(d_vec)
+    min_d = abs(len1 - len2) + 0.020
+    max_d = len1 + len2 - 0.012
+    if d < 1e-6:
+        d_hat = (0.0, -1.0, 0.0)
+        d = min_d
+    else:
+        d_hat = v_scale(d_vec, 1.0 / d)
+        d = max(min_d, min(max_d, d))
+    clamped_c = v_add(pos_a, v_scale(d_hat, d))
+    x = (len1 * len1 - len2 * len2 + d * d) / (2.0 * d)
+    h = math.sqrt(max(0.0, len1 * len1 - x * x))
+    bend = v_proj_perp(pole_dir, d_hat)
+    if v_len(bend) < 1e-5:
+        bend = v_proj_perp((0.0, 1.0, 0.0), d_hat)
+    pos_b = v_add(v_add(pos_a, v_scale(d_hat, x)), v_scale(bend, h))
+    return pos_b, clamped_c, bend
 
 
 # ---------------------------------------------------------------------------
@@ -682,6 +798,315 @@ def evaluate_target_fk(
     return {bname: (wpos[tgt.name_to_idx[bname]], wrot[tgt.name_to_idx[bname]]) for bname in TARGET_BONES}
 
 
+# ---------------------------------------------------------------------------
+# Procedural PUBG Tactical Prone Synthesizer (rig.root world-space -> localDeltaQ)
+# ---------------------------------------------------------------------------
+
+def _align_hemisphere(
+    frames_quats: List[List[Quat]],
+) -> List[List[Quat]]:
+    """Ensure consecutive frames take the shortest-arc quaternion hemisphere."""
+    out: List[List[Quat]] = []
+    prev: Optional[List[Quat]] = None
+    for q_frame in frames_quats:
+        aligned: List[Quat] = []
+        for bi, q in enumerate(q_frame):
+            if prev is not None and q_dot(prev[bi], q) < 0.0:
+                q = (-q[0], -q[1], -q[2], -q[3])
+            elif prev is None and q[3] < 0.0:
+                q = (-q[0], -q[1], -q[2], -q[3])
+            aligned.append(q)
+        prev = aligned
+        out.append(aligned)
+    return out
+
+
+class ProneRigSolver:
+    """
+    Synthesizes anatomically accurate prone poses in Vibe Moto `rig.root` world space
+    (-Z forward, +Y up, +X right) and converts every bone rotation through the exact
+    rest-relative formula:
+        delta_gltf  = q_y_pi^-1 * (D_root[parent]^-1 * D_root[bone]) * q_y_pi
+        localDeltaQ = Wt_rest[bone]^-1 * delta_gltf * Wt_rest[bone]
+    so the baked frames work identically on all 13 avatars (avatar_0..11 & character_human).
+    """
+
+    def __init__(self, tgt: GltfAsset) -> None:
+        self.tgt = tgt
+        fk0 = evaluate_target_fk(tgt, [Q_IDENT] * len(TARGET_BONES), (0.0, 0.0, 0.0))
+        self.rest_pos: Dict[str, Vec3] = {bn: fk0[bn][0] for bn in TARGET_BONES}
+        self.q_y_pi: Quat = (0.0, 1.0, 0.0, 0.0)
+        self.q_y_pi_inv: Quat = q_conj(self.q_y_pi)
+
+    def _seg_info(self, a: str, c: str) -> Tuple[Vec3, float]:
+        v = v_sub(self.rest_pos[c], self.rest_pos[a])
+        return v_norm(v), v_len(v)
+
+    def _fk_positions(
+        self,
+        d_root: Dict[str, Quat],
+        hips_delta: Vec3,
+        chain: Sequence[Tuple[str, str]],
+    ) -> Dict[str, Vec3]:
+        pos: Dict[str, Vec3] = {
+            "Root": v_add(self.rest_pos["Root"], hips_delta),
+            "Hips": v_add(self.rest_pos["Hips"], hips_delta),
+        }
+        for p_name, c_name in chain:
+            off0 = v_sub(self.rest_pos[c_name], self.rest_pos[p_name])
+            pos[c_name] = v_add(pos[p_name], q_rot(d_root[p_name], off0))
+        return pos
+
+    def _to_local_deltas(self, d_root: Dict[str, Quat]) -> List[Quat]:
+        local_deltas: List[Quat] = []
+        for bi, bn in enumerate(TARGET_BONES):
+            if bi == 0:
+                local_deltas.append(Q_IDENT)
+                continue
+            ti = self.tgt.name_to_idx[bn]
+            p_name = self.tgt.nodes[self.tgt.parent[ti]]["name"]
+            dr_p = d_root.get(p_name, Q_IDENT)
+            dr_b = d_root[bn]
+            # Parent-relative rotation in rig.root space, conjugated into glTF world space
+            delta_root = q_norm(q_mul(q_conj(dr_p), dr_b))
+            delta_gltf = q_norm(q_mul(q_mul(self.q_y_pi_inv, delta_root), self.q_y_pi))
+            wt_b = self.tgt.rest_world_rot[ti]
+            ldq = q_norm(q_mul(q_mul(q_conj(wt_b), delta_gltf), wt_b))
+            local_deltas.append(ldq)
+        return local_deltas
+
+    def solve_frame(
+        self,
+        hips_delta: Vec3,
+        hips_ypr: Vec3,
+        abd_ypr: Vec3,
+        torso_ypr: Vec3,
+        chest_ypr: Vec3,
+        neck_ypr: Vec3,
+        head_world_ypr: Vec3,
+        sh_l_ypr: Vec3,
+        sh_r_ypr: Vec3,
+        hand_l_target: Vec3,
+        elbow_l_pole: Vec3,
+        hand_l_wrist_ypr: Vec3,
+        hand_r_target: Vec3,
+        elbow_r_pole: Vec3,
+        hand_r_wrist_ypr: Vec3,
+        foot_l_target: Vec3,
+        knee_l_pole: Vec3,
+        foot_l_ankle_ypr: Vec3,
+        foot_r_target: Vec3,
+        knee_r_pole: Vec3,
+        foot_r_ankle_ypr: Vec3,
+    ) -> Tuple[List[Quat], Vec3]:
+        d: Dict[str, Quat] = {"Root": Q_IDENT}
+        d["Hips"] = q_euler_yxz(*hips_ypr)
+        d["Abdomen"] = q_norm(q_mul(d["Hips"], q_euler_yxz(*abd_ypr)))
+        d["Torso"] = q_norm(q_mul(d["Abdomen"], q_euler_yxz(*torso_ypr)))
+        d["Chest"] = q_norm(q_mul(d["Torso"], q_euler_yxz(*chest_ypr)))
+        d["Neck"] = q_norm(q_mul(d["Chest"], q_euler_yxz(*neck_ypr)))
+        # World-stabilized Head keeps gaze locked smoothly along -Z regardless of torso roll/yaw
+        d["Head"] = q_euler_yxz(*head_world_ypr)
+        d["Shoulder.L"] = q_norm(q_mul(d["Chest"], q_euler_yxz(*sh_l_ypr)))
+        d["Shoulder.R"] = q_norm(q_mul(d["Chest"], q_euler_yxz(*sh_r_ypr)))
+
+        pos = self._fk_positions(
+            d,
+            hips_delta,
+            [
+                ("Hips", "Abdomen"),
+                ("Abdomen", "Torso"),
+                ("Torso", "Chest"),
+                ("Chest", "Neck"),
+                ("Neck", "Head"),
+                ("Chest", "Shoulder.L"),
+                ("Shoulder.L", "UpperArm.L"),
+                ("Chest", "Shoulder.R"),
+                ("Shoulder.R", "UpperArm.R"),
+                ("Hips", "UpperLeg.L"),
+                ("Hips", "UpperLeg.R"),
+            ],
+        )
+
+        # Arms via 2-bone analytical IK (elbow point faces +Z in T-pose)
+        for side, hand_t, pole, wrist_ypr in (
+            ("L", hand_l_target, elbow_l_pole, hand_l_wrist_ypr),
+            ("R", hand_r_target, elbow_r_pole, hand_r_wrist_ypr),
+        ):
+            ua, la, ha = f"UpperArm.{side}", f"LowerArm.{side}", f"Hand.{side}"
+            u0_u, len1 = self._seg_info(ua, la)
+            u0_l, len2 = self._seg_info(la, ha)
+            pos_b, pos_c, bend = solve_two_bone_ik(pos[ua], len1, len2, hand_t, pole)
+            u1_u = v_norm(v_sub(pos_b, pos[ua]))
+            u1_l = v_norm(v_sub(pos_c, pos_b))
+            d[ua] = quat_from_basis_match(u0_u, (0.0, 0.0, 1.0), u1_u, bend)
+            d[la] = quat_from_basis_match(u0_l, (0.0, 0.0, 1.0), u1_l, bend)
+            d[ha] = q_norm(q_mul(d[la], q_euler_yxz(*wrist_ypr)))
+
+        # Legs via 2-bone analytical IK (kneecap faces -Z in T-pose)
+        for side, foot_t, pole, ankle_ypr in (
+            ("L", foot_l_target, knee_l_pole, foot_l_ankle_ypr),
+            ("R", foot_r_target, knee_r_pole, foot_r_ankle_ypr),
+        ):
+            ul, ll, ft = f"UpperLeg.{side}", f"LowerLeg.{side}", f"Foot.{side}"
+            u0_u, len1 = self._seg_info(ul, ll)
+            u0_l, len2 = self._seg_info(ll, ft)
+            pos_b, pos_c, bend = solve_two_bone_ik(pos[ul], len1, len2, foot_t, pole)
+            u1_u = v_norm(v_sub(pos_b, pos[ul]))
+            u1_l = v_norm(v_sub(pos_c, pos_b))
+            d[ul] = quat_from_basis_match(u0_u, (0.0, 0.0, -1.0), u1_u, bend)
+            d[ll] = quat_from_basis_match(u0_l, (0.0, 0.0, -1.0), u1_l, bend)
+            d[ft] = q_norm(q_mul(d[ll], q_euler_yxz(*ankle_ypr)))
+
+        return self._to_local_deltas(d), hips_delta
+
+
+def synthesize_prone_idle(
+    tgt: GltfAsset,
+    fps: int = FPS,
+) -> Tuple[float, List[List[Quat]], List[Vec3]]:
+    """
+    Synthesize a 2.0s (48-frame) looping PUBG-style military prone idle:
+    - Face-down grounded torso (Hips pitched -84 deg, y ~ 0.16m)
+    - Spine arches up (+21 deg total) and Neck/Head lift (+53 deg) looking straight along -Z
+    - Both elbows propped forward-outward near ground with forearms angled inward in ready stance
+    - Legs stretched backward (+Z), slightly splayed, boots resting cleanly above ground
+    - Subtle breathing oscillation on chest, shoulders, head, and hips
+    """
+    solver = ProneRigSolver(tgt)
+    duration = 2.0
+    frame_count = int(round(duration * fps))  # 48 frames
+    frames_quats: List[List[Quat]] = []
+    frames_hips: List[Vec3] = []
+
+    for fi in range(frame_count):
+        phi = 2.0 * math.pi * (fi / frame_count)
+        br = math.sin(phi)
+        br_lag = math.sin(phi - 0.5)
+        scan = math.sin(phi + 0.3)
+
+        ldq, hd = solver.solve_frame(
+            hips_delta=(0.0, -0.695 + 0.004 * br, 0.06),
+            hips_ypr=(0.0, -84.0, 0.0),
+            abd_ypr=(0.0, 6.0 + 0.5 * br, 0.0),
+            torso_ypr=(0.0, 7.5 + 1.0 * br, 0.0),
+            chest_ypr=(0.0, 7.5 + 1.2 * br, 0.0),
+            neck_ypr=(0.0, 26.0, 0.0),
+            head_world_ypr=(2.5 * scan, -7.0 + 1.2 * br_lag, 0.8 * scan),
+            sh_l_ypr=(10.0, 4.0 + 1.2 * br, -8.0),
+            sh_r_ypr=(-10.0, 4.0 + 1.2 * br, 8.0),
+            hand_l_target=(-0.06, 0.145 + 0.004 * br, -0.73),
+            elbow_l_pole=(-0.90, -0.75, 0.20),
+            hand_l_wrist_ypr=(0.0, 0.0, -12.0),
+            hand_r_target=(0.07, 0.155 + 0.004 * br, -0.69),
+            elbow_r_pole=(0.90, -0.75, 0.20),
+            hand_r_wrist_ypr=(0.0, 0.0, 12.0),
+            foot_l_target=(-0.22, 0.068, 0.86),
+            knee_l_pole=(-0.55, -1.0, 0.0),
+            foot_l_ankle_ypr=(0.0, -35.0, -10.0),
+            foot_r_target=(0.20, 0.068, 0.87),
+            knee_r_pole=(0.55, -1.0, 0.0),
+            foot_r_ankle_ypr=(0.0, -35.0, 10.0),
+        )
+        frames_quats.append(ldq)
+        frames_hips.append(hd)
+
+    return duration, _align_hemisphere(frames_quats), frames_hips
+
+
+def synthesize_prone_crawl(
+    tgt: GltfAsset,
+    fps: int = FPS,
+) -> Tuple[float, List[List[Quat]], List[Vec3]]:
+    """
+    Synthesize a 1.25s (30-frame) looping PUBG-style military low-crawl:
+    - Face-down grounded torso (Hips y ~ 0.17-0.18m) with rhythmic hip roll (+/-7.5 deg),
+      hip yaw (+/-8.5 deg), and torso counter-twist
+    - World-stabilized Head stays lifted (y ~ 0.40m) looking straight forward along -Z
+    - Contralateral leopard-crawl drive: when right arm reaches forward (-Z) to plant and pull,
+      left knee draws outward-forward along the ground to push (and vice versa on half-cycle)
+    """
+    solver = ProneRigSolver(tgt)
+    duration = 1.25
+    frame_count = int(round(duration * fps))  # 30 frames
+    frames_quats: List[List[Quat]] = []
+    frames_hips: List[Vec3] = []
+
+    def arm_traj(phase: float, side_sign: float) -> Tuple[Vec3, Vec3, Vec3]:
+        s = math.sin(phase)
+        c = math.cos(phase)
+        # C-infinity smooth lift during forward recovery swing
+        swing_lift = (0.5 * (1.0 + c)) ** 2
+        hz = -0.70 - 0.095 * s
+        hy = 0.095 + 0.065 * swing_lift
+        hx = side_sign * (0.145 + 0.050 * swing_lift - 0.025 * s)
+        pole = (side_sign * 0.92, -0.60 + 0.20 * swing_lift, 0.25)
+        wrist_ypr = (0.0, -8.0 * swing_lift, side_sign * 10.0)
+        return (hx, hy, hz), pole, wrist_ypr
+
+    def leg_traj(phase: float, side_sign: float) -> Tuple[Vec3, Vec3, Vec3]:
+        s = math.sin(phase)
+        c = math.cos(phase)
+        draw = 0.5 * (1.0 + s)
+        draw_e = draw * draw * (3.0 - 2.0 * draw)
+        swing_lift = (0.5 * (1.0 + c)) ** 2
+        fx = side_sign * (0.17 + 0.11 * draw_e)
+        fy = 0.065 + 0.022 * swing_lift + 0.008 * draw_e
+        fz = 0.87 - 0.27 * draw_e
+        pole = (side_sign * (0.65 + 0.65 * draw_e), -0.65 + 0.50 * draw_e, -0.25 * draw_e)
+        ankle_ypr = (0.0, -35.0 + 30.0 * draw_e, side_sign * (12.0 + 18.0 * draw_e))
+        return (fx, fy, fz), pole, ankle_ypr
+
+    for fi in range(frame_count):
+        phi = 2.0 * math.pi * (fi / frame_count)
+        s = math.sin(phi)
+        c2 = math.cos(2.0 * phi)
+
+        hips_dx = 0.032 * s
+        hips_dy = -0.690 + 0.012 * (s * s)
+        hips_dz = 0.06 - 0.022 * c2
+
+        hand_r_t, pole_r, wr_r = arm_traj(phi, 1.0)
+        hand_l_t, pole_l, wr_l = arm_traj(phi + math.pi, -1.0)
+        # Contralateral: left leg draws forward with right arm reach, right leg with left arm
+        foot_l_t, kpole_l, ank_l = leg_traj(phi, -1.0)
+        foot_r_t, kpole_r, ank_r = leg_traj(phi + math.pi, 1.0)
+
+        ldq, hd = solver.solve_frame(
+            hips_delta=(hips_dx, hips_dy, hips_dz),
+            hips_ypr=(-8.5 * s, -84.5 + 1.2 * c2, -7.5 * s),
+            abd_ypr=(5.0 * s, 5.5, 3.5 * s),
+            torso_ypr=(6.5 * s, 6.5, 3.0 * s),
+            chest_ypr=(6.0 * s, 6.5, 2.0 * s),
+            neck_ypr=(-4.0 * s, 26.0, 0.0),
+            head_world_ypr=(-3.0 * s, -7.0 + 1.5 * c2, -1.5 * s),
+            sh_l_ypr=(12.0 - 8.0 * s, 4.0, -7.0),
+            sh_r_ypr=(-12.0 - 8.0 * s, 4.0, 7.0),
+            hand_l_target=hand_l_t,
+            elbow_l_pole=pole_l,
+            hand_l_wrist_ypr=wr_l,
+            hand_r_target=hand_r_t,
+            elbow_r_pole=pole_r,
+            hand_r_wrist_ypr=wr_r,
+            foot_l_target=foot_l_t,
+            knee_l_pole=kpole_l,
+            foot_l_ankle_ypr=ank_l,
+            foot_r_target=foot_r_t,
+            knee_r_pole=kpole_r,
+            foot_r_ankle_ypr=ank_r,
+        )
+        frames_quats.append(ldq)
+        frames_hips.append(hd)
+
+    return duration, _align_hemisphere(frames_quats), frames_hips
+
+
+SYNTHESIZED_CLIPS = [
+    ("prone_idle", "PROCEDURAL:PUBG_Prone_Idle", True, synthesize_prone_idle),
+    ("prone_crawl", "PROCEDURAL:PUBG_Prone_Crawl", True, synthesize_prone_crawl),
+]
+
+
 def verify_baked_pack(
     tgt: GltfAsset,
     ual1: GltfAsset,
@@ -711,6 +1136,7 @@ def verify_baked_pack(
     assert h_len == total_frames * 3 * 4
     assert h_off % 4 == 0
     assert h_off + h_len == len(bin_bytes)
+    assert len(bin_bytes) < 260 * 1024, f"Pack size {len(bin_bytes)} exceeds 260 KB limit!"
 
     quats_i16 = struct.unpack_from(f"<{total_frames * bone_count * 4}h", bin_bytes, q_off)
     hips_f32 = struct.unpack_from(f"<{total_frames * 3}f", bin_bytes, h_off)
@@ -798,7 +1224,7 @@ def verify_baked_pack(
     print(f"  Total clips        : {len(meta['clips'])}")
     print(f"  Total frames       : {total_frames} @ {meta['fps']} fps")
     print(f"  Max |norm - 1|     : {max_norm_err:.6f} (zero NaNs/Infs)")
-    print(f"  Max world delta err: {max_retarget_deg:.4f} deg across all 30 clips x 20 bones ({worst_retarget})")
+    print(f"  Max world delta err: {max_retarget_deg:.4f} deg across all {len(CURATED_CLIPS)} retargeted clips x 20 bones ({worst_retarget})")
 
     # 3. Identity / T-pose check
     fk_tpose = evaluate_target_fk(tgt, [Q_IDENT] * 21, (0.0, 0.0, 0.0))
@@ -915,6 +1341,102 @@ def verify_baked_pack(
         assert fk_d["Foot.L"][0][1] < 0.12 and fk_d["Foot.R"][0][1] < 0.12
     assert min(dance_hx) < -0.04 and max(dance_hx) > 0.04
 
+    # 5. Tactical stance clips verification (slide, prone_idle, prone_crawl)
+    print("\n=== VERIFICATION: TACTICAL STANCE CLIPS (slide, prone_idle, prone_crawl) ===")
+    tactical_prints = [
+        ("slide", [0.0, 0.25, 0.5, 0.75]),
+        ("prone_idle", [0.0, 0.25, 0.5, 0.75]),
+        ("prone_crawl", [0.0, 0.25, 0.5, 0.75]),
+    ]
+    for cid, fracs in tactical_prints:
+        cmeta = meta["clips"][cid]
+        print(f"\n  [{cid}] (frames={cmeta['frameCount']}, dur={cmeta['duration']:.3f}s, loop={cmeta['loop']})")
+        for frac in fracs:
+            qs, hp, fi = get_frame(cid, frac)
+            fk = evaluate_target_fk(tgt, qs, hp)
+            d_head = q_mul(fk["Head"][1], q_conj(fk_tpose["Head"][1]))
+            gaze = q_rot(d_head, (0.0, 0.0, -1.0))
+            leg_l = v_norm(v_sub(fk["LowerLeg.L"][0], fk["UpperLeg.L"][0]))
+            leg_r = v_norm(v_sub(fk["LowerLeg.R"][0], fk["UpperLeg.R"][0]))
+            arm_l = v_norm(v_sub(fk["LowerArm.L"][0], fk["UpperArm.L"][0]))
+            arm_r = v_norm(v_sub(fk["LowerArm.R"][0], fk["UpperArm.R"][0]))
+            min_y = min(fk[bn][0][1] for bn in TARGET_BONES if bn != "Root")
+            print(
+                f"    f={fi:2d} ({frac:4.2f}): HipsY={fk['Hips'][0][1]:.3f} HeadY={fk['Head'][0][1]:.3f} "
+                f"Gaze=({gaze[0]:+.2f},{gaze[1]:+.2f},{gaze[2]:+.2f}) "
+                f"ArmZ=(L:{arm_l[2]:+.2f},R:{arm_r[2]:+.2f}) HandZ=(L:{fk['Hand.L'][0][2]:+.2f},R:{fk['Hand.R'][0][2]:+.2f}) "
+                f"LegZ=(L:{leg_l[2]:+.2f},R:{leg_r[2]:+.2f}) "
+                f"KneeY=(L:{fk['LowerLeg.L'][0][1]:.2f},R:{fk['LowerLeg.R'][0][1]:.2f}) "
+                f"FootY=(L:{fk['Foot.L'][0][1]:.2f},R:{fk['Foot.R'][0][1]:.2f}) minY={min_y:.3f}"
+            )
+
+    # G) Slide: low hips & feet >= 0.03m, leading right leg extended strongly forward (-Z < -0.85)
+    slide_fc = meta["clips"]["slide"]["frameCount"]
+    slide_min_y = 99.0
+    for k in range(slide_fc):
+        qs_sl, hp_sl, _ = get_frame("slide", k / max(1, slide_fc - 1))
+        fk_sl = evaluate_target_fk(tgt, qs_sl, hp_sl)
+        f_min_y = min(fk_sl[bn][0][1] for bn in TARGET_BONES if bn != "Root")
+        slide_min_y = min(slide_min_y, f_min_y)
+        assert f_min_y >= 0.03, f"Slide bone clipped near ground at f={k}: minY={f_min_y:.4f}"
+        leg_r_sl = v_norm(v_sub(fk_sl["LowerLeg.R"][0], fk_sl["UpperLeg.R"][0]))
+        assert leg_r_sl[2] < -0.85, f"Slide right leg not extended forward at f={k}: {leg_r_sl}"
+        assert 0.03 <= fk_sl["Hips"][0][1] <= 0.14, f"Slide hips height unexpected at f={k}: {fk_sl['Hips'][0][1]:.3f}"
+
+    # H) Prone Idle: grounded prone posture, forward gaze, hands propped forward, legs back, breathing motion
+    pi_fc = meta["clips"]["prone_idle"]["frameCount"]
+    pi_chest_y = []
+    pi_min_y = 99.0
+    for k in range(pi_fc):
+        qs_p, hp_p, _ = get_frame("prone_idle", k / max(1, pi_fc - 1))
+        fk_p = evaluate_target_fk(tgt, qs_p, hp_p)
+        f_min_y = min(fk_p[bn][0][1] for bn in TARGET_BONES if bn != "Root")
+        pi_min_y = min(pi_min_y, f_min_y)
+        assert f_min_y >= 0.03, f"prone_idle clipped below 0.03m at f={k}: minY={f_min_y:.4f}"
+        assert 0.14 <= fk_p["Hips"][0][1] <= 0.22, f"prone_idle hipsY out of range: {fk_p['Hips'][0][1]:.3f}"
+        assert 0.34 <= fk_p["Head"][0][1] <= 0.46, f"prone_idle headY out of range: {fk_p['Head'][0][1]:.3f}"
+        gaze_p = q_rot(q_mul(fk_p["Head"][1], q_conj(fk_tpose["Head"][1])), (0.0, 0.0, -1.0))
+        assert gaze_p[2] < -0.90, f"prone_idle head not looking forward (-Z): {gaze_p}"
+        leg_l_p = v_norm(v_sub(fk_p["LowerLeg.L"][0], fk_p["UpperLeg.L"][0]))
+        leg_r_p = v_norm(v_sub(fk_p["LowerLeg.R"][0], fk_p["UpperLeg.R"][0]))
+        assert leg_l_p[2] > 0.85 and leg_r_p[2] > 0.85, f"prone_idle thighs not pointing back (+Z): L={leg_l_p} R={leg_r_p}"
+        assert fk_p["Hand.L"][0][2] < fk_p["Chest"][0][2] - 0.15 and fk_p["Hand.R"][0][2] < fk_p["Chest"][0][2] - 0.15
+        pi_chest_y.append(fk_p["Chest"][0][1])
+    assert max(pi_chest_y) - min(pi_chest_y) > 0.010, "prone_idle missing breathing oscillation"
+
+    # I) Prone Crawl: all 30 frames grounded, forward head gaze, legs always +Z, alternating contralateral crawl
+    pc_fc = meta["clips"]["prone_crawl"]["frameCount"]
+    pc_min_y = 99.0
+    pc_hand_diff_z = []
+    pc_knee_diff_z = []
+    for k in range(pc_fc):
+        qs_c, hp_c, _ = get_frame("prone_crawl", k / max(1, pc_fc - 1))
+        fk_c = evaluate_target_fk(tgt, qs_c, hp_c)
+        f_min_y = min(fk_c[bn][0][1] for bn in TARGET_BONES if bn != "Root")
+        pc_min_y = min(pc_min_y, f_min_y)
+        assert f_min_y >= 0.02, f"prone_crawl clipped below 0.02m at f={k}: minY={f_min_y:.4f}"
+        assert 0.15 <= fk_c["Hips"][0][1] <= 0.22, f"prone_crawl hipsY out of range: {fk_c['Hips'][0][1]:.3f}"
+        assert 0.34 <= fk_c["Head"][0][1] <= 0.46, f"prone_crawl headY out of range: {fk_c['Head'][0][1]:.3f}"
+        gaze_c = q_rot(q_mul(fk_c["Head"][1], q_conj(fk_tpose["Head"][1])), (0.0, 0.0, -1.0))
+        assert gaze_c[2] < -0.90, f"prone_crawl head not looking forward (-Z): {gaze_c}"
+        leg_l_c = v_norm(v_sub(fk_c["LowerLeg.L"][0], fk_c["UpperLeg.L"][0]))
+        leg_r_c = v_norm(v_sub(fk_c["LowerLeg.R"][0], fk_c["UpperLeg.R"][0]))
+        assert leg_l_c[2] > 0.40 and leg_r_c[2] > 0.40, f"prone_crawl thigh stopped pointing back (+Z) at f={k}: L={leg_l_c} R={leg_r_c}"
+        for aj in ("LowerArm.L", "Hand.L", "LowerArm.R", "Hand.R"):
+            d_ha = v_len(v_sub(fk_c[aj][0], fk_c["Head"][0]))
+            assert d_ha >= 0.18, f"prone_crawl {aj} too close to Head at f={k}: {d_ha:.3f}m"
+        assert fk_c["Hand.L"][0][2] < fk_c["Chest"][0][2] - 0.10 and fk_c["Hand.R"][0][2] < fk_c["Chest"][0][2] - 0.10
+        # Contralateral check: when Hand.R is further forward than Hand.L (hand_diff < 0),
+        # LowerLeg.L should be drawn further forward than LowerLeg.R (knee_diff < 0)!
+        pc_hand_diff_z.append(fk_c["Hand.R"][0][2] - fk_c["Hand.L"][0][2])
+        pc_knee_diff_z.append(fk_c["LowerLeg.L"][0][2] - fk_c["LowerLeg.R"][0][2])
+    assert min(pc_hand_diff_z) < -0.14 and max(pc_hand_diff_z) > 0.14, "prone_crawl arms not alternating reach"
+    assert min(pc_knee_diff_z) < -0.12 and max(pc_knee_diff_z) > 0.12, "prone_crawl knees not alternating draw"
+    # Verify contralateral correlation (positive dot product of Hand.R-Hand.L and Knee.L-Knee.R)
+    contra_corr = sum(a * b for a, b in zip(pc_hand_diff_z, pc_knee_diff_z))
+    assert contra_corr > 0.0, f"prone_crawl limbs are ipsilateral instead of contralateral! corr={contra_corr:.4f}"
+
+    print(f"\n  Tactical stance clearances: slide minY={slide_min_y:.3f}m, prone_idle minY={pi_min_y:.3f}m, prone_crawl minY={pc_min_y:.3f}m")
     print("\n  ALL LIMB-DIRECTION, FIDELITY & INTEGRITY ASSERTIONS PASSED!")
 
 
@@ -951,13 +1473,18 @@ def bake(force_download: bool = False) -> None:
     clips_meta: Dict[str, dict] = {}
     total_frames = 0
 
-    for clip_id, pack, src_name, loop in CURATED_CLIPS:
-        src = ual1 if pack == "UAL1" else ual2
-        bmap = BONE_MAP_UAL1 if pack == "UAL1" else BONE_MAP_UAL2
-        duration, q_frames, h_frames = retarget_clip(src, tgt, bmap, src_name, loop=loop, fps=FPS)
+    def append_clip(
+        clip_id: str,
+        source_label: str,
+        loop: bool,
+        duration: float,
+        q_frames: List[List[Quat]],
+        h_frames: List[Vec3],
+    ) -> None:
+        nonlocal total_frames
         frame_count = len(q_frames)
         clips_meta[clip_id] = {
-            "source": f"{pack}:{src_name}",
+            "source": source_label,
             "frameOffset": total_frames,
             "frameCount": frame_count,
             "duration": round(duration, 4),
@@ -971,6 +1498,16 @@ def bake(force_download: bool = False) -> None:
             hx, hy, hz = h_frames[fi]
             all_hips_f32.extend((hx, hy, hz))
         total_frames += frame_count
+
+    for clip_id, pack, src_name, loop in CURATED_CLIPS:
+        src = ual1 if pack == "UAL1" else ual2
+        bmap = BONE_MAP_UAL1 if pack == "UAL1" else BONE_MAP_UAL2
+        duration, q_frames, h_frames = retarget_clip(src, tgt, bmap, src_name, loop=loop, fps=FPS)
+        append_clip(clip_id, f"{pack}:{src_name}", loop, duration, q_frames, h_frames)
+
+    for clip_id, source_label, loop, synth_fn in SYNTHESIZED_CLIPS:
+        duration, q_frames, h_frames = synth_fn(tgt, fps=FPS)
+        append_clip(clip_id, source_label, loop, duration, q_frames, h_frames)
 
     quats_bytes = struct.pack(f"<{len(all_quats_i16)}h", *all_quats_i16)
     pad_len = (4 - (len(quats_bytes) % 4)) % 4

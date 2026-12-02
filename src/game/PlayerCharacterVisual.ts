@@ -39,6 +39,7 @@ import {
   HumanoidAnimPlayer,
   loadHumanoidAnimLibrary,
   type EmoteId,
+  type TacticalStance,
 } from './HumanoidAnimLibrary';
 import { ON_FOOT_SWING_SEC } from './OnFootController';
 import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
@@ -355,6 +356,12 @@ export class PlayerCharacterVisual {
   private comboResetAt = 0;
   private readonly animPlayer = new HumanoidAnimPlayer();
   private readonly voxelPose = createVoxelRigPose();
+  private tacticalStance: TacticalStance = 'stand';
+  private tacticalSliding = false;
+  private tacticalRolling = false;
+  private smoothNameplateY = 2.34;
+  private smoothProneShadow = 0;
+  private smoothSlideShadow = 0;
 
   constructor() {
     void loadHumanoidAnimLibrary();
@@ -758,6 +765,20 @@ export class PlayerCharacterVisual {
     this.animPlayer.triggerRoll();
   }
 
+  /**
+   * Syncs PUBG tactical stance (`stand` | `crouch` | `prone`), sprint-slide, and dodge-roll state.
+   * Automatically triggers the dodge-roll clip on the `rolling: false -> true` rising edge.
+   */
+  setTacticalStance(stance: TacticalStance, sliding: boolean, rolling: boolean): void {
+    const startedRoll = rolling && !this.tacticalRolling;
+    this.tacticalStance = stance;
+    this.tacticalSliding = sliding;
+    this.tacticalRolling = rolling;
+    if (startedRoll) {
+      this.animPlayer.triggerRoll();
+    }
+  }
+
   private attachHqHeldBlock(): void {
     if (!this.hqHumanRig || !this.hqBank) return;
     if (this.hqHeldBlockMesh && this.hqHeldBlockMesh.parent) {
@@ -1108,8 +1129,18 @@ export class PlayerCharacterVisual {
       this.animPlayer.triggerAttack(this.currentWeapon, this.comboStep, ON_FOOT_SWING_SEC);
     }
 
-    // Advance unified humanoid animation state machine (crossfades, locomotion, emotes, rolls, upper-body overlays)
-    this.animPlayer.updateLocomotion(dt, moveSpeed, sprint, grounded, this.smoothVy, air, land);
+    // Advance unified humanoid animation state machine (crossfades, locomotion, tactical stances, emotes, rolls, upper-body overlays)
+    this.animPlayer.updateLocomotion(
+      dt,
+      moveSpeed,
+      sprint,
+      grounded,
+      this.smoothVy,
+      air,
+      land,
+      this.tacticalStance,
+      this.tacticalSliding
+    );
 
     // Keep 1P shoulder-IK forehand/backhand & crescent slash trail using 2-step alternation
     const fpComboStep: 0 | 1 = (this.comboStep % 2) as 0 | 1;
@@ -1130,18 +1161,34 @@ export class PlayerCharacterVisual {
       this.wandEnv
     );
 
-    // Keep contact shadow anchored on the ground/voxel surface beneath the jumping or collapsed character!
+    // Keep contact shadow anchored on the ground/voxel surface beneath the jumping, prone, sliding, or collapsed character!
     const clearance = grounded ? 0 : Math.max(0, Math.min(14, groundClearance));
     const hqActive = this.hqEnabled && this.hqBank !== null;
     const baseShadowScale = hqActive ? 1.35 : 1.0;
     const shadowS = baseShadowScale / (1 + clearance * 0.34);
     this.shadowMesh.position.y = 0.04 - clearance;
+
+    const shRate = 1 - Math.exp(-10.0 * dt);
+    const targetProneShadow = !this.tacticalSliding && this.tacticalStance === 'prone' && grounded ? 1 : 0;
+    const targetSlideShadow = this.tacticalSliding && grounded ? 1 : 0;
+    this.smoothProneShadow += (targetProneShadow - this.smoothProneShadow) * shRate;
+    this.smoothSlideShadow += (targetSlideShadow - this.smoothSlideShadow) * shRate;
+
     if (wEnv.pelvisW > 0.001) {
       // Softly elongate shadow beneath sprawled body while collapsed on asphalt
       this.shadowMesh.scale.set(
         shadowS * (1 + 0.58 * wEnv.pelvisW),
         1,
         shadowS * (1 + 0.24 * wEnv.pelvisW)
+      );
+    } else if (this.smoothProneShadow > 0.005 || this.smoothSlideShadow > 0.005) {
+      // Elongate & soften contact shadow cleanly along the body length while lying prone or sliding
+      const proneS = this.smoothProneShadow;
+      const slideS = this.smoothSlideShadow;
+      this.shadowMesh.scale.set(
+        shadowS * (1 - 0.08 * proneS + 0.08 * slideS),
+        1,
+        shadowS * (1 + 0.85 * proneS + 0.55 * slideS)
       );
     } else {
       this.shadowMesh.scale.setScalar(shadowS);
@@ -1343,6 +1390,8 @@ export class PlayerCharacterVisual {
       this.jumpAnimState.leadSide = this.leadSide;
       this.jumpAnimState.timeSec = timeSec;
       this.jumpAnimState.sprintBlend = sprint;
+      this.jumpAnimState.stance = this.tacticalStance;
+      this.jumpAnimState.sliding = this.tacticalSliding;
       this.wandAnimState.wandSlow = wandSlow;
       this.wandAnimState.wandCollapse = wandCollapse;
       this.wandAnimState.wandCollapseElapsed = wandCollapseElapsed ?? 0;
@@ -1366,7 +1415,14 @@ export class PlayerCharacterVisual {
     if (showSlash3p) {
       const sDir = atk.comboStep === 1 ? -1 : 1;
       const sweepYaw = (0.72 - atk.slashSweep * 1.48) * sDir;
-      this.slashMesh3p.position.set(0, 1.02 - atk.stanceDip * 0.05, -0.22);
+      const slashStanceDrop = this.tacticalSliding
+        ? 0.42
+        : this.tacticalStance === 'prone'
+          ? 0.62
+          : this.tacticalStance === 'crouch'
+            ? 0.30
+            : 0;
+      this.slashMesh3p.position.set(0, 1.02 - slashStanceDrop - atk.stanceDip * 0.05, -0.22);
       this.slashMesh3p.rotation.set(
         0.18 + atk.torsoPitch * 0.4,
         sweepYaw,
@@ -1393,7 +1449,18 @@ export class PlayerCharacterVisual {
     }
 
     if (this.plateSprite && this.plateSprite.visible) {
-      this.plateSprite.position.y = 2.34 - 1.15 * wEnv.pelvisW;
+      let targetPlateY = 2.34;
+      if (wEnv.pelvisW > 0.01) {
+        targetPlateY = 2.34 - 1.15 * wEnv.pelvisW;
+      } else if (this.tacticalSliding) {
+        targetPlateY = 1.56;
+      } else if (this.tacticalStance === 'prone') {
+        targetPlateY = 1.16;
+      } else if (this.tacticalStance === 'crouch') {
+        targetPlateY = 1.84;
+      }
+      this.smoothNameplateY += (targetPlateY - this.smoothNameplateY) * (1 - Math.exp(-11.0 * dt));
+      this.plateSprite.position.y = this.smoothNameplateY;
     }
 
     // First-person hand bob, jump vertical inertia, landing dip, punch/weapon swing & collapse slump (anti-clipping!)

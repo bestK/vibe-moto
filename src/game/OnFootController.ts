@@ -53,6 +53,7 @@ export interface ParkedBikeState {
 }
 
 export type OnFootCameraMode = 0 | 1 | 2; // 0: First Person, 1: Third Person Rear, 2: Third Person Front/Selfie
+export type OnFootStance = 'stand' | 'crouch' | 'prone';
 
 export interface OnFootState {
   active: boolean;
@@ -83,6 +84,10 @@ export interface OnFootState {
   wandCollapseElapsed: number;
   wandHitStacks: number;
   knockStunTimer: number;
+  stance: OnFootStance;
+  slideTimer: number;
+  rollTimer: number;
+  eyeHeightOffset: number;
 }
 
 export const ON_FOOT_SWING_SEC = 0.32;
@@ -104,6 +109,20 @@ const BUILD_REACH = 10.5;
 const WALK_PHASE_RATE = 1.26; // ~8.06 rad/s (~2.57 steps/s) at 6.4 m/s brisk walk
 const SPRINT_PHASE_RATE = 1.14; // ~11.17 rad/s (~3.55 steps/s) at 9.8 m/s athletic sprint
 const WALK_PHASE_WRAP = Math.PI * 2048;
+const CROUCH_SPEED_MULT = 0.56;
+const PRONE_SPEED_MULT = 0.30;
+const SLIDE_DURATION = 0.56;
+const SLIDE_BURST_SPEED = 11.2;
+const SLIDE_TRIGGER_SPEED = 5.8;
+const SLIDE_FRICTION_DECEL = 11.5;
+const ROLL_DURATION = 0.56;
+const ROLL_BURST_SPEED = 8.6;
+const ROLL_FRICTION_DECEL = 6.2;
+const EYE_OFFSET_STAND = 0;
+const EYE_OFFSET_CROUCH = -0.46;
+const EYE_OFFSET_SLIDE = -0.72;
+const EYE_OFFSET_PRONE = -1.06;
+const EYE_OFFSET_SMOOTH_RATE = 11.0;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -134,8 +153,8 @@ export class OnFootController {
     moveSpeed: 0,
     swingTimer: 0,
     swingUsesPalmFan: false,
-    firstPerson: true,
-    cameraMode: 0,
+    firstPerson: false,
+    cameraMode: 1,
     selectedBlock: 3, // Oak planks default
     aimHit: null,
     canPlaceAim: false,
@@ -146,9 +165,16 @@ export class OnFootController {
     wandCollapseElapsed: 0,
     wandHitStacks: 0,
     knockStunTimer: 0,
+    stance: 'stand',
+    slideTimer: 0,
+    rollTimer: 0,
+    eyeHeightOffset: 0,
   };
 
   private prevJump = false;
+  private lastWantsSprint = false;
+  private lastInputMoveX = 0;
+  private lastInputMoveS = 0;
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
   private lastStepIndex = 0;
@@ -201,6 +227,142 @@ export class OnFootController {
     this.wandHitStacks = 0;
     this.wandStackDecayTimer = 0;
     this.syncWandState();
+  }
+
+  private resetStanceState(): void {
+    const st = this.state;
+    st.stance = 'stand';
+    st.slideTimer = 0;
+    st.rollTimer = 0;
+    st.eyeHeightOffset = 0;
+    this.lastWantsSprint = false;
+    this.lastInputMoveX = 0;
+    this.lastInputMoveS = 0;
+  }
+
+  /**
+   * Resets tactical stance cleanly back to standing (cancelling any active slide or roll).
+   */
+  standUp(): void {
+    const st = this.state;
+    st.stance = 'stand';
+    st.slideTimer = 0;
+    st.rollTimer = 0;
+  }
+
+  /**
+   * Toggles crouch / stand, or launches a PUBG/Apex tactical Sprint-Slide when sprinting on the ground.
+   */
+  toggleCrouch(): boolean {
+    const st = this.state;
+    if (!st.active || this.wandCollapseTimer > 0 || this.knockStunTimer > 0) {
+      return false;
+    }
+
+    const effMoveSpd = Math.max(st.moveSpeed, Math.hypot(st.vx, st.vs));
+    const isSprinting =
+      st.stance === 'stand' &&
+      (effMoveSpd > WALK_SPEED * this.speedMultiplier * 1.08 ||
+        (this.lastWantsSprint && effMoveSpd > SLIDE_TRIGGER_SPEED * this.speedMultiplier));
+
+    if (st.grounded && isSprinting && st.slideTimer <= 0 && st.rollTimer <= 0) {
+      let dirX: number;
+      let dirS: number;
+      const curSpd = Math.hypot(st.vx, st.vs);
+      const inLen = Math.hypot(this.lastInputMoveX, this.lastInputMoveS);
+      if (curSpd > 0.35) {
+        dirX = st.vx / curSpd;
+        dirS = st.vs / curSpd;
+      } else if (inLen > 0.15) {
+        dirX = this.lastInputMoveX / inLen;
+        dirS = this.lastInputMoveS / inLen;
+      } else {
+        const yaw = st.firstPerson ? st.yaw : st.facingYaw;
+        dirX = -Math.sin(yaw);
+        dirS = Math.cos(yaw);
+      }
+
+      const spdMul = this.speedMultiplier * (this.wandSlowTimer > 0 ? WAND_SLOW_SPEED_MULT : 1.0);
+      const burst = SLIDE_BURST_SPEED * spdMul;
+      st.slideTimer = SLIDE_DURATION;
+      st.stance = 'crouch';
+      st.vx = dirX * burst;
+      st.vs = dirS * burst;
+      st.moveSpeed = burst;
+      if (!st.firstPerson) {
+        st.facingYaw = Math.atan2(-dirX, dirS);
+      }
+      return true;
+    }
+
+    if (st.slideTimer > 0) {
+      st.slideTimer = 0;
+      st.stance = 'stand';
+      return true;
+    }
+
+    if (st.stance === 'crouch') {
+      st.stance = 'stand';
+      return true;
+    }
+
+    // From 'stand' or 'prone', transition cleanly into 'crouch'
+    st.stance = 'crouch';
+    return true;
+  }
+
+  /**
+   * Toggles PUBG tactical prone <-> stand while grounded and not mid-roll (cancels active slide).
+   */
+  toggleProne(): boolean {
+    const st = this.state;
+    if (!st.active || !st.grounded || st.rollTimer > 0 || this.wandCollapseTimer > 0 || this.knockStunTimer > 0) {
+      return false;
+    }
+    st.slideTimer = 0;
+    st.stance = st.stance === 'prone' ? 'stand' : 'prone';
+    return true;
+  }
+
+  /**
+   * Triggers a 0.56s tactical dodge roll with a crisp forward impulse along movement input or facing direction.
+   */
+  triggerRoll(): boolean {
+    const st = this.state;
+    if (!st.active || !st.grounded || st.rollTimer > 0 || this.wandCollapseTimer > 0 || this.knockStunTimer > 0) {
+      return false;
+    }
+
+    let dirX: number;
+    let dirS: number;
+    const inLen = Math.hypot(this.lastInputMoveX, this.lastInputMoveS);
+    const curSpd = Math.hypot(st.vx, st.vs);
+    if (inLen > 0.15) {
+      dirX = this.lastInputMoveX / inLen;
+      dirS = this.lastInputMoveS / inLen;
+    } else if (curSpd > 0.35) {
+      dirX = st.vx / curSpd;
+      dirS = st.vs / curSpd;
+    } else {
+      const yaw = st.firstPerson ? st.yaw : st.facingYaw;
+      dirX = -Math.sin(yaw);
+      dirS = Math.cos(yaw);
+    }
+
+    const spdMul = this.speedMultiplier * (this.wandSlowTimer > 0 ? WAND_SLOW_SPEED_MULT : 1.0);
+    const burst = ROLL_BURST_SPEED * spdMul;
+    st.slideTimer = 0;
+    st.rollTimer = ROLL_DURATION;
+    if (st.stance === 'prone') {
+      st.stance = 'crouch';
+    }
+    st.vx = dirX * burst;
+    st.vs = dirS * burst;
+    st.moveSpeed = burst;
+    if (!st.firstPerson) {
+      st.facingYaw = Math.atan2(-dirX, dirS);
+    }
+    return true;
   }
 
   private syncWandState(): void {
@@ -270,6 +432,7 @@ export class OnFootController {
       this.wandCollapseElapsed = 0;
       st.swingTimer = 0;
       this.jumpBufferTimer = 0;
+      this.resetStanceState();
       this.syncWandState();
       return {
         applied: true,
@@ -542,6 +705,9 @@ export class OnFootController {
           st.knockStunTimer = 0.75;
           this.knockbackTimer = Math.max(this.knockbackTimer, 0.75);
           this.carHitInvulnTimer = 1.2;
+          st.stance = 'stand';
+          st.slideTimer = 0;
+          st.rollTimer = 0;
 
           // Subtle physical reaction on the car itself
           car.bumpVel = clamp(car.bumpVel - latSign * 1.6, -8.5, 8.5);
@@ -691,6 +857,7 @@ export class OnFootController {
     this.carHitInvulnTimer = 0;
     st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
+    this.resetStanceState();
     this.clearWandEffects();
   }
 
@@ -705,6 +872,7 @@ export class OnFootController {
     this.carHitInvulnTimer = 0;
     st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
+    this.resetStanceState();
     this.clearWandEffects();
     return { ...st.parkedBike };
   }
@@ -796,6 +964,7 @@ export class OnFootController {
     this.carHitInvulnTimer = 0;
     st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
+    this.resetStanceState();
     this.clearWandEffects();
 
     // Move parked bike cleanly beside the player on safe ground
@@ -857,7 +1026,7 @@ export class OnFootController {
   getEyePosition(): { wx: number; wy: number; ws: number } {
     return {
       wx: this.state.wx,
-      wy: this.state.wy + EYE_HEIGHT,
+      wy: this.state.wy + EYE_HEIGHT + this.state.eyeHeightOffset,
       ws: this.state.ws,
     };
   }
@@ -895,7 +1064,12 @@ export class OnFootController {
       const camWx = st.wx - look.dx * backDist;
       const camWs = st.ws - look.ds * backDist;
       const groundAtCam = openWorldGroundY(camWx, camWs);
-      const camWy = Math.max(groundAtCam + 0.55, eye.wy - look.dy * backDist + 0.65);
+      const stanceEyeOffset = st.eyeHeightOffset;
+      const camMinGroundClear = 0.55 + stanceEyeOffset * 0.18;
+      const camWy = Math.max(
+        groundAtCam + camMinGroundClear,
+        eye.wy - look.dy * backDist + 0.65 + stanceEyeOffset * 0.12
+      );
 
       const targetWx = st.wx + look.dx * 10;
       const targetWy = eye.wy + look.dy * 10;
@@ -1043,6 +1217,19 @@ export class OnFootController {
     const controlsLocked = isWandCollapsed || isKnockStunned;
     const isWandSlowed = !isWandCollapsed && this.wandSlowTimer > 0;
 
+    if (st.slideTimer > 0) {
+      st.slideTimer = Math.max(0, st.slideTimer - step);
+      if (controlsLocked || (!st.grounded && this.coyoteTimer <= 0)) {
+        st.slideTimer = 0;
+      }
+    }
+    if (st.rollTimer > 0) {
+      st.rollTimer = Math.max(0, st.rollTimer - step);
+      if (controlsLocked) {
+        st.rollTimer = 0;
+      }
+    }
+
     // 2. Horizontal movement relative to camera yaw (locked while collapsed or car-hit stunned)
     const fwdX = -Math.sin(st.yaw);
     const fwdS = Math.cos(st.yaw);
@@ -1057,45 +1244,94 @@ export class OnFootController {
       moveS /= moveLen;
     }
 
+    this.lastInputMoveX = moveX;
+    this.lastInputMoveS = moveS;
+    this.lastWantsSprint = !controlsLocked && input.sprint;
+
+    // Authentic PUBG ergonomics: pressing Sprint while moving forward in crouch/prone smoothly stands up into sprint
+    if (
+      !controlsLocked &&
+      st.slideTimer <= 0 &&
+      st.rollTimer <= 0 &&
+      st.stance !== 'stand' &&
+      input.sprint &&
+      input.forward > 0.25
+    ) {
+      st.stance = 'stand';
+    }
+
     const spdMul = this.speedMultiplier * (isWandSlowed ? WAND_SLOW_SPEED_MULT : 1.0);
-    const effWalkSpeed = WALK_SPEED * spdMul;
+    const stanceSpeedMul =
+      st.stance === 'prone'
+        ? PRONE_SPEED_MULT
+        : st.stance === 'crouch'
+          ? CROUCH_SPEED_MULT
+          : 1.0;
+    const effBaseWalkSpeed = WALK_SPEED * spdMul;
+    const effWalkSpeed = effBaseWalkSpeed * stanceSpeedMul;
     const effSprintSpeed = SPRINT_SPEED * spdMul;
-    const wantsSprint = !controlsLocked && input.sprint;
+    const wantsSprint = !controlsLocked && input.sprint && st.stance === 'stand';
     const maxSpd = wantsSprint ? effSprintSpeed : effWalkSpeed;
     const inKnockback = this.knockbackTimer > 0;
     const hasMoveInput = !controlsLocked && moveLen >= 0.02;
     const targetVx = hasMoveInput ? moveX * maxSpd : 0;
     const targetVs = hasMoveInput ? moveS * maxSpd : 0;
 
-    // Smooth high-traction ground accel/decel & controllable Zelda-style air-strafe
-    let accelRate: number;
-    if (isKnockStunned) {
-      // Realistic skid-to-stop momentum after being hit by a moving traffic car
-      accelRate = st.grounded ? 8.5 : 1.6;
-    } else if (inKnockback) {
-      accelRate = st.grounded ? (hasMoveInput ? 14.0 : 18.0) : hasMoveInput ? 7.0 : 3.0;
-    } else if (st.grounded) {
-      if (hasMoveInput) {
-        const velDot = st.vx * moveX + st.vs * moveS;
-        accelRate = (velDot < -0.5 ? GROUND_ACCEL * 1.25 : GROUND_ACCEL) * spdMul;
-      } else {
-        accelRate = GROUND_DECEL;
+    if (!isKnockStunned && !inKnockback && st.slideTimer > 0) {
+      // Tactical Sprint-Slide momentum with smooth friction decay and light steering
+      const curSpd = Math.hypot(st.vx, st.vs);
+      if (curSpd < 1.2 && st.slideTimer < SLIDE_DURATION - 0.12) {
+        st.slideTimer = 0;
+      } else if (curSpd > 0.05) {
+        const nextSpd = Math.max(0, curSpd - SLIDE_FRICTION_DECEL * step);
+        const k = nextSpd / curSpd;
+        st.vx *= k;
+        st.vs *= k;
+        if (hasMoveInput) {
+          st.vx += moveX * 3.0 * step;
+          st.vs += moveS * 3.0 * step;
+        }
+      }
+    } else if (!isKnockStunned && !inKnockback && st.rollTimer > 0) {
+      // Tactical Dodge Roll forward impulse with controlled ground friction decay
+      const curSpd = Math.hypot(st.vx, st.vs);
+      if (curSpd > 0.05) {
+        const nextSpd = Math.max(0, curSpd - ROLL_FRICTION_DECEL * step);
+        const k = nextSpd / curSpd;
+        st.vx *= k;
+        st.vs *= k;
       }
     } else {
-      accelRate = hasMoveInput ? AIR_ACCEL * spdMul : AIR_DRAG;
-    }
+      // Smooth high-traction ground accel/decel & controllable Zelda-style air-strafe
+      let accelRate: number;
+      if (isKnockStunned) {
+        // Realistic skid-to-stop momentum after being hit by a moving traffic car
+        accelRate = st.grounded ? 8.5 : 1.6;
+      } else if (inKnockback) {
+        accelRate = st.grounded ? (hasMoveInput ? 14.0 : 18.0) : hasMoveInput ? 7.0 : 3.0;
+      } else if (st.grounded) {
+        if (hasMoveInput) {
+          const velDot = st.vx * moveX + st.vs * moveS;
+          accelRate = (velDot < -0.5 ? GROUND_ACCEL * 1.25 : GROUND_ACCEL) * spdMul;
+        } else {
+          accelRate = GROUND_DECEL;
+        }
+      } else {
+        accelRate = hasMoveInput ? AIR_ACCEL * spdMul : AIR_DRAG;
+      }
 
-    const dvx = targetVx - st.vx;
-    const dvs = targetVs - st.vs;
-    const dvLen = Math.hypot(dvx, dvs);
-    const maxDelta = accelRate * step;
-    if (dvLen <= maxDelta || dvLen < 1e-6) {
-      st.vx = targetVx;
-      st.vs = targetVs;
-    } else {
-      const scale = maxDelta / dvLen;
-      st.vx += dvx * scale;
-      st.vs += dvs * scale;
+      const dvx = targetVx - st.vx;
+      const dvs = targetVs - st.vs;
+      const dvLen = Math.hypot(dvx, dvs);
+      const maxDelta = accelRate * step;
+      if (dvLen <= maxDelta || dvLen < 1e-6) {
+        st.vx = targetVx;
+        st.vs = targetVs;
+      } else {
+        const scale = maxDelta / dvLen;
+        st.vx += dvx * scale;
+        st.vs += dvs * scale;
+      }
     }
 
     // 3. Coyote Time (0.12s) & Jump Input Buffer (0.13s)
@@ -1110,18 +1346,33 @@ export class OnFootController {
     if (controlsLocked) {
       this.jumpBufferTimer = 0;
     } else if (jumpPressed) {
-      this.jumpBufferTimer = JUMP_BUFFER_TIME;
+      if (st.stance === 'prone' && st.grounded && st.rollTimer <= 0) {
+        // PUBG ergonomics: first jump tap from prone cleanly rises to stand without jumping
+        st.stance = 'stand';
+        st.slideTimer = 0;
+        this.jumpBufferTimer = 0;
+      } else {
+        if (st.stance === 'crouch' || st.slideTimer > 0) {
+          st.stance = 'stand';
+          st.slideTimer = 0;
+        }
+        if (st.rollTimer <= 0.12) {
+          this.jumpBufferTimer = JUMP_BUFFER_TIME;
+        }
+      }
     } else if (this.jumpBufferTimer > 0) {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - step);
     }
 
     if (!controlsLocked && this.jumpBufferTimer > 0 && (st.grounded || this.coyoteTimer > 0)) {
+      st.stance = 'stand';
+      st.slideTimer = 0;
       st.vy = JUMP_VEL;
       st.grounded = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
       this.peakFallSpeed = 0;
-      cb.onJump?.(wantsSprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
+      cb.onJump?.(wantsSprint && Math.hypot(st.vx, st.vs) > effBaseWalkSpeed * 0.9);
     }
     const jumpedThisFrame = wasGrounded && !st.grounded && st.vy > 0;
 
@@ -1249,15 +1500,36 @@ export class OnFootController {
       this.coyoteTimer = COYOTE_TIME;
       if (!controlsLocked && this.jumpBufferTimer > 0) {
         // Effortless buffered landing-jump combo immediately on touchdown!
+        st.stance = 'stand';
+        st.slideTimer = 0;
         st.vy = JUMP_VEL;
         st.grounded = false;
         this.coyoteTimer = 0;
         this.jumpBufferTimer = 0;
-        cb.onJump?.(wantsSprint && Math.hypot(st.vx, st.vs) > effWalkSpeed * 0.9);
+        cb.onJump?.(wantsSprint && Math.hypot(st.vx, st.vs) > effBaseWalkSpeed * 0.9);
       }
     } else if (st.grounded) {
       this.peakFallSpeed = 0;
       this.coyoteTimer = COYOTE_TIME;
+    }
+
+    // 6a. Smoothly damp camera eye-height offset for crouch / slide / prone
+    let targetEyeOffset = EYE_OFFSET_STAND;
+    if (!isWandCollapsed) {
+      if (st.slideTimer > 0) {
+        targetEyeOffset = EYE_OFFSET_SLIDE;
+      } else if (st.rollTimer > 0) {
+        targetEyeOffset = EYE_OFFSET_CROUCH;
+      } else if (st.stance === 'prone') {
+        targetEyeOffset = EYE_OFFSET_PRONE;
+      } else if (st.stance === 'crouch') {
+        targetEyeOffset = EYE_OFFSET_CROUCH;
+      }
+    }
+    st.eyeHeightOffset +=
+      (targetEyeOffset - st.eyeHeightOffset) * (1 - Math.exp(-EYE_OFFSET_SMOOTH_RATE * step));
+    if (Math.abs(targetEyeOffset - st.eyeHeightOffset) < 0.0005) {
+      st.eyeHeightOffset = targetEyeOffset;
     }
 
     if (this.footstepCooldown > 0) {
@@ -1265,9 +1537,16 @@ export class OnFootController {
     }
 
     st.moveSpeed = Math.hypot(st.vx, st.vs);
-    if (!controlsLocked && st.grounded && st.moveSpeed > 0.35) {
+    const minWalkThreshold = st.stance === 'prone' ? 0.18 : 0.35;
+    if (
+      !controlsLocked &&
+      st.grounded &&
+      st.slideTimer <= 0 &&
+      st.rollTimer <= 0 &&
+      st.moveSpeed > minWalkThreshold
+    ) {
       const sprintT = clamp(
-        (st.moveSpeed - effWalkSpeed * 0.95) / Math.max(0.5, effSprintSpeed - effWalkSpeed * 0.95),
+        (st.moveSpeed - effBaseWalkSpeed * 0.95) / Math.max(0.5, effSprintSpeed - effBaseWalkSpeed * 0.95),
         0,
         1
       );
@@ -1282,7 +1561,8 @@ export class OnFootController {
         if (stepIdx !== this.lastStepIndex) {
           this.lastStepIndex = stepIdx;
           if (this.footstepCooldown <= 0) {
-            this.footstepCooldown = isSprinting ? 0.14 : 0.19;
+            this.footstepCooldown =
+              st.stance === 'prone' ? 0.32 : st.stance === 'crouch' ? 0.24 : isSprinting ? 0.14 : 0.19;
             cb.onFootstep?.(isSprinting, this.detectFootSurface(voxels));
           }
         }
@@ -1297,10 +1577,14 @@ export class OnFootController {
       // Keep character body facing locked on ground while camera orbits freely
     } else if (st.firstPerson) {
       st.facingYaw = st.yaw;
+    } else if ((st.slideTimer > 0 || st.rollTimer > 0) && st.moveSpeed > 0.35) {
+      const moveYaw = Math.atan2(-st.vx, st.vs);
+      const dMove = shortestAngleDelta(moveYaw, st.facingYaw);
+      st.facingYaw += dMove * (1 - Math.exp(-20.0 * step));
     } else if (st.swingTimer > 0) {
       const dAim = shortestAngleDelta(st.yaw, st.facingYaw);
       st.facingYaw += dAim * (1 - Math.exp(-24.0 * step));
-    } else if (st.moveSpeed > 0.35) {
+    } else if (st.moveSpeed > 0.22) {
       const moveYaw = Math.atan2(-st.vx, st.vs);
       const dMove = shortestAngleDelta(moveYaw, st.facingYaw);
       st.facingYaw += dMove * (1 - Math.exp(-13.5 * step));
