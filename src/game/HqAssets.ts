@@ -16,6 +16,7 @@ import {
   evaluateAttackMotionFromTimer,
 } from './CombatMotionSystem';
 import { ON_FOOT_SWING_SEC } from './OnFootController';
+import type { HumanoidAnimPlayer } from './HumanoidAnimLibrary';
 
 const _hqAttackPose = createAttackMotionPose();
 
@@ -2644,7 +2645,8 @@ export function poseHqHumanRiding(
   attackSide: 0 | 1 | 2,
   attackPhase: number,
   lean = 0,
-  wand?: WandStatusAnimState
+  wand?: WandStatusAnimState,
+  hitFlinch = 0
 ): void {
   const tuck = Math.max(0, Math.min(1, speedTuck));
   const clampedLean = Math.max(-1, Math.min(1, lean));
@@ -2765,6 +2767,14 @@ export function poseHqHumanRiding(
   rig.model.rotation.set(0, Math.PI, 0);
   rig.model.scale.set(1, 1, 1);
 
+  if (hitFlinch > 0.001) {
+    const flinch = Math.sin(Math.min(1, hitFlinch) * Math.PI);
+    applyBoneEulerAdditive(rig, 'Torso', -0.22 * flinch, 0.12 * flinch, -0.08 * flinch);
+    applyBoneEulerAdditive(rig, 'Chest', -0.18 * flinch, 0.10 * flinch, -0.06 * flinch);
+    applyBoneEulerAdditive(rig, 'Neck', -0.14 * flinch, -0.06 * flinch, 0);
+    applyBoneEulerAdditive(rig, 'Head', -0.18 * flinch, -0.10 * flinch, 0.12 * flinch);
+  }
+
   if (wand && (wand.wandCollapse > 0 || wand.wandSlow > 0)) {
     applyHqHumanWandStatus(rig, wand, true);
   }
@@ -2804,7 +2814,8 @@ export function poseHqHumanWalking(
   jump?: HqJumpAnimState,
   weapon = 0,
   wand?: WandStatusAnimState,
-  comboStep: 0 | 1 = 0
+  comboStep: 0 | 1 = 0,
+  animPlayer?: HumanoidAnimPlayer
 ): void {
   const air = jump ? clamp01(jump.airBlend) : 0;
   const groundedWeight = 1 - air;
@@ -2823,6 +2834,13 @@ export function poseHqHumanWalking(
       : smoothstep01(6.6, 9.2, moveSpeed);
   const gMove = moveBlend * groundedWeight;
   const gSprint = sprint * gMove;
+
+  // Fast path: shared retargeted CC0 HumanoidAnimLibrary once loaded (smooth 0.18s ready blend; zero per-frame allocs)
+  const animReady = Boolean(animPlayer && animPlayer.isReady());
+  const animBlend = animReady && animPlayer ? animPlayer.getReadyBlend() : 0;
+  const runProcedural = animBlend < 0.999;
+
+  if (runProcedural) {
   const runFactor = Math.min(1.2, moveSpeed / 7.5);
   // Unified 4-phase biomechanical attack pose shared across every character rig & weapon archetype
   const atk = evaluateAttackMotionFromTimer(
@@ -3157,8 +3175,44 @@ export function poseHqHumanWalking(
   const clampedSY = Math.max(0.90, Math.min(1.06, stretchY));
   const scaleXZ = 1 / Math.sqrt(clampedSY);
   rig.model.scale.set(scaleXZ, clampedSY, scaleXZ);
+  }
+
+  if (animReady && animPlayer && animBlend > 0.001) {
+    animPlayer.samplePoseToHqRig(rig, animBlend);
+    const activeEmote = animPlayer.getActiveEmote();
+    const hasMeleeWeapon = weapon >= 1;
+    if (activeEmote === 'phone') {
+      setHqHumanGrip(rig, 0.16, 0.72);
+    } else if (animPlayer.isFullBodyEmoteActive()) {
+      setHqHumanGrip(rig, 0.16, 0.16);
+    } else {
+      const sprintFistL = lerpNum(0.16, 0.72, gSprint);
+      const swinging = swingTimer > 0;
+      setHqHumanGrip(
+        rig,
+        weapon === 0
+          ? Math.max(sprintFistL, swinging ? 0.85 : 0.48 + takeoff * 0.22)
+          : Math.min(1, sprintFistL + takeoff * 0.32 + land * 0.28),
+        hasMeleeWeapon
+          ? 1.0
+          : Math.max(sprintFistL, swinging ? 0.88 : 0.48 + takeoff * 0.15)
+      );
+    }
+    if (!animPlayer.hasFullBodyOverride() && (air > 0.02 || land > 0.02)) {
+      const stretchY = 1 + takeoff * 0.055 * air - land * 0.075;
+      const clampedSY = Math.max(0.90, Math.min(1.06, stretchY));
+      const scaleXZ = 1 / Math.sqrt(clampedSY);
+      rig.model.scale.set(scaleXZ, clampedSY, scaleXZ);
+    }
+  }
 
   let shoeShadowAir = air;
+  if (animReady && animPlayer) {
+    const baseId = animPlayer.getBaseClipId();
+    if (baseId === 'roll' || baseId === 'hit_knockback' || baseId === 'get_up') {
+      shoeShadowAir = 1;
+    }
+  }
   if (wand && (wand.wandCollapse > 0 || wand.wandSlow > 0)) {
     const env = applyHqHumanWandStatus(rig, wand, false);
     if (env.collapseW > 0.01) {

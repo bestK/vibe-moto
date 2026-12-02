@@ -44,7 +44,16 @@ export type TacticalIconId =
   | 'sword'
   | 'orb'
   | 'star'
-  | 'pushpin';
+  | 'pushpin'
+  | 'emote_wheel'
+  | 'emote_dance'
+  | 'emote_fold_arms'
+  | 'emote_phone'
+  | 'emote_sit'
+  | 'emote_yes'
+  | 'emote_no'
+  | 'emote_roll'
+  | 'emote_zombie';
 
 type LegacyPixelIconId =
   | 'edit'
@@ -406,6 +415,65 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
   // Angled pushpin / marker tack
   pushpin:
     '<path d="M14.4 3.4l6.2 6.2-1.8 1.8-1.4-.6-3.7 3.7.8 2.4-1.6 1.6-4.2-4.2-5.1 5.1-1.2-1.2 5.1-5.1-4.2-4.2 1.6-1.6 2.4.8 3.7-3.7-.6-1.4 1.8-1.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="currentColor" fill-opacity="0.24"/>',
+
+  // Expressive waving figure with motion arcs (Emote Wheel trigger)
+  emote_wheel:
+    '<circle cx="10.5" cy="5.4" r="2.2" fill="currentColor"/>' +
+    '<path d="M10.5 9v6.2M10.5 15.2l-2.8 5.2M10.5 15.2l2.8 5.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M10.5 10.6l-3.8 2.6M10.5 10.4l4.7-2.3 2.4-3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M19.8 3.6a3.4 3.4 0 0 1 .4 4.2M16.2 2.4a2.6 2.6 0 0 1 2.2-.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.78"/>',
+
+  // Beamed eighth notes + groove arcs (Dance emote)
+  emote_dance:
+    '<path d="M9.5 17.2V6.6l9.5-2.2v10.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M9.5 10.1l9.5-2.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>' +
+    '<ellipse cx="7.2" cy="17.6" rx="2.7" ry="2.1" transform="rotate(-14 7.2 17.6)" fill="currentColor"/>' +
+    '<ellipse cx="16.7" cy="15.2" rx="2.7" ry="2.1" transform="rotate(-14 16.7 15.2)" fill="currentColor"/>' +
+    '<path d="M3.6 9.8a3.2 3.2 0 0 1 1.8-2.8M20.8 18.6a3 3 0 0 1-1.6 2.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.65"/>',
+
+  // Torso with crossed forearms (Fold Arms emote)
+  emote_fold_arms:
+    '<circle cx="12" cy="5.5" r="2.5" fill="currentColor"/>' +
+    '<path d="M5.4 13.4c.5-2.4 2.4-4 4.8-4h3.6c2.4 0 4.3 1.6 4.8 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="currentColor" fill-opacity="0.16"/>' +
+    '<path d="M5.2 14.2h13.6a1.7 1.7 0 0 1 0 3.4H5.2a1.7 1.7 0 0 1 0-3.4Z" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.26"/>' +
+    '<path d="M9.6 14.3l4.6 3.2M14.4 14.3l-2.1 1.5M7.8 17.8v2.6M16.2 17.8v2.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+
+  // Sleek rounded smartphone with signal arc (Phone emote)
+  emote_phone:
+    '<rect x="6.2" y="3.2" width="11.6" height="17.6" rx="2.4" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.16"/>' +
+    '<path d="M10.2 6h3.6M9 10.2h6M9 13.4h4.2M10.6 17.8h2.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>' +
+    '<path d="M19.8 6.4a3.2 3.2 0 0 1 0 4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.75"/>',
+
+  // Side-profile seated silhouette on stool (Sit emote)
+  emote_sit:
+    '<circle cx="9.2" cy="5.4" r="2.3" fill="currentColor"/>' +
+    '<path d="M9 8.8l-.6 5.6h6.4l1.8 5.8" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M8.8 10.6l4.6 1.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>' +
+    '<path d="M5.2 16.8h8.6M7.2 16.8v3.6M12.2 16.8v3.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.72"/>',
+
+  // Crisp affirmative check ring (Yes / Nod emote)
+  emote_yes:
+    '<circle cx="12" cy="12" r="8.6" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/>' +
+    '<path d="M7.8 12.2l3 3.1 5.6-6.2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+
+  // Crisp negative cross ring (No / Shake Head emote)
+  emote_no:
+    '<circle cx="12" cy="12" r="8.6" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/>' +
+    '<path d="M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+
+  // Circular dodge-roll tumble arrow + ground streak (Roll action)
+  emote_roll:
+    '<path d="M18.4 13.2A6.6 6.6 0 1 1 15.6 6.3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>' +
+    '<path d="M15.2 3.2l1.6 3.8-4.1.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<circle cx="12" cy="12.2" r="2.2" fill="currentColor" opacity="0.85"/>' +
+    '<path d="M3.2 19.6h7.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity="0.65"/>',
+
+  // Stylized geometric undead skull (Zombie walk emote)
+  emote_zombie:
+    '<path d="M5.4 11.4a6.6 6.6 0 1 1 13.2 0c0 2.3-1.1 4-2.5 5v2.4a1.4 1.4 0 0 1-1.4 1.4H9.3a1.4 1.4 0 0 1-1.4-1.4v-2.4c-1.4-1-2.5-2.7-2.5-5Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="currentColor" fill-opacity="0.18"/>' +
+    '<circle cx="9.2" cy="11.4" r="1.5" fill="currentColor"/>' +
+    '<circle cx="14.8" cy="11.4" r="1.5" fill="currentColor"/>' +
+    '<path d="M10.4 17.6v2.4M13.6 17.6v2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
 };
 
 /**

@@ -698,6 +698,9 @@ export class BikeVisual {
   };
   private readonly wandEnv = createWandCollapseEnvelope();
   private readonly tmpHeadWorld = new THREE.Vector3();
+  private prevRiderHp = -1;
+  private rideHitFlinch = 0;
+  private lastRideAnimTime = -1;
 
   constructor(palette: BikePalette, showNameplate: boolean) {
     this.currentPrimaryHex = parseHexColor(palette.primary);
@@ -1664,6 +1667,18 @@ export class BikeVisual {
       // Sync weapons & pixel limbs before HQ rig posing so limp finger relaxation isn't overwritten
       this.updateCombatLimbs(state.weapon, state.attackSide, state.attackPhase, timeSec, wEnv);
 
+      // Subtle upper-body hit-flinch when mounted rider takes damage (keeps handlebar grip intact)
+      const flinchDt =
+        this.lastRideAnimTime >= 0 ? Math.max(0.001, Math.min(0.05, timeSec - this.lastRideAnimTime)) : 1 / 60;
+      this.lastRideAnimTime = timeSec;
+      if (this.prevRiderHp >= 0 && state.hp < this.prevRiderHp - 0.5 && !state.crashed) {
+        this.rideHitFlinch = 1.0;
+      }
+      this.prevRiderHp = state.hp;
+      if (this.rideHitFlinch > 0) {
+        this.rideHitFlinch = Math.max(0, this.rideHitFlinch - flinchDt / 0.28);
+      }
+
       if (hqOn && this.hqHumanRig) {
         this.wandAnimState.wandSlow = state.wandSlow ?? 0;
         this.wandAnimState.wandCollapse = state.wandCollapse ?? 0;
@@ -1676,7 +1691,8 @@ export class BikeVisual {
           state.attackSide,
           state.attackPhase,
           state.lean,
-          wEnv.active ? this.wandAnimState : undefined
+          wEnv.active ? this.wandAnimState : undefined,
+          this.rideHitFlinch
         );
       }
 

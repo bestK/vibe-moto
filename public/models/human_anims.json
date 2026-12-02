@@ -1,0 +1,294 @@
+{
+  "version": 1,
+  "license": "CC0-1.0 (Quaternius Universal Animation Library 1 & 2, retargeted to Vibe Moto 21-bone rig)",
+  "fps": 24,
+  "boneCount": 21,
+  "bones": [
+    "Root",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Hand.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Hand.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "Foot.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.R"
+  ],
+  "boneKeys": [
+    "root",
+    "hips",
+    "abdomen",
+    "torso",
+    "chest",
+    "neck",
+    "head",
+    "shoulderl",
+    "upperarml",
+    "lowerarml",
+    "handl",
+    "shoulderr",
+    "upperarmr",
+    "lowerarmr",
+    "handr",
+    "upperlegl",
+    "lowerlegl",
+    "footl",
+    "upperlegr",
+    "lowerlegr",
+    "footr"
+  ],
+  "upperBodyMask": [
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "totalFrames": 1200,
+  "quatScale": 32767,
+  "quatsByteOffset": 0,
+  "quatsByteLength": 201600,
+  "hipsByteOffset": 201600,
+  "hipsByteLength": 14400,
+  "hipsSpace": "root",
+  "clips": {
+    "idle": {
+      "source": "UAL1:Idle_Loop",
+      "frameOffset": 0,
+      "frameCount": 60,
+      "duration": 2.5,
+      "loop": true
+    },
+    "walk": {
+      "source": "UAL1:Walk_Loop",
+      "frameOffset": 60,
+      "frameCount": 32,
+      "duration": 1.3333,
+      "loop": true
+    },
+    "jog": {
+      "source": "UAL1:Jog_Fwd_Loop",
+      "frameOffset": 92,
+      "frameCount": 22,
+      "duration": 0.9167,
+      "loop": true
+    },
+    "sprint": {
+      "source": "UAL1:Sprint_Loop",
+      "frameOffset": 114,
+      "frameCount": 16,
+      "duration": 0.6667,
+      "loop": true
+    },
+    "crouch_idle": {
+      "source": "UAL1:Crouch_Idle_Loop",
+      "frameOffset": 130,
+      "frameCount": 70,
+      "duration": 2.9167,
+      "loop": true
+    },
+    "crouch_walk": {
+      "source": "UAL1:Crouch_Fwd_Loop",
+      "frameOffset": 200,
+      "frameCount": 48,
+      "duration": 2.0,
+      "loop": true
+    },
+    "jump_start": {
+      "source": "UAL1:Jump_Start",
+      "frameOffset": 248,
+      "frameCount": 33,
+      "duration": 1.3333,
+      "loop": false
+    },
+    "jump_loop": {
+      "source": "UAL1:Jump_Loop",
+      "frameOffset": 281,
+      "frameCount": 60,
+      "duration": 2.5,
+      "loop": true
+    },
+    "jump_land": {
+      "source": "UAL1:Jump_Land",
+      "frameOffset": 341,
+      "frameCount": 31,
+      "duration": 1.25,
+      "loop": false
+    },
+    "sword_a": {
+      "source": "UAL2:Sword_Regular_A",
+      "frameOffset": 372,
+      "frameCount": 11,
+      "duration": 0.4333,
+      "loop": false
+    },
+    "sword_b": {
+      "source": "UAL2:Sword_Regular_B",
+      "frameOffset": 383,
+      "frameCount": 14,
+      "duration": 0.5333,
+      "loop": false
+    },
+    "sword_c": {
+      "source": "UAL2:Sword_Regular_C",
+      "frameOffset": 397,
+      "frameCount": 49,
+      "duration": 2.0,
+      "loop": false
+    },
+    "sword_heavy": {
+      "source": "UAL2:Sword_Heavy_Combo",
+      "frameOffset": 446,
+      "frameCount": 105,
+      "duration": 4.3333,
+      "loop": false
+    },
+    "punch_jab": {
+      "source": "UAL1:Punch_Jab",
+      "frameOffset": 551,
+      "frameCount": 21,
+      "duration": 0.8333,
+      "loop": false
+    },
+    "punch_cross": {
+      "source": "UAL1:Punch_Cross",
+      "frameOffset": 572,
+      "frameCount": 25,
+      "duration": 1.0,
+      "loop": false
+    },
+    "melee_hook": {
+      "source": "UAL2:Melee_Hook",
+      "frameOffset": 597,
+      "frameCount": 12,
+      "duration": 0.4667,
+      "loop": false
+    },
+    "throw": {
+      "source": "UAL2:OverhandThrow",
+      "frameOffset": 609,
+      "frameCount": 33,
+      "duration": 1.3333,
+      "loop": false
+    },
+    "hit_chest": {
+      "source": "UAL1:Hit_Chest",
+      "frameOffset": 642,
+      "frameCount": 9,
+      "duration": 0.3333,
+      "loop": false
+    },
+    "hit_knockback": {
+      "source": "UAL2:Hit_Knockback",
+      "frameOffset": 651,
+      "frameCount": 21,
+      "duration": 0.8333,
+      "loop": false
+    },
+    "death": {
+      "source": "UAL1:Death01",
+      "frameOffset": 672,
+      "frameCount": 58,
+      "duration": 2.375,
+      "loop": false
+    },
+    "get_up": {
+      "source": "UAL2:LayToIdle",
+      "frameOffset": 730,
+      "frameCount": 38,
+      "duration": 1.5333,
+      "loop": false
+    },
+    "roll": {
+      "source": "UAL1:Roll",
+      "frameOffset": 768,
+      "frameCount": 36,
+      "duration": 1.4583,
+      "loop": false
+    },
+    "dance": {
+      "source": "UAL1:Dance_Loop",
+      "frameOffset": 804,
+      "frameCount": 24,
+      "duration": 1.0,
+      "loop": true
+    },
+    "fold_arms": {
+      "source": "UAL2:Idle_FoldArms_Loop",
+      "frameOffset": 828,
+      "frameCount": 60,
+      "duration": 2.5,
+      "loop": true
+    },
+    "phone": {
+      "source": "UAL2:Idle_TalkingPhone_Loop",
+      "frameOffset": 888,
+      "frameCount": 70,
+      "duration": 2.9333,
+      "loop": true
+    },
+    "sit": {
+      "source": "UAL1:Sitting_Idle_Loop",
+      "frameOffset": 958,
+      "frameCount": 40,
+      "duration": 1.6667,
+      "loop": true
+    },
+    "yes": {
+      "source": "UAL2:Yes",
+      "frameOffset": 998,
+      "frameCount": 61,
+      "duration": 2.5,
+      "loop": false
+    },
+    "no": {
+      "source": "UAL2:Idle_No_Loop",
+      "frameOffset": 1059,
+      "frameCount": 60,
+      "duration": 2.5,
+      "loop": true
+    },
+    "zombie": {
+      "source": "UAL2:Zombie_Walk_Fwd_Loop",
+      "frameOffset": 1119,
+      "frameCount": 32,
+      "duration": 1.3333,
+      "loop": true
+    },
+    "interact": {
+      "source": "UAL1:Interact",
+      "frameOffset": 1151,
+      "frameCount": 49,
+      "duration": 2.0,
+      "loop": false
+    }
+  }
+}

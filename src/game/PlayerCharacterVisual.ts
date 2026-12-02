@@ -34,6 +34,12 @@ import {
   createFirstPersonFrame,
   evaluateAttackMotionFromTimer,
 } from './CombatMotionSystem';
+import {
+  createVoxelRigPose,
+  HumanoidAnimPlayer,
+  loadHumanoidAnimLibrary,
+  type EmoteId,
+} from './HumanoidAnimLibrary';
 import { ON_FOOT_SWING_SEC } from './OnFootController';
 import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas } from './PixelTextures';
@@ -345,10 +351,13 @@ export class PlayerCharacterVisual {
   private readonly tmpShoulderPos = new THREE.Vector3();
   private readonly tmpArmDir = new THREE.Vector3();
   private prevSwingTimer = 0;
-  private comboStep: 0 | 1 = 0;
+  private comboStep: 0 | 1 | 2 = 0;
   private comboResetAt = 0;
+  private readonly animPlayer = new HumanoidAnimPlayer();
+  private readonly voxelPose = createVoxelRigPose();
 
   constructor() {
+    void loadHumanoidAnimLibrary();
     const vMat = getSharedVertexColorMat();
     const bMat = getSharedBasicVertexMat();
     const geos = getSharedCharGeos();
@@ -729,6 +738,26 @@ export class PlayerCharacterVisual {
     this.syncWeaponVisibility();
   }
 
+  /** Plays an emote (`dance`, `fold_arms`, `phone`, `sit`, `yes`, `no`, `roll`, `zombie`) or `null` to cancel. */
+  playEmote(emote: EmoteId | null): void {
+    this.animPlayer.playEmote(emote);
+  }
+
+  /** Returns the currently active emote ID, or `null` if none is playing. */
+  getActiveEmote(): EmoteId | null {
+    return this.animPlayer.getActiveEmote();
+  }
+
+  /** Triggers a combat/impact hit reaction (`heavy = false` upper-body flinch, `heavy = true` knockback + get-up). */
+  triggerHitReaction(heavy = false): void {
+    this.animPlayer.triggerHitReaction(heavy);
+  }
+
+  /** Triggers an acrobatic forward dodge roll animation. */
+  triggerRoll(): void {
+    this.animPlayer.triggerRoll();
+  }
+
   private attachHqHeldBlock(): void {
     if (!this.hqHumanRig || !this.hqBank) return;
     if (this.hqHeldBlockMesh && this.hqHeldBlockMesh.parent) {
@@ -1060,10 +1089,12 @@ export class PlayerCharacterVisual {
     const strideDip = Math.abs(Math.sin(walkPhase));
     const bob = -strideDip * (0.045 + sprint * 0.045) * gMove;
 
-    // Auto-detect consecutive melee swings to alternate Forehand (0) <-> Backhand (1) 2-hit combo!
+    // Auto-detect consecutive swings to cycle 3-hit combo (0 -> 1 -> 2 -> 0) for BOTH unarmed & melee weapons!
+    let startedNewSwing = false;
     if (swingTimer > 0 && swingTimer > this.prevSwingTimer + 0.04) {
-      if (this.currentWeapon >= 1 && timeSec <= this.comboResetAt) {
-        this.comboStep = this.comboStep === 0 ? 1 : 0;
+      startedNewSwing = true;
+      if (timeSec <= this.comboResetAt) {
+        this.comboStep = ((this.comboStep + 1) % 3) as 0 | 1 | 2;
       } else {
         this.comboStep = 0;
       }
@@ -1073,12 +1104,21 @@ export class PlayerCharacterVisual {
     }
     this.prevSwingTimer = swingTimer;
 
+    if (startedNewSwing) {
+      this.animPlayer.triggerAttack(this.currentWeapon, this.comboStep, ON_FOOT_SWING_SEC);
+    }
+
+    // Advance unified humanoid animation state machine (crossfades, locomotion, emotes, rolls, upper-body overlays)
+    this.animPlayer.updateLocomotion(dt, moveSpeed, sprint, grounded, this.smoothVy, air, land);
+
+    // Keep 1P shoulder-IK forehand/backhand & crescent slash trail using 2-step alternation
+    const fpComboStep: 0 | 1 = (this.comboStep % 2) as 0 | 1;
     const atk = evaluateAttackMotionFromTimer(
       swingTimer,
       ON_FOOT_SWING_SEC,
       this.currentWeapon,
       this.attackPose,
-      this.comboStep
+      fpComboStep
     );
 
     // Evaluate shared 3-phase collapse & 1s slow-shiver envelope
@@ -1154,6 +1194,59 @@ export class PlayerCharacterVisual {
         atk.shoulderCross * 0.52 +
         atk.wristSnap * 0.2
     );
+
+    // Drive Pixel / Custom voxel rig from shared HumanoidAnimLibrary during emotes, rolls, hit reactions & 3-hit combos!
+    if (!hqActive && this.animPlayer.hasSpecialAction() && this.animPlayer.samplePoseToVoxelRig(this.voxelPose)) {
+      const vp = this.voxelPose;
+      const lw = vp.lowerBodyWeight;
+      const uw = vp.upperBodyWeight;
+      if (lw > 0.005) {
+        const invL = 1 - lw;
+        this.bodyPivot.position.set(
+          this.bodyPivot.position.x * invL + vp.hipsX * lw,
+          this.bodyPivot.position.y * invL + vp.hipsY * lw,
+          this.bodyPivot.position.z * invL + vp.hipsZ * lw
+        );
+        this.bodyPivot.rotation.set(
+          this.bodyPivot.rotation.x * invL + vp.bodyX * lw,
+          this.bodyPivot.rotation.y * invL + vp.bodyY * lw,
+          this.bodyPivot.rotation.z * invL + vp.bodyZ * lw
+        );
+        this.bodyPivot.scale.set(
+          this.bodyPivot.scale.x * invL + lw,
+          this.bodyPivot.scale.y * invL + lw,
+          this.bodyPivot.scale.z * invL + lw
+        );
+        this.leftLegPivot.rotation.set(
+          this.leftLegPivot.rotation.x * invL + vp.legLX * lw,
+          this.leftLegPivot.rotation.y * invL + vp.legLY * lw,
+          this.leftLegPivot.rotation.z * invL + vp.legLZ * lw
+        );
+        this.rightLegPivot.rotation.set(
+          this.rightLegPivot.rotation.x * invL + vp.legRX * lw,
+          this.rightLegPivot.rotation.y * invL + vp.legRY * lw,
+          this.rightLegPivot.rotation.z * invL + vp.legRZ * lw
+        );
+      }
+      if (uw > 0.005) {
+        const invU = 1 - uw;
+        this.upperMesh.rotation.set(
+          this.upperMesh.rotation.x * invU + (0.32 + vp.headX) * uw,
+          this.upperMesh.rotation.y * invU + vp.headY * uw,
+          this.upperMesh.rotation.z * invU + vp.headZ * uw
+        );
+        this.leftArmPivot.rotation.set(
+          this.leftArmPivot.rotation.x * invU + vp.armLX * uw,
+          this.leftArmPivot.rotation.y * invU + vp.armLY * uw,
+          this.leftArmPivot.rotation.z * invU + vp.armLZ * uw
+        );
+        this.rightArmPivot.rotation.set(
+          this.rightArmPivot.rotation.x * invU + vp.armRX * uw,
+          this.rightArmPivot.rotation.y * invU + vp.armRY * uw,
+          this.rightArmPivot.rotation.z * invU + vp.armRZ * uw
+        );
+      }
+    }
 
     // Apply 1s slow-shiver OR 3-phase organic limp-collapse onto Pixel Voxel / Custom Skin rig!
     if (wEnv.active) {
@@ -1262,7 +1355,8 @@ export class PlayerCharacterVisual {
         this.jumpAnimState,
         this.currentWeapon,
         wEnv.active ? this.wandAnimState : undefined,
-        this.comboStep
+        fpComboStep,
+        this.animPlayer
       );
     }
 

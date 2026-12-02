@@ -52,6 +52,7 @@ import { BlueprintManager, BlueprintRenderData, MAX_BLUEPRINT_BLOCKS } from './B
 import { getPeerCustomSkin } from './CustomAvatarSystem';
 import { ItemVisuals } from './ItemSystem';
 import { ON_FOOT_SWING_SEC, type OnFootState } from './OnFootController';
+import type { EmoteId } from './HumanoidAnimLibrary';
 import { PlayerCharacterVisual } from './PlayerCharacterVisual';
 import type { ResourceNode } from './ResourceNodes';
 import { getLang } from '../i18n';
@@ -3243,6 +3244,22 @@ export class WorldRenderer {
   triggerShake(intensity: number, duration = 0.24): void {
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
     this.shakeTime = Math.max(this.shakeTime, duration);
+  }
+
+  playLocalEmote(emote: EmoteId | null): void {
+    this.charVisual.playEmote(emote);
+  }
+
+  getLocalActiveEmote(): EmoteId | null {
+    return this.charVisual.getActiveEmote();
+  }
+
+  triggerLocalRoll(): void {
+    this.charVisual.triggerRoll();
+  }
+
+  triggerLocalHitReaction(heavy = false): void {
+    this.charVisual.triggerHitReaction(heavy);
   }
 
   // =========================================================================

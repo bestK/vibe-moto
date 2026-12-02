@@ -1,6 +1,7 @@
 import './style.css';
 import './ui/vfxCombatStyles.css';
 import './ui/onboardingGuide.css';
+import './ui/emoteWheel.css';
 import * as THREE from 'three';
 import { RetroAudio } from './audio/RetroAudio';
 import { AiRivals, type AiOpenWorldContext, type BotSummary } from './game/AiRivals';
@@ -128,6 +129,7 @@ import {
   WorldMapSnapshot,
 } from './ui/WorldMapModal';
 import { DamageNumbers } from './ui/DamageNumbers';
+import { EmoteWheel } from './ui/EmoteWheel';
 import { OnboardingGuide, type OnboardingTelemetry } from './ui/OnboardingGuide';
 import type { RadialWheelAim } from './ui/RadialWheelOverlay';
 import { VfxCombatHud } from './ui/VfxCombatHud';
@@ -461,6 +463,7 @@ const mqtt = new MqttSync(
       const isKo = causedKo || ev.ko;
       if (onFoot.state.active) {
         onFoot.applyKnockback(ev.knockX * 0.65, 0, isKo ? 6.4 : 4.2);
+        world.triggerLocalHitReaction(isKo || ev.dmg >= 25);
       }
 
       hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
@@ -2594,6 +2597,24 @@ onboardingGuide = new OnboardingGuide(hudContainer, {
     }
   },
 });
+const emoteWheel = new EmoteWheel(hudContainer, {
+  onSelectEmote(emote) {
+    audio.unlock();
+    audio.playUiClick();
+    if (!onFoot.state.active) return;
+    if (emote === 'roll') {
+      world.triggerLocalRoll();
+    } else {
+      world.playLocalEmote(emote);
+    }
+  },
+  onOpenChange(open) {
+    if (open) {
+      exitPointerLockSafe();
+      audio.unlock();
+    }
+  },
+});
 syncHudState();
 
 minimapHud = new MinimapHud(hudContainer, {
@@ -3253,6 +3274,7 @@ itemCallbacks = {
     const isKo = causedKo || (ko && player.state.crashed);
     if (onFoot.state.active) {
       onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.5 : 4.4);
+      world.triggerLocalHitReaction(isKo || dmg >= 25);
     }
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
     audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
@@ -3285,6 +3307,7 @@ itemCallbacks = {
     const causedKo = player.applySpinOut(duration, dmg);
     if (onFoot.state.active) {
       onFoot.applyKnockback((Math.random() - 0.5) * 8, 0, 5.0);
+      world.triggerLocalHitReaction(causedKo);
     }
     world.triggerShake(0.32, 0.24);
     const fxS = onFoot.state.active ? onFoot.state.ws : player.state.s;
@@ -3768,6 +3791,9 @@ const animalCallbacks: AnimalCallbacks = {
 
 function handleBotHitPlayer(dmg: number, knockX: number, botName: string): void {
   const causedKo = player.applyExternalHit(dmg, knockX, false);
+  if (onFoot.state.active) {
+    world.triggerLocalHitReaction(causedKo || dmg >= 25);
+  }
   hitstopTimer = Math.max(hitstopTimer, 0.036);
   audio.playHit(0, causedKo);
   audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
@@ -3931,6 +3957,7 @@ function handleLocalFootHitByCar(
   const nextHp = player.state.hp - dmg;
   const causedKo = nextHp <= 0;
   player.state.hp = causedKo ? Math.round(player.getMaxHp() * 0.5) : nextHp;
+  world.triggerLocalHitReaction(true);
   audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
   damageNumbers.spawnPlayerHit(playerVfx, dmg);
   hud.showToast('被马路车辆撞飞了!', 'red', 'warning');
@@ -4079,6 +4106,7 @@ relicManager = new RelicLastStandManager(
       const causedKo = player.applyExternalHit(amount, knockDir * 6.5, false);
       if (onFoot.state.active) {
         onFoot.applyKnockback(knockDir * 4.5, 0, causedKo ? 5.6 : 3.2);
+        world.triggerLocalHitReaction(causedKo || amount >= 22);
       }
       audio.playHit(0, causedKo);
       audio.playHurtVoice(causedKo, false, getLocalVoiceAvatarIdx());
@@ -4921,6 +4949,7 @@ handleIncomingSkillEventRef = (ev: SkillNetEvent) => {
     const isKo = causedKo || Boolean(ev.ko);
     if (onFoot.state.active) {
       onFoot.applyKnockback(knockX * 0.65, 0, isKo ? 6.4 : 4.2);
+      world.triggerLocalHitReaction(isKo || dmg >= 25);
     }
     hitstopTimer = Math.max(hitstopTimer, HITSTOP_DURATION);
     audio.playHit(2, isKo);
@@ -4968,6 +4997,21 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 
   pressedKeys.add(e.code);
   if (e.repeat) return;
+
+  // Emote Wheel open: Esc / B closes cleanly, 1-8 quick-pick an emote
+  if (emoteWheel.isOpen()) {
+    if (e.code === 'Escape' || e.code === 'KeyB') {
+      e.preventDefault();
+      emoteWheel.close();
+      return;
+    }
+    if (e.code >= 'Digit1' && e.code <= 'Digit8') {
+      e.preventDefault();
+      const idx = Number.parseInt(e.code.slice(5), 10) - 1;
+      emoteWheel.selectByIndex(idx);
+      return;
+    }
+  }
 
   // Cancel armed GLSL ability with Escape
   if (e.code === 'Escape' && abilitySystem.getArmedAbility()) {
@@ -5075,6 +5119,12 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
       return;
     }
     case 'KeyB': {
+      if (onFoot.state.active) {
+        audio.unlock();
+        audio.playUiClick();
+        emoteWheel.toggle();
+        return;
+      }
       exitPointerLockSafe();
       audio.unlock();
       economyModal.open('shop');
@@ -5123,7 +5173,12 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
       pickAimedBlock();
       return;
     }
-    if (e.code === 'KeyR' || e.code === 'KeyX') {
+    if (e.code === 'KeyX') {
+      audio.unlock();
+      world.triggerLocalRoll();
+      return;
+    }
+    if (e.code === 'KeyR') {
       useLocalHeldItem(0);
       return;
     }
@@ -5181,7 +5236,7 @@ canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     isUiBlockingGameplay() ||
     hud.isRadialWheelPointer(e.pointerId) ||
     (e.target instanceof Element &&
-      e.target.closest('.vm-pubg-cluster, .vm-touch-layer, .vm-radial-wheel-overlay'))
+      e.target.closest('.vm-pubg-cluster, .vm-touch-layer, .vm-radial-wheel-overlay, .vm-emote-root'))
   ) {
     return;
   }
@@ -7288,6 +7343,12 @@ function frame(nowPerfMs: number): void {
     Boolean(onFoot.state.aimHit)
   );
   syncHudState();
+  const showEmoteWheel =
+    onFoot.state.active && !isUiBlockingGameplay() && !arcadeCityModal.isHallOpen();
+  emoteWheel.setVisible(showEmoteWheel);
+  if (showEmoteWheel) {
+    emoteWheel.setActiveEmote(world.getLocalActiveEmote());
+  }
   hud.update(player.state, allRiders, pressedKeys, dt);
 
   // 6. Lightweight 1Hz read-only perf snapshot for diagnostics
