@@ -1,0 +1,196 @@
+/* Art-deco wayfinding for the 3D Victoria Arcade interior. */
+.vm-interact-pill.is-arcade-entry::after { content: attr(aria-label); }
+
+/* Riders usually have no touchscreen context pill. Make this doorway directly tappable. */
+html[data-pointer='coarse']:not([data-mode='on-foot']) .vm-interact-pill.is-arcade-entry:not(.is-hidden) {
+  display: inline-flex !important;
+  min-height: 44px;
+}
+
+html[data-pointer='coarse'] .vm-interact-pill.is-arcade-entry .vm-interact-key { display: none; }
+
+.vm-ac-shell.is-hall {
+  width: min(1480px, 100%);
+  height: min(960px, 100%);
+  background: #241a20;
+  border-color: #594332;
+}
+
+.vm-ac-hall {
+  --hall-ivory: #fff1d5;
+  --hall-gold: #dbb679;
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  color: var(--hall-ivory);
+  background: radial-gradient(ellipse at 50% 20%, #43312f, #1b1721 75%);
+  outline: none;
+}
+
+.vm-ac-hall [hidden],
+.vm-ac-hall[hidden],
+.vm-ac-hall-back[hidden] { display: none; }
+
+.vm-ac-hall-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.vm-ac-hall-canvas:active { cursor: grabbing; }
+
+.vm-ac-hall-header,
+.vm-ac-hall-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: clamp(10px, 2.25vw, 25px);
+  pointer-events: none;
+}
+
+.vm-ac-hall-header {
+  top: 0;
+  justify-content: space-between;
+  align-items: flex-start;
+  background: linear-gradient(180deg, #151016d9, #15101600);
+}
+
+.vm-ac-hall-brand,
+.vm-ac-hall-menu,
+.vm-ac-hall-routes { display: flex; align-items: center; gap: 8px; }
+
+.vm-ac-hall-brand { min-width: 0; gap: 11px; }
+
+.vm-ac-hall-brand span:not(.vm-ac-hall-crest) {
+  display: block;
+  font: 700 10px/1.25 var(--ac-font-mono);
+  letter-spacing: .16em;
+  color: var(--hall-gold);
+  white-space: nowrap;
+}
+
+.vm-ac-hall-brand h2 {
+  margin: 3px 0 0;
+  text-shadow: 0 2px 7px #100b0a;
+  font-size: clamp(17px, 2vw, 24px);
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.vm-ac-hall-crest {
+  display: grid;
+  place-items: center;
+  border: 1px solid #bc955c;
+  width: 41px;
+  height: 41px;
+  flex: none;
+  color: var(--hall-gold);
+  background: #261a20de;
+  border-radius: 8px 8px 14px 14px;
+}
+
+.vm-ac-hall .vm-ac-hall-crest svg { width: 24px; height: 24px; }
+
+.vm-ac-hall button {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 11px;
+  min-height: 44px;
+  border: 1px solid #877052;
+  border-radius: 6px;
+  background: #231922ee;
+  color: var(--hall-ivory);
+  font: 650 13px/1.2 var(--ac-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vm-ac-hall button svg { width: 17px; height: 17px; flex: none; }
+.vm-ac-hall button:not(:disabled):hover { background: #46303a; border-color: var(--hall-gold); }
+.vm-ac-hall button:focus-visible, .vm-ac-hall-back:focus-visible { outline: 2px solid #ffe1a6; outline-offset: 2px; }
+.vm-ac-hall button:disabled { opacity: .5; cursor: default; }
+
+.vm-ac-hall-footer {
+  bottom: 0;
+  flex-direction: column;
+  gap: 9px;
+  background: linear-gradient(0deg, #160e14ee, #160e1400);
+}
+
+.vm-ac-hall-routes [data-hall-route='snowball'] { color: #abf3ff; border-color: #568b9b; background: #16242fee; }
+.vm-ac-hall-routes [data-hall-route='cs16'] { color: #ffd1a1; border-color: #9b6749; background: #2f211eee; }
+
+.vm-ac-hall .vm-ac-hall-interact {
+  color: #24171b;
+  background: #f4dbad;
+  border-color: #fff5d1;
+  box-shadow: 0 3px 20px #0d091488;
+  white-space: normal;
+  margin-bottom: 4px;
+}
+.vm-ac-hall .vm-ac-hall-interact:not(:disabled):hover { background: #fff0ce; }
+.vm-ac-hall-interact kbd {
+  min-width: 20px;
+  padding: 3px;
+  border-radius: 3px;
+  background: #22152b;
+  color: var(--hall-ivory);
+  font: 700 12px/1 var(--ac-font-mono);
+}
+
+.vm-ac-hall-hint {
+  margin: 0;
+  text-align: center;
+  text-shadow: 0 1px 4px #190f19;
+  color: #f5e6d1;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.vm-ac-hall-touch { display: none; }
+.vm-ac-hall-loading {
+  position: absolute;
+  top: 48%;
+  left: 50%;
+  width: min(320px, calc(100% - 40px));
+  transform: translate(-50%, -50%);
+  text-align: center;
+  color: #f7dcaa;
+  margin: 0;
+  font: 600 14px/1.5 var(--ac-font-sans);
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .vm-ac-hall-keys, .vm-ac-hall-interact kbd { display: none; }
+  .vm-ac-hall-touch { display: block; }
+}
+
+@media (max-width: 520px) {
+  .vm-ac-hall-header { gap: 6px; }
+  .vm-ac-hall-brand { gap: 6px; }
+  .vm-ac-hall-crest { width: 32px; height: 37px; }
+  .vm-ac-hall .vm-ac-hall-crest svg { width: 20px; height: 20px; }
+  .vm-ac-hall-brand span:not(.vm-ac-hall-crest) { font-size: 8px; }
+  .vm-ac-hall-menu { gap: 4px; }
+  .vm-ac-hall-header button { gap: 4px; font-size: 11px; padding-inline: 7px; }
+  .vm-ac-hall-header button svg { width: 13px; height: 13px; }
+}
+
+@media (max-width: 350px) {
+  .vm-ac-hall-crest { display: none; }
+}
+
+@media (max-height: 510px) {
+  .vm-ac-hall-footer { gap: 4px; padding-block: 8px; }
+  .vm-ac-hall-hint { font-size: 10px; }
+}

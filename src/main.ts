@@ -47,7 +47,7 @@ import {
   wrapTrackS,
 } from './game/RoadMath';
 import { StaticObstacle, collectNearbyStaticObstacles } from './game/WorldObstacles';
-import { getArcadeCityLocation } from './game/ArcadeCityLandmark';
+import { getArcadeCityLocation, isNearArcadeCity } from './game/ArcadeCityLandmark';
 import {
   CarItemEffectKind,
   TrafficHazardTarget,
@@ -365,12 +365,6 @@ let playersModal!: PlayersModal;
 let arcadeCityModal!: ArcadeCityModal;
 let onboardingGuide!: OnboardingGuide;
 const ARCADE_CITY_LOC = getArcadeCityLocation();
-
-function isNearArcadeCity(wx: number, ws: number): boolean {
-  const dx = wx - ARCADE_CITY_LOC.entranceX;
-  const ds = signedTrackDelta(ws, ARCADE_CITY_LOC.entranceS);
-  return dx * dx + ds * ds <= ARCADE_CITY_LOC.interactRadius * ARCADE_CITY_LOC.interactRadius;
-}
 
 function clearArcadeCityVoxels(): void {
   const toRemove: Array<{ gx: number; gy: number; gz: number }> = [];
@@ -1696,7 +1690,7 @@ function handleContextInteract(): boolean {
   if (isNearArcadeCity(pose.wx, pose.ws)) {
     exitPointerLockSafe();
     audio.playUiClick();
-    arcadeCityModal.open();
+    arcadeCityModal.openHall();
     return true;
   }
 
@@ -7090,7 +7084,7 @@ function frame(nowPerfMs: number): void {
       if (lastInteractKind !== 'arcade') {
         lastInteractKind = 'arcade';
         lastInteractNodeId = null;
-        hud.setInteractPrompt(t('arcadePrompt'), 'bolt');
+        hud.setInteractPrompt(t('arcadePrompt'), 'arcade');
       }
     } else {
       const nearNode = resourceNodes.getNearbyNode(curPose.wx, curPose.ws, 5.2);
@@ -7227,32 +7221,36 @@ function frame(nowPerfMs: number): void {
     dt
   );
   audio.updateWeatherAmbience(weather.render.ambienceMode, weather.render.ambienceLevel, dt);
-  const hideVoxelGuide =
-    skillModeEnabled ||
-    armedAbilityId !== null ||
-    radialSkillAimState !== null ||
-    abilitySystem.hasLocalActiveAbility();
-  world.renderFrame(
-    player.state,
-    allRiders,
-    currentTraffic,
-    dt,
-    timeSec,
-    items.visuals,
-    traffic.getFallenCargo(),
-    currentAnimals,
-    weather.render,
-    voxels,
-    onFoot.state,
-    resourceNodes.getActiveNodes(),
-    blueprints,
-    intruderSitesBuf,
-    namedBuildingsBuf,
-    navTarget,
-    hideVoxelGuide
-  );
+  // The opaque indoor view has its own camera; only the outdoor simulation
+  // (not its WebGL pass) needs to stay live while the hall is visible.
+  if (!arcadeCityModal.isHallOpen()) {
+    const hideVoxelGuide =
+      skillModeEnabled ||
+      armedAbilityId !== null ||
+      radialSkillAimState !== null ||
+      abilitySystem.hasLocalActiveAbility();
+    world.renderFrame(
+      player.state,
+      allRiders,
+      currentTraffic,
+      dt,
+      timeSec,
+      items.visuals,
+      traffic.getFallenCargo(),
+      currentAnimals,
+      weather.render,
+      voxels,
+      onFoot.state,
+      resourceNodes.getActiveNodes(),
+      blueprints,
+      intruderSitesBuf,
+      namedBuildingsBuf,
+      navTarget,
+      hideVoxelGuide
+    );
+  }
 
-  // Project floating 3D->2D combat damage numbers after camera matrices are updated
+  // Keep damage numbers expiring even while the outdoor view is covered.
   damageNumbers.update(dt);
 
   // Sync 10-skill bar cooldowns, dock elevation (above on-foot voxel bar), Relic HUD & perf pill

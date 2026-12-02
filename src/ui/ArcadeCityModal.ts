@@ -23,6 +23,10 @@ import {
 import { Cs16ArenaGame } from '../gameplay/arcade/Cs16ArenaGame';
 import { ArcadeMqttSync } from '../net/ArcadeMqttSync';
 import { getLang, onLangChange, t, type Lang } from '../i18n';
+import { ArcadeHall } from './ArcadeHall';
+import { getPixelIconSvg } from './PixelIcons';
+
+type ArcadeView = 'hall' | 'lobby' | 'playing';
 
 export interface ArcadeCityModalCallbacks {
   onOpenChange?: (open: boolean) => void;
@@ -33,7 +37,7 @@ export interface ArcadeCityModalCallbacks {
 
 export interface ArcadeCityDebugState {
   open: boolean;
-  view: 'lobby' | 'playing';
+  view: ArcadeView;
   activeGame: ArcadeGameId | null;
   activeRoomId: string | null;
   activeRoomCode: string | null;
@@ -242,6 +246,7 @@ export class ArcadeCityModal {
   private readonly callbacks: ArcadeCityModalCallbacks;
   private readonly root: HTMLDivElement;
   private readonly shell: HTMLDivElement;
+  private readonly hall: ArcadeHall;
 
   // Lobby DOM refs
   private readonly lobbyEl: HTMLDivElement;
@@ -255,6 +260,7 @@ export class ArcadeCityModal {
   private readonly modeCsBtn: HTMLButtonElement;
   private readonly modeCsLabelEl: HTMLSpanElement;
   private readonly modeCsCountEl: HTMLSpanElement;
+  private readonly openHallBtn: HTMLButtonElement;
   private readonly closeLobbyBtn: HTMLButtonElement;
 
   // Lobby Left Showcase DOM refs
@@ -342,7 +348,8 @@ export class ArcadeCityModal {
   // State
   private lang: Lang = getLang();
   private opened = false;
-  private view: 'lobby' | 'playing' = 'lobby';
+  private view: ArcadeView = 'lobby';
+  private returnToHall = false;
   private selectedMode: ArcadeGameId = 'snowball';
   private activeGame: ArcadeGameId | null = null;
   private activeRoom: ArcadeRoomSpec | null = null;
@@ -397,12 +404,19 @@ export class ArcadeCityModal {
     this.shell = document.createElement('div');
     this.shell.className = 'vm-ac-shell';
     this.root.appendChild(this.shell);
+    this.hall = new ArcadeHall({
+      onDirectory: () => this.showLobbyView('lobby'),
+      onJoinRoom: (room) => this.joinRoom(room.gameId, room.roomNumber),
+      onExit: () => this.close(),
+    }, this.lang);
+    this.shell.appendChild(this.hall.element);
 
     // =========================================================================
-    // 1. LOBBY VIEW (Street Arcade Hardware Console)
+    // 1. ROOM DIRECTORY (Street Arcade Hardware Console)
     // =========================================================================
     this.lobbyEl = document.createElement('div');
     this.lobbyEl.className = 'vm-ac-lobby';
+    this.lobbyEl.tabIndex = -1;
     this.lobbyEl.dataset.mode = this.selectedMode;
     this.shell.appendChild(this.lobbyEl);
 
@@ -485,7 +499,11 @@ export class ArcadeCityModal {
     this.closeLobbyBtn.className = 'vm-ac-btn vm-ac-btn--close';
     this.closeLobbyBtn.dataset.arcadeAction = 'close';
 
-    headerRightEl.append(modeSwitchEl, this.closeLobbyBtn);
+    this.openHallBtn = document.createElement('button');
+    this.openHallBtn.type = 'button';
+    this.openHallBtn.className = 'vm-ac-btn vm-ac-hall-back';
+    this.openHallBtn.dataset.arcadeAction = 'open-hall';
+    headerRightEl.append(modeSwitchEl, this.openHallBtn, this.closeLobbyBtn);
     headerEl.append(brandClusterEl, headerRightEl);
     this.lobbyEl.appendChild(headerEl);
 
@@ -860,6 +878,7 @@ export class ArcadeCityModal {
     this.modeSnowBtn.addEventListener('click', () => this.selectMode('snowball'));
     this.modeCsBtn.addEventListener('click', () => this.selectMode('cs16'));
     this.quickMatchBtn.addEventListener('click', () => this.quickJoinSelectedMode());
+    this.openHallBtn.addEventListener('click', () => this.openHall());
     this.closeLobbyBtn.addEventListener('click', () => this.close());
     this.backLobbyBtn.addEventListener('click', () => this.leaveToLobby());
     this.exitArcadeBtn.addEventListener('click', () => this.close());
@@ -867,9 +886,9 @@ export class ArcadeCityModal {
     this.switchRoomBtn.addEventListener('click', () => this.joinNextRoom());
     this.resultLobbyBtn.addEventListener('click', () => this.leaveToLobby());
 
-    // Backdrop click closes modal in lobby view only
+    // Backdrop click exits only when not in a match.
     this.root.addEventListener('click', (ev) => {
-      if (ev.target === this.root && this.view === 'lobby') {
+      if (ev.target === this.root && this.view !== 'playing') {
         this.close();
       }
     });
@@ -886,6 +905,8 @@ export class ArcadeCityModal {
         ev.stopPropagation();
         if (this.view === 'playing') {
           this.leaveToLobby();
+        } else if (this.view === 'lobby' && this.returnToHall) {
+          this.showLobbyView('hall');
         } else {
           this.close();
         }
@@ -916,6 +937,7 @@ export class ArcadeCityModal {
 
     this.unsubLang = onLangChange((nextLang) => {
       this.lang = nextLang;
+      this.hall.setLanguage(nextLang);
       this.renderLocalizedChrome();
       this.renderLobbyModeView();
       this.renderStageHeader();
@@ -942,9 +964,11 @@ export class ArcadeCityModal {
     };
   }
 
-  public open(initialGame?: ArcadeGameId): void {
+  public open(initialGame?: ArcadeGameId, entry: 'lobby' | 'hall' = 'lobby'): void {
     if (this.destroyed) return;
     const wasOpen = this.opened;
+    const firstHallVisit = !this.returnToHall && entry === 'hall';
+    if (entry === 'hall') this.returnToHall = true;
     this.opened = true;
     this.root.classList.remove('is-hidden');
     this.root.setAttribute('aria-hidden', 'false');
@@ -955,12 +979,9 @@ export class ArcadeCityModal {
     this.mqttStatus = mqtt.getStatus();
     this.lobbyPresence = mqtt.getLobbyPresence();
 
-    if (this.view === 'lobby') {
-      if (initialGame) {
-        this.selectedMode = initialGame;
-      }
-      this.renderMqttTelemetry();
-      this.renderLobbyModeView();
+    if (this.view !== 'playing') {
+      if (initialGame) this.selectedMode = initialGame;
+      this.showLobbyView(entry, firstHallVisit);
     } else {
       this.renderStageMqttBadge();
       requestAnimationFrame(() => this.syncCanvasSize());
@@ -971,9 +992,34 @@ export class ArcadeCityModal {
     }
   }
 
+  public openHall(): void {
+    this.open(undefined, 'hall');
+  }
+
+  public isHallOpen(): boolean {
+    return this.opened && this.view === 'hall';
+  }
+
+  private showLobbyView(view: 'hall' | 'lobby', resetHall = false): void {
+    this.view = view;
+    this.shell.classList.remove('is-playing');
+    this.stageEl.classList.add('is-hidden');
+    this.shell.classList.toggle('is-hall', view === 'hall');
+    this.lobbyEl.classList.toggle('is-hidden', view === 'hall');
+    if (view === 'hall') {
+      this.hall.show(resetHall);
+    } else {
+      this.hall.hide();
+      this.renderMqttTelemetry();
+      this.renderLobbyModeView();
+      this.lobbyEl.focus({ preventScroll: true });
+    }
+  }
+
   public close(): void {
     if (this.destroyed) return;
     const wasOpen = this.opened;
+    this.hall.hide();
     this.exitPointerLockSafe();
     this.teardownSession();
 
@@ -983,13 +1029,14 @@ export class ArcadeCityModal {
 
     this.opened = false;
     this.view = 'lobby';
+    this.returnToHall = false;
     this.activeGame = null;
     this.activeRoom = null;
     this.latestHud = null;
     this.lastMatchResult = null;
     this.rewardGrantedForSession = false;
 
-    this.shell.classList.remove('is-playing');
+    this.shell.classList.remove('is-playing', 'is-hall');
     this.lobbyEl.classList.remove('is-hidden');
     this.stageEl.classList.add('is-hidden');
     this.resultOverlayEl.classList.add('is-hidden');
@@ -1038,6 +1085,8 @@ export class ArcadeCityModal {
     this.lastCanvasW = 0;
     this.lastCanvasH = 0;
 
+    this.hall.hide();
+    this.shell.classList.remove('is-hall');
     this.shell.classList.add('is-playing');
     this.lobbyEl.classList.add('is-hidden');
     this.stageEl.classList.remove('is-hidden');
@@ -1086,7 +1135,7 @@ export class ArcadeCityModal {
   }
 
   public leaveToLobby(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !this.opened) return;
     this.exitPointerLockSafe();
     this.teardownSession();
 
@@ -1096,26 +1145,21 @@ export class ArcadeCityModal {
       this.lobbyPresence = this.arcadeMqtt.getLobbyPresence();
     }
 
-    this.view = 'lobby';
     this.activeGame = null;
     this.activeRoom = null;
     this.latestHud = null;
     this.lastMatchResult = null;
     this.rewardGrantedForSession = false;
-
-    this.shell.classList.remove('is-playing');
-    this.stageEl.classList.add('is-hidden');
     this.resultOverlayEl.classList.add('is-hidden');
     this.leaderboardEl.classList.add('is-hidden');
-    this.lobbyEl.classList.remove('is-hidden');
-    this.renderMqttTelemetry();
-    this.renderLobbyModeView();
+    this.showLobbyView(this.returnToHall ? 'hall' : 'lobby');
   }
 
   public destroy(): void {
     if (this.destroyed) return;
     this.close();
     this.destroyed = true;
+    this.hall.dispose();
 
     this.unsubMqttStatus?.();
     this.unsubMqttStatus = null;
@@ -1312,7 +1356,8 @@ export class ArcadeCityModal {
     this.modeSnowLabelEl.textContent = t('arcadeSnowballTitle');
     this.modeCsLabelEl.textContent = t('arcadeCs16Title');
 
-    this.closeLobbyBtn.innerHTML = `${ICONS.close}<span>${zh ? '关闭' : 'CLOSE'}</span><kbd class="vm-ac-kbd">ESC</kbd>`;
+    this.openHallBtn.innerHTML = `${getPixelIconSvg('arcade', 'vm-ac-svg')}<span>${zh ? '3D 大厅' : '3D Hall'}</span>`;
+    this.closeLobbyBtn.innerHTML = `${ICONS.close}<span>${zh ? '关闭' : 'CLOSE'}</span>`;
 
     this.snowMassLabelEl.textContent = zh ? '质量' : 'MASS';
     this.snowRankLabelEl.textContent = zh ? '排名' : 'RANK';

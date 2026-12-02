@@ -2563,7 +2563,7 @@ async function main() {
     }
 
     // ------------------------------------------------------------------
-    // TEST 20: ARCADE_CITY — 3D Exterior, 6-Room Lobby, Snowball Fight & CS 1.6 Live Gameplay
+    // TEST 20: ARCADE_CITY — 3D exterior and hall, six rooms, and both games
     // ------------------------------------------------------------------
     try {
       const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
@@ -2574,28 +2574,34 @@ async function main() {
         mobile: false,
       });
 
+      // Sample after the game draws, before Snowball's WebGL drawing buffer is cleared.
       const sampleArcadeCanvas = () =>
-        cdp.eval(`(() => {
+        cdp.eval(`new Promise((resolve) => requestAnimationFrame(() => {
           const c = document.querySelector('canvas.vm-arcade-canvas');
-          if (!c || c.width < 10 || c.height < 10) return { ok: false };
-          const ctx = c.getContext('2d');
-          if (!ctx) return { ok: false };
-          const d = ctx.getImageData(0, 0, c.width, c.height).data;
+          if (!c || c.width < 10 || c.height < 10) return resolve({ ok: false });
+          const sample = document.createElement('canvas');
+          sample.width = sample.height = 64;
+          const ctx = sample.getContext('2d');
+          if (!ctx) return resolve({ ok: false });
+          ctx.drawImage(c, 0, 0, 64, 64);
+          const d = ctx.getImageData(0, 0, 64, 64).data;
           const colors = new Set();
-          let nonZero = 0, samples = 0, hash = 0;
-          const step = Math.max(4, Math.floor(d.length / 4 / 2000)) * 4;
-          for (let i = 0; i < d.length; i += step) {
+          let nonZero = 0, hash = 0;
+          for (let i = 0; i < d.length; i += 4) {
             const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
-            samples++;
             if (a > 10 && (r > 5 || g > 5 || b > 5)) nonZero++;
             colors.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
             hash = ((hash * 31) + r + g * 3 + b * 7) | 0;
           }
-          return { ok: true, w: c.width, h: c.height, nonZeroRatio: nonZero / Math.max(1, samples), uniqueColors: colors.size, hash };
-        })()`);
+          resolve({ ok: true, nonZeroRatio: nonZero / (64 * 64), uniqueColors: colors.size, hash });
+        }))`, true);
 
-      // 1. Teleport to 3D 娱乐城 entrance & verify proximity interact pill
+      // 1. Teleport to the 3D entrance, verify its Blender asset and proximity interaction.
       await cdp.eval(`window.__VMOTO_OPENWORLD__.teleportToArcade()`, true);
+      await cdp.waitFor(`performance.getEntriesByName(new URL('models/arcade_city.glb', document.baseURI).href).length > 0`, {
+        label: 'Blender arcade landmark asset loaded',
+      });
+      assert(glbResponses.get('arcade_city.glb')?.status === 200, 'Blender arcade landmark GLB did not return HTTP 200');
       await cdp.waitFrames(10);
       const entrance = await cdp.eval(`(() => {
         const pill = document.querySelector('.vm-interact-pill');
@@ -2606,31 +2612,47 @@ async function main() {
       })()`);
       assert(entrance.vis, `Expected proximity .vm-interact-pill at Arcade entrance, got ${JSON.stringify(entrance)}`);
       assert(!entrance.toast.includes('{name}'), `Teleport toast interpolated literally: "${entrance.toast}"`);
+      await cdp.screenshot('05_arcade_blender_landmark');
 
-      // 2. Press E to open 娱乐城 Lobby, verify 6 rooms & zero overflow on desktop + mobile
-      await cdp.pressKey('e', 'KeyE', 69);
-      await cdp.waitFor(`window.__VMOTO_ARCADE__?.isOpen() === true`, {
-        timeoutMs: 4000,
-        label: 'ArcadeCityModal opened via E',
+      const waitHall = () => cdp.waitFor(`document.querySelector('.vm-ac-hall[data-hall-state="ready"]:not([hidden])') !== null`, {
+        timeoutMs: 8000, label: 'interactive 3D grand hall',
       });
-      await cdp.waitFrames(8);
-
-      const lobbyDesk = await cdp.eval(`(() => {
-        const rooms = Array.from(document.querySelectorAll('[data-arcade-room]')).map((el) => el.getAttribute('data-arcade-room'));
-        const overflow = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth;
-        return {
-          htmlModal: document.documentElement.dataset.modal,
-          rooms,
-          overflow,
-        };
-      })()`);
-      assert(lobbyDesk.htmlModal === 'arcade', `Expected data-modal="arcade", got "${lobbyDesk.htmlModal}"`);
-      assert(lobbyDesk.overflow <= 0, `Desktop arcade lobby overflow: +${lobbyDesk.overflow}px`);
-      for (const rid of ['snow-1', 'snow-2', 'snow-3', 'cs-1', 'cs-2', 'cs-3']) {
-        assert(lobbyDesk.rooms.includes(rid), `Missing arcade room button: ${rid}`);
+      const waitStation = (id) => cdp.waitFor(`document.querySelector('.vm-ac-hall:not([hidden]) [data-target="${id}"]:not([hidden])') !== null`, {
+        timeoutMs: 8000, label: `interaction reached at ${id}`,
+      });
+      // 2. Enter the 3D hall, walk to reception, then use E to open the room directory.
+      await cdp.pressKey('e', 'KeyE', 69);
+      await waitHall();
+      assert(glbResponses.get('arcade_hall.glb')?.status === 200, 'Blender arcade hall GLB did not return HTTP 200');
+      await cdp.waitFrames(4);
+      await cdp.screenshot('06_arcade_grand_hall');
+      await cdp.keyDown('w', 'KeyW', 87);
+      try {
+        await waitStation('reception');
+      } finally {
+        await cdp.keyUp('w', 'KeyW', 87);
       }
+      await cdp.pressKey('e', 'KeyE', 69);
+      await cdp.waitFor(`window.__VMOTO_ARCADE__.getState().view === 'lobby'`, { label: 'reception room directory' });
 
-      // Verify mobile 390x844 zero overflow in lobby
+      const selectMode = (mode) => cdp.clickSelector(`.vm-ac-mode-tab[data-mode="${mode}"]`);
+      const checkLobby = async (layout) => {
+        for (const [mode, prefix] of [['snowball', 'snow'], ['cs16', 'cs']]) {
+          await selectMode(mode);
+          const lobby = await cdp.eval(`({
+            htmlModal: document.documentElement.dataset.modal,
+            rooms: Array.from(document.querySelectorAll('[data-arcade-room]'), (el) => el.dataset.arcadeRoom),
+            overflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth,
+          })`);
+          assert(lobby.htmlModal === 'arcade', `Expected data-modal="arcade", got "${lobby.htmlModal}"`);
+          assert(lobby.overflow <= 0, `${layout} ${mode} lobby overflow: +${lobby.overflow}px`);
+          assert(lobby.rooms.join(',') === [1, 2, 3].map((n) => `${prefix}-${n}`).join(','),
+            `Wrong rooms in ${mode} lobby: ${lobby.rooms.join(', ')}`);
+        }
+      };
+      await checkLobby('Desktop');
+
+      // Verify both tabs on a 390x844 mobile viewport
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: 390,
         height: 844,
@@ -2639,10 +2661,43 @@ async function main() {
       });
       await cdp.eval(`window.dispatchEvent(new Event('resize'))`);
       await cdp.waitFrames(6);
-      const mobileOverflow = await cdp.eval(
-        `Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth`
-      );
-      assert(mobileOverflow <= 0, `Mobile arcade lobby overflow: +${mobileOverflow}px`);
+      await checkLobby('Mobile');
+
+      // Re-enter with real taps. A floor tap should walk to reception, and the
+      // Snowball guide and door must work without a keyboard.
+      await cdp.clickSelector('[data-arcade-action="close"]');
+      await cdp.eval(`window.__VMOTO_OPENWORLD__.teleportToArcade()`, true);
+      await cdp.waitFrames(6);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      await cdp.waitFor(`document.documentElement.dataset.pointer === 'coarse'`, { label: 'touch HUD enabled' });
+      const tap = async (selector, yFraction = .5) => {
+        const point = await cdp.eval(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          const r = el?.getBoundingClientRect();
+          if (!r?.width || !r.height) return null;
+          const x = r.left + r.width * .5, y = r.top + r.height * ${yFraction};
+          return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+        })()`);
+        assert(point, `Expected tappable target: ${selector}`);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      };
+      const isOnFoot = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().onFoot`);
+      await tap(isOnFoot ? '.vm-pubg-foot-interact' : '.vm-interact-pill.is-arcade-entry');
+      await waitHall();
+      await cdp.waitFrames(4);
+      await cdp.screenshot('07_arcade_grand_hall_mobile');
+      await tap('.vm-ac-hall-canvas', .76);
+      await waitStation('reception');
+      await tap('[data-hall-route="snowball"]');
+      await waitStation('snow-2');
+      await tap('[data-hall-action="interact"]');
+      await cdp.waitFor(`window.__VMOTO_ARCADE__.getState().activeRoomId === 'snow-2'`, { label: 'Snowball room entered through its 3D door' });
+      await tap('[data-arcade-action="lobby"]');
+      await waitHall();
+      await waitStation('snow-2');
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      await cdp.clickSelector('[data-hall-action="directory"]');
 
       // Restore desktop 1280x800
       await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -2655,6 +2710,7 @@ async function main() {
       await cdp.waitFrames(6);
 
       // 3. Real pointer click into Snowball snow-1, exercise live input & switch snow-2/snow-3
+      await selectMode('snowball');
       await cdp.clickSelector('[data-arcade-room="snow-1"]');
       await cdp.waitFor(
         `window.__VMOTO_ARCADE__.getState().view === 'playing' && window.__VMOTO_ARCADE__.getState().activeRoomId === 'snow-1'`,
@@ -2721,8 +2777,12 @@ async function main() {
       await cdp.waitFrames(6);
       assert((await cdp.eval(`window.__VMOTO_ARCADE__.getState().activeRoomId`)) === 'cs-3', 'Failed switching to cs-3');
 
-      // 5. Clean exit to open world + verify HUD drawer & World Map landmark entry
-      await cdp.eval(`window.__VMOTO_ARCADE__.close()`);
+      // 5. Return to the same hall and take the exit back to the open world.
+      await cdp.clickSelector('[data-arcade-action="lobby"]');
+      await waitHall();
+      await cdp.clickSelector('[data-hall-route="cs16"]');
+      await waitStation('cs-2');
+      await cdp.clickSelector('[data-hall-action="exit"]');
       await cdp.waitFor(`window.__VMOTO_ARCADE__.isOpen() === false`, { timeoutMs: 3000, label: 'Arcade closed' });
       await cdp.waitFrames(6);
       const closedState = await cdp.eval(`(() => {
@@ -2740,7 +2800,7 @@ async function main() {
 
       recordPass(
         'ARCADE_CITY',
-        `3D entrance proximity+E OK, 6-room lobby (0 desktop/mobile overflow), Snowball (snow-1/2/3) & CS 1.6 (cs-1/2/3, 4 weapons+AWP scope) live animated, clean exit OK`
+        `3D hall via E/touch, keyboard and floor-tap walking, 3D Snowball door, return to saved hall pose, both wings and all six rooms verified, both games animated, clean exit to highway`
       );
     } catch (err) {
       try {

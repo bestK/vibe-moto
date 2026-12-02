@@ -36,7 +36,7 @@ import {
   loadRealHdriEnvironment,
   updateWorldPbrUniforms,
 } from './PbrAssets';
-import { ARCADE_CITY_CONFIG, createArcadeCityLandmark, type ArcadeCityRig } from './ArcadeCityLandmark';
+import { ARCADE_CITY_CONFIG, createArcadeCityLandmark, isNearArcadeCity, type ArcadeCityRig } from './ArcadeCityLandmark';
 import { getBootLoader } from '../ui/BootLoader';
 import {
   createOutdoorPbrEnvironment,
@@ -1701,7 +1701,7 @@ export class WorldRenderer {
     this.scene.add(this.dinerGroup);
 
     // 3D VIBE 娱乐城 (Arcade City) open-world landmark beside the highway near spawn
-    this.arcadeCityRig = createArcadeCityLandmark(pbrBank);
+    this.arcadeCityRig = createArcadeCityLandmark();
     this.scene.add(this.arcadeCityRig.group);
 
     // Soft rounded ground contact shadows under HQ traffic (1 instanced draw per vehicle kind)
@@ -3930,7 +3930,15 @@ export class WorldRenderer {
     // 2. Update deterministic instanced roadside props + infinite wilderness props + landmarks
     this.updateProps(originS, originX, originY, timeSec);
     this.updateWildernessProps(originS, originX, originY);
-    this.updateRoadsideLandmarks(originS, originX, originY, timeSec);
+    this.updateRoadsideLandmarks(originS, originX, originY);
+    if (this.arcadeCityRig.syncWorldPosition(originS, originX, originY)) {
+      // The floating origin follows the road centre in riding mode, so account for the rider's lane.
+      const roadPose = onFoot?.active || local.freeRoam
+        ? null
+        : roadToWorldAbs(local.s, local.x, local.y, this._absTmp);
+      const nearEntrance = isNearArcadeCity(roadPose?.wx ?? originX, roadPose?.ws ?? originS);
+      this.arcadeCityRig.update(timeSec, nearEntrance ? local.name : '');
+    }
 
     // 2b. Update Minecraft-style voxel world blocks & aim highlight (coarse 12m floating anchor avoids per-frame rebuilds!)
     if (voxels) {
@@ -5758,12 +5766,7 @@ export class WorldRenderer {
     }
   }
 
-  private updateRoadsideLandmarks(
-    originS: number,
-    originX: number,
-    originY: number,
-    timeSec: number
-  ): void {
+  private updateRoadsideLandmarks(originS: number, originX: number, originY: number): void {
     const f = this._f;
     const pos = this._v1;
 
@@ -5800,11 +5803,6 @@ export class WorldRenderer {
     }
     this.dinerGroup.visible = dinerVisible;
     this.dinerGroup.matrixWorldAutoUpdate = dinerVisible;
-
-    // 3D VIBE 娱乐城 (Arcade City) open-world landmark & animated entrance beacon
-    if (this.arcadeCityRig.syncWorldPosition(originS, originX, originY)) {
-      this.arcadeCityRig.update(timeSec);
-    }
   }
 
   private updateFallenCargoVisuals(
