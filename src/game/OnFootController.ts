@@ -85,7 +85,7 @@ export interface OnFootState {
   knockStunTimer: number;
 }
 
-export const ON_FOOT_SWING_SEC = 0.24;
+export const ON_FOOT_SWING_SEC = 0.32;
 
 const WALK_SPEED = 6.4;
 const SPRINT_SPEED = 9.8;

@@ -10,6 +10,7 @@ import {
 } from './AvatarModels';
 import { GroundDecals } from '../vfx/core/GroundDecals';
 import { getChinaAtlas } from './ChinaTextures';
+import { createAttackMotionPose, evaluateAttackMotion } from './CombatMotionSystem';
 import {
   buildCustomAvatarCharacterModel,
   CustomAvatarSkin,
@@ -18,6 +19,8 @@ import {
   getPeerCustomSkin,
 } from './CustomAvatarSystem';
 import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
+
+const _bikeAttackPose = createAttackMotionPose();
 import { drawNameplateCanvas, getPixelAtlas } from './PixelTextures';
 import {
   animateWandVibration,
@@ -1888,10 +1891,11 @@ export class BikeVisual {
 
     const isSwinging = !isCollapsed && attackSide !== 0 && phase > 0;
     const isKicking = isSwinging && weapon === 0;
+    const atk = evaluateAttackMotion(isSwinging ? phase : 0, weapon, _bikeAttackPose);
 
     // Comical high-frequency vibration/buzz shake on AV棒 dome head while attacking!
     const wandBuzzing = weapon === 7 && isSwinging;
-    const buzzIntensity = wandBuzzing ? 0.65 + 0.65 * Math.sin(phase * Math.PI) : 0;
+    const buzzIntensity = wandBuzzing ? atk.buzzEnvelope : 0;
     if (this.hqHumanRig) {
       animateWandVibration(
         this.hqHumanRig.weapons.custom[7]?.left,
@@ -1967,32 +1971,29 @@ export class BikeVisual {
 
     if (!isSwinging) return;
 
-    const swing =
-      phase < 0.25
-        ? -phase * 4.0 * 0.6
-        : phase < 0.65
-          ? -0.6 + ((phase - 0.25) / 0.4) * 2.2
-          : 1.6 * (1 - (phase - 0.65) / 0.35);
+    const swing = atk.rideSwing;
+    const kick = atk.rideKick;
+    const wrist = atk.wristSnap * 0.24;
 
     if (attackSide === 1) {
       if (weapon === 0) {
-        this.leftLegPivot.rotation.z = -Math.max(0, swing) * 0.85;
+        this.leftLegPivot.rotation.z = -kick * 0.85;
         this.leftArmPivot.rotation.z = -swing * 1.15;
         this.leftArmPivot.rotation.y = swing * 0.55;
       } else {
-        this.leftArmPivot.rotation.z = -1.25 - swing * 0.55;
-        this.leftArmPivot.rotation.x = -0.35 + swing * 0.9;
-        this.leftArmPivot.rotation.y = swing * 0.7;
+        this.leftArmPivot.rotation.z = -1.25 - swing * 0.55 - wrist;
+        this.leftArmPivot.rotation.x = -0.35 + swing * 0.88 + atk.rideWeaponLift * 0.5;
+        this.leftArmPivot.rotation.y = swing * 0.68;
       }
     } else if (attackSide === 2) {
       if (weapon === 0) {
-        this.rightLegPivot.rotation.z = Math.max(0, swing) * 0.85;
+        this.rightLegPivot.rotation.z = kick * 0.85;
         this.rightArmPivot.rotation.z = swing * 1.15;
         this.rightArmPivot.rotation.y = -swing * 0.55;
       } else {
-        this.rightArmPivot.rotation.z = 1.25 + swing * 0.55;
-        this.rightArmPivot.rotation.x = -0.35 + swing * 0.9;
-        this.rightArmPivot.rotation.y = -swing * 0.7;
+        this.rightArmPivot.rotation.z = 1.25 + swing * 0.55 + wrist;
+        this.rightArmPivot.rotation.x = -0.35 + swing * 0.88 + atk.rideWeaponLift * 0.5;
+        this.rightArmPivot.rotation.y = -swing * 0.68;
       }
     }
   }

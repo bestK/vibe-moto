@@ -28,6 +28,13 @@ import {
   type WandStatusAnimState,
 } from './HqAssets';
 import { getHqAtlas } from './HqTextures';
+import {
+  computeFirstPersonFrame,
+  createAttackMotionPose,
+  createFirstPersonFrame,
+  evaluateAttackMotionFromTimer,
+} from './CombatMotionSystem';
+import { ON_FOOT_SWING_SEC } from './OnFootController';
 import { AVATAR_COUNT, getAvatarVersion } from './PixelAvatars';
 import { drawNameplateCanvas } from './PixelTextures';
 import type { WeaponType } from './types';
@@ -35,6 +42,99 @@ import { BLOCK_SPEC_BY_ID, BlockType } from './VoxelWorld';
 import { createZeldaToonMaterial } from './ZeldaToon';
 
 const _tmpHandScale = new THREE.Vector3();
+const _DOWN_Y = new THREE.Vector3(0, -1, 0);
+const _POS_Z = new THREE.Vector3(0, 0, 1);
+
+let _sharedSlashGeo: THREE.BufferGeometry | null = null;
+let _sharedSlashTex: THREE.CanvasTexture | null = null;
+
+/**
+ * Shared tapered Zelda-style crescent slash ribbon geometry & luminous trail texture.
+ * Sweeps ~145° in the XZ plane around local Y with razor-tapered ends and hot leading edge.
+ */
+function getSharedSlashResources(): { geo: THREE.BufferGeometry; tex: THREE.CanvasTexture } {
+  if (!_sharedSlashGeo) {
+    const segs = 24;
+    const innerBase = 0.62;
+    const outerBase = 1.24;
+    const startAngle = -Math.PI * 0.42;
+    const endAngle = Math.PI * 0.42;
+    const positions = new Float32Array((segs + 1) * 2 * 3);
+    const uvs = new Float32Array((segs + 1) * 2 * 2);
+    const indices: number[] = [];
+
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const a = startAngle + (endAngle - startAngle) * u;
+      // Taper crescent width smoothly to sharp tips at both ends, fullest toward the leading 72% edge
+      const taper = Math.sin(u * Math.PI);
+      const leadWeight = Math.pow(taper, 0.68) * (0.62 + 0.38 * u);
+      const halfSpan = (outerBase - innerBase) * 0.56 * leadWeight;
+      const midR = (innerBase + outerBase) * 0.5 + (1 - taper) * 0.08;
+      const rIn = midR - halfSpan;
+      const rOut = midR + halfSpan;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+
+      const vIdx = i * 2;
+      positions[vIdx * 3] = sa * rIn;
+      positions[vIdx * 3 + 1] = 0;
+      positions[vIdx * 3 + 2] = -ca * rIn;
+      uvs[vIdx * 2] = u;
+      uvs[vIdx * 2 + 1] = 0;
+
+      positions[(vIdx + 1) * 3] = sa * rOut;
+      positions[(vIdx + 1) * 3 + 1] = 0;
+      positions[(vIdx + 1) * 3 + 2] = -ca * rOut;
+      uvs[(vIdx + 1) * 2] = u;
+      uvs[(vIdx + 1) * 2 + 1] = 1;
+
+      if (i < segs) {
+        const a0 = vIdx;
+        const a1 = vIdx + 1;
+        const b0 = vIdx + 2;
+        const b1 = vIdx + 3;
+        indices.push(a0, a1, b1, a0, b1, b0);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    _sharedSlashGeo = geo;
+  }
+
+  if (!_sharedSlashTex) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 256, 64);
+      // Stylized BotW cel-shaded slash ribbon: crisp bright outer blade edge + rich colored trail body (pops in daylight!)
+      for (let x = 0; x < 256; x++) {
+        const u = x / 255;
+        const headFade = u < 0.86 ? Math.pow(u / 0.86, 1.15) : Math.max(0, 1 - (u - 0.86) / 0.14);
+        const grad = ctx.createLinearGradient(x, 64, x, 0);
+        grad.addColorStop(0.0, `rgba(255,255,255,0)`);
+        grad.addColorStop(0.24, `rgba(255,235,190,${(0.32 * headFade).toFixed(3)})`);
+        grad.addColorStop(0.62, `rgba(255,248,225,${(0.78 * headFade).toFixed(3)})`);
+        grad.addColorStop(0.86, `rgba(255,255,255,${(1.0 * headFade).toFixed(3)})`);
+        grad.addColorStop(0.95, `rgba(255,255,255,${(0.92 * headFade).toFixed(3)})`);
+        grad.addColorStop(1.0, `rgba(255,255,255,0)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, 0, 1, 64);
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _sharedSlashTex = tex;
+  }
+
+  return { geo: _sharedSlashGeo, tex: _sharedSlashTex };
+}
 
 function parseHex(hex: string): number {
   return Number.parseInt(hex.startsWith('#') ? hex.slice(1) : hex, 16) || 0xffffff;
@@ -152,10 +252,15 @@ export class PlayerCharacterVisual {
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
   private readonly fpHqArmGroup = new THREE.Group();
+  private readonly fpHqForearmGroup = new THREE.Group();
   private readonly fpHqSleeveMat: THREE.MeshStandardMaterial;
   private readonly fpHqCuffMat: THREE.MeshStandardMaterial;
   private readonly fpHqSkinMat: THREE.MeshStandardMaterial;
   private readonly fpHqGloveMat: THREE.MeshStandardMaterial;
+  private readonly slashMat3p: THREE.MeshBasicMaterial;
+  private readonly slashMat1p: THREE.MeshBasicMaterial;
+  private readonly slashMesh3p: THREE.Mesh;
+  private readonly slashMesh1p: THREE.Mesh;
   private readonly fpBatGroup = new THREE.Group();
   private readonly fpChainGroup = new THREE.Group();
   private readonly fpCustomGroups: Partial<Record<WeaponType, THREE.Group>> = {};
@@ -233,7 +338,15 @@ export class PlayerCharacterVisual {
     timeSec: 0,
   };
   private readonly wandEnv = createWandCollapseEnvelope();
+  private readonly attackPose = createAttackMotionPose();
+  private readonly fpFrame = createFirstPersonFrame();
   private readonly tmpHeadPos = new THREE.Vector3();
+  private readonly tmpWristPos = new THREE.Vector3();
+  private readonly tmpShoulderPos = new THREE.Vector3();
+  private readonly tmpArmDir = new THREE.Vector3();
+  private prevSwingTimer = 0;
+  private comboStep: 0 | 1 = 0;
+  private comboResetAt = 0;
 
   constructor() {
     const vMat = getSharedVertexColorMat();
@@ -375,23 +488,23 @@ export class PlayerCharacterVisual {
       rimPower: 2.4,
     });
 
-    const armDir = new THREE.Vector3(0.19, -0.18, 0.38).normalize();
-    const armQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), armDir);
-
-    const fpSleeveMesh = new THREE.Mesh(geos.fpHqSleeve, this.fpHqSleeveMat);
-    fpSleeveMesh.position.copy(armDir).multiplyScalar(0.28).add(new THREE.Vector3(0.02, -0.015, 0.03));
-    fpSleeveMesh.quaternion.copy(armQuat);
-    this.fpHqArmGroup.add(fpSleeveMesh);
+    // Sculpted HQ Forearm (wrist -> accent cuff -> sleeve) aligned along -Y from the wrist joint (0,0,0).
+    // Driven every frame by shoulder-anchored IK so the sleeve stays naturally rooted at the bottom-right shoulder
+    // while the gripping hand & weapon whip freely through diagonal slashes!
+    const fpWristMesh = new THREE.Mesh(geos.fpHqWrist, this.fpHqSkinMat);
+    fpWristMesh.position.set(0, -0.028, 0);
+    this.fpHqForearmGroup.add(fpWristMesh);
 
     const fpCuffMesh = new THREE.Mesh(geos.fpHqCuff, this.fpHqCuffMat);
-    fpCuffMesh.position.copy(armDir).multiplyScalar(0.075).add(new THREE.Vector3(0.02, -0.015, 0.03));
-    fpCuffMesh.quaternion.copy(armQuat);
-    this.fpHqArmGroup.add(fpCuffMesh);
+    fpCuffMesh.position.set(0, -0.074, 0);
+    this.fpHqForearmGroup.add(fpCuffMesh);
 
-    const fpWristMesh = new THREE.Mesh(geos.fpHqWrist, this.fpHqSkinMat);
-    fpWristMesh.position.copy(armDir).multiplyScalar(0.035).add(new THREE.Vector3(0.02, -0.01, 0.02));
-    fpWristMesh.quaternion.copy(armQuat);
-    this.fpHqArmGroup.add(fpWristMesh);
+    const fpSleeveMesh = new THREE.Mesh(geos.fpHqSleeve, this.fpHqSleeveMat);
+    fpSleeveMesh.position.set(0, -0.295, 0);
+    this.fpHqForearmGroup.add(fpSleeveMesh);
+
+    this.fpHqForearmGroup.visible = false;
+    this.fpHandGroup.add(this.fpHqForearmGroup);
 
     const fpPalmMesh = new THREE.Mesh(geos.fpHqPalm, this.fpHqSkinMat);
     fpPalmMesh.position.set(0.026, -0.005, 0.014);
@@ -420,6 +533,35 @@ export class PlayerCharacterVisual {
 
     this.fpHqArmGroup.visible = false;
     this.fpHandGroup.add(this.fpHqArmGroup);
+
+    // Stylized Zelda-style crescent slash ribbon VFX (shared geometry/texture, zero draw calls when idle)
+    const slashRes = getSharedSlashResources();
+    this.slashMat3p = new THREE.MeshBasicMaterial({
+      map: slashRes.tex,
+      color: 0xffd573,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.slashMesh3p = new THREE.Mesh(slashRes.geo, this.slashMat3p);
+    this.slashMesh3p.visible = false;
+    this.slashMesh3p.renderOrder = 6;
+    this.root.add(this.slashMesh3p);
+
+    this.slashMat1p = new THREE.MeshBasicMaterial({
+      map: slashRes.tex,
+      color: 0xffd573,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      depthTest: false,
+      side: THREE.DoubleSide,
+    });
+    this.slashMesh1p = new THREE.Mesh(slashRes.geo, this.slashMat1p);
+    this.slashMesh1p.visible = false;
+    this.slashMesh1p.renderOrder = 12;
+    this.fpHandGroup.add(this.slashMesh1p);
 
     this.fpBlockMat = new THREE.MeshLambertMaterial({ color: BLOCK_SPEC_BY_ID[3].particleHex });
     this.hqFpBlockMat = createZeldaToonMaterial({
@@ -649,6 +791,7 @@ export class PlayerCharacterVisual {
     this.heldBlockMesh.visible = !active;
     this.fpArmMesh.visible = !active;
     this.fpHqArmGroup.visible = active;
+    this.fpHqForearmGroup.visible = active;
     if (active) {
       this.fpHqSleeveMat.color.setHex(this.currentCharPalette.jacket);
       this.fpHqCuffMat.color.setHex(this.currentCharPalette.accent);
@@ -916,7 +1059,27 @@ export class PlayerCharacterVisual {
     const swing = Math.sin(walkPhase) * swingAmp * gMove;
     const strideDip = Math.abs(Math.sin(walkPhase));
     const bob = -strideDip * (0.045 + sprint * 0.045) * gMove;
-    const actionPunch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
+
+    // Auto-detect consecutive melee swings to alternate Forehand (0) <-> Backhand (1) 2-hit combo!
+    if (swingTimer > 0 && swingTimer > this.prevSwingTimer + 0.04) {
+      if (this.currentWeapon >= 1 && timeSec <= this.comboResetAt) {
+        this.comboStep = this.comboStep === 0 ? 1 : 0;
+      } else {
+        this.comboStep = 0;
+      }
+      this.comboResetAt = timeSec + 1.35;
+    } else if (swingTimer <= 0 && timeSec > this.comboResetAt) {
+      this.comboStep = 0;
+    }
+    this.prevSwingTimer = swingTimer;
+
+    const atk = evaluateAttackMotionFromTimer(
+      swingTimer,
+      ON_FOOT_SWING_SEC,
+      this.currentWeapon,
+      this.attackPose,
+      this.comboStep
+    );
 
     // Evaluate shared 3-phase collapse & 1s slow-shiver envelope
     const wEnv = evaluateWandCollapseEnvelope(
@@ -953,38 +1116,43 @@ export class PlayerCharacterVisual {
     const legGroundL = -swing + land * 0.26;
     const legGroundR = swing + land * 0.26;
 
-    const standBodyY = bob - sprint * 0.025 * gMove - land * 0.13 + apex * 0.04 * air;
+    const standBodyY = bob - sprint * 0.025 * gMove - land * 0.13 - atk.stanceDip * 0.045 * gWeight + apex * 0.04 * air;
     const standBodyRx =
       -(0.04 + sprint * 0.16) * gMove -
       land * 0.16 -
       air * (0.08 * apex + 0.06 * moveBlend - 0.08 * fall);
     this.bodyPivot.position.set(0, standBodyY, 0);
-    this.bodyPivot.rotation.set(standBodyRx, 0, 0);
-    this.upperMesh.rotation.set(0.32, 0, 0);
+    this.bodyPivot.rotation.set(
+      standBodyRx - atk.torsoPitch * 0.72,
+      (atk.hipsYaw + atk.torsoYaw * 0.78),
+      atk.torsoRoll * 0.52
+    );
+    this.upperMesh.rotation.set(0.32, atk.headCounterYaw * 0.42, 0);
     const vStretchY = Math.max(0.91, Math.min(1.06, 1 + this.takeoffBurst * 0.055 * air - land * 0.065));
     const vScaleXZ = 1 / Math.sqrt(vStretchY);
     this.bodyPivot.scale.set(vScaleXZ, vStretchY, vScaleXZ);
 
-    this.leftLegPivot.rotation.set(legGroundL * gWeight + legAirL * air, 0, 0);
-    this.rightLegPivot.rotation.set(legGroundR * gWeight + legAirR * air, 0, 0);
+    this.leftLegPivot.rotation.set((legGroundL + atk.stanceDip * 0.14) * gWeight + legAirL * air, 0, 0);
+    this.rightLegPivot.rotation.set((legGroundR + atk.stanceDip * 0.14) * gWeight + legAirR * air, 0, 0);
 
     const armRaiseAir = rise * 0.72 + apex * 0.65 + fall * 1.05;
     this.leftArmPivot.rotation.set(
-      (swing * (0.82 + sprint * 0.26) - land * 0.26) * gWeight +
+      (swing * (0.82 + sprint * 0.26) - land * 0.26 + atk.offArmFwd * 0.85) * gWeight +
         (armRaiseAir * 0.55 + flutter * 0.12 * fall) * air,
       0,
-      -(0.04 * gMove + sprint * 0.08 * gMove + air * (0.36 + 0.28 * fall) + land * 0.16)
+      -(0.04 * gMove + sprint * 0.08 * gMove + air * (0.36 + 0.28 * fall) + land * 0.16 + atk.offArmLift * 0.4)
     );
 
     const rightArmBaseX =
       (-swing * (0.68 + sprint * 0.22) + 0.34 - land * 0.24) * gWeight +
       (armRaiseAir * 0.48 - flutter * 0.12 * fall) * air;
     this.rightArmPivot.rotation.set(
-      rightArmBaseX + actionPunch * 1.1,
-      0,
-      (0.04 * gMove + sprint * 0.08 * gMove + air * (0.32 + 0.24 * fall)) * (1 - actionPunch * 0.7) +
+      rightArmBaseX * (1 - atk.active * 0.72) + atk.shoulderFwd * 0.96 + atk.shoulderLift * 0.34,
+      atk.shoulderCross * 0.52 + atk.forearmTwist * 0.28,
+      (0.04 * gMove + sprint * 0.08 * gMove + air * (0.32 + 0.24 * fall)) * (1 - atk.active * 0.7) +
         land * 0.14 -
-        actionPunch * 0.2
+        atk.shoulderCross * 0.52 +
+        atk.wristSnap * 0.2
     );
 
     // Apply 1s slow-shiver OR 3-phase organic limp-collapse onto Pixel Voxel / Custom Skin rig!
@@ -1093,8 +1261,27 @@ export class PlayerCharacterVisual {
         swingTimer,
         this.jumpAnimState,
         this.currentWeapon,
-        wEnv.active ? this.wandAnimState : undefined
+        wEnv.active ? this.wandAnimState : undefined,
+        this.comboStep
       );
+    }
+
+    // 3P stylized crescent slash arc VFX (sweeps cleanly across front chest plane on melee/punch strikes!)
+    const showSlash3p = !firstPerson && atk.slashAlpha > 0.015;
+    this.slashMesh3p.visible = showSlash3p;
+    if (showSlash3p) {
+      const sDir = atk.comboStep === 1 ? -1 : 1;
+      const sweepYaw = (0.72 - atk.slashSweep * 1.48) * sDir;
+      this.slashMesh3p.position.set(0, 1.02 - atk.stanceDip * 0.05, -0.22);
+      this.slashMesh3p.rotation.set(
+        0.18 + atk.torsoPitch * 0.4,
+        sweepYaw,
+        atk.slashTilt
+      );
+      const sScale = atk.slashScale * (0.84 + 0.24 * atk.slashSweep);
+      this.slashMesh3p.scale.set(sScale * sDir, sScale, sScale);
+      this.slashMat3p.color.setHex(atk.slashColor);
+      this.slashMat3p.opacity = atk.slashAlpha * 0.9;
     }
 
     // Update floating pinkish-white dizzy / tingle wave rings directly above the character's head
@@ -1142,132 +1329,197 @@ export class PlayerCharacterVisual {
         this.fpHandGroup.position.set(0, 0, 0);
         this.fpHandGroup.rotation.set(0, 0, 0);
       }
-      const fpBobX = Math.cos(walkPhase) * 0.025 * gMove;
-      const fpBobY = Math.abs(Math.sin(walkPhase)) * 0.03 * gMove;
+      const aspect =
+        typeof window !== 'undefined' && window.innerHeight > 0
+          ? window.innerWidth / window.innerHeight
+          : 16 / 9;
+      const frame = computeFirstPersonFrame(aspect, this.fpFrame);
+      const fx = frame.xScale;
+      const fy = frame.yOffset;
+      const fz = frame.zOffset;
+      const fs = frame.scale;
+      const fYaw = frame.yawBias;
+      const fRoll = frame.rollBias;
+      const atkPosXScale = 0.50 + 0.50 * fx;
+
+      const idleBreathY = Math.sin(timeSec * 2.15) * 0.0055 * (1 - gMove) * (1 - atk.active * 0.8);
+      const idleBreathX = Math.cos(timeSec * 1.1) * 0.003 * (1 - gMove) * (1 - atk.active * 0.8);
+      const fpBobX = (Math.cos(walkPhase) * 0.022 * gMove + idleBreathX) * (0.55 + 0.45 * fx);
+      const fpBobY = Math.abs(Math.sin(walkPhase)) * 0.028 * gMove - idleBreathY;
       const fpAirY = Math.max(-0.08, Math.min(0.07, -this.smoothVy * 0.0075)) * air - land * 0.065;
+
+      const fpSwingX = atk.fpPosX * atkPosXScale;
+      const fpSwingY = atk.fpPosY;
+      const fpSwingZ = atk.fpPosZ;
+
+      this.fpBlockMesh.scale.setScalar((hqActive ? 0.215 : 0.92) * fs);
       this.fpBlockMesh.position.set(
-        0.36 + fpBobX - actionPunch * 0.1,
-        -0.26 - fpBobY + fpAirY + actionPunch * 0.06,
-        -0.68 - actionPunch * 0.14
+        0.37 * fx + fpBobX + fpSwingX,
+        -0.27 + fy - fpBobY + fpAirY + fpSwingY,
+        -0.68 + fz + fpSwingZ
       );
       this.fpBlockMesh.rotation.set(
-        0.22 + actionPunch * 0.75 - fpAirY * 1.4,
-        0.55 - actionPunch * 0.45,
-        0.08
+        0.22 + atk.fpRotX - fpAirY * 1.4,
+        0.55 + fYaw + atk.fpRotY,
+        0.08 + fRoll + atk.fpRotZ
       );
-      let armAnchorX = 0.42 + fpBobX - actionPunch * 0.06;
-      let armAnchorY = -0.38 - fpBobY + fpAirY * 0.85;
-      let armAnchorZ = -0.52 - actionPunch * 0.1;
-      let hqArmX = this.fpBlockMesh.position.x + 0.06;
-      let hqArmY = this.fpBlockMesh.position.y - 0.095;
-      let hqArmZ = this.fpBlockMesh.position.z + 0.09;
-      let hqArmRx = 0.08 + actionPunch * 0.52 - fpAirY * 1.1;
-      let hqArmRy = 0.22 - actionPunch * 0.32;
-      let hqArmRz = 0.16;
+
+      let hqArmX = this.fpBlockMesh.position.x + 0.056 * fs;
+      let hqArmY = this.fpBlockMesh.position.y - 0.088 * fs;
+      let hqArmZ = this.fpBlockMesh.position.z + 0.088 * fs;
+      let hqArmRx = 0.08 + atk.fpRotX * 0.72 + atk.fpArmLagX - fpAirY * 1.1;
+      let hqArmRy = 0.22 + fYaw + atk.fpRotY * 0.78;
+      let hqArmRz = 0.16 + fRoll + atk.fpRotZ * 0.75 + atk.fpArmLagZ;
 
       if (this.fpBatGroup.visible) {
+        this.fpBatGroup.scale.setScalar(fs);
         this.fpBatGroup.position.set(
-          0.42 + fpBobX - actionPunch * 0.24,
-          -0.34 - fpBobY + fpAirY - actionPunch * 0.06,
-          -0.68 - actionPunch * 0.18
+          0.42 * fx + fpBobX + fpSwingX,
+          -0.35 + fy - fpBobY + fpAirY + fpSwingY,
+          -0.68 + fz + fpSwingZ
         );
         this.fpBatGroup.rotation.set(
-          -0.32 - actionPunch * 1.15 - fpAirY * 1.2,
-          0.25 + actionPunch * 0.72,
-          0.16 + actionPunch * 0.85
+          -0.32 + atk.fpRotX - fpAirY * 1.2,
+          0.25 + fYaw + atk.fpRotY,
+          0.14 + fRoll + atk.fpRotZ
         );
         hqArmX = this.fpBatGroup.position.x;
-        hqArmY = this.fpBatGroup.position.y - 0.01;
+        hqArmY = this.fpBatGroup.position.y - 0.01 * fs;
         hqArmZ = this.fpBatGroup.position.z;
         hqArmRx = this.fpBatGroup.rotation.x;
         hqArmRy = this.fpBatGroup.rotation.y;
         hqArmRz = this.fpBatGroup.rotation.z;
-        armAnchorX = hqArmX + 0.02;
-        armAnchorY = hqArmY + 0.04;
-        armAnchorZ = hqArmZ + 0.14;
       }
       if (this.fpChainGroup.visible) {
+        this.fpChainGroup.scale.setScalar(fs);
         this.fpChainGroup.position.set(
-          0.42 + fpBobX - actionPunch * 0.28,
-          -0.34 - fpBobY + fpAirY - actionPunch * 0.05,
-          -0.68 - actionPunch * 0.22
+          0.42 * fx + fpBobX + fpSwingX,
+          -0.35 + fy - fpBobY + fpAirY + fpSwingY,
+          -0.68 + fz + fpSwingZ
         );
         this.fpChainGroup.rotation.set(
-          -0.34 - actionPunch * 1.25 - fpAirY * 1.2,
-          0.22 + actionPunch * 0.85,
-          0.18 + actionPunch * 0.95
+          -0.34 + atk.fpRotX - fpAirY * 1.2,
+          0.22 + fYaw + atk.fpRotY,
+          0.16 + fRoll + atk.fpRotZ
         );
         hqArmX = this.fpChainGroup.position.x;
-        hqArmY = this.fpChainGroup.position.y - 0.01;
+        hqArmY = this.fpChainGroup.position.y - 0.01 * fs;
         hqArmZ = this.fpChainGroup.position.z;
         hqArmRx = this.fpChainGroup.rotation.x;
         hqArmRy = this.fpChainGroup.rotation.y;
         hqArmRz = this.fpChainGroup.rotation.z;
-        armAnchorX = hqArmX + 0.02;
-        armAnchorY = hqArmY + 0.04;
-        armAnchorZ = hqArmZ + 0.14;
       }
       const grp = this.fpCustomGroups[this.currentWeapon];
       if (grp?.visible) {
+        grp.scale.setScalar(fs);
         if (this.currentWeapon === 7) {
-          const buzzJitter = swingTimer > 0 ? Math.sin(timeSec * 155.0) * 0.008 * (0.4 + actionPunch) : 0;
+          const buzzJitter =
+            swingTimer > 0 ? Math.sin(timeSec * 155.0) * 0.008 * atk.buzzEnvelope : 0;
           grp.position.set(
-            0.34 + fpBobX - actionPunch * 0.22 + buzzJitter,
-            -0.34 - fpBobY + fpAirY - actionPunch * 0.04,
-            -0.68 - actionPunch * 0.18
+            0.35 * fx + fpBobX + fpSwingX + buzzJitter,
+            -0.35 + fy - fpBobY + fpAirY + fpSwingY,
+            -0.68 + fz + fpSwingZ
           );
           grp.rotation.set(
-            -0.22 - actionPunch * 1.05 - fpAirY * 1.15,
-            -0.46 + actionPunch * 0.62,
-            0.22 + actionPunch * 0.68 + buzzJitter * 3.0
+            -0.22 + atk.fpRotX - fpAirY * 1.15,
+            -0.46 + fYaw * 0.7 + atk.fpRotY,
+            0.2 + fRoll + atk.fpRotZ + buzzJitter * 3.0
           );
-          hqArmX = grp.position.x + 0.01;
-          hqArmY = grp.position.y - 0.01;
-          hqArmZ = grp.position.z + 0.01;
-          hqArmRx = -0.22 - actionPunch * 0.96 - fpAirY * 1.1;
-          hqArmRy = 0.06 + actionPunch * 0.48;
-          hqArmRz = 0.2 + actionPunch * 0.62 + buzzJitter * 2.2;
-          armAnchorX = hqArmX + 0.04;
-          armAnchorY = hqArmY + 0.04;
-          armAnchorZ = hqArmZ + 0.14;
+          hqArmX = grp.position.x + 0.01 * fs;
+          hqArmY = grp.position.y - 0.01 * fs;
+          hqArmZ = grp.position.z + 0.01 * fs;
+          hqArmRx = -0.22 + atk.fpRotX * 0.92 - fpAirY * 1.1;
+          hqArmRy = 0.06 + fYaw + atk.fpRotY * 0.85;
+          hqArmRz = 0.18 + fRoll + atk.fpRotZ * 0.92 + buzzJitter * 2.2;
         } else {
           grp.position.set(
-            0.42 + fpBobX - actionPunch * 0.24,
-            -0.34 - fpBobY + fpAirY - actionPunch * 0.06,
-            -0.68 - actionPunch * 0.18
+            0.42 * fx + fpBobX + fpSwingX,
+            -0.35 + fy - fpBobY + fpAirY + fpSwingY,
+            -0.68 + fz + fpSwingZ
           );
           grp.rotation.set(
-            -0.32 - actionPunch * 1.12 - fpAirY * 1.2,
-            0.25 + actionPunch * 0.72,
-            0.16 + actionPunch * 0.82
+            -0.32 + atk.fpRotX - fpAirY * 1.2,
+            0.25 + fYaw + atk.fpRotY,
+            0.14 + fRoll + atk.fpRotZ
           );
           hqArmX = grp.position.x;
-          hqArmY = grp.position.y - 0.01;
+          hqArmY = grp.position.y - 0.01 * fs;
           hqArmZ = grp.position.z;
           hqArmRx = grp.rotation.x;
           hqArmRy = grp.rotation.y;
           hqArmRz = grp.rotation.z;
-          armAnchorX = hqArmX + 0.02;
-          armAnchorY = hqArmY + 0.04;
-          armAnchorZ = hqArmZ + 0.14;
         }
       }
 
-      this.fpArmMesh.position.set(armAnchorX, armAnchorY, armAnchorZ);
-      this.fpArmMesh.rotation.set(
-        0.18 - actionPunch * 0.55 - fpAirY * 0.8,
-        -0.25 + actionPunch * 0.3,
-        0.1 + actionPunch * 0.35
+      // Apply gripping hand transform (glued cleanly to weapon handle / held block)
+      this.fpHqArmGroup.scale.setScalar(fs);
+      this.fpHqArmGroup.position.set(hqArmX, hqArmY, hqArmZ);
+      this.fpHqArmGroup.rotation.set(hqArmRx, hqArmRy, hqArmRz);
+
+      // Shoulder-Anchored Forearm IK: compute wrist socket in fpHandGroup space and aim forearm sleeve
+      // directly back toward the anatomical right-shoulder anchor! Kills the rigid horizontal-stick look!
+      this.tmpWristPos
+        .set(0.032 * fs, -0.008 * fs, 0.022 * fs)
+        .applyQuaternion(this.fpHqArmGroup.quaternion)
+        .add(this.fpHqArmGroup.position);
+      // Slight dynamic shoulder follow during deep slashes so the arm feels connected to the torso
+      this.tmpShoulderPos.set(
+        frame.shoulderX + fpSwingX * 0.22,
+        frame.shoulderY + fpSwingY * 0.16 - fpBobY * 0.35 + fpAirY * 0.45,
+        frame.shoulderZ + fpSwingZ * 0.15
       );
-      if (this.fpHqArmGroup.visible) {
-        this.fpHqArmGroup.position.set(hqArmX, hqArmY, hqArmZ);
-        this.fpHqArmGroup.rotation.set(hqArmRx, hqArmRy, hqArmRz);
+      this.tmpArmDir.subVectors(this.tmpShoulderPos, this.tmpWristPos);
+      const armDist = this.tmpArmDir.length();
+      if (armDist > 0.001) {
+        this.tmpArmDir.divideScalar(armDist);
+      } else {
+        this.tmpArmDir.set(0.4, -0.5, 0.76).normalize();
       }
+
+      if (this.fpHqForearmGroup.visible) {
+        this.fpHqForearmGroup.position.copy(this.tmpWristPos);
+        this.fpHqForearmGroup.quaternion.setFromUnitVectors(_DOWN_Y, this.tmpArmDir);
+        const stretchLen = Math.max(0.9, Math.min(1.55, armDist / (0.48 * fs)));
+        this.fpHqForearmGroup.scale.set(fs, fs * stretchLen, fs);
+      }
+
+      if (this.fpArmMesh.visible) {
+        // Pixel 1P arm shares the exact same shoulder-anchored IK alignment!
+        this.fpArmMesh.position
+          .copy(this.tmpWristPos)
+          .addScaledVector(this.tmpArmDir, 0.21 * fs);
+        this.fpArmMesh.quaternion.setFromUnitVectors(_POS_Z, this.tmpArmDir);
+        this.fpArmMesh.scale.set(fs, fs, fs * Math.max(0.9, Math.min(1.4, armDist / (0.46 * fs))));
+      }
+
+      // 1P stylized crescent slash flash right across the strike path
+      const showSlash1p = atk.slashAlpha > 0.015;
+      this.slashMesh1p.visible = showSlash1p;
+      if (showSlash1p) {
+        const sDir = atk.comboStep === 1 ? -1 : 1;
+        const sweepYaw = (0.55 - atk.slashSweep * 1.25) * sDir;
+        const sScale = atk.slashScale * (0.36 + 0.14 * fx) * fs * (0.86 + 0.22 * atk.slashSweep);
+        this.slashMesh1p.position.set(
+          0.02 * fx * sDir,
+          -0.06 + fy,
+          -0.78 + fz
+        );
+        this.slashMesh1p.rotation.set(
+          0.32,
+          sweepYaw,
+          atk.slashTilt * 1.05
+        );
+        this.slashMesh1p.scale.set(sScale * sDir, sScale, sScale);
+        this.slashMat1p.color.setHex(atk.slashColor);
+        this.slashMat1p.opacity = atk.slashAlpha * 0.72;
+      }
+    } else {
+      this.slashMesh1p.visible = false;
     }
 
     // High-frequency buzzing dome-head vibration for AV棒 (weapon 7) in 1P and 3P while swinging!
     const wandBuzzing = this.currentWeapon === 7 && swingTimer > 0;
-    const buzzIntensity = wandBuzzing ? 0.6 + 0.75 * actionPunch : 0;
+    const buzzIntensity = wandBuzzing ? atk.buzzEnvelope : 0;
     animateWandVibration(this.fpCustomGroups[7], firstPerson && wandBuzzing, timeSec, buzzIntensity);
     animateWandVibration(this.pixelCustomMeshes[7], !hqActive && wandBuzzing, timeSec, buzzIntensity);
     if (this.hqHumanRig) {
@@ -1289,6 +1541,8 @@ export class PlayerCharacterVisual {
     this.fpHqCuffMat.dispose();
     this.fpHqSkinMat.dispose();
     this.fpHqGloveMat.dispose();
+    this.slashMat3p.dispose();
+    this.slashMat1p.dispose();
     this.fpBlockMat.dispose();
     this.hqFpBlockMat.dispose();
     this.pixelWeaponMat.dispose();

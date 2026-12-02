@@ -10,6 +10,14 @@ import {
   createZeldaToonMaterial,
   type PbrSurfaceKind,
 } from './ZeldaToon';
+import {
+  createAttackMotionPose,
+  evaluateAttackMotion,
+  evaluateAttackMotionFromTimer,
+} from './CombatMotionSystem';
+import { ON_FOOT_SWING_SEC } from './OnFootController';
+
+const _hqAttackPose = createAttackMotionPose();
 
 export type HqAnimalKind = 'cow' | 'sheep' | 'dog' | 'boar' | 'goose';
 
@@ -2641,40 +2649,30 @@ export function poseHqHumanRiding(
   const tuck = Math.max(0, Math.min(1, speedTuck));
   const clampedLean = Math.max(-1, Math.min(1, lean));
 
+  const pose = evaluateAttackMotion(attackSide !== 0 ? attackPhase : 0, weapon, _hqAttackPose);
+
   let legSwingL = 0;
   let legSwingR = 0;
   let armAttackL = 0;
   let armAttackR = 0;
+  let elbowAttackL = 0;
+  let elbowAttackR = 0;
+  let wristAttackL = 0;
+  let wristAttackR = 0;
   let torsoTwistY = 0;
 
-  if (attackSide !== 0 && attackPhase > 0) {
-    // Expressive windup -> snap strike -> smooth follow-through arc
-    const sw =
-      attackPhase < 0.22
-        ? -(attackPhase / 0.22) * 0.58
-        : attackPhase < 0.62
-          ? -0.58 + ((attackPhase - 0.22) / 0.4) * 2.18
-          : 1.6 * (1 - (attackPhase - 0.62) / 0.38);
-
-    const weaponAmp =
-      weapon === 2 || weapon === 5
-        ? 1.18
-        : weapon === 3 || weapon === 6
-          ? 1.24
-          : weapon === 7
-            ? 1.18
-            : weapon >= 1
-              ? 1.12
-              : 1.0;
-    if (attackSide === 1) {
-      armAttackL = sw * weaponAmp;
-      torsoTwistY = sw * 0.22;
-      if (weapon === 0) legSwingL = Math.max(0, sw);
-    } else if (attackSide === 2) {
-      armAttackR = sw * weaponAmp;
-      torsoTwistY = -sw * 0.22;
-      if (weapon === 0) legSwingR = Math.max(0, sw);
-    }
+  if (attackSide === 1 && pose.active > 0) {
+    armAttackL = pose.rideSwing;
+    legSwingL = pose.rideKick;
+    elbowAttackL = pose.elbowDelta;
+    wristAttackL = pose.wristSnap;
+    torsoTwistY = pose.torsoYaw * 0.65;
+  } else if (attackSide === 2 && pose.active > 0) {
+    armAttackR = pose.rideSwing;
+    legSwingR = pose.rideKick;
+    elbowAttackR = pose.elbowDelta;
+    wristAttackR = pose.wristSnap;
+    torsoTwistY = -pose.torsoYaw * 0.65;
   }
 
   // Torso leans forward into speed tuck & subtly into turns; head stays level scanning the road ahead
@@ -2682,14 +2680,14 @@ export function poseHqHumanRiding(
   applyBoneEulerDelta(
     rig,
     'Torso',
-    0.34 + tuck * 0.25,
+    0.34 + tuck * 0.25 + pose.torsoPitch * 0.35,
     torsoTwistY * 0.6,
     -clampedLean * 0.16
   );
   applyBoneEulerDelta(
     rig,
     'Chest',
-    0.16 + tuck * 0.15,
+    0.16 + tuck * 0.15 + pose.torsoPitch * 0.25,
     torsoTwistY * 0.45,
     -clampedLean * 0.1
   );
@@ -2713,8 +2711,7 @@ export function poseHqHumanRiding(
   applyBoneEulerDelta(rig, 'Foot.R', 0, 0, 0);
 
   // BOTH hands symmetrically gripping the handlebars (-rz swings L forward, +rz swings R forward)
-  const weaponPitchLift =
-    weapon === 2 || weapon === 5 ? 0.28 : weapon === 7 ? 0.24 : weapon >= 1 ? 0.2 : 0.0;
+  const weaponPitchLift = pose.rideWeaponLift;
   const strikeL = Math.max(0, armAttackL);
   const strikeR = Math.max(0, armAttackR);
   applyBoneEulerDelta(
@@ -2728,8 +2725,8 @@ export function poseHqHumanRiding(
     rig,
     'LowerArm.L',
     0,
-    0,
-    -0.28 + strikeL * 0.22
+    attackSide === 1 ? -pose.forearmTwist * 0.55 : 0,
+    Math.min(-0.04, -0.28 - elbowAttackL * 0.36 + strikeL * 0.14)
   );
 
   applyBoneEulerDelta(
@@ -2743,14 +2740,20 @@ export function poseHqHumanRiding(
     rig,
     'LowerArm.R',
     0,
-    0,
-    0.28 - strikeR * 0.22
+    attackSide === 2 ? pose.forearmTwist * 0.55 : 0,
+    Math.max(0.04, 0.28 + elbowAttackR * 0.36 - strikeR * 0.14)
   );
   // Keep right-hand melee weapon angled cleanly upright-outward beside the bike when idle,
-  // and straighten wrist naturally into the strike arc on attack!
+  // and whip wrist organically into the strike arc on attack!
   const rideIdleWeaponR = weapon >= 1 && attackSide !== 1 ? Math.max(0, 1 - strikeR) : 0;
-  applyBoneEulerDelta(rig, 'Hand.R', 0, rideIdleWeaponR * 0.68, -rideIdleWeaponR * 0.14);
-  applyBoneEulerDelta(rig, 'Hand.L', 0, 0, 0);
+  applyBoneEulerDelta(
+    rig,
+    'Hand.R',
+    0,
+    rideIdleWeaponR * 0.68,
+    -rideIdleWeaponR * 0.14 + wristAttackR * 0.68
+  );
+  applyBoneEulerDelta(rig, 'Hand.L', 0, 0, -wristAttackL * 0.68);
 
   // Keep hips settled cleanly on the saddle (apply meter-scale offset on model, NOT hips bone which inherits ~95x armature scale!)
   const hips = rig.bones['hips'];
@@ -2800,7 +2803,8 @@ export function poseHqHumanWalking(
   swingTimer: number,
   jump?: HqJumpAnimState,
   weapon = 0,
-  wand?: WandStatusAnimState
+  wand?: WandStatusAnimState,
+  comboStep: 0 | 1 = 0
 ): void {
   const air = jump ? clamp01(jump.airBlend) : 0;
   const groundedWeight = 1 - air;
@@ -2820,7 +2824,19 @@ export function poseHqHumanWalking(
   const gMove = moveBlend * groundedWeight;
   const gSprint = sprint * gMove;
   const runFactor = Math.min(1.2, moveSpeed / 7.5);
-  const punch = swingTimer > 0 ? Math.sin((Math.min(0.24, swingTimer) / 0.24) * Math.PI) : 0;
+  // Unified 4-phase biomechanical attack pose shared across every character rig & weapon archetype
+  const atk = evaluateAttackMotionFromTimer(
+    swingTimer,
+    ON_FOOT_SWING_SEC,
+    weapon,
+    _hqAttackPose,
+    comboStep
+  );
+  const punch = Math.min(1, atk.strike + atk.follow * 0.35);
+  const swingActive = atk.active;
+  const torsoSwingYaw = atk.torsoYaw;
+  const torsoSwingPitch = atk.torsoPitch;
+  const torsoSwingRoll = atk.torsoRoll;
 
   // Gait phase per leg: sin(p) = +1 at forward heel-strike, cos(p) = +1 at mid-swing,
   // sin(p) = -1 at rear toe-off, cos(p) = -1 at mid-stance.
@@ -2848,12 +2864,12 @@ export function poseHqHumanWalking(
 
   // --- 1. HIPS / PELVIS ---
   // Local Y is world +Y: +ry twists pelvis LEFT (advancing Right hip forward when Right leg leads, strideBase > 0).
-  const hipsPitchGround = 0.01 * gMove + 0.03 * gSprint + land * 0.14;
-  const hipsYawGround = strideBase * lerpNum(0.08, 0.13, sprint);
+  const hipsPitchGround = 0.01 * gMove + 0.03 * gSprint + land * 0.14 + atk.stanceDip * 0.08 * groundedWeight;
+  const hipsYawGround = strideBase * lerpNum(0.08, 0.13, sprint) + atk.hipsYaw;
   const hipsRollGround = Math.cos(walkPhase) * lerpNum(0.03, 0.042, sprint) * gMove + idleShift;
   const hipsPitchAir =
     0.04 * runFactor + 0.04 * apex - 0.08 * takeoff * (1 - runFactor * 0.4) - 0.09 * fall;
-  const hipsYawAir = lead * (0.12 * (0.35 + 0.65 * runFactor) * (rise * 0.85 + apex * 0.65) - 0.05 * fall);
+  const hipsYawAir = lead * (0.12 * (0.35 + 0.65 * runFactor) * (rise * 0.85 + apex * 0.65) - 0.05 * fall) + atk.hipsYaw * 0.6;
   const hipsRollAir = lead * (0.07 * rise + 0.05 * apex) + flutterB * 0.03 * (apex + fall);
   applyBoneEulerDelta(
     rig,
@@ -2875,32 +2891,32 @@ export function poseHqHumanWalking(
   applyBoneEulerDelta(
     rig,
     'Abdomen',
-    lerpNum(abdRxGround, abdRxAir, air),
-    lerpNum(-counterTwist * 0.30 + punch * 0.08, -lead * 0.06 * rise + punch * 0.08, air),
+    lerpNum(abdRxGround, abdRxAir, air) + torsoSwingPitch * 0.35,
+    lerpNum(-counterTwist * 0.30 + torsoSwingYaw * 0.32, -lead * 0.06 * rise + torsoSwingYaw * 0.32, air),
     lerpNum(-sway * 0.45 - idleShift * 0.45, -lead * 0.025 * rise, air)
   );
 
-  const torsoRxWalk = 0.015 + gMove * 0.025 + gSprint * 0.075 + breath * 0.5 + land * 0.18;
-  const torsoRxAir = 0.03 + runFactor * 0.10 - takeoff * 0.10 + apex * 0.06 - fall * 0.10;
-  const torsoRyWalk = -counterTwist * 0.42 + punch * 0.15;
-  const torsoRyAir = -lead * (0.14 * rise + 0.10 * apex) + punch * 0.15;
+  const torsoRxWalk = 0.015 + gMove * 0.025 + gSprint * 0.075 + breath * 0.5 + land * 0.18 + torsoSwingPitch * 0.45;
+  const torsoRxAir = 0.03 + runFactor * 0.10 - takeoff * 0.10 + apex * 0.06 - fall * 0.10 + torsoSwingPitch * 0.45;
+  const torsoRyWalk = -counterTwist * 0.42 + torsoSwingYaw * 0.48;
+  const torsoRyAir = -lead * (0.14 * rise + 0.10 * apex) + torsoSwingYaw * 0.48;
   const torsoRzAir = -lead * 0.05 * (rise + apex * 0.5) - flutterB * 0.035 * fall;
   applyBoneEulerDelta(
     rig,
     'Torso',
     lerpNum(torsoRxWalk, torsoRxAir, air),
     lerpNum(torsoRyWalk, torsoRyAir, air),
-    lerpNum(-sway * 0.40, torsoRzAir, air)
+    lerpNum(-sway * 0.40, torsoRzAir, air) + torsoSwingRoll * 0.55
   );
 
-  const chestRxWalk = 0.01 + gMove * 0.015 + gSprint * 0.055 + breath * 0.8 + land * 0.12;
-  const chestRxAir = -0.10 * rise + 0.03 * apex - 0.08 * fall;
+  const chestRxWalk = 0.01 + gMove * 0.015 + gSprint * 0.055 + breath * 0.8 + land * 0.12 + torsoSwingPitch * 0.25;
+  const chestRxAir = -0.10 * rise + 0.03 * apex - 0.08 * fall + torsoSwingPitch * 0.25;
   applyBoneEulerDelta(
     rig,
     'Chest',
     lerpNum(chestRxWalk, chestRxAir, air),
-    lerpNum(-counterTwist * 0.28 + punch * 0.12, -lead * 0.09 * rise + punch * 0.12, air),
-    lerpNum(-sway * 0.15, -torsoRzAir * 0.45, air)
+    lerpNum(-counterTwist * 0.28 + torsoSwingYaw * 0.42, -lead * 0.09 * rise + torsoSwingYaw * 0.42, air),
+    lerpNum(-sway * 0.15, -torsoRzAir * 0.45, air) + torsoSwingRoll * 0.45
   );
 
   // Neck + Head cancel spine forward pitch and net chest yaw so gaze stays rock-steady on the horizon
@@ -2910,7 +2926,7 @@ export function poseHqHumanWalking(
     rig,
     'Neck',
     lerpNum(neckRxGround, neckRxAir, air),
-    lerpNum(-netChestYawGround * 0.42, lead * 0.04 * rise, air),
+    lerpNum(-netChestYawGround * 0.42 + atk.headCounterYaw * 0.42, lead * 0.04 * rise + atk.headCounterYaw * 0.42, air),
     0
   );
 
@@ -2920,7 +2936,7 @@ export function poseHqHumanWalking(
     rig,
     'Head',
     lerpNum(headRxWalk, headRxAir, air),
-    lerpNum(-netChestYawGround * 0.58 - punch * 0.1, lead * 0.10 * rise - punch * 0.1, air),
+    lerpNum(-netChestYawGround * 0.58 + atk.headCounterYaw * 0.58, lead * 0.10 * rise + atk.headCounterYaw * 0.58, air),
     lerpNum(sway * 0.45, -lead * 0.04 * apex, air)
   );
 
@@ -2946,11 +2962,12 @@ export function poseHqHumanWalking(
 
   const swingKneeL = Math.pow(Math.max(0, Math.cos(pL + 0.30)), 1.45) * swingKneeAmp * gMove;
   const stanceKneeL = Math.pow(Math.max(0, Math.sin(pL - 0.55)), 1.6) * stanceKneeAmp * gMove;
-  const kneeGroundL = baseKnee + swingKneeL + stanceKneeL + land * 1.05;
+  const atkKneeDip = atk.stanceDip * 0.16 * groundedWeight;
+  const kneeGroundL = baseKnee + swingKneeL + stanceKneeL + land * 1.05 + atkKneeDip;
 
   const swingKneeR = Math.pow(Math.max(0, Math.cos(pR + 0.30)), 1.45) * swingKneeAmp * gMove;
   const stanceKneeR = Math.pow(Math.max(0, Math.sin(pR - 0.55)), 1.6) * stanceKneeAmp * gMove;
-  const kneeGroundR = baseKnee + swingKneeR + stanceKneeR + land * 1.05;
+  const kneeGroundR = baseKnee + swingKneeR + stanceKneeR + land * 1.05 + atkKneeDip;
 
   // Ankle articulation: crisp toe-off push & subtle heel-strike dorsiflexion
   const toeOffAmp = lerpNum(0.26, 0.46, sprint);
@@ -3032,11 +3049,12 @@ export function poseHqHumanWalking(
   // Grounded arms: relaxed natural walk pendulum -> athletic bent-arm runner pump (hands stay strictly on own side!)
   const armSwingAmp = lerpNum(0.46, 0.78, sprint);
   const armLiftGroundL =
-    0.04 + gMove * 0.03 + gSprint * 0.08 + Math.abs(strideBase) * lerpNum(0.02, 0.05, sprint) + land * 0.38 + breath * 1.1;
+    0.04 + gMove * 0.03 + gSprint * 0.08 + Math.abs(strideBase) * lerpNum(0.02, 0.05, sprint) + land * 0.38 + breath * 1.1 + atk.offArmLift;
   const armLiftGroundR =
     0.04 + gMove * 0.03 + gSprint * 0.08 + Math.abs(strideBase) * lerpNum(0.02, 0.05, sprint) + land * 0.38 + breath * 1.1;
 
-  const armFwdGroundL = strideBase * armSwingAmp + gSprint * 0.07 - land * 0.42 - punch * 0.14;
+  const armFwdGroundL =
+    strideBase * armSwingAmp + gSprint * 0.07 - land * 0.42 + atk.offArmFwd;
   const armFwdGroundR = -strideBase * armSwingAmp + 0.03 + gSprint * 0.07 - land * 0.42;
 
   // Restrained inward swing so forearms never cross centerline or clip chest/face
@@ -3066,39 +3084,46 @@ export function poseHqHumanWalking(
   applyBoneEulerDelta(rig, 'Hand.L', 0, 0, strideBase * lerpNum(0.06, 0.12, sprint) * groundedWeight);
 
   const hasMeleeWeapon = weapon >= 1;
-  const readyLift = hasMeleeWeapon ? 0.18 + gSprint * 0.06 : 0;
-  const readyFwd = hasMeleeWeapon ? 0.22 - gSprint * 0.10 : 0;
-  const swingBoost = hasMeleeWeapon ? 1.25 : 1.0;
+  const readyLift = hasMeleeWeapon ? 0.22 + gSprint * 0.06 : 0;
+  const readyFwd = hasMeleeWeapon ? 0.24 - gSprint * 0.08 : 0;
 
-  const weaponArmFwdR = hasMeleeWeapon
-    ? finalArmFwdR * lerpNum(0.55, 0.38, sprint) * (1 - punch * 0.65) + readyFwd + punch * 1.12 * swingBoost
-    : finalArmFwdR * (1 - punch * 0.65) + punch * 1.12;
-  const weaponElbowR = hasMeleeWeapon
-    ? lerpNum(finalElbowR * 0.55 + 0.38, 0.88 + Math.max(0, -strideBase) * 0.22, gSprint) + punch * 0.38
-    : finalElbowR + punch * 0.38;
+  // Unified 3P attack kinematics from CombatMotionSystem:
+  // windup cocks arm & bends elbow -> strike extends arm forward/across -> follow-through & curved return
+  const baseArmFwdR = hasMeleeWeapon
+    ? finalArmFwdR * lerpNum(0.55, 0.38, sprint) * (1 - swingActive * 0.75) + readyFwd
+    : finalArmFwdR * (1 - swingActive * 0.75);
+  const weaponArmFwdR = baseArmFwdR + atk.shoulderFwd;
+
+  const baseArmLiftR = finalArmLiftR * (1 - swingActive * 0.55) + readyLift;
+  const weaponArmLiftR = baseArmLiftR + atk.shoulderLift;
+
+  const baseElbowR = hasMeleeWeapon
+    ? lerpNum(finalElbowR * 0.55 + 0.42, 0.88 + Math.max(0, -strideBase) * 0.22, gSprint)
+    : finalElbowR;
+  const weaponElbowR = Math.max(0.08, baseElbowR + atk.elbowDelta);
 
   applyBoneEulerDelta(
     rig,
     'UpperArm.R',
-    -1.28 + finalArmLiftR * (1 - punch * 0.45) + readyLift + punch * 0.32 * swingBoost,
-    (hasMeleeWeapon ? 0.03 * gSprint : armCrossR) + punch * (hasMeleeWeapon ? 0.28 : 0.12),
+    -1.28 + weaponArmLiftR,
+    (hasMeleeWeapon ? 0.03 * gSprint : armCrossR) + atk.shoulderCross,
     weaponArmFwdR
   );
   applyBoneEulerDelta(
     rig,
     'LowerArm.R',
     hasMeleeWeapon ? 0 : -(0.02 * gMove + 0.05 * gSprint),
-    hasMeleeWeapon ? (0.52 + gSprint * 0.18) * (1 - punch * 0.35) : 0,
+    hasMeleeWeapon ? (0.50 + gSprint * 0.16) * (1 - atk.strike * 0.30) + atk.forearmTwist : atk.forearmTwist * 0.45,
     weaponElbowR
   );
   applyBoneEulerDelta(
     rig,
     'Hand.R',
     0,
-    hasMeleeWeapon ? (0.30 + gSprint * 0.10) * (1 - punch * 0.4) : 0,
+    hasMeleeWeapon ? (0.28 + gSprint * 0.10) * (1 - atk.strike * 0.40) : 0,
     hasMeleeWeapon
-      ? -0.20 - gSprint * 0.08 + punch * 0.45
-      : -strideBase * lerpNum(0.06, 0.12, sprint) * groundedWeight
+      ? -0.18 - gSprint * 0.06 + atk.wristSnap
+      : -strideBase * lerpNum(0.06, 0.12, sprint) * groundedWeight + atk.wristSnap * 0.55
   );
 
   // Expressive finger grip: relaxed hands walking -> athletic runner fists sprinting -> 100% locked on weapon
@@ -3121,8 +3146,9 @@ export function poseHqHumanWalking(
   const walkBob = (-0.010 - strideDip * 0.050) * gMove * (1 - sprint);
   const sprintBounce = (-0.026 - strideDip * 0.086) * gSprint;
   const landDip = -land * 0.145;
+  const atkStanceDrop = -atk.stanceDip * 0.038 * groundedWeight;
   const apexFloat = apex * 0.06 * air;
-  rig.model.position.set(0, walkBob + sprintBounce + landDip + apexFloat, 0);
+  rig.model.position.set(0, walkBob + sprintBounce + landDip + atkStanceDrop + apexFloat, 0);
   rig.model.rotation.set(0, Math.PI, 0);
 
   // Keep grounded walk/sprint strictly rigid (no rubber-balloon squash/stretch on every step!)
