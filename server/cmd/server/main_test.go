@@ -787,7 +787,7 @@ func TestNewGarageWeaponPurchases(t *testing.T) {
 				t.Fatalf("state: %v", state)
 			}
 			weapons := state["garage"].(map[string]any)["unlockedWeapons"].([]any)
-			want := []int{0, 1, 2, 7, tc.id}
+			want := []int{0, 1, 2, tc.id}
 			if len(weapons) != len(want) {
 				t.Fatalf("weapons: %v", weapons)
 			}
@@ -797,6 +797,57 @@ func TestNewGarageWeaponPurchases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWandRequires5000CoinsAndStripsLegacyDefault(t *testing.T) {
+	ts, accounts, _, _ := setupTestServer(t)
+	resp, reg := doJSON(t, http.MethodPost, ts.URL+"/api/auth/register", "", map[string]any{
+		"username": "wandbuyer", "password": "pass1234", "displayName": "Rider",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("register: %v", reg)
+	}
+	token := reg["token"].(string)
+	accID := reg["account"].(map[string]any)["id"].(string)
+
+	// Legacy v0 garage containing free default weapon 7 should strip 7 on clone
+	legacy := auth.CloneGarageData(auth.GarageData{
+		Version:         0,
+		UnlockedWeapons: []int{0, 1, 2, 7},
+	})
+	for _, w := range legacy.UnlockedWeapons {
+		if w == 7 {
+			t.Fatalf("legacy default weapon 7 should be stripped, got %v", legacy.UnlockedWeapons)
+		}
+	}
+
+	// Buying weapon 7 with 500 starting coins must fail
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/economy/garage/weapon", token, map[string]any{"weaponId": 7})
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("expected insufficient coins when buying weapon 7 with 500 coins")
+	}
+
+	// Grant 5000 coins -> purchase weapon 7 succeeds and deducts 5000
+	if err := accounts.WithAccount(accID, func(acc *auth.Account) error {
+		acc.Coins = 5200
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, bought := doJSON(t, http.MethodPost, ts.URL+"/api/economy/garage/weapon", token, map[string]any{"weaponId": 7})
+	if resp.StatusCode != http.StatusOK || int(bought["coins"].(float64)) != 200 {
+		t.Fatalf("wand purchase failed: status=%d body=%+v", resp.StatusCode, bought)
+	}
+	weapons := bought["garage"].(map[string]any)["unlockedWeapons"].([]any)
+	want := []int{0, 1, 2, 7}
+	if len(weapons) != len(want) {
+		t.Fatalf("weapons after wand purchase: %v", weapons)
+	}
+	for i, id := range want {
+		if int(weapons[i].(float64)) != id {
+			t.Fatalf("weapons after wand purchase: %v", weapons)
+		}
 	}
 }
 
@@ -1017,7 +1068,7 @@ func TestFingerprintGuestPersistenceAndMigration(t *testing.T) {
 	}
 	_, migratedState := doJSON(t, http.MethodGet, ts.URL+"/api/economy/state", token, nil)
 	weapons := migratedState["garage"].(map[string]any)["unlockedWeapons"].([]any)
-	wantWeapons := []int{0, 1, 2, 5, 7, 8, 9, 10}
+	wantWeapons := []int{0, 1, 2, 5, 8, 9, 10}
 	if len(weapons) != len(wantWeapons) {
 		t.Fatalf("migrated weapons: %v", weapons)
 	}

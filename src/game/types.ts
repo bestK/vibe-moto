@@ -101,7 +101,7 @@ export const WEAPONS: readonly WeaponSpec[] = [
   { id: 4, code: 'PAN', damage: 42, reach: 2.95, knockback: 14.0, cooldown: 0.42, duration: 0.28, unlockPrice: 320, bonusNitro: 6 },
   { id: 5, code: 'SCALLION', damage: 28, reach: 4.15, knockback: 10.5, cooldown: 0.31, duration: 0.24, unlockPrice: 180 },
   { id: 6, code: 'DELIVERY', damage: 52, reach: 3.35, knockback: 17.5, cooldown: 0.62, duration: 0.36, unlockPrice: 420 },
-  { id: 7, code: 'WAND', damage: 0, reach: 3.35, knockback: 4.5, cooldown: 0.34, duration: 0.26 },
+  { id: 7, code: 'WAND', damage: 0, reach: 3.35, knockback: 4.5, cooldown: 0.34, duration: 0.26, unlockPrice: 5000 },
   { id: 8, code: 'FEATHER_DUSTER', damage: 24, reach: 3.55, knockback: 8.5, cooldown: 0.26, duration: 0.21, unlockPrice: 160 },
   { id: 9, code: 'SOUP_LADLE', damage: 40, reach: 3.25, knockback: 15.5, cooldown: 0.43, duration: 0.29, unlockPrice: 280 },
   { id: PALM_FAN_WEAPON_ID, code: 'PALM_FAN', damage: 27, reach: 3.45, knockback: 17.5, cooldown: 0.43, duration: 0.30, unlockPrice: 240 },

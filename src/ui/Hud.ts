@@ -632,7 +632,7 @@ export class Hud {
   private readonly itemTrayEl: HTMLDivElement;
   private readonly itemSlots: ItemSlotRefs[] = [];
   private readonly weaponChips: HTMLButtonElement[] = [];
-  private unlockedWeapons: WeaponType[] = [0, 1, 2, 7];
+  private unlockedWeapons: WeaponType[] = [0, 1, 2];
   private readonly weaponCycleBtnEl: HTMLButtonElement;
   private readonly weaponCycleIconEl: HTMLSpanElement;
 
@@ -5872,12 +5872,12 @@ export class Hud {
 
   setUnlockedWeapons(weapons: readonly WeaponType[]): void {
     const valid = weapons.filter((w) => w >= 0 && w < WEAPONS.length);
-    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2, 7];
+    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2];
     this.syncVisibleWeaponChips(this.lastWeapon);
   }
 
   private getNextUnlockedWeapon(): WeaponType {
-    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2, 7] as WeaponType[]);
+    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2] as WeaponType[]);
     const idx = pool.indexOf(this.lastWeapon);
     return pool[(idx + 1) % pool.length];
   }

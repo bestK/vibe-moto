@@ -26,6 +26,8 @@ import {
 import { ITEM_ICON_MAP, WEAPON_ICON_MAP, getPixelIconSvg, type PixelIconId } from './PixelIcons';
 
 export type EconomyTab = 'shop' | 'garage' | 'market' | 'bag' | 'blueprints';
+type VisibleEconomyTab = 'shop' | 'market' | 'bag' | 'blueprints';
+type ShopCategory = 'all' | 'weapons' | 'mods' | 'gear' | 'blocks';
 
 export interface BlueprintSelectionInfo {
   pos1: { gx: number; gy: number; gz: number } | null;
@@ -72,12 +74,13 @@ export class EconomyModal {
   private readonly overlayEl: HTMLDivElement;
   private readonly coinPillEl: HTMLSpanElement;
   private readonly shieldPillEl: HTMLSpanElement;
-  private readonly tabBtns: Record<EconomyTab, HTMLButtonElement>;
+  private readonly tabBtns: Record<VisibleEconomyTab, HTMLButtonElement>;
   private readonly errorEl: HTMLDivElement;
   private readonly bodyEl: HTMLDivElement;
 
   private modalOpen = false;
-  private activeTab: EconomyTab = 'shop';
+  private activeTab: VisibleEconomyTab = 'shop';
+  private shopCategory: ShopCategory = 'all';
   private busy = false;
   private state: EconomyState = createDefaultEconomyState();
   private garageState: GarageState = createDefaultGarageState();
@@ -191,14 +194,14 @@ export class EconomyModal {
     statusWrap.append(this.coinPillEl, this.shieldPillEl, closeBtn);
     head.append(titleWrap, statusWrap);
 
-    // 5-Tab Bar
+    // 4-Tab Bar (Shop is flattened with inline type categories; no separate Garage subpage)
     const tabBar = document.createElement('div');
     tabBar.className = 'vm-eco-tabs';
     tabBar.style.display = 'grid';
-    tabBar.style.gridTemplateColumns = 'repeat(5, minmax(0, 1fr))';
+    tabBar.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
     tabBar.style.gap = '6px';
 
-    const makeTab = (id: EconomyTab, label: string): HTMLButtonElement => {
+    const makeTab = (id: VisibleEconomyTab, label: string): HTMLButtonElement => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'vm-home-btn';
@@ -217,7 +220,6 @@ export class EconomyModal {
 
     this.tabBtns = {
       shop: makeTab('shop', '商店'),
-      garage: makeTab('garage', '改装'),
       market: makeTab('market', '交易行'),
       bag: makeTab('bag', '道具袋'),
       blueprints: makeTab('blueprints', '蓝图'),
@@ -242,7 +244,12 @@ export class EconomyModal {
   }
 
   open(initialTab: EconomyTab = 'shop'): void {
-    this.activeTab = initialTab;
+    if (initialTab === 'garage') {
+      this.activeTab = 'shop';
+      this.shopCategory = 'mods';
+    } else {
+      this.activeTab = initialTab;
+    }
     if (!this.modalOpen) {
       this.modalOpen = true;
       this.overlayEl.classList.add('is-open');
@@ -309,7 +316,7 @@ export class EconomyModal {
     this.overlayEl.remove();
   }
 
-  private switchTab(tab: EconomyTab): void {
+  private switchTab(tab: VisibleEconomyTab): void {
     this.activeTab = tab;
     this.setError(null);
     this.updateTabHighlight();
@@ -320,7 +327,7 @@ export class EconomyModal {
   }
 
   private updateTabHighlight(): void {
-    const keys: EconomyTab[] = ['shop', 'garage', 'market', 'bag', 'blueprints'];
+    const keys: VisibleEconomyTab[] = ['shop', 'market', 'bag', 'blueprints'];
     for (const k of keys) {
       const btn = this.tabBtns[k];
       if (k === this.activeTab) {
@@ -394,8 +401,6 @@ export class EconomyModal {
     this.bodyEl.textContent = '';
     if (this.activeTab === 'shop') {
       this.renderShopTab();
-    } else if (this.activeTab === 'garage') {
-      this.renderGarageTab();
     } else if (this.activeTab === 'market') {
       this.renderMarketTab();
     } else if (this.activeTab === 'bag') {
@@ -406,14 +411,15 @@ export class EconomyModal {
   }
 
   // -------------------------------------------------------------------------
-  // TAB 1: WORLD SHOP (Square Inventory Tile Grid)
+  // TAB 1: WORLD SHOP (Flat Type-Categorized Shop: Weapons / Mods / Gear / Materials)
   // -------------------------------------------------------------------------
   private shopBuyQty: 1 | 5 = 1;
 
   private renderShopTab(): void {
+    const zh = getLang() === 'zh';
     const shieldRem = getShieldRemainingSeconds(this.state.shieldUntil);
 
-    // Compact status + batch buy bar
+    // Compact status + flat category filter bar (no secondary pages, no unrelated building bar)
     const summary = document.createElement('div');
     summary.className = 'vm-shop-summary';
 
@@ -429,7 +435,7 @@ export class EconomyModal {
     this.setIconText(
       s2,
       'shield',
-      shieldRem > 0 ? formatCountdown(shieldRem) : '未开启',
+      shieldRem > 0 ? formatCountdown(shieldRem) : zh ? '未开启' : 'OFF',
       'vm-icon-sm',
       false
     );
@@ -449,8 +455,143 @@ export class EconomyModal {
     this.setIconText(s4, 'teleport', String(this.state.teleportCards ?? 0), 'vm-icon-sm', false);
 
     statsWrap.append(s1, s2, s3, s4);
+    summary.appendChild(statsWrap);
+    this.bodyEl.appendChild(summary);
 
-    // ×1 / ×5 toggle for material slots
+    // Inline category filter pills: All | Weapons | Mods | Gear | Materials
+    const catBar = document.createElement('div');
+    catBar.className = 'vm-shop-qty-toggle';
+    catBar.style.display = 'grid';
+    catBar.style.gridTemplateColumns = 'repeat(5, minmax(0, 1fr))';
+    catBar.style.gap = '6px';
+    catBar.style.width = '100%';
+
+    const categories: readonly { id: ShopCategory; zh: string; en: string }[] = [
+      { id: 'all', zh: '全部', en: 'ALL' },
+      { id: 'weapons', zh: '武器', en: 'WEAPONS' },
+      { id: 'mods', zh: '改装', en: 'MODS' },
+      { id: 'gear', zh: '装备', en: 'GEAR' },
+      { id: 'blocks', zh: '材料', en: 'BLOCKS' },
+    ];
+    for (const cat of categories) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = this.shopCategory === cat.id ? 'vm-shop-qty-btn is-active' : 'vm-shop-qty-btn';
+      btn.dataset.shopCategory = cat.id;
+      btn.style.minHeight = '32px';
+      btn.style.padding = '0 6px';
+      btn.textContent = zh ? cat.zh : cat.en;
+      btn.addEventListener('click', () => {
+        if (this.shopCategory === cat.id) return;
+        this.shopCategory = cat.id;
+        this.renderActiveTab();
+      });
+      catBar.appendChild(btn);
+    }
+    this.bodyEl.appendChild(catBar);
+
+    const showAll = this.shopCategory === 'all';
+    if (showAll || this.shopCategory === 'weapons') {
+      this.renderWeaponsSection(zh);
+    }
+    if (showAll || this.shopCategory === 'mods') {
+      this.renderModsSection(zh);
+    }
+    if (showAll || this.shopCategory === 'gear') {
+      this.renderGearSection(zh);
+    }
+    if (showAll || this.shopCategory === 'blocks') {
+      this.renderBlocksSection(zh);
+    }
+  }
+
+  private renderGearSection(zh: boolean): void {
+    const gearItems = this.state.shop.filter(
+      (i) => i.kind === 'bag' || i.kind === 'shield' || i.kind === 'teleport'
+    );
+    if (gearItems.length === 0) return;
+
+    const secTitle = document.createElement('div');
+    secTitle.className = 'vm-shop-sec-title is-cyan';
+    secTitle.textContent = zh ? '功能装备' : 'GEAR';
+    this.bodyEl.appendChild(secTitle);
+
+    const gearGrid = document.createElement('div');
+    gearGrid.className = 'vm-shop-slot-grid is-gear';
+
+    for (const item of gearItems) {
+      const bagMaxed = item.kind === 'bag' && this.state.bagCapacity >= 12;
+      const tpMaxed = item.kind === 'teleport' && (this.state.teleportCards ?? 0) >= 50;
+      const maxed = bagMaxed || tpMaxed;
+      const cantAfford = this.state.coins < item.price;
+
+      const slot = document.createElement('button');
+      slot.type = 'button';
+      slot.className = `vm-shop-slot is-${item.kind}${maxed ? ' is-maxed' : cantAfford ? ' is-locked' : ''}`;
+      slot.disabled = this.busy || maxed || cantAfford;
+
+      let badgeText = '';
+      let iconHtml = '';
+      let shortTitle = item.zhName;
+      if (item.kind === 'bag') {
+        badgeText = `${this.state.bagCapacity}/12`;
+        iconHtml = getPixelIconSvg('bag');
+        shortTitle = zh ? '道具袋 +3' : 'Bag +3';
+        slot.title = '永久保存赛道拾取的道具';
+      } else if (item.kind === 'teleport') {
+        badgeText = zh ? `拥有 ${this.state.teleportCards ?? 0}` : `Owned ${this.state.teleportCards ?? 0}`;
+        iconHtml = getPixelIconSvg('teleport');
+        shortTitle = (item.qty ?? 1) > 1 ? `传送卡 ×${item.qty}` : '传送卡';
+        slot.title = '用于传送到入侵者当前位置';
+      } else {
+        const mins = Math.round((item.durationSec ?? 600) / 60);
+        badgeText = `+${mins}分`;
+        iconHtml = getPixelIconSvg('shield');
+        shortTitle = zh ? '防护盾' : 'Shield';
+        slot.title = '保护你的建筑不被破坏，时长可叠加';
+      }
+
+      const badge = document.createElement('span');
+      badge.className = 'vm-shop-slot-badge';
+      badge.textContent = badgeText;
+
+      const iconBox = document.createElement('div');
+      iconBox.className = 'vm-shop-slot-icon';
+      iconBox.innerHTML = iconHtml;
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'vm-shop-slot-name';
+      nameEl.textContent = shortTitle;
+
+      const priceEl = document.createElement('div');
+      priceEl.className = 'vm-shop-slot-price';
+      if (maxed) {
+        priceEl.textContent = zh ? '已满' : 'MAX';
+      } else {
+        this.setIconText(priceEl, 'coin', String(item.price), 'vm-icon-xs', false);
+      }
+
+      slot.append(badge, iconBox, nameEl, priceEl);
+      slot.addEventListener('click', () => {
+        void this.handleBuyShop(item.id, 1, item.kind);
+      });
+      gearGrid.appendChild(slot);
+    }
+    this.bodyEl.appendChild(gearGrid);
+  }
+
+  private renderBlocksSection(zh: boolean): void {
+    const headerRow = document.createElement('div');
+    headerRow.style.display = 'flex';
+    headerRow.style.alignItems = 'center';
+    headerRow.style.justifyContent = 'space-between';
+    headerRow.style.gap = '8px';
+
+    const matTitle = document.createElement('div');
+    matTitle.className = 'vm-shop-sec-title is-gold';
+    matTitle.style.margin = '0';
+    matTitle.textContent = zh ? '建造材料' : 'MATERIALS';
+
     const qtyToggle = document.createElement('div');
     qtyToggle.className = 'vm-shop-qty-toggle';
     for (const q of [1, 5] as const) {
@@ -465,175 +606,8 @@ export class EconomyModal {
       qtyToggle.appendChild(b);
     }
 
-    summary.append(statsWrap, qtyToggle);
-    this.bodyEl.appendChild(summary);
-
-    // Quick-jump banner to Garage (Bike Mods & Chinese Highway Weapons)
-    const garageBanner = document.createElement('button');
-    garageBanner.type = 'button';
-    garageBanner.className = 'vm-garage-banner';
-    const gbLeft = document.createElement('span');
-    gbLeft.className = 'vm-garage-banner-left';
-    this.setIconText(
-      gbLeft,
-      'bike',
-      getLang() === 'zh'
-        ? '摩托改装 & 国风武器库（引擎/钢瓶/护杠 · 折凳/平底锅/大葱/外卖箱）'
-        : 'BIKE GARAGE & WEAPONS (Mods · Stool / Pan / Scallion / Box)',
-      'vm-icon-sm',
-      false
-    );
-    const gbRight = document.createElement('span');
-    gbRight.className = 'vm-garage-banner-cta';
-    gbRight.textContent = getLang() === 'zh' ? '进入改装 →' : 'OPEN →';
-    garageBanner.append(gbLeft, gbRight);
-    garageBanner.addEventListener('click', () => {
-      this.switchTab('garage');
-    });
-    this.bodyEl.appendChild(garageBanner);
-
-    // Roadside Building Passive Income Bar
-    if (this.buildingIncome) {
-      const inc = this.buildingIncome;
-      const zh = getLang() === 'zh';
-      const incBar = document.createElement('div');
-      incBar.className = `vm-income-bar${inc.ratePerMin > 0 ? ' is-active' : ''}`;
-
-      const info = document.createElement('div');
-      info.className = 'vm-income-info';
-      const title = document.createElement('div');
-      title.className = 'vm-income-title';
-      this.setIconText(
-        title,
-        'home',
-        inc.ratePerMin > 0
-          ? zh
-            ? `路边建筑收益：+${inc.ratePerMin} 金币/分${inc.shieldActive ? ' (护盾 +25%)' : ''}`
-            : `ROADSIDE INCOME: +${inc.ratePerMin} COINS/MIN${inc.shieldActive ? ' (SHIELD +25%)' : ''}`
-          : zh
-            ? '路边建筑被动收益（未激活）'
-            : 'ROADSIDE BUILDING INCOME (INACTIVE)',
-        'vm-icon-xs',
-        false
-      );
-      const sub = document.createElement('div');
-      sub.className = 'vm-income-sub';
-      sub.textContent =
-        inc.ratePerMin > 0
-          ? zh
-            ? `已建 ${inc.ownedBlocks} 方块 · ${inc.namedCount} 座命名服务区 · 每60秒自动结算`
-            : `${inc.ownedBlocks} blocks · ${inc.namedCount} named stops · Auto-payout every 60s`
-          : zh
-            ? '按 G 下车在路边放置 ≥4 块方块或命名建筑，即可持续躺赚金币（防护盾额外 +25%）'
-            : 'Press G to build ≥4 roadside blocks or name a stop for passive coins (+25% with Shield)';
-      info.append(title, sub);
-
-      const claimBtn = document.createElement('button');
-      claimBtn.type = 'button';
-      claimBtn.className = 'vm-income-claim-btn';
-      claimBtn.dataset.hudAction = 'claim-building-income';
-      const canClaim = inc.ratePerMin > 0 && inc.pendingCoins > 0 && inc.nextClaimInSec <= 0;
-      claimBtn.disabled = this.busy || !canClaim;
-      if (canClaim) {
-        this.setIconText(
-          claimBtn,
-          'coin',
-          zh ? `领取 +${inc.pendingCoins}` : `CLAIM +${inc.pendingCoins}`,
-          'vm-icon-xs',
-          false
-        );
-      } else if (inc.ratePerMin > 0) {
-        claimBtn.textContent = zh ? `冷却 ${inc.nextClaimInSec}s` : `WAIT ${inc.nextClaimInSec}s`;
-      } else {
-        claimBtn.textContent = zh ? '去盖房' : 'BUILD';
-      }
-      claimBtn.addEventListener('click', () => {
-        void this.cb.onClaimBuildingIncome?.();
-      });
-
-      incBar.append(info, claimBtn);
-      this.bodyEl.appendChild(incBar);
-    }
-
-    // Section 1: Gear square slots
-    const gearItems = this.state.shop.filter(
-      (i) => i.kind === 'bag' || i.kind === 'shield' || i.kind === 'teleport'
-    );
-    if (gearItems.length > 0) {
-      const secTitle = document.createElement('div');
-      secTitle.className = 'vm-shop-sec-title is-cyan';
-      secTitle.textContent = '装备';
-      this.bodyEl.appendChild(secTitle);
-
-      const gearGrid = document.createElement('div');
-      gearGrid.className = 'vm-shop-slot-grid is-gear';
-
-      for (const item of gearItems) {
-        const bagMaxed = item.kind === 'bag' && this.state.bagCapacity >= 12;
-        const tpMaxed = item.kind === 'teleport' && (this.state.teleportCards ?? 0) >= 50;
-        const maxed = bagMaxed || tpMaxed;
-        const cantAfford = this.state.coins < item.price;
-
-        const slot = document.createElement('button');
-        slot.type = 'button';
-        slot.className = `vm-shop-slot is-${item.kind}${maxed ? ' is-maxed' : cantAfford ? ' is-locked' : ''}`;
-        slot.disabled = this.busy || maxed || cantAfford;
-
-        let badgeText = '';
-        let iconHtml = '';
-        let shortTitle = item.zhName;
-        if (item.kind === 'bag') {
-          badgeText = `${this.state.bagCapacity}/12`;
-          iconHtml = getPixelIconSvg('bag');
-          shortTitle = '道具袋 +3';
-          slot.title = '永久保存赛道拾取的道具';
-        } else if (item.kind === 'teleport') {
-          badgeText = `拥有 ${this.state.teleportCards ?? 0}`;
-          iconHtml = getPixelIconSvg('teleport');
-          shortTitle = (item.qty ?? 1) > 1 ? `传送卡 ×${item.qty}` : '传送卡';
-          slot.title = '用于传送到入侵者当前位置';
-        } else {
-          const mins = Math.round((item.durationSec ?? 600) / 60);
-          badgeText = `+${mins}分`;
-          iconHtml = getPixelIconSvg('shield');
-          shortTitle = `防护盾`;
-          slot.title = '保护你的建筑不被破坏，时长可叠加';
-        }
-
-        const badge = document.createElement('span');
-        badge.className = 'vm-shop-slot-badge';
-        badge.textContent = badgeText;
-
-        const iconBox = document.createElement('div');
-        iconBox.className = 'vm-shop-slot-icon';
-        iconBox.innerHTML = iconHtml;
-
-        const nameEl = document.createElement('div');
-        nameEl.className = 'vm-shop-slot-name';
-        nameEl.textContent = shortTitle;
-
-        const priceEl = document.createElement('div');
-        priceEl.className = 'vm-shop-slot-price';
-        if (maxed) {
-          priceEl.textContent = '已满';
-        } else {
-          this.setIconText(priceEl, 'coin', String(item.price), 'vm-icon-xs', false);
-        }
-
-        slot.append(badge, iconBox, nameEl, priceEl);
-        slot.addEventListener('click', () => {
-          void this.handleBuyShop(item.id, 1, item.kind);
-        });
-        gearGrid.appendChild(slot);
-      }
-      this.bodyEl.appendChild(gearGrid);
-    }
-
-    // Section 2: Material square slots (#1..#10)
-    const matTitle = document.createElement('div');
-    matTitle.className = 'vm-shop-sec-title is-gold';
-    matTitle.textContent = '材料';
-    this.bodyEl.appendChild(matTitle);
+    headerRow.append(matTitle, qtyToggle);
+    this.bodyEl.appendChild(headerRow);
 
     const blockGrid = document.createElement('div');
     blockGrid.className = 'vm-shop-slot-grid';
@@ -675,7 +649,7 @@ export class EconomyModal {
       const priceEl = document.createElement('div');
       priceEl.className = 'vm-shop-slot-price';
       if (full) {
-        priceEl.textContent = '已满';
+        priceEl.textContent = zh ? '已满' : 'MAX';
       } else {
         this.setIconText(
           priceEl,
@@ -696,14 +670,15 @@ export class EconomyModal {
     this.bodyEl.appendChild(blockGrid);
   }
 
-  // -------------------------------------------------------------------------
-  // TAB 2: BIKE GARAGE (Vehicle Mods & Unlockable Comedy Melee Weapons)
-  // -------------------------------------------------------------------------
-  private renderGarageTab(): void {
-    const zh = getLang() === 'zh';
+  private renderModsSection(zh: boolean): void {
     const mods = computeGarageModifiers(this.garageState);
 
-    // 1. Live Bike Performance Telemetry Bar
+    // Bike Mods Title + Performance Telemetry
+    const modTitle = document.createElement('div');
+    modTitle.className = 'vm-shop-sec-title is-cyan';
+    modTitle.textContent = zh ? '摩托改装（永久生效 · Lv.0 → Lv.3）' : 'BIKE MODIFICATIONS (Lv.0 → Lv.3)';
+    this.bodyEl.appendChild(modTitle);
+
     const perfBox = document.createElement('div');
     perfBox.className = 'vm-garage-perf';
 
@@ -763,12 +738,6 @@ export class EconomyModal {
       perfBox.appendChild(cell);
     }
     this.bodyEl.appendChild(perfBox);
-
-    // 2. Bike Mods Grid (4 upgradeable modules Lv.0..3)
-    const modTitle = document.createElement('div');
-    modTitle.className = 'vm-shop-sec-title is-cyan';
-    modTitle.textContent = zh ? '摩托车改装（永久生效 · Lv.0 → Lv.3）' : 'BIKE MODIFICATIONS (Lv.0 → Lv.3)';
-    this.bodyEl.appendChild(modTitle);
 
     const modGrid = document.createElement('div');
     modGrid.className = 'vm-garage-grid';
@@ -835,13 +804,14 @@ export class EconomyModal {
       modGrid.appendChild(card);
     }
     this.bodyEl.appendChild(modGrid);
+  }
 
-    // 3. Unlockable Comedy Melee Weapons Grid
+  private renderWeaponsSection(zh: boolean): void {
     const wepTitle = document.createElement('div');
     wepTitle.className = 'vm-shop-sec-title is-gold';
     wepTitle.textContent = zh
-      ? '国风近战武器库（解锁后按 TAB 随时切换 · 骑行/徒步通用）'
-      : 'HIGHWAY MELEE ARSENAL (TAB to cycle · Riding & On-Foot)';
+      ? '近战武器（解锁后按 TAB 切换 · 骑行/徒步通用）'
+      : 'MELEE WEAPONS (TAB to cycle · Riding & On-Foot)';
     this.bodyEl.appendChild(wepTitle);
 
     const wepGrid = document.createElement('div');
@@ -892,7 +862,7 @@ export class EconomyModal {
       btn.dataset.garageWeapon = String(meta.id);
       btn.disabled = this.busy || equipped || cantAfford;
       if (equipped) {
-        btn.textContent = zh ? '✓ 已装备' : '✓ EQUIPPED';
+        btn.textContent = zh ? '已装备' : 'EQUIPPED';
       } else if (unlocked) {
         btn.textContent = zh ? '立即装备' : 'EQUIP NOW';
       } else {

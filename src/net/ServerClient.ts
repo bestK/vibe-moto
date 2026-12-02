@@ -3,6 +3,7 @@ import type { ItemType, WeaponType } from '../game/types';
 import {
   BUILDING_INCOME_INTERVAL_SEC,
   BUILDING_INCOME_MAX_MINUTES,
+  GARAGE_SCHEMA_VERSION,
   MAX_BIKE_MOD_LEVEL,
   UNLOCKABLE_WEAPONS,
   computeBuildingIncomePerMin,
@@ -1000,6 +1001,7 @@ export class ServerClient {
       const locG = localEco.garage ? normalizeGarageState(localEco.garage) : createDefaultGarageState();
       const srvG = srvEco.garage ? normalizeGarageState(srvEco.garage) : createDefaultGarageState();
       mergedEco.garage = {
+        v: GARAGE_SCHEMA_VERSION,
         mods: {
           engine: Math.max(locG.mods.engine, srvG.mods.engine),
           nitroTank: Math.max(locG.mods.nitroTank, srvG.mods.nitroTank),
@@ -1566,6 +1568,7 @@ export class ServerClient {
       }
       st.coins -= price;
       const nextGarage: GarageState = {
+        v: GARAGE_SCHEMA_VERSION,
         mods: { ...localGarage.mods, [modId]: curLv + 1 },
         unlockedWeapons: [...localGarage.unlockedWeapons],
       };
@@ -1634,6 +1637,7 @@ export class ServerClient {
       }
       st.coins -= meta.price;
       const nextGarage: GarageState = {
+        v: GARAGE_SCHEMA_VERSION,
         mods: { ...localGarage.mods },
         unlockedWeapons: Array.from(new Set([...localGarage.unlockedWeapons, weaponId])).sort((a, b) => a - b),
       };

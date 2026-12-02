@@ -150,25 +150,30 @@ func CloneInventory(src map[int]int) map[int]int {
 	return out
 }
 
+const GarageSchemaVersion = 2
+
 type GarageData struct {
+	Version         int            `json:"v,omitempty"`
 	Mods            map[string]int `json:"mods"`
 	UnlockedWeapons []int          `json:"unlockedWeapons"`
 }
 
 func DefaultGarageData() GarageData {
 	return GarageData{
+		Version: GarageSchemaVersion,
 		Mods: map[string]int{
 			"engine":    0,
 			"nitroTank": 0,
 			"crashBar":  0,
 			"tires":     0,
 		},
-		UnlockedWeapons: []int{0, 1, 2, 7},
+		UnlockedWeapons: []int{0, 1, 2},
 	}
 }
 
 func CloneGarageData(src GarageData) GarageData {
 	out := DefaultGarageData()
+	legacyPreWandLock := src.Version < GarageSchemaVersion
 	if src.Mods != nil {
 		for k := range out.Mods {
 			v := src.Mods[k]
@@ -181,8 +186,11 @@ func CloneGarageData(src GarageData) GarageData {
 			out.Mods[k] = v
 		}
 	}
-	seen := map[int]bool{0: true, 1: true, 2: true, 7: true}
+	seen := map[int]bool{0: true, 1: true, 2: true}
 	for _, w := range src.UnlockedWeapons {
+		if w == 7 && legacyPreWandLock {
+			continue
+		}
 		if w >= 0 && w <= 10 {
 			seen[w] = true
 		}
@@ -193,6 +201,7 @@ func CloneGarageData(src GarageData) GarageData {
 			weapons = append(weapons, w)
 		}
 	}
+	out.Version = GarageSchemaVersion
 	out.UnlockedWeapons = weapons
 	return out
 }

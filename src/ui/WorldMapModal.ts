@@ -28,9 +28,9 @@ function setIconOnly(
   el.innerHTML = getPixelIconSvg(iconId, iconClass);
 }
 
-export type WorldMapTab = 'markers' | 'buildings' | 'intruders' | 'players';
+export type WorldMapTab = 'markers' | 'buildings' | 'bots' | 'intruders' | 'players';
 
-type ActiveMapTab = 'markers' | 'buildings' | 'intruders';
+type ActiveMapTab = 'markers' | 'buildings' | 'bots' | 'intruders';
 
 export interface WorldMapRemotePlayer {
   id: string;
@@ -47,6 +47,7 @@ export interface WorldMapRemotePlayer {
   distM?: number;
   isBot?: boolean;
   deliveryRole?: 'meituan' | 'eleme' | null;
+  botPersonality?: 'kind' | 'violent' | 'timid' | 'builder';
 }
 
 export interface WorldMapResourceNode {
@@ -214,8 +215,11 @@ const BIOME_LABELS = [
 ] as const;
 
 const MIN_METERS_PER_PX = 0.55;
-const MAX_METERS_PER_PX = 8.5;
+const MAX_METERS_PER_PX = 6.5;
 const DEFAULT_METERS_PER_PX = 2.2;
+const MAP_PAN_MIN_WX = -550;
+const MAP_PAN_MAX_WX = 550;
+const MAP_EDGE_MARGIN_M = 80;
 
 function formatTimeAgo(unixSec: number): string {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -242,7 +246,7 @@ function defaultSnapshot(): WorldMapSnapshot {
 }
 
 function normalizeTab(tab?: WorldMapTab): ActiveMapTab {
-  if (tab === 'buildings' || tab === 'intruders') return tab;
+  if (tab === 'buildings' || tab === 'bots' || tab === 'intruders') return tab;
   return 'markers';
 }
 
@@ -278,6 +282,7 @@ export class WorldMapModal {
   private panelPointerActive = false;
   private panelRenderDeferred = false;
   private readonly intruderPosEls = new Map<string, HTMLDivElement>();
+  private readonly botMetaEls = new Map<string, HTMLDivElement>();
   private relicMetaEl: HTMLDivElement | null = null;
 
   // Collapsible inline creation form states
@@ -300,6 +305,9 @@ export class WorldMapModal {
   private metersPerPx = DEFAULT_METERS_PER_PX;
   private selectedWx: number | null = null;
   private selectedWs: number | null = null;
+  private selectedEntityId: string | null = null;
+  private selectedEntityKind: 'bot' | 'player' | null = null;
+  private selectedEntityName = '';
 
   // Pointer pan/click tracking
   private dragging = false;
@@ -510,9 +518,9 @@ export class WorldMapModal {
     selTpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-sel-btn';
     selTpBtn.textContent = '传送';
     selTpBtn.addEventListener('click', () => {
-      if (this.selectedWx === null || this.selectedWs === null) return;
-      const label = `(${Math.round(this.selectedWx)}, ${Math.round(this.selectedWs)})`;
-      void this.cb.onTeleportTo(this.selectedWx, this.selectedWs, label, false);
+      const target = this.resolveSelectedTarget();
+      if (!target) return;
+      void this.cb.onTeleportTo(target.wx, target.ws, target.label, false, undefined, target.exact);
       this.close();
     });
 
@@ -521,9 +529,9 @@ export class WorldMapModal {
     selNavBtn.className = 'vm-home-btn vm-home-btn-public vm-map-sel-btn';
     selNavBtn.textContent = '导航';
     selNavBtn.addEventListener('click', () => {
-      if (this.selectedWx === null || this.selectedWs === null) return;
-      const label = `(${Math.round(this.selectedWx)}, ${Math.round(this.selectedWs)})`;
-      this.cb.onNavigateTo?.(this.selectedWx, this.selectedWs, label);
+      const target = this.resolveSelectedTarget();
+      if (!target) return;
+      this.cb.onNavigateTo?.(target.wx, target.ws, target.label);
       this.close();
     });
 
@@ -656,7 +664,8 @@ export class WorldMapModal {
     legend.className = 'vm-map-legend';
     legend.innerHTML =
       '<span style="color:#ff9a3d">▲ 我</span>' +
-      '<span style="color:#38e2ff">● 玩家</span>' +
+      '<span style="display:inline-flex;align-items:center;gap:4px;color:#38e2ff"><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#38e2ff;border:1px solid #f0f5fc"></i><span>玩家</span></span>' +
+      '<span style="display:inline-flex;align-items:center;gap:4px;color:#ffd166"><i style="display:inline-block;width:7px;height:7px;border-radius:2px;background:#ffd166;border:1px solid #0c1322"></i><span>机器人</span></span>' +
       '<span style="color:#5fe3a0">◆ 资源</span>' +
       '<span style="color:#78b4f8">■ 建筑</span>' +
       `<span style="color:#ff6b6b;display:inline-flex;align-items:center;gap:3px">${getPixelIconSvg('warning', 'vm-icon-xs')}<span>入侵</span></span>`;
@@ -685,6 +694,7 @@ export class WorldMapModal {
     this.tabBtns = {
       markers: makeTab('markers', '标记'),
       buildings: makeTab('buildings', '建筑'),
+      bots: makeTab('bots', '机器人'),
       intruders: makeTab('intruders', '入侵'),
     };
     this.tabBtns.intruders.classList.add('is-intruder');
@@ -818,9 +828,50 @@ export class WorldMapModal {
     }
   }
 
+  private resolveSelectedTarget(): {
+    wx: number;
+    ws: number;
+    label: string;
+    exact: boolean;
+    entityName: string;
+  } | null {
+    if (this.selectedEntityId && this.selectedEntityKind) {
+      const list =
+        this.selectedEntityKind === 'bot'
+          ? (this.snapshot.trackBots ?? [])
+          : this.snapshot.remotePlayers;
+      const found = list.find((item) => item.id === this.selectedEntityId);
+      if (found) {
+        const ws = wrapTrackS(found.ws);
+        this.selectedWx = found.wx;
+        this.selectedWs = ws;
+        this.selectedEntityName = found.name;
+        return {
+          wx: found.wx,
+          ws,
+          label: found.name,
+          exact: true,
+          entityName: found.name,
+        };
+      }
+    }
+    if (this.selectedWx === null || this.selectedWs === null) return null;
+    const ws = wrapTrackS(this.selectedWs);
+    return {
+      wx: this.selectedWx,
+      ws,
+      label: this.selectedEntityName || `(${Math.round(this.selectedWx)}, ${Math.round(ws)})`,
+      exact: Boolean(this.selectedEntityName),
+      entityName: this.selectedEntityName,
+    };
+  }
+
   private clearSelection(): void {
     this.selectedWx = null;
     this.selectedWs = null;
+    this.selectedEntityId = null;
+    this.selectedEntityKind = null;
+    this.selectedEntityName = '';
     this.updateCoordBadge();
     if (this.modalOpen) this.renderPanel(false);
   }
@@ -853,21 +904,53 @@ export class WorldMapModal {
     this.renderPanel(true);
   }
 
+  private clampViewCenter(): void {
+    this.viewCenterWx = Math.max(MAP_PAN_MIN_WX, Math.min(MAP_PAN_MAX_WX, this.viewCenterWx));
+    const halfSpanS = this.viewCssH * 0.5 * this.metersPerPx;
+    if (halfSpanS >= TRACK_LENGTH * 0.5) {
+      this.viewCenterWs = TRACK_LENGTH * 0.5;
+    } else {
+      const minS = Math.max(0, halfSpanS - MAP_EDGE_MARGIN_M);
+      const maxS = Math.min(TRACK_LENGTH, TRACK_LENGTH - halfSpanS + MAP_EDGE_MARGIN_M);
+      this.viewCenterWs = Math.max(minS, Math.min(maxS, this.viewCenterWs));
+    }
+  }
+
   private centerOnPlayer(): void {
     this.viewCenterWx = this.snapshot.playerWx;
     this.viewCenterWs = wrapTrackS(this.snapshot.playerWs);
+    this.clampViewCenter();
   }
 
   private focusPoint(wx: number, ws: number, select = true): void {
     const wrappedWs = wrapTrackS(ws);
     this.viewCenterWx = wx;
     this.viewCenterWs = wrappedWs;
+    this.clampViewCenter();
     if (select) {
+      this.selectedEntityId = null;
+      this.selectedEntityKind = null;
+      this.selectedEntityName = '';
       this.selectedWx = wx;
       this.selectedWs = wrappedWs;
       this.syncCoordInputs(wx, wrappedWs);
       this.updateCoordBadge();
     }
+    this.setMobileView('map');
+  }
+
+  private focusEntity(entity: WorldMapRemotePlayer, kind: 'bot' | 'player'): void {
+    const wrappedWs = wrapTrackS(entity.ws);
+    this.viewCenterWx = entity.wx;
+    this.viewCenterWs = wrappedWs;
+    this.clampViewCenter();
+    this.selectedEntityId = entity.id;
+    this.selectedEntityKind = kind;
+    this.selectedEntityName = entity.name;
+    this.selectedWx = entity.wx;
+    this.selectedWs = wrappedWs;
+    this.syncCoordInputs(entity.wx, wrappedWs);
+    this.updateCoordBadge();
     this.setMobileView('map');
   }
 
@@ -899,6 +982,7 @@ export class WorldMapModal {
       MIN_METERS_PER_PX,
       Math.min(MAX_METERS_PER_PX, this.metersPerPx * factor)
     );
+    this.clampViewCenter();
   }
 
   private updatePillsAndTabs(): void {
@@ -927,11 +1011,14 @@ export class WorldMapModal {
     const namedCount = this.snapshot.namedBuildings?.length ?? 0;
     const unnamedCount = this.snapshot.myBuildingCenters.filter((c) => !c.label).length;
     const bldCount = namedCount + unnamedCount;
+    const botCount = this.snapshot.trackBots?.length ?? 0;
 
     this.tabBtns.markers.textContent =
       markerCount > 0 ? (isZh ? `标记 (${markerCount})` : `Pins (${markerCount})`) : isZh ? '标记' : 'Pins';
     this.tabBtns.buildings.textContent =
       bldCount > 0 ? (isZh ? `建筑 (${bldCount})` : `Builds (${bldCount})`) : isZh ? '建筑' : 'Builds';
+    this.tabBtns.bots.textContent =
+      botCount > 0 ? (isZh ? `机器人 (${botCount})` : `Bots (${botCount})`) : isZh ? '机器人' : 'Bots';
 
     const showIntruderTab = intruderCount > 0 || this.activeTab === 'intruders';
     this.tabBtns.intruders.style.display = showIntruderTab ? 'inline-flex' : 'none';
@@ -949,7 +1036,7 @@ export class WorldMapModal {
       }
     }
 
-    // Crisp 2-button mobile switcher: Map | Places (never mentions 玩家!)
+    // Crisp 2-button mobile switcher: Map | Places
     setIconLabel(this.mobileMapTabBtn, 'map', isZh ? '地图' : 'MAP');
     setIconLabel(this.mobilePanelTabBtn, 'pin', isZh ? '地点' : 'PLACES');
     if (intruderCount > 0) {
@@ -959,7 +1046,7 @@ export class WorldMapModal {
       this.mobilePanelTabBtn.appendChild(alertDot);
     }
 
-    const keys: ActiveMapTab[] = ['markers', 'buildings', 'intruders'];
+    const keys: ActiveMapTab[] = ['markers', 'buildings', 'bots', 'intruders'];
     for (const k of keys) {
       const btn = this.tabBtns[k];
       const active = k === this.activeTab;
@@ -971,12 +1058,21 @@ export class WorldMapModal {
 
   private updateCoordBadge(): void {
     const isZh = getLang() === 'zh';
-    if (this.selectedWx !== null && this.selectedWs !== null) {
-      const rx = Math.round(this.selectedWx);
-      const rz = Math.round(this.selectedWs);
-      this.coordBadgeEl.textContent = isZh ? `选点 X:${rx} Z:${rz}` : `PIN X:${rx} Z:${rz}`;
+    const resolved = this.resolveSelectedTarget();
+    if (resolved) {
+      const rx = Math.round(resolved.wx);
+      const rz = Math.round(resolved.ws);
+      this.coordBadgeEl.textContent = resolved.entityName
+        ? `${resolved.entityName} (${rx}, ${rz})`
+        : isZh
+          ? `选点 X:${rx} Z:${rz}`
+          : `PIN X:${rx} Z:${rz}`;
       this.coordBadgeEl.classList.add('is-selected');
-      setIconLabel(this.selCoordEl, 'pin', `(${rx}, ${rz})`);
+      setIconLabel(
+        this.selCoordEl,
+        resolved.entityName ? 'target' : 'pin',
+        resolved.entityName ? `${resolved.entityName} (${rx}, ${rz})` : `(${rx}, ${rz})`
+      );
       this.selBarEl.classList.add('is-open');
       setIconLabel(this.quickMarkBtn, 'pushpin', isZh ? '标记选点' : 'PIN POINT');
     } else {
@@ -1026,7 +1122,8 @@ export class WorldMapModal {
       }
       if (this.dragMoved) {
         this.viewCenterWx = this.dragOriginWx - dx * this.metersPerPx;
-        this.viewCenterWs = wrapTrackS(this.dragOriginWs + dy * this.metersPerPx);
+        this.viewCenterWs = this.dragOriginWs + dy * this.metersPerPx;
+        this.clampViewCenter();
       }
     });
 
@@ -1040,13 +1137,50 @@ export class WorldMapModal {
         // Ignore
       }
       if (!this.dragMoved) {
-        const { wx, ws } = this.screenToWorld(cx, cy);
-        const wrappedWs = wrapTrackS(ws);
-        this.selectedWx = wx;
-        this.selectedWs = wrappedWs;
-        this.syncCoordInputs(wx, wrappedWs);
-        this.updateCoordBadge();
-        this.renderPanel(false);
+        // Snap tap/click to nearby live bot or remote player (within 18px) for 1-tap tracking & teleport
+        let bestDist = 18;
+        let hitEntity: WorldMapRemotePlayer | null = null;
+        let hitKind: 'bot' | 'player' | null = null;
+        for (const rp of this.snapshot.remotePlayers) {
+          const sp = this.worldToScreen(rp.wx, rp.ws);
+          const d = Math.hypot(sp.sx - cx, sp.sy - cy);
+          if (d < bestDist) {
+            bestDist = d;
+            hitEntity = rp;
+            hitKind = 'player';
+          }
+        }
+        for (const bot of this.snapshot.trackBots ?? []) {
+          const sp = this.worldToScreen(bot.wx, bot.ws);
+          const d = Math.hypot(sp.sx - cx, sp.sy - cy);
+          if (d < bestDist) {
+            bestDist = d;
+            hitEntity = bot;
+            hitKind = 'bot';
+          }
+        }
+        if (hitEntity && hitKind) {
+          const wrappedWs = wrapTrackS(hitEntity.ws);
+          this.selectedEntityId = hitEntity.id;
+          this.selectedEntityKind = hitKind;
+          this.selectedEntityName = hitEntity.name;
+          this.selectedWx = hitEntity.wx;
+          this.selectedWs = wrappedWs;
+          this.syncCoordInputs(hitEntity.wx, wrappedWs);
+          this.updateCoordBadge();
+          this.renderPanel(false);
+        } else {
+          const { wx, ws } = this.screenToWorld(cx, cy);
+          const wrappedWs = wrapTrackS(ws);
+          this.selectedEntityId = null;
+          this.selectedEntityKind = null;
+          this.selectedEntityName = '';
+          this.selectedWx = wx;
+          this.selectedWs = wrappedWs;
+          this.syncCoordInputs(wx, wrappedWs);
+          this.updateCoordBadge();
+          this.renderPanel(false);
+        }
       }
     };
 
@@ -1079,15 +1213,14 @@ export class WorldMapModal {
     return { w: cssW, h: cssH, dpr };
   }
 
+  private trackSToScreenY(s: number): number {
+    return this.viewCssH * 0.5 - (s - this.viewCenterWs) / this.metersPerPx;
+  }
+
   private worldToScreen(wx: number, ws: number): { sx: number; sy: number } {
     const w = this.viewCssW;
-    const h = this.viewCssH;
-    let ds = (wrapTrackS(ws) - wrapTrackS(this.viewCenterWs)) % TRACK_LENGTH;
-    if (ds >= TRACK_LENGTH * 0.5) ds -= TRACK_LENGTH;
-    else if (ds < -TRACK_LENGTH * 0.5) ds += TRACK_LENGTH;
-
     const sx = w * 0.5 + (wx - this.viewCenterWx) / this.metersPerPx;
-    const sy = h * 0.5 - ds / this.metersPerPx;
+    const sy = this.trackSToScreenY(wrapTrackS(ws));
     return { sx, sy };
   }
 
@@ -1095,7 +1228,8 @@ export class WorldMapModal {
     const w = this.viewCssW;
     const h = this.viewCssH;
     const wx = this.viewCenterWx + (sx - w * 0.5) * this.metersPerPx;
-    const ws = wrapTrackS(this.viewCenterWs - (sy - h * 0.5) * this.metersPerPx);
+    const rawWs = this.viewCenterWs - (sy - h * 0.5) * this.metersPerPx;
+    const ws = Math.max(0, Math.min(TRACK_LENGTH - 1, rawWs));
     return { wx, ws };
   }
 
@@ -1185,6 +1319,7 @@ export class WorldMapModal {
   private drawMap(nowMs: number): void {
     const ctx = this.ctx;
     const { w, h, dpr } = this.syncCanvasSize();
+    this.clampViewCenter();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const halfH = h * 0.5;
@@ -1193,24 +1328,32 @@ export class WorldMapModal {
     const placedRects: MapLabelRect[] = [];
 
     // 1. Dusk slate-navy map backdrop
-    ctx.fillStyle = '#101a2b';
+    ctx.fillStyle = '#0b1220';
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Biome vertical bands along cyclic S
+    const trackTopY = this.trackSToScreenY(TRACK_LENGTH);
+    const trackBotY = this.trackSToScreenY(0);
+    const clampedTopY = Math.max(0, trackTopY);
+    const clampedBotY = Math.min(h, trackBotY);
+    if (clampedBotY > clampedTopY) {
+      ctx.fillStyle = '#101a2b';
+      ctx.fillRect(0, clampedTopY, w, clampedBotY - clampedTopY);
+    }
+
+    // 2. Biome vertical bands strictly inside [0, TRACK_LENGTH] (no wrap/repeat)
     const sSpan = halfH * mpp;
-    const centerS = wrapTrackS(this.viewCenterWs);
     for (const b of BIOME_LABELS) {
-      const pTop = this.worldToScreen(this.viewCenterWx, b.s + 300);
-      const pBot = this.worldToScreen(this.viewCenterWx, b.s - 300);
-      const yMin = Math.min(pTop.sy, pBot.sy);
-      const bandH = Math.abs(pBot.sy - pTop.sy);
-      if (bandH < h * 1.8 && yMin + bandH > -20 && yMin < h + 20) {
+      const yTop = this.trackSToScreenY(b.s + 300);
+      const yBot = this.trackSToScreenY(b.s - 300);
+      const yMin = Math.min(yTop, yBot);
+      const bandH = Math.abs(yBot - yTop);
+      if (yMin + bandH > -20 && yMin < h + 20) {
         ctx.fillStyle = b.bg;
         ctx.fillRect(0, yMin, w, bandH);
       }
     }
 
-    // 3. Coordinate grid lines
+    // 3. Coordinate grid lines strictly inside [0, TRACK_LENGTH]
     const gridStep = mpp > 3.5 ? 200 : mpp > 1.4 ? 100 : 50;
     ctx.strokeStyle = 'rgba(130, 165, 215, 0.14)';
     ctx.lineWidth = 1;
@@ -1219,17 +1362,19 @@ export class WorldMapModal {
     const minWx = this.viewCenterWx - (w * 0.5) * mpp;
     const maxWx = this.viewCenterWx + (w * 0.5) * mpp;
     const startGx = Math.floor(minWx / gridStep) * gridStep;
-    for (let gx = startGx; gx <= maxWx; gx += gridStep) {
-      const x = Math.round(w * 0.5 + (gx - this.viewCenterWx) / mpp) + 0.5;
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
+    if (clampedBotY > clampedTopY) {
+      for (let gx = startGx; gx <= maxWx; gx += gridStep) {
+        const x = Math.round(w * 0.5 + (gx - this.viewCenterWx) / mpp) + 0.5;
+        ctx.moveTo(x, clampedTopY);
+        ctx.lineTo(x, clampedBotY);
+      }
     }
 
-    const startDs = Math.floor(-sSpan / gridStep) * gridStep;
-    for (let ds = startDs; ds <= sSpan + gridStep; ds += gridStep) {
-      const sVal = Math.floor((centerS + ds) / gridStep) * gridStep;
-      const p = this.worldToScreen(this.viewCenterWx, sVal);
-      const y = Math.round(p.sy) + 0.5;
+    const visMinS = Math.max(0, Math.floor((this.viewCenterWs - sSpan) / gridStep) * gridStep);
+    const visMaxS = Math.min(TRACK_LENGTH, this.viewCenterWs + sSpan + gridStep);
+    for (let sVal = visMinS; sVal <= visMaxS; sVal += gridStep) {
+      if (sVal < 0 || sVal > TRACK_LENGTH) continue;
+      const y = Math.round(this.trackSToScreenY(sVal)) + 0.5;
       if (y >= 0 && y <= h) {
         ctx.moveTo(0, y);
         ctx.lineTo(w, y);
@@ -1237,15 +1382,51 @@ export class WorldMapModal {
     }
     ctx.stroke();
 
-    // 4. Cyclic Highway Curve (`roadX(s)`)
+    // Top (2400m) & Bottom (0m) single-world boundary markers
+    ctx.save();
+    ctx.strokeStyle = 'rgba(130, 165, 215, 0.38)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([5, 5]);
+    ctx.font = 'bold 10px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(165, 192, 232, 0.72)';
+    ctx.textAlign = 'left';
+    if (trackTopY >= -2 && trackTopY <= h + 2) {
+      const y = Math.round(trackTopY) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(getLang() === 'zh' ? `北界 · ${TRACK_LENGTH}m` : `NORTH · ${TRACK_LENGTH}m`, 8, Math.max(13, y - 3));
+    }
+    if (trackBotY >= -2 && trackBotY <= h + 2) {
+      const y = Math.round(trackBotY) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+      ctx.textBaseline = 'top';
+      ctx.fillText(getLang() === 'zh' ? '南界 · 0m' : 'SOUTH · 0m', 8, Math.min(h - 13, y + 3));
+    }
+    ctx.restore();
+
+    // 4. Highway Curve strictly within [0, TRACK_LENGTH] (single pass, no repeat)
     const sampleStep = Math.max(8, Math.min(20, mpp * 6));
+    const roadStartS = Math.max(0, this.viewCenterWs - sSpan - 40);
+    const roadEndS = Math.min(TRACK_LENGTH, this.viewCenterWs + sSpan + 40);
     const roadPts: Array<{ x: number; y: number }> = [];
-    for (let ds = -sSpan - 40; ds <= sSpan + 40; ds += sampleStep) {
-      const s = centerS + ds;
+    for (let s = roadStartS; s <= roadEndS; s += sampleStep) {
       const rx = roadX(s);
       const sx = w * 0.5 + (rx - this.viewCenterWx) / mpp;
-      const sy = h * 0.5 - ds / mpp;
+      const sy = this.trackSToScreenY(s);
       roadPts.push({ x: sx, y: sy });
+    }
+    if (roadEndS >= roadStartS && (roadPts.length === 0 || roadEndS - (roadStartS + (roadPts.length - 1) * sampleStep) > 0.5)) {
+      const rx = roadX(roadEndS);
+      roadPts.push({
+        x: w * 0.5 + (rx - this.viewCenterWx) / mpp,
+        y: this.trackSToScreenY(roadEndS),
+      });
     }
 
     if (roadPts.length > 1) {
@@ -1397,6 +1578,32 @@ export class WorldMapModal {
         textColor: '#b5f3ff',
         borderColor: color,
         priority: 50,
+      });
+    }
+
+    // 8b. AI Track & Open-World Bots (rendered live with rounded-square badges & tap-to-teleport support)
+    for (const bot of this.snapshot.trackBots ?? []) {
+      const p = this.worldToScreen(bot.wx, bot.ws);
+      if (p.sx < -16 || p.sx > w + 16 || p.sy < -16 || p.sy > h + 16) continue;
+      const color = bot.color || '#ffd166';
+      const isSelectedBot =
+        this.selectedEntityKind === 'bot' && this.selectedEntityId === bot.id;
+      const half = isSelectedBot ? 5.5 : 4.5;
+      drawRoundedRectPath(ctx, p.sx - half, p.sy - half, half * 2, half * 2, 2.5);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = isSelectedBot ? '#ffffff' : '#0c1322';
+      ctx.lineWidth = isSelectedBot ? 2.0 : 1.5;
+      ctx.stroke();
+
+      pendingLabels.push({
+        text: bot.name,
+        x: p.sx + 9,
+        y: p.sy,
+        textColor: '#fff4cf',
+        borderColor: color,
+        priority: isSelectedBot ? 88 : 42,
+        force: isSelectedBot,
       });
     }
 
@@ -1623,18 +1830,19 @@ export class WorldMapModal {
       }
     }
 
-    // 11. Selected Target Crosshair
-    if (this.selectedWx !== null && this.selectedWs !== null) {
-      const sel = this.worldToScreen(this.selectedWx, this.selectedWs);
+    // 11. Selected Target Crosshair (tracks live bot/player movement when snapped to an entity!)
+    const selTarget = this.resolveSelectedTarget();
+    if (selTarget) {
+      const sel = this.worldToScreen(selTarget.wx, selTarget.ws);
       ctx.save();
-      ctx.strokeStyle = '#ff9a3d';
+      ctx.strokeStyle = selTarget.entityName ? '#ffd166' : '#ff9a3d';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(sel.sx, sel.sy, 8, 0, Math.PI * 2);
-      ctx.moveTo(sel.sx - 12, sel.sy);
-      ctx.lineTo(sel.sx + 12, sel.sy);
-      ctx.moveTo(sel.sx, sel.sy - 12);
-      ctx.lineTo(sel.sx, sel.sy + 12);
+      ctx.arc(sel.sx, sel.sy, selTarget.entityName ? 10 : 8, 0, Math.PI * 2);
+      ctx.moveTo(sel.sx - 14, sel.sy);
+      ctx.lineTo(sel.sx + 14, sel.sy);
+      ctx.moveTo(sel.sx, sel.sy - 14);
+      ctx.lineTo(sel.sx, sel.sy + 14);
       ctx.stroke();
       ctx.restore();
     }
@@ -1703,6 +1911,13 @@ export class WorldMapModal {
         .join(';');
       return `b|${getLang()}|${this.buildingFormOpen ? 1 : 0}:${this.buildingFormTarget}|${this.namingClusterKey ?? ''}|${selSig}|${nbSig}||${cSig}`;
     }
+    if (this.activeTab === 'bots') {
+      const botsSig = [...(this.snapshot.trackBots ?? [])]
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map((b) => `${b.id}:${b.name}:${b.deliveryRole ?? ''}:${b.botPersonality ?? ''}`)
+        .join(';');
+      return `bots|${getLang()}|${this.selectedEntityId ?? ''}|${botsSig}`;
+    }
     return (
       `i|${getLang()}|${this.snapshot.teleportCards}|` +
       this.snapshot.intruders
@@ -1729,6 +1944,7 @@ export class WorldMapModal {
     this.panelSig = sig;
     const prevScroll = this.panelBodyEl.scrollTop;
     this.intruderPosEls.clear();
+    this.botMetaEls.clear();
     this.relicMetaEl = null;
     this.panelBodyEl.textContent = '';
 
@@ -1736,6 +1952,8 @@ export class WorldMapModal {
       this.renderMarkersTab();
     } else if (this.activeTab === 'buildings') {
       this.renderBuildingsTab();
+    } else if (this.activeTab === 'bots') {
+      this.renderBotsTab();
     } else {
       this.renderIntrudersTab();
     }
@@ -1744,7 +1962,134 @@ export class WorldMapModal {
     }
   }
 
+  private formatBotMetaText(bot: WorldMapRemotePlayer, isZh: boolean): string {
+    const rx = Math.round(bot.wx);
+    const rz = Math.round(wrapTrackS(bot.ws));
+    const dist = bot.distM !== undefined ? `${bot.distM}m` : '';
+    const modeTag = bot.onFoot
+      ? isZh
+        ? '步行建造'
+        : 'On foot'
+      : `${Math.round(bot.speedKmh ?? 0)} km/h`;
+    return [modeTag, dist, `(${rx}, ${rz})`].filter(Boolean).join(' · ');
+  }
+
+  private getBotRoleTag(bot: WorldMapRemotePlayer, isZh: boolean): string {
+    if (bot.deliveryRole === 'meituan') return isZh ? '外卖' : 'DELIVERY';
+    if (bot.deliveryRole === 'eleme') return isZh ? '外卖' : 'DELIVERY';
+    if (bot.botPersonality === 'builder') return isZh ? '基建' : 'BUILDER';
+    if (bot.botPersonality === 'violent') return isZh ? '狂野' : 'WILD';
+    if (bot.botPersonality === 'kind') return isZh ? '善良' : 'KIND';
+    if (bot.botPersonality === 'timid') return isZh ? '胆小' : 'SHY';
+    return 'AI';
+  }
+
+  private renderBotsTab(): void {
+    const isZh = getLang() === 'zh';
+    const bots = [...(this.snapshot.trackBots ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+    if (bots.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'vm-map-empty';
+      empty.textContent = isZh
+        ? '当前暂无可追踪的机器人。'
+        : 'No AI bots currently active.';
+      this.panelBodyEl.appendChild(empty);
+      return;
+    }
+
+    const hint = document.createElement('div');
+    hint.className = 'vm-map-section-title';
+    hint.textContent = isZh
+      ? `在线机器人 (${bots.length}) · 点击地图图标或下方按钮即可传送`
+      : `AI Bots (${bots.length}) · Tap map icon or TP below`;
+    this.panelBodyEl.appendChild(hint);
+
+    for (const bot of bots) {
+      const row = document.createElement('div');
+      row.className = 'vm-map-item';
+      row.dataset.botId = bot.id;
+      if (this.selectedEntityKind === 'bot' && this.selectedEntityId === bot.id) {
+        row.classList.add('is-selected');
+      }
+
+      const top = document.createElement('div');
+      top.className = 'vm-map-item-top';
+
+      const nameWrap = document.createElement('div');
+      nameWrap.className = 'vm-map-item-name';
+      nameWrap.style.display = 'inline-flex';
+      nameWrap.style.alignItems = 'center';
+      nameWrap.style.gap = '6px';
+
+      const dot = document.createElement('span');
+      dot.style.cssText = `display:inline-block;width:9px;height:9px;border-radius:2.5px;background:${bot.color || '#ffd166'};border:1px solid rgba(12,19,34,0.85);flex-shrink:0;`;
+
+      const nameText = document.createElement('span');
+      nameText.textContent = bot.name;
+
+      const badge = document.createElement('span');
+      badge.className = 'vm-map-item-tag';
+      badge.style.cssText = `font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid ${bot.color || '#ffd166'};color:${bot.color || '#ffd166'};opacity:0.92;`;
+      badge.textContent = this.getBotRoleTag(bot, isZh);
+
+      nameWrap.append(dot, nameText, badge);
+      top.appendChild(nameWrap);
+
+      const meta = document.createElement('div');
+      meta.className = 'vm-map-item-meta';
+      meta.textContent = this.formatBotMetaText(bot, isZh);
+      this.botMetaEls.set(bot.id, meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'vm-map-item-actions';
+
+      const locBtn = document.createElement('button');
+      locBtn.type = 'button';
+      locBtn.className = 'vm-home-btn vm-home-btn-resume vm-map-item-btn';
+      locBtn.textContent = isZh ? '定位' : 'Locate';
+      locBtn.addEventListener('click', () => {
+        const live = (this.snapshot.trackBots ?? []).find((item) => item.id === bot.id) ?? bot;
+        this.focusEntity(live, 'bot');
+      });
+
+      const navBtn = document.createElement('button');
+      navBtn.type = 'button';
+      navBtn.className = 'vm-home-btn vm-home-btn-public vm-map-item-btn';
+      navBtn.textContent = isZh ? '导航' : 'Nav';
+      navBtn.addEventListener('click', () => {
+        const live = (this.snapshot.trackBots ?? []).find((item) => item.id === bot.id) ?? bot;
+        this.cb.onNavigateTo?.(live.wx, wrapTrackS(live.ws), live.name);
+        this.close();
+      });
+
+      const tpBtn = document.createElement('button');
+      tpBtn.type = 'button';
+      tpBtn.className = 'vm-home-btn vm-home-btn-primary vm-map-item-btn';
+      tpBtn.dataset.mapAction = 'teleport-bot';
+      tpBtn.textContent = isZh ? '传送' : 'TP';
+      tpBtn.addEventListener('click', () => {
+        const live = (this.snapshot.trackBots ?? []).find((item) => item.id === bot.id) ?? bot;
+        void this.cb.onTeleportTo(live.wx, wrapTrackS(live.ws), live.name, false, undefined, true);
+        this.close();
+      });
+
+      actions.append(locBtn, navBtn, tpBtn);
+      row.append(top, meta, actions);
+      this.panelBodyEl.appendChild(row);
+    }
+  }
+
   private updatePanelLiveText(): void {
+    const isZh = getLang() === 'zh';
+    if (this.activeTab === 'bots') {
+      for (const bot of this.snapshot.trackBots ?? []) {
+        const el = this.botMetaEls.get(bot.id);
+        if (!el) continue;
+        el.textContent = this.formatBotMetaText(bot, isZh);
+      }
+      return;
+    }
+
     if (this.activeTab === 'intruders') {
       for (const rec of this.snapshot.intruders) {
         const el = this.intruderPosEls.get(rec.id);

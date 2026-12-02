@@ -1262,8 +1262,21 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
   const trackBots: WorldMapRemotePlayer[] = [];
   for (let i = 0; i < currentBots.length; i++) {
     const b = currentBots[i];
-    const bWs = wrapTrackS(b.s);
-    const bWx = roadX(bWs) + b.x;
+    const isFoot = Boolean(b.onFoot);
+    const bWs = wrapTrackS(
+      isFoot && b.footWs !== undefined
+        ? b.footWs
+        : b.freeRoam && b.worldS !== undefined
+          ? b.worldS
+          : b.s
+    );
+    const bWx =
+      isFoot && b.footWx !== undefined
+        ? b.footWx
+        : b.freeRoam && b.worldX !== undefined
+          ? b.worldX
+          : roadX(bWs) + b.x;
+    const bWy = isFoot && b.footWy !== undefined ? b.footWy : (b.worldY ?? b.y);
     const distM = Math.round(Math.hypot(bWx - pose.wx, signedTrackDelta(bWs, pose.ws)));
     const label = b.deliveryRole ? deliveryName(b.deliveryRole) : b.name;
     const color =
@@ -1271,19 +1284,29 @@ function buildWorldMapSnapshot(remoteRiders: readonly RiderRenderState[]): World
         ? '#ffc300'
         : b.deliveryRole === 'eleme'
           ? '#00a8ff'
-          : '#97a6bd';
+          : b.personality === 'builder'
+            ? '#ffb703'
+            : b.personality === 'violent'
+              ? '#ff5d73'
+              : b.personality === 'kind'
+                ? '#52e065'
+                : b.personality === 'timid'
+                  ? '#8ecae6'
+                  : '#c4b5fd';
     trackBots.push({
       id: b.id,
       name: label,
       wx: bWx,
-      wy: b.y,
+      wy: bWy,
       ws: bWs,
+      onFoot: isFoot,
       avatarIdx: b.avatarIdx,
       speedKmh: Math.round(Math.abs(b.speed) * 3.6),
       kos: b.kos,
       distM,
       isBot: true,
       deliveryRole: b.deliveryRole ?? null,
+      botPersonality: b.personality,
       color,
     });
   }

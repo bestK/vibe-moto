@@ -196,7 +196,7 @@ export class PlayerPhysics {
   private wandStackDecayTimer = 0;
   private speedMultiplier = 1.0;
   private garageMods: GarageModifiers = { ...DEFAULT_GARAGE_MODIFIERS };
-  private unlockedWeapons: WeaponType[] = [0, 1, 2, 7];
+  private unlockedWeapons: WeaponType[] = [0, 1, 2];
 
   // Open-world free-roam Euclidean pose
   private freeWx = 0;
@@ -312,7 +312,7 @@ export class PlayerPhysics {
 
   setUnlockedWeapons(weapons: readonly WeaponType[]): void {
     const valid = weapons.filter((w) => w >= 0 && w < WEAPONS.length);
-    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2, 7];
+    this.unlockedWeapons = valid.length > 0 ? [...valid] : [0, 1, 2];
     if (!this.unlockedWeapons.includes(this.state.weapon)) {
       this.state.weapon = this.unlockedWeapons[0];
     }
@@ -358,7 +358,7 @@ export class PlayerPhysics {
   }
 
   cycleWeapon(next?: WeaponType): WeaponType {
-    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2, 7] as WeaponType[]);
+    const pool = this.unlockedWeapons.length > 0 ? this.unlockedWeapons : ([0, 1, 2] as WeaponType[]);
     if (next !== undefined) {
       if (pool.includes(next)) {
         this.state.weapon = next;

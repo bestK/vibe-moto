@@ -56,6 +56,13 @@ let _sharedCharGeos: {
   heldBlock: THREE.BoxGeometry;
   fpArm: THREE.BoxGeometry;
   fpBlock: THREE.BoxGeometry;
+  fpHqSleeve: THREE.CylinderGeometry;
+  fpHqCuff: THREE.CylinderGeometry;
+  fpHqWrist: THREE.CylinderGeometry;
+  fpHqPalm: THREE.CapsuleGeometry;
+  fpHqGloveWrap: THREE.BoxGeometry;
+  fpHqFinger: THREE.CapsuleGeometry;
+  fpHqThumb: THREE.CapsuleGeometry;
 } | null = null;
 
 const _sharedCharShadowMat = new THREE.MeshBasicMaterial({
@@ -97,6 +104,13 @@ function getSharedCharGeos() {
     heldBlock: new THREE.BoxGeometry(0.28, 0.28, 0.28),
     fpArm: new THREE.BoxGeometry(0.16, 0.16, 0.48),
     fpBlock: new THREE.BoxGeometry(0.24, 0.24, 0.24),
+    fpHqSleeve: new THREE.CylinderGeometry(0.056, 0.074, 0.44, 12),
+    fpHqCuff: new THREE.CylinderGeometry(0.062, 0.062, 0.036, 12),
+    fpHqWrist: new THREE.CylinderGeometry(0.044, 0.048, 0.065, 10),
+    fpHqPalm: new THREE.CapsuleGeometry(0.042, 0.048, 6, 10),
+    fpHqGloveWrap: new THREE.BoxGeometry(0.088, 0.064, 0.092),
+    fpHqFinger: new THREE.CapsuleGeometry(0.014, 0.042, 4, 8),
+    fpHqThumb: new THREE.CapsuleGeometry(0.016, 0.038, 4, 8),
   };
   return _sharedCharGeos;
 }
@@ -137,6 +151,11 @@ export class PlayerCharacterVisual {
   private readonly hqFpBlockMat: THREE.MeshStandardMaterial;
   private readonly fpArmMesh: THREE.Mesh;
   private readonly fpArmMat: THREE.MeshLambertMaterial;
+  private readonly fpHqArmGroup = new THREE.Group();
+  private readonly fpHqSleeveMat: THREE.MeshStandardMaterial;
+  private readonly fpHqCuffMat: THREE.MeshStandardMaterial;
+  private readonly fpHqSkinMat: THREE.MeshStandardMaterial;
+  private readonly fpHqGloveMat: THREE.MeshStandardMaterial;
   private readonly fpBatGroup = new THREE.Group();
   private readonly fpChainGroup = new THREE.Group();
   private readonly fpCustomGroups: Partial<Record<WeaponType, THREE.Group>> = {};
@@ -310,12 +329,97 @@ export class PlayerCharacterVisual {
     this.rightLegPivot.add(this.bootR);
     this.bodyPivot.add(this.rightLegPivot);
 
-    // First-person held block viewmodel (bottom-right of camera)
+    // First-person held block / weapon arm viewmodel (bottom-right of camera)
     this.fpArmMat = new THREE.MeshLambertMaterial({ color: 0x232838, flatShading: true });
     this.fpArmMesh = new THREE.Mesh(geos.fpArm, this.fpArmMat);
     this.fpArmMesh.position.set(0.42, -0.38, -0.52);
     this.fpArmMesh.rotation.set(0.18, -0.25, 0.1);
     this.fpHandGroup.add(this.fpArmMesh);
+
+    // Sculpted HQ first-person character right arm (sleeve + accent cuff + wrist + gloved gripping hand)
+    // Local origin (0, 0, 0) sits right at the held item's grip handle; forearm extends cleanly to bottom-right shoulder.
+    this.fpHqSleeveMat = createZeldaToonMaterial({
+      color: this.currentCharPalette.jacket,
+      roughness: 0.68,
+      metalness: 0.04,
+      rimColor: 0xfff6e0,
+      rimStrength: 0.34,
+      rimPower: 2.4,
+      shadowTint: 0x5c7ec8,
+      shadowTintStrength: 0.42,
+    });
+    this.fpHqCuffMat = createZeldaToonMaterial({
+      color: this.currentCharPalette.accent,
+      roughness: 0.56,
+      metalness: 0.08,
+      rimColor: 0xfff6e0,
+      rimStrength: 0.36,
+      rimPower: 2.3,
+    });
+    this.fpHqSkinMat = createZeldaToonMaterial({
+      color: 0xebba96,
+      roughness: 0.72,
+      metalness: 0.0,
+      rimColor: 0xfff2df,
+      rimStrength: 0.32,
+      rimPower: 2.6,
+      shadowTint: 0x8a6d9c,
+      shadowTintStrength: 0.34,
+    });
+    this.fpHqGloveMat = createZeldaToonMaterial({
+      color: 0x222736,
+      roughness: 0.56,
+      metalness: 0.12,
+      rimColor: 0xdbeeff,
+      rimStrength: 0.3,
+      rimPower: 2.4,
+    });
+
+    const armDir = new THREE.Vector3(0.19, -0.18, 0.38).normalize();
+    const armQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), armDir);
+
+    const fpSleeveMesh = new THREE.Mesh(geos.fpHqSleeve, this.fpHqSleeveMat);
+    fpSleeveMesh.position.copy(armDir).multiplyScalar(0.28).add(new THREE.Vector3(0.02, -0.015, 0.03));
+    fpSleeveMesh.quaternion.copy(armQuat);
+    this.fpHqArmGroup.add(fpSleeveMesh);
+
+    const fpCuffMesh = new THREE.Mesh(geos.fpHqCuff, this.fpHqCuffMat);
+    fpCuffMesh.position.copy(armDir).multiplyScalar(0.075).add(new THREE.Vector3(0.02, -0.015, 0.03));
+    fpCuffMesh.quaternion.copy(armQuat);
+    this.fpHqArmGroup.add(fpCuffMesh);
+
+    const fpWristMesh = new THREE.Mesh(geos.fpHqWrist, this.fpHqSkinMat);
+    fpWristMesh.position.copy(armDir).multiplyScalar(0.035).add(new THREE.Vector3(0.02, -0.01, 0.02));
+    fpWristMesh.quaternion.copy(armQuat);
+    this.fpHqArmGroup.add(fpWristMesh);
+
+    const fpPalmMesh = new THREE.Mesh(geos.fpHqPalm, this.fpHqSkinMat);
+    fpPalmMesh.position.set(0.026, -0.005, 0.014);
+    fpPalmMesh.rotation.set(0.16, -0.22, 0.18);
+    this.fpHqArmGroup.add(fpPalmMesh);
+
+    const fpGloveMesh = new THREE.Mesh(geos.fpHqGloveWrap, this.fpHqGloveMat);
+    fpGloveMesh.position.set(0.03, -0.006, 0.018);
+    fpGloveMesh.rotation.set(0.16, -0.22, 0.18);
+    this.fpHqArmGroup.add(fpGloveMesh);
+
+    // 4 curled fingers gripping cleanly around the front/left of the held handle
+    const fingerYs = [-0.034, -0.011, 0.012, 0.034];
+    for (let i = 0; i < fingerYs.length; i++) {
+      const fMesh = new THREE.Mesh(geos.fpHqFinger, this.fpHqSkinMat);
+      fMesh.position.set(-0.012, fingerYs[i], -0.024);
+      fMesh.rotation.set(0.08, 0.28, Math.PI * 0.48);
+      this.fpHqArmGroup.add(fMesh);
+    }
+
+    // Opposable thumb resting over the upper side of the grip
+    const fpThumbMesh = new THREE.Mesh(geos.fpHqThumb, this.fpHqSkinMat);
+    fpThumbMesh.position.set(-0.01, 0.046, 0.018);
+    fpThumbMesh.rotation.set(0.45, -0.3, 0.72);
+    this.fpHqArmGroup.add(fpThumbMesh);
+
+    this.fpHqArmGroup.visible = false;
+    this.fpHandGroup.add(this.fpHqArmGroup);
 
     this.fpBlockMat = new THREE.MeshLambertMaterial({ color: BLOCK_SPEC_BY_ID[3].particleHex });
     this.hqFpBlockMat = createZeldaToonMaterial({
@@ -544,6 +648,11 @@ export class PlayerCharacterVisual {
     this.bootR.visible = !active;
     this.heldBlockMesh.visible = !active;
     this.fpArmMesh.visible = !active;
+    this.fpHqArmGroup.visible = active;
+    if (active) {
+      this.fpHqSleeveMat.color.setHex(this.currentCharPalette.jacket);
+      this.fpHqCuffMat.color.setHex(this.currentCharPalette.accent);
+    }
 
     const geos = getSharedCharGeos();
     if (active && this.hqBank) {
@@ -589,6 +698,8 @@ export class PlayerCharacterVisual {
     this.legMat.color.setHex(pantsHex);
     this.bootMat.color.setHex(bootsHex);
     this.fpArmMat.color.setHex(jacketHex);
+    this.fpHqSleeveMat.color.setHex(jacketHex);
+    this.fpHqCuffMat.color.setHex(accentHex);
     this.currentCharPalette = {
       jacket: jacketHex,
       accent: accentHex,
@@ -1044,34 +1155,57 @@ export class PlayerCharacterVisual {
         0.55 - actionPunch * 0.45,
         0.08
       );
-      this.fpArmMesh.position.set(
-        0.42 + fpBobX - actionPunch * 0.06,
-        -0.38 - fpBobY + fpAirY * 0.85,
-        -0.52 - actionPunch * 0.1
-      );
+      let armAnchorX = 0.42 + fpBobX - actionPunch * 0.06;
+      let armAnchorY = -0.38 - fpBobY + fpAirY * 0.85;
+      let armAnchorZ = -0.52 - actionPunch * 0.1;
+      let hqArmX = this.fpBlockMesh.position.x + 0.06;
+      let hqArmY = this.fpBlockMesh.position.y - 0.095;
+      let hqArmZ = this.fpBlockMesh.position.z + 0.09;
+      let hqArmRx = 0.08 + actionPunch * 0.52 - fpAirY * 1.1;
+      let hqArmRy = 0.22 - actionPunch * 0.32;
+      let hqArmRz = 0.16;
+
       if (this.fpBatGroup.visible) {
         this.fpBatGroup.position.set(
           0.42 + fpBobX - actionPunch * 0.24,
-          -0.44 - fpBobY + fpAirY - actionPunch * 0.06,
-          -0.62 - actionPunch * 0.18
+          -0.34 - fpBobY + fpAirY - actionPunch * 0.06,
+          -0.68 - actionPunch * 0.18
         );
         this.fpBatGroup.rotation.set(
           -0.32 - actionPunch * 1.15 - fpAirY * 1.2,
           0.25 + actionPunch * 0.72,
           0.16 + actionPunch * 0.85
         );
+        hqArmX = this.fpBatGroup.position.x;
+        hqArmY = this.fpBatGroup.position.y - 0.01;
+        hqArmZ = this.fpBatGroup.position.z;
+        hqArmRx = this.fpBatGroup.rotation.x;
+        hqArmRy = this.fpBatGroup.rotation.y;
+        hqArmRz = this.fpBatGroup.rotation.z;
+        armAnchorX = hqArmX + 0.02;
+        armAnchorY = hqArmY + 0.04;
+        armAnchorZ = hqArmZ + 0.14;
       }
       if (this.fpChainGroup.visible) {
         this.fpChainGroup.position.set(
           0.42 + fpBobX - actionPunch * 0.28,
-          -0.44 - fpBobY + fpAirY - actionPunch * 0.05,
-          -0.62 - actionPunch * 0.22
+          -0.34 - fpBobY + fpAirY - actionPunch * 0.05,
+          -0.68 - actionPunch * 0.22
         );
         this.fpChainGroup.rotation.set(
           -0.34 - actionPunch * 1.25 - fpAirY * 1.2,
           0.22 + actionPunch * 0.85,
           0.18 + actionPunch * 0.95
         );
+        hqArmX = this.fpChainGroup.position.x;
+        hqArmY = this.fpChainGroup.position.y - 0.01;
+        hqArmZ = this.fpChainGroup.position.z;
+        hqArmRx = this.fpChainGroup.rotation.x;
+        hqArmRy = this.fpChainGroup.rotation.y;
+        hqArmRz = this.fpChainGroup.rotation.z;
+        armAnchorX = hqArmX + 0.02;
+        armAnchorY = hqArmY + 0.04;
+        armAnchorZ = hqArmZ + 0.14;
       }
       const grp = this.fpCustomGroups[this.currentWeapon];
       if (grp?.visible) {
@@ -1079,26 +1213,55 @@ export class PlayerCharacterVisual {
           const buzzJitter = swingTimer > 0 ? Math.sin(timeSec * 155.0) * 0.008 * (0.4 + actionPunch) : 0;
           grp.position.set(
             0.34 + fpBobX - actionPunch * 0.22 + buzzJitter,
-            -0.44 - fpBobY + fpAirY - actionPunch * 0.04,
-            -0.64 - actionPunch * 0.18
+            -0.34 - fpBobY + fpAirY - actionPunch * 0.04,
+            -0.68 - actionPunch * 0.18
           );
           grp.rotation.set(
             -0.22 - actionPunch * 1.05 - fpAirY * 1.15,
             -0.46 + actionPunch * 0.62,
             0.22 + actionPunch * 0.68 + buzzJitter * 3.0
           );
+          hqArmX = grp.position.x + 0.01;
+          hqArmY = grp.position.y - 0.01;
+          hqArmZ = grp.position.z + 0.01;
+          hqArmRx = -0.22 - actionPunch * 0.96 - fpAirY * 1.1;
+          hqArmRy = 0.06 + actionPunch * 0.48;
+          hqArmRz = 0.2 + actionPunch * 0.62 + buzzJitter * 2.2;
+          armAnchorX = hqArmX + 0.04;
+          armAnchorY = hqArmY + 0.04;
+          armAnchorZ = hqArmZ + 0.14;
         } else {
           grp.position.set(
             0.42 + fpBobX - actionPunch * 0.24,
-            -0.44 - fpBobY + fpAirY - actionPunch * 0.06,
-            -0.64 - actionPunch * 0.18
+            -0.34 - fpBobY + fpAirY - actionPunch * 0.06,
+            -0.68 - actionPunch * 0.18
           );
           grp.rotation.set(
             -0.32 - actionPunch * 1.12 - fpAirY * 1.2,
             0.25 + actionPunch * 0.72,
             0.16 + actionPunch * 0.82
           );
+          hqArmX = grp.position.x;
+          hqArmY = grp.position.y - 0.01;
+          hqArmZ = grp.position.z;
+          hqArmRx = grp.rotation.x;
+          hqArmRy = grp.rotation.y;
+          hqArmRz = grp.rotation.z;
+          armAnchorX = hqArmX + 0.02;
+          armAnchorY = hqArmY + 0.04;
+          armAnchorZ = hqArmZ + 0.14;
         }
+      }
+
+      this.fpArmMesh.position.set(armAnchorX, armAnchorY, armAnchorZ);
+      this.fpArmMesh.rotation.set(
+        0.18 - actionPunch * 0.55 - fpAirY * 0.8,
+        -0.25 + actionPunch * 0.3,
+        0.1 + actionPunch * 0.35
+      );
+      if (this.fpHqArmGroup.visible) {
+        this.fpHqArmGroup.position.set(hqArmX, hqArmY, hqArmZ);
+        this.fpHqArmGroup.rotation.set(hqArmRx, hqArmRy, hqArmRz);
       }
     }
 
@@ -1122,6 +1285,10 @@ export class PlayerCharacterVisual {
     this.heldBlockMat.dispose();
     this.hqHeldBlockMat.dispose();
     this.fpArmMat.dispose();
+    this.fpHqSleeveMat.dispose();
+    this.fpHqCuffMat.dispose();
+    this.fpHqSkinMat.dispose();
+    this.fpHqGloveMat.dispose();
     this.fpBlockMat.dispose();
     this.hqFpBlockMat.dispose();
     this.pixelWeaponMat.dispose();

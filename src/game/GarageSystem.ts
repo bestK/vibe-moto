@@ -149,9 +149,21 @@ export const UNLOCKABLE_WEAPONS: readonly UnlockableWeaponMeta[] = [
     enDesc: 'Modest damage with strong knockback',
     accent: '#dfb76a',
   },
+  {
+    id: 7,
+    price: 5000,
+    zhTag: '高频震慑',
+    enTag: 'BUZZ STUN',
+    zhDesc: '0 伤不击倒 · 命中减速 1 秒 · 连击 5 次瘫软 3 秒',
+    enDesc: '0 DMG · 1s buzz slow · 5 hits trigger 3s collapse',
+    accent: '#ff69b4',
+  },
 ] as const;
 
+export const GARAGE_SCHEMA_VERSION = 2;
+
 export interface GarageState {
+  v?: number;
   mods: Record<BikeModId, number>;
   unlockedWeapons: WeaponType[];
 }
@@ -174,10 +186,11 @@ export interface GarageModifiers {
 }
 
 const GARAGE_STORAGE_KEY = 'vibemoto_garage_v1';
-const BASE_WEAPONS: readonly WeaponType[] = [0, 1, 2, 7];
+const BASE_WEAPONS: readonly WeaponType[] = [0, 1, 2];
 
 export function createDefaultGarageState(): GarageState {
   return {
+    v: GARAGE_SCHEMA_VERSION,
     mods: {
       engine: 0,
       nitroTank: 0,
@@ -192,6 +205,7 @@ export function normalizeGarageState(raw: unknown): GarageState {
   const def = createDefaultGarageState();
   if (!raw || typeof raw !== 'object') return def;
   const obj = raw as Record<string, unknown>;
+  const legacyPreWandLock = (Number(obj.v) || 0) < GARAGE_SCHEMA_VERSION;
   const rawMods = obj.mods && typeof obj.mods === 'object' ? (obj.mods as Record<string, unknown>) : {};
   const clampLv = (v: unknown): number => {
     const n = Number(v);
@@ -209,11 +223,12 @@ export function normalizeGarageState(raw: unknown): GarageState {
   if (Array.isArray(obj.unlockedWeapons)) {
     for (const w of obj.unlockedWeapons) {
       const id = Number(w);
+      if (id === 7 && legacyPreWandLock) continue;
       if (isWeaponType(id)) unlockedSet.add(id);
     }
   }
   const unlockedWeapons = Array.from(unlockedSet).sort((a, b) => a - b);
-  return { mods, unlockedWeapons };
+  return { v: GARAGE_SCHEMA_VERSION, mods, unlockedWeapons };
 }
 
 export function loadGarageState(): GarageState {
