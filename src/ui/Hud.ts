@@ -1023,7 +1023,7 @@ export class Hud {
     this.muteBtnEl.dataset.hudAction = 'toggle-mute';
     this.muteBtnEl.title = 'Audio';
     this.muteBtnEl.setAttribute('aria-label', 'Toggle audio');
-    this.muteBtnEl.innerHTML = getPixelIconSvg('soundOn');
+    this.muteBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('soundOn', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '音效' : 'SFX'}</span>`;
     this.muteBtnEl.addEventListener('click', () => {
       const nowMuted = this.callbacks.onToggleMute();
       this.setMuted(nowMuted);
@@ -1103,7 +1103,7 @@ export class Hud {
     this.langBtnEl.dataset.hudAction = 'toggle-lang';
     this.langBtnEl.title = 'Language';
     this.langBtnEl.setAttribute('aria-label', 'Switch language');
-    this.langBtnEl.textContent = t('langBtn');
+    this.langBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('globe', 'vm-icon-xs')}</span><span class="vm-btn-text">${t('langBtn')}</span>`;
     this.langBtnEl.addEventListener('click', () => {
       toggleLang();
       this.langBtnEl.blur();
@@ -1116,7 +1116,7 @@ export class Hud {
     this.gyroBtnEl.title = 'Gyro';
     this.gyroBtnEl.setAttribute('aria-label', 'Toggle gyroscope steering');
     this.gyroBtnEl.setAttribute('aria-pressed', 'false');
-    this.gyroBtnEl.innerHTML = getPixelIconSvg('gyro');
+    this.gyroBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('gyro', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '体感' : 'GYRO'}</span>`;
     this.gyroBtnEl.addEventListener('click', () => {
       this.toggleGyro();
       this.gyroBtnEl.blur();
@@ -1128,7 +1128,7 @@ export class Hud {
     this.regroupBtnEl.dataset.hudAction = 'regroup';
     this.regroupBtnEl.title = 'Regroup 5m';
     this.regroupBtnEl.setAttribute('aria-label', 'Regroup behind pack');
-    this.regroupBtnEl.innerHTML = getPixelIconSvg('regroup');
+    this.regroupBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('regroup', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '归队' : 'PACK'}</span>`;
     this.regroupBtnEl.disabled = true;
     this.regroupBtnEl.addEventListener('click', () => {
       if (!this.regroupBtnEl.disabled) {
@@ -1402,7 +1402,7 @@ export class Hud {
     this.keycapsToggleBtnEl.className = 'vm-btn vm-btn-keycaps-toggle';
     this.keycapsToggleBtnEl.dataset.hudAction = 'toggle-keycaps';
     this.keycapsToggleBtnEl.setAttribute('aria-pressed', 'false');
-    this.keycapsToggleBtnEl.textContent = getLang() === 'zh' ? '键位' : 'KEYS';
+    this.keycapsToggleBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('gear', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '键位' : 'KEYS'}</span>`;
     this.keycapsToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏键位提示' : 'Toggle Keycaps';
     this.keycapsToggleBtnEl.addEventListener('click', () => {
       this.toggleKeycapsVisibility();
@@ -1414,7 +1414,7 @@ export class Hud {
     this.perfToggleBtnEl.className = 'vm-btn vm-btn-perf-toggle';
     this.perfToggleBtnEl.dataset.hudAction = 'toggle-perf';
     this.perfToggleBtnEl.setAttribute('aria-pressed', 'false');
-    this.perfToggleBtnEl.textContent = getLang() === 'zh' ? '性能' : 'PERF';
+    this.perfToggleBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('bolt', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '性能' : 'PERF'}</span>`;
     this.perfToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏性能监控' : 'Toggle Perf Overlay';
     this.perfToggleBtnEl.addEventListener('click', () => {
       const next = this.callbacks.onTogglePerf?.();
@@ -1461,7 +1461,7 @@ export class Hud {
     dCamIcon.className = 'vm-btn-icon';
     dCamIcon.innerHTML = getPixelIconSvg('camera', 'vm-icon-sm');
     this.drawerCamLabelEl = document.createElement('span');
-    this.drawerCamLabelEl.textContent = 'CAM';
+    this.drawerCamLabelEl.textContent = getLang() === 'zh' ? '视角' : 'CAM';
     this.drawerCamBtnEl.append(dCamIcon, this.drawerCamLabelEl);
     this.drawerCamBtnEl.addEventListener('click', () => {
       const nextMode = this.callbacks.onCycleCamera();
@@ -1490,12 +1490,42 @@ export class Hud {
     this.drawerLaunchTitleEl.textContent = getLang() === 'zh' ? '世界与功能' : 'WORLD & MODES';
     const launchGrid = document.createElement('div');
     launchGrid.className = 'vm-drawer-grid';
+    const makeEconomyDrawerBtn = (
+      tab: 'market' | 'bag' | 'blueprints',
+      iconId: 'coin' | 'bag' | 'blueprint',
+      zhLabel: string,
+      enLabel: string
+    ): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vm-btn vm-btn-shop vm-drawer-item';
+      btn.dataset.hudAction = `open-${tab}`;
+      const ic = document.createElement('span');
+      ic.className = 'vm-btn-icon';
+      ic.innerHTML = getPixelIconSvg(iconId, 'vm-icon-sm');
+      const lbl = document.createElement('span');
+      lbl.textContent = getLang() === 'zh' ? zhLabel : enLabel;
+      btn.append(ic, lbl);
+      btn.addEventListener('click', () => {
+        this.setDrawerOpen(false);
+        this.callbacks.onOpenEconomy?.(tab);
+        btn.blur();
+      });
+      return btn;
+    };
+    const marketBtnEl = makeEconomyDrawerBtn('market', 'coin', '交易行', 'Market');
+    const bagBtnEl = makeEconomyDrawerBtn('bag', 'bag', '道具袋', 'Item Bag');
+    const blueprintsBtnEl = makeEconomyDrawerBtn('blueprints', 'blueprint', '蓝图', 'Blueprints');
+
     launchGrid.append(
       this.arcadeBtnEl,
       this.playersBtnEl,
       this.homeBtnEl,
       this.mapBtnEl,
       this.shopBtnEl,
+      marketBtnEl,
+      bagBtnEl,
+      blueprintsBtnEl,
       this.avatarStudioBtnEl,
       this.aiBuildBtnEl,
       this.serverBtnEl
@@ -2413,7 +2443,7 @@ export class Hud {
     this.homeResumeBtnEl.type = 'button';
     this.homeResumeBtnEl.className = 'vm-home-btn vm-home-btn-resume';
     this.homeResumeBtnEl.dataset.hudAction = 'close-modal';
-    this.homeResumeBtnEl.textContent = t('resumeRide');
+    this.homeResumeBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('bike', 'vm-icon-sm')}</span><span>${t('resumeRide')}</span>`;
     this.homeResumeBtnEl.addEventListener('click', () => {
       if (!this.homeBusy) this.closeHomeModal();
     });
@@ -2721,7 +2751,7 @@ export class Hud {
 
     this.serverSaveBtnEl = document.createElement('button');
     this.serverSaveBtnEl.type = 'button';
-    this.serverSaveBtnEl.className = 'vm-home-btn vm-home-btn-primary vm-srv-btn-sm';
+    this.serverSaveBtnEl.className = 'vm-home-btn vm-home-btn-public vm-srv-btn-sm';
     this.serverSaveBtnEl.textContent = t('serverSaveConnect');
     this.serverSaveBtnEl.addEventListener('click', () => {
       void this.handleSaveServer();
@@ -3245,7 +3275,8 @@ export class Hud {
   setMuted(muted: boolean): void {
     this.muted = muted;
     this.muteBtnEl.classList.toggle('is-muted', muted);
-    this.muteBtnEl.innerHTML = getPixelIconSvg(muted ? 'soundOff' : 'soundOn');
+    const label = getLang() === 'zh' ? (muted ? '静音' : '音效') : muted ? 'MUTE' : 'SFX';
+    this.muteBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg(muted ? 'soundOff' : 'soundOn', 'vm-icon-xs')}</span><span class="vm-btn-text">${label}</span>`;
     this.muteBtnEl.setAttribute('aria-pressed', String(muted));
   }
 
@@ -3671,6 +3702,7 @@ export class Hud {
     if (clean === this.lastInteractLabel && icon === this.lastInteractIcon) return;
     this.lastInteractLabel = clean;
     this.lastInteractIcon = icon;
+    this.interactPillEl.classList.toggle('is-arcade-entry', Boolean(clean) && icon === 'arcade');
 
     if (!clean) {
       this.interactPillEl.classList.add('is-hidden');
@@ -3804,7 +3836,7 @@ export class Hud {
       this.camBtnEl.title = 'Camera (V)';
       this.camBtnEl.setAttribute('aria-label', 'Switch camera (V)');
       this.camBtnEl.classList.remove('is-on-foot-cam');
-      this.drawerCamLabelEl.textContent = `CAM ${this.cameraMode + 1}`;
+      this.drawerCamLabelEl.textContent = getLang() === 'zh' ? `视角 ${this.cameraMode + 1}` : `CAM ${this.cameraMode + 1}`;
       this.drawerCamBtnEl.title = 'Camera (V)';
       for (let i = 0; i < this.camPips.length; i++) {
         this.camPips[i].classList.toggle('is-on', i === this.cameraMode);
@@ -4055,7 +4087,7 @@ export class Hud {
   // -------------------------------------------------------------------------
 
   private applyLocale(): void {
-    this.langBtnEl.textContent = t('langBtn');
+    this.langBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('globe', 'vm-icon-xs')}</span><span class="vm-btn-text">${t('langBtn')}</span>`;
     this.weatherLabelEl.textContent = weatherName(this.currentWeather);
     this.homeBtnEl.title = t('homeTitle');
     this.homeBtnLabelEl.textContent = t('homeTitle');
@@ -4063,9 +4095,9 @@ export class Hud {
     this.drawerLaunchTitleEl.textContent = getLang() === 'zh' ? '世界与功能' : 'WORLD & MODES';
     this.drawerSettingsTitleEl.textContent = getLang() === 'zh' ? '快捷设置' : 'QUICK SETTINGS';
     this.drawerToggleBtnEl.title = getLang() === 'zh' ? '菜单与工具' : 'Menu & Tools';
-    this.keycapsToggleBtnEl.textContent = getLang() === 'zh' ? '键位' : 'KEYS';
+    this.keycapsToggleBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('gear', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '键位' : 'KEYS'}</span>`;
     this.keycapsToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏键位提示' : 'Toggle Keycaps';
-    this.perfToggleBtnEl.textContent = getLang() === 'zh' ? '性能' : 'PERF';
+    this.perfToggleBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('bolt', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '性能' : 'PERF'}</span>`;
     this.perfToggleBtnEl.title = getLang() === 'zh' ? '显示/隐藏性能监控' : 'Toggle Perf Overlay';
     this.tutorialLabelEl.textContent = t('tutorialBtn');
     this.tutorialBtnEl.title = t('tutorialBtnTitle');
@@ -4084,7 +4116,10 @@ export class Hud {
     this.homePassInputEl.placeholder = t('roomPassPlaceholder');
     this.homeJoinTextEl.textContent = this.homeBusy ? t('checkingRoom') : t('createOrJoin');
     this.homePublicTextEl.textContent = t('enterPublic');
-    this.homeResumeBtnEl.textContent = t('resumeRide');
+    this.setMuted(this.muted);
+    this.gyroBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('gyro', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '体感' : 'GYRO'}</span>`;
+    this.regroupBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('regroup', 'vm-icon-xs')}</span><span class="vm-btn-text">${getLang() === 'zh' ? '归队' : 'PACK'}</span>`;
+    this.homeResumeBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('bike', 'vm-icon-sm')}</span><span>${t('resumeRide')}</span>`;
     this.homeRecentLabelEl.textContent = t('recentRooms');
     this.syncRoomPill();
     this.renderLobbyRooms();
@@ -4846,7 +4881,7 @@ export class Hud {
     this.pxBtnEl.setAttribute('aria-label', title);
     this.pxBtnEl.classList.toggle('is-retro', isRetro);
     if (this.drawerPxBtnEl) {
-      this.drawerPxBtnEl.textContent = label;
+      this.drawerPxBtnEl.innerHTML = `<span class="vm-btn-icon">${getPixelIconSvg('sparkle', 'vm-icon-xs')}</span><span class="vm-btn-text">${label}</span>`;
       this.drawerPxBtnEl.title = title;
       this.drawerPxBtnEl.setAttribute('aria-label', title);
       this.drawerPxBtnEl.classList.toggle('is-retro', isRetro);

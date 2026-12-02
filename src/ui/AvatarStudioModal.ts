@@ -409,8 +409,8 @@ export class AvatarStudioModal {
     this.portraitImgEl.alt = 'Avatar Preview';
     this.portraitImgEl.style.width = '112px';
     this.portraitImgEl.style.height = '112px';
-    this.portraitImgEl.style.border = '3px solid var(--vm-gold)';
-    this.portraitImgEl.style.background = 'var(--vm-bg-deep)';
+    this.portraitImgEl.style.borderRadius = '12px';
+    this.portraitImgEl.style.background = 'rgba(5, 8, 16, 0.55)';
 
     this.previewMetaEl = document.createElement('div');
     this.previewMetaEl.style.fontSize = '10px';
@@ -522,7 +522,7 @@ export class AvatarStudioModal {
 
     this.aiGenBtnEl = document.createElement('button');
     this.aiGenBtnEl.type = 'button';
-    this.aiGenBtnEl.className = 'vm-home-btn vm-home-btn-primary';
+    this.aiGenBtnEl.className = 'vm-home-btn vm-home-btn-public';
     this.aiGenBtnEl.style.flex = '1 1 120px';
     this.aiGenBtnEl.textContent = '调用 AI API 生成';
     this.aiGenBtnEl.addEventListener('click', () => {
@@ -1002,7 +1002,7 @@ export class AvatarStudioModal {
       const subEl = document.createElement('div');
       subEl.style.fontSize = '9px';
       subEl.style.color = isSelected ? 'var(--vm-gold)' : 'var(--vm-dim)';
-      subEl.textContent = isSelected ? (zh ? '● 使用中' : '● ACTIVE') : meta.name;
+      subEl.textContent = isSelected ? (zh ? '使用中' : 'ACTIVE') : meta.name;
 
       info.append(titleEl, subEl);
       card.append(img, info);
@@ -1051,7 +1051,7 @@ export class AvatarStudioModal {
     const defTag = document.createElement('div');
     defTag.style.fontSize = '9px';
     defTag.style.color = isDefaultActive ? 'var(--vm-gold)' : 'var(--vm-dim)';
-    defTag.textContent = isDefaultActive ? '● 当前使用中' : '经典内置角色';
+    defTag.textContent = isDefaultActive ? '当前使用中' : '经典内置角色';
     defMeta.append(defName, defTag);
     defTop.append(defIcon, defMeta);
 
@@ -1106,7 +1106,7 @@ export class AvatarStudioModal {
       subEl.style.fontSize = '9px';
       subEl.style.color = active ? 'var(--vm-gold)' : 'var(--vm-dim)';
       const acc = ACCESSORY_OPTIONS.find((a) => a.id === av.skin.accessory)?.label ?? '无';
-      subEl.textContent = active ? '● 使用中 (全服同步)' : `配饰: ${acc}`;
+      subEl.textContent = active ? '使用中 (全服同步)' : `配饰: ${acc}`;
 
       meta.append(nameEl, subEl);
       top.append(img, meta);
@@ -1117,7 +1117,7 @@ export class AvatarStudioModal {
 
       const useBtn = document.createElement('button');
       useBtn.type = 'button';
-      useBtn.className = active ? 'vm-home-btn' : 'vm-home-btn vm-home-btn-primary';
+      useBtn.className = active ? 'vm-home-btn' : 'vm-home-btn vm-home-btn-public';
       useBtn.style.height = '24px';
       useBtn.style.fontSize = '10px';
       useBtn.style.flex = '1';

@@ -5304,6 +5304,214 @@ html[data-layout-tier='mobile-portrait'] .vm-hotbar-item:not(.is-hidden) {
   border-color: rgba(255, 190, 59, 0.45);
 }
 
+.vm-shop-slot.is-selected {
+  border-color: var(--vm-gold);
+  background: linear-gradient(180deg, rgba(44, 52, 78, 0.98), rgba(18, 24, 40, 0.98));
+  box-shadow: 0 0 0 1px rgba(255, 190, 59, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+.vm-shop-slot.is-weapon {
+  border-color: color-mix(in srgb, var(--mod-accent, var(--vm-gold)) 42%, var(--vm-steel));
+}
+
+.vm-shop-slot.is-mod {
+  border-color: color-mix(in srgb, var(--mod-accent, var(--vm-cyan)) 42%, var(--vm-steel));
+}
+
+.vm-shop-slot.is-weapon.is-selected,
+.vm-shop-slot.is-mod.is-selected {
+  border-color: var(--vm-gold);
+}
+
+.vm-shop-slot.is-equipped .vm-shop-slot-badge {
+  color: var(--vm-gold);
+  border-color: rgba(255, 190, 59, 0.55);
+}
+
+.vm-shop-slot.is-unlocked .vm-shop-slot-badge {
+  color: var(--vm-green);
+  border-color: rgba(70, 217, 124, 0.45);
+}
+
+.vm-shop-slot.is-locked .vm-shop-slot-price {
+  opacity: 0.62;
+}
+
+.vm-shop-slot-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: var(--mod-accent, var(--vm-text));
+}
+
+/* Sticky hover/click item detail inspector bar */
+.vm-shop-detail-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-top: 2px;
+  background: linear-gradient(180deg, rgba(16, 23, 38, 0.98), rgba(10, 15, 26, 0.99));
+  border: 1.5px solid rgba(255, 190, 59, 0.55);
+  border-radius: 10px;
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(8px);
+}
+
+.vm-shop-detail-bar.is-hidden {
+  display: none;
+}
+
+.vm-shop-detail-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vm-shop-detail-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--mod-accent, var(--vm-gold));
+}
+
+.vm-shop-detail-icon img {
+  width: 28px;
+  height: 28px;
+  image-rendering: pixelated;
+}
+
+.vm-shop-detail-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vm-shop-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vm-shop-detail-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--vm-text);
+}
+
+.vm-shop-detail-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--vm-cyan);
+  background: rgba(56, 226, 212, 0.12);
+  border: 1px solid rgba(56, 226, 212, 0.35);
+}
+
+.vm-shop-detail-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--vm-dim);
+}
+
+.vm-shop-detail-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--vm-dim);
+}
+
+.vm-shop-detail-stats b {
+  color: var(--vm-text);
+}
+
+.vm-shop-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vm-shop-detail-cta {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(255, 190, 59, 0.75);
+  background: linear-gradient(180deg, #ff9f2e, #e86f10);
+  color: #12151e;
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vm-shop-detail-cta.is-equip {
+  border-color: rgba(56, 226, 212, 0.75);
+  background: linear-gradient(180deg, #3be0d2, #18a5a8);
+  color: #09131c;
+}
+
+.vm-shop-detail-cta:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.vm-shop-detail-close {
+  pointer-events: auto;
+  min-width: 30px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--vm-steel);
+  background: rgba(18, 25, 42, 0.9);
+  color: var(--vm-dim);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .vm-shop-detail-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 9px 10px;
+  }
+
+  .vm-shop-detail-actions {
+    justify-content: flex-end;
+  }
+
+  .vm-shop-detail-cta {
+    flex: 1 1 auto;
+  }
+}
+
 /* --- Garage Tab (Bike Mods & Chinese Highway Weapons) --- */
 .vm-garage-banner {
   pointer-events: auto;
@@ -8945,32 +9153,222 @@ body {
   background: rgba(66, 22, 34, 0.85);
 }
 
-/* Shop Slots, Garage & Income */
-.vm-shop-slot {
-  background: var(--vm-paper), rgba(26, 34, 52, 0.92);
-  border-color: var(--vm-steel);
-  border-radius: 8px;
-  box-shadow: var(--vm-shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+/* Shop Slots, Garage & Income — Borderless Layered Surface Design */
+.vm-eco-modal-card {
+  background: rgba(13, 18, 30, 0.95) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 16px !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62) !important;
+}
+
+.vm-eco-modal-card .vm-eco-pill {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: none !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+}
+
+.vm-eco-modal-card .vm-eco-close-btn {
+  background: rgba(255, 255, 255, 0.07) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+}
+
+.vm-eco-modal-card .vm-eco-close-btn:hover {
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+
+.vm-eco-modal-card .vm-eco-tabs {
+  background: rgba(255, 255, 255, 0.04);
+  padding: 3px;
+  border-radius: 11px;
+  gap: 4px !important;
+}
+
+.vm-eco-modal-card .vm-eco-tabs button {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  color: rgba(215, 226, 245, 0.68) !important;
+}
+
+.vm-eco-modal-card .vm-eco-tabs button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07) !important;
+  color: var(--vm-text) !important;
+}
+
+.vm-eco-modal-card .vm-eco-tabs button.is-active,
+.vm-eco-modal-card .vm-eco-tabs button.is-active:hover {
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24) !important;
+}
+
+.vm-eco-modal-card .vm-shop-summary {
+  background: rgba(255, 255, 255, 0.035) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+}
+
+.vm-eco-modal-card .vm-shop-qty-btn {
+  background: rgba(255, 255, 255, 0.045) !important;
+  border: none !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  color: rgba(215, 226, 245, 0.72);
+  transition: background 0.14s, color 0.14s;
+}
+
+.vm-eco-modal-card .vm-shop-qty-btn:hover {
+  background: rgba(255, 255, 255, 0.09) !important;
   color: var(--vm-text);
 }
 
+.vm-eco-modal-card .vm-shop-qty-btn.is-active {
+  background: rgba(255, 190, 59, 0.18) !important;
+  color: #ffd166 !important;
+}
+
+.vm-eco-modal-card .vm-eco-card {
+  background: rgba(255, 255, 255, 0.045) !important;
+  border: none !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+
+.vm-shop-slot {
+  background: rgba(255, 255, 255, 0.045);
+  border: none;
+  border-radius: 12px;
+  box-shadow: none;
+  color: var(--vm-text);
+  min-height: 112px;
+  padding: 16px 6px 8px;
+  gap: 6px;
+  transition: background 0.14s, transform 0.1s, box-shadow 0.14s;
+}
+
+.vm-shop-slot-icon {
+  width: 52px;
+  height: 52px;
+}
+
+.vm-shop-slot-icon svg,
+.vm-shop-slot-icon .vm-px-icon,
+.vm-shop-slot-icon .vm-px-icon.vm-icon-md,
+.vm-shop-slot-icon .vm-px-icon.vm-tactical-icon.vm-icon-md {
+  width: 46px !important;
+  height: 46px !important;
+}
+
+.vm-shop-slot-icon .vm-shop-block-img {
+  width: 42px !important;
+  height: 42px !important;
+  border: none;
+  border-radius: 6px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
+}
+
 .vm-shop-slot:hover:not(:disabled) {
-  border-color: var(--vm-gold);
-  background: var(--vm-paper), rgba(34, 45, 68, 0.96);
+  background: rgba(255, 255, 255, 0.09);
+  border: none;
+  transform: translateY(-1px);
+}
+
+.vm-shop-slot.is-selected,
+.vm-shop-slot.is-weapon.is-selected,
+.vm-shop-slot.is-mod.is-selected {
+  background: rgba(255, 190, 59, 0.13);
+  border: none;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 190, 59, 0.72), 0 6px 18px rgba(0, 0, 0, 0.28);
 }
 
 .vm-shop-slot-badge {
-  background: rgba(12, 18, 30, 0.88);
-  border-color: rgba(60, 216, 240, 0.35);
-  border-radius: 4px;
-  color: var(--vm-cyan);
+  background: rgba(0, 0, 0, 0.34);
+  border: none;
+  border-radius: 6px;
+  color: rgba(145, 228, 240, 0.9);
+  padding: 2px 5px;
 }
 
 .vm-shop-slot-price {
-  background: rgba(242, 140, 40, 0.16);
-  border-color: rgba(255, 180, 68, 0.45);
-  border-radius: 4px;
-  color: var(--vm-gold);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  color: #ffd166;
+  font-weight: 700;
+}
+
+.vm-shop-detail-bar {
+  background: rgba(18, 25, 42, 0.97);
+  border: none;
+  border-radius: 14px;
+  box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.vm-shop-detail-icon {
+  width: 52px;
+  height: 52px;
+  background: rgba(255, 255, 255, 0.06);
+  border: none;
+  border-radius: 10px;
+}
+
+.vm-shop-detail-icon svg,
+.vm-shop-detail-icon .vm-px-icon,
+.vm-shop-detail-icon .vm-px-icon.vm-icon-md,
+.vm-shop-detail-icon .vm-px-icon.vm-tactical-icon.vm-icon-md {
+  width: 38px !important;
+  height: 38px !important;
+}
+
+.vm-shop-detail-icon img {
+  width: 36px;
+  height: 36px;
+  border-radius: 5px;
+}
+
+.vm-shop-detail-tag {
+  background: rgba(56, 226, 212, 0.14);
+  border: none;
+  border-radius: 6px;
+}
+
+.vm-shop-detail-cta {
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #e09138, #c7741c);
+  color: #16110a;
+  box-shadow: 0 2px 10px rgba(224, 145, 56, 0.2);
+}
+
+.vm-shop-detail-cta.is-equip {
+  border: none;
+  background: rgba(56, 226, 212, 0.22);
+  color: #8df8ef;
+  box-shadow: none;
+}
+
+.vm-shop-detail-cta:disabled {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(215, 226, 245, 0.44);
+  box-shadow: none;
+  opacity: 1;
+}
+
+.vm-shop-detail-close {
+  background: rgba(255, 255, 255, 0.07);
+  border: none;
+  border-radius: 10px;
+}
+
+.vm-shop-detail-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--vm-text);
 }
 
 .vm-garage-banner {
@@ -11303,4 +11701,391 @@ html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-lock-tag {
 html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-lock-icon {
   width: 10px;
   height: 10px;
+}
+
+/* ==========================================================================
+ * UNIFIED BORDERLESS LAYERED-SURFACE MODAL SYSTEM (ALL MODALS & DRAWERS)
+ * Replaces harsh 1.5–2px steel/colored borders with clean dark-glass layers
+ * ========================================================================== */
+
+.vm-home-overlay {
+  background: rgba(6, 10, 18, 0.72);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.vm-home-card,
+.vm-players-card,
+.vm-map-modal-card,
+.vm-srv-card,
+.vm-ai-box {
+  background: rgba(13, 18, 30, 0.95) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 16px !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62) !important;
+}
+
+.vm-utility-drawer,
+.vm-avatar-popover {
+  background: rgba(13, 18, 30, 0.96) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58) !important;
+}
+
+.vm-home-card:not(.vm-map-modal-card) > .vm-home-head {
+  background: rgba(13, 18, 30, 0.97) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  flex-shrink: 0;
+}
+
+/* Borderless layered inner containers & list items */
+.vm-home-lobby,
+.vm-home-lobby-item,
+.vm-map-panel,
+.vm-map-item,
+.vm-map-sel-bar,
+.vm-map-coord-bar,
+.vm-players-roombar,
+.vm-players-card-item,
+.vm-srv-profile,
+.vm-srv-status,
+.vm-srv-fp-bar,
+.vm-consent-row,
+.vm-garage-perf {
+  background: rgba(255, 255, 255, 0.042) !important;
+  border: none !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+
+.vm-home-lobby-item:hover,
+.vm-map-item:hover,
+.vm-players-card-item:hover {
+  background: rgba(255, 255, 255, 0.075) !important;
+  border: none !important;
+}
+
+.vm-home-lobby-item.is-current,
+.vm-map-item.is-selected,
+.vm-players-card-item.is-self {
+  background: rgba(255, 190, 59, 0.11) !important;
+  border: none !important;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 190, 59, 0.62) !important;
+}
+
+.vm-intruder-card {
+  background: rgba(242, 92, 102, 0.12) !important;
+  border: none !important;
+  border-radius: 12px !important;
+  box-shadow: inset 0 0 0 1px rgba(242, 92, 102, 0.32) !important;
+}
+
+.vm-intruder-card:hover {
+  background: rgba(242, 92, 102, 0.18) !important;
+  border: none !important;
+}
+
+.vm-srv-status.is-online {
+  background: rgba(87, 217, 150, 0.12) !important;
+  border: none !important;
+}
+
+.vm-srv-status.is-offline {
+  background: rgba(255, 180, 68, 0.12) !important;
+  border: none !important;
+}
+
+.vm-srv-migrate-box {
+  background: rgba(242, 140, 40, 0.12) !important;
+  border: none !important;
+  border-radius: 12px !important;
+}
+
+.vm-srv-section,
+.vm-home-recent {
+  border-top-color: rgba(255, 255, 255, 0.07) !important;
+}
+
+/* Borderless pills & badges across modals */
+.vm-home-room-pill,
+.vm-map-tp-pill,
+.vm-map-coords,
+.vm-players-conn-pill,
+.vm-players-title-icon,
+.vm-home-lobby-tag {
+  background: rgba(255, 255, 255, 0.065) !important;
+  border: none !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+}
+
+.vm-map-coords.is-selected {
+  background: rgba(255, 190, 59, 0.16) !important;
+  color: #ffd166 !important;
+}
+
+.vm-players-conn-pill[data-status='online'] {
+  background: rgba(87, 217, 150, 0.14) !important;
+}
+
+.vm-players-conn-pill[data-status='connecting'] {
+  background: rgba(255, 180, 68, 0.14) !important;
+}
+
+.vm-players-conn-pill[data-status='offline'] {
+  background: rgba(242, 92, 102, 0.14) !important;
+}
+
+.vm-players-avatar,
+.vm-avatar-opt {
+  border: none !important;
+  border-radius: 10px !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+}
+
+.vm-players-card-item.is-self .vm-players-avatar,
+.vm-avatar-opt.is-active {
+  box-shadow: inset 0 0 0 2px rgba(255, 190, 59, 0.8) !important;
+}
+
+/* Segmented borderless tab bars (Map, Server, Mobile Switch) */
+.vm-map-tabs,
+.vm-map-mobile-switch,
+.vm-srv-tabs {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: none !important;
+  border-radius: 11px !important;
+  padding: 3px !important;
+  gap: 4px !important;
+}
+
+/* Borderless tactile modal buttons */
+.vm-home-card .vm-home-btn,
+.vm-home-card .vm-home-icon-btn,
+.vm-home-card .vm-home-recent-chip,
+.vm-home-card .vm-srv-tab,
+.vm-home-card .vm-map-quick-btn,
+.vm-home-card .vm-map-zoom-btn,
+.vm-home-card .vm-map-tab-btn,
+.vm-home-card .vm-map-mobile-switch-btn,
+.vm-home-card .vm-map-close-btn,
+.vm-home-card .vm-home-close,
+.vm-home-card .vm-modal-close-btn,
+.vm-home-card .vm-map-nav-cancel,
+.vm-avatar-popover .vm-avatar-upload-btn,
+.vm-avatar-popover .vm-avatar-reset-btn,
+.vm-avatar-popover .vm-avatar-name-save,
+.vm-utility-drawer .vm-drawer-item,
+.vm-utility-drawer .vm-drawer-settings .vm-btn {
+  background: rgba(255, 255, 255, 0.065) !important;
+  border: none !important;
+  border-radius: 9px !important;
+  box-shadow: none !important;
+  color: var(--vm-text);
+  transition: background 0.14s ease, transform 0.08s ease, color 0.14s ease;
+}
+
+.vm-home-card .vm-home-btn:hover:not(:disabled),
+.vm-home-card .vm-home-icon-btn:hover:not(:disabled),
+.vm-home-card .vm-home-recent-chip:hover:not(:disabled),
+.vm-home-card .vm-srv-tab:hover:not(:disabled),
+.vm-home-card .vm-map-quick-btn:hover:not(:disabled),
+.vm-home-card .vm-map-zoom-btn:hover:not(:disabled),
+.vm-home-card .vm-map-tab-btn:hover:not(:disabled),
+.vm-home-card .vm-map-mobile-switch-btn:hover:not(:disabled),
+.vm-home-card .vm-map-close-btn:hover:not(:disabled),
+.vm-home-card .vm-home-close:hover:not(:disabled),
+.vm-home-card .vm-modal-close-btn:hover:not(:disabled),
+.vm-avatar-popover .vm-avatar-upload-btn:hover:not(:disabled),
+.vm-utility-drawer .vm-drawer-item:hover:not(:disabled),
+.vm-utility-drawer .vm-drawer-settings .vm-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12) !important;
+  border: none !important;
+  color: #ffffff;
+}
+
+/* Restrained semantic button hierarchy (single primary CTA vs calm list actions & tabs) */
+.vm-home-card .vm-home-btn-primary,
+.vm-avatar-popover .vm-avatar-name-save {
+  background: linear-gradient(180deg, #e09138, #c7741c) !important;
+  color: #16110a !important;
+  box-shadow: 0 2px 10px rgba(224, 145, 56, 0.18) !important;
+}
+
+.vm-home-card .vm-home-btn-primary:hover:not(:disabled),
+.vm-avatar-popover .vm-avatar-name-save:hover:not(:disabled) {
+  background: linear-gradient(180deg, #eba048, #d48024) !important;
+  color: #16110a !important;
+}
+
+.vm-home-card .vm-home-btn-primary:disabled {
+  background: rgba(255, 255, 255, 0.07) !important;
+  color: rgba(215, 226, 245, 0.42) !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+}
+
+/* Segmented active tabs use calm elevated surface (never scream like purchase CTAs) */
+.vm-home-card .vm-map-mobile-switch-btn.is-active,
+.vm-home-card .vm-map-tab-btn.is-active,
+.vm-home-card .vm-srv-tab.is-active {
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22) !important;
+}
+
+.vm-home-card .vm-map-mobile-switch-btn.is-active:hover:not(:disabled),
+.vm-home-card .vm-map-tab-btn.is-active:hover:not(:disabled),
+.vm-home-card .vm-srv-tab.is-active:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18) !important;
+  color: #ffffff !important;
+}
+
+/* Repeated list-row actions (Teleport, Chase, Use, Rebuild) stay calm soft-tinted, never solid neon slabs */
+.vm-home-card .vm-map-item .vm-home-btn-primary,
+.vm-home-card .vm-map-shortcut .vm-home-btn-primary,
+.vm-home-card .vm-map-shortcut-btn.vm-home-btn-primary,
+.vm-home-card .vm-map-sel-bar .vm-home-btn-primary,
+.vm-home-card .vm-map-coord-bar .vm-home-btn-primary,
+.vm-home-card .vm-players-card-item .vm-home-btn-primary,
+.vm-home-card .vm-eco-card .vm-home-btn-primary {
+  background: rgba(255, 176, 76, 0.14) !important;
+  color: #ffc878 !important;
+  box-shadow: none !important;
+}
+
+.vm-home-card .vm-map-item .vm-home-btn-primary:hover:not(:disabled),
+.vm-home-card .vm-map-shortcut .vm-home-btn-primary:hover:not(:disabled),
+.vm-home-card .vm-map-shortcut-btn.vm-home-btn-primary:hover:not(:disabled),
+.vm-home-card .vm-map-sel-bar .vm-home-btn-primary:hover:not(:disabled),
+.vm-home-card .vm-map-coord-bar .vm-home-btn-primary:hover:not(:disabled),
+.vm-home-card .vm-players-card-item .vm-home-btn-primary:hover:not(:disabled),
+.vm-home-card .vm-eco-card .vm-home-btn-primary:hover:not(:disabled) {
+  background: rgba(255, 176, 76, 0.24) !important;
+  color: #ffe2ad !important;
+}
+
+/* Equal balanced widths for Locate / Nav / Teleport inside map list rows */
+.vm-map-item-actions .vm-map-item-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.vm-home-card .vm-home-btn-public,
+.vm-home-card .vm-map-quick-btn.is-active {
+  background: rgba(56, 226, 212, 0.13) !important;
+  color: #8eece4 !important;
+}
+
+.vm-home-card .vm-home-btn-public:hover:not(:disabled),
+.vm-home-card .vm-map-quick-btn.is-active:hover:not(:disabled) {
+  background: rgba(56, 226, 212, 0.22) !important;
+  color: #bffaf5 !important;
+}
+
+.vm-home-card .vm-home-btn-danger,
+.vm-home-card .vm-map-nav-cancel {
+  background: rgba(242, 92, 102, 0.15) !important;
+  color: #ff9aa2 !important;
+}
+
+.vm-home-card .vm-home-btn-danger:hover:not(:disabled),
+.vm-home-card .vm-map-nav-cancel:hover:not(:disabled) {
+  background: rgba(242, 92, 102, 0.24) !important;
+  color: #ffc5ca !important;
+}
+
+.vm-home-card .vm-map-tab-btn:not(.is-active),
+.vm-home-card .vm-map-mobile-switch-btn:not(.is-active),
+.vm-home-card .vm-srv-tab:not(.is-active) {
+  background: transparent !important;
+  color: rgba(215, 226, 245, 0.68) !important;
+}
+
+/* Recessed borderless inputs across all modals */
+.vm-home-input,
+.vm-map-coord-bar input,
+.vm-avatar-name-input,
+.vm-ssh-bar input,
+.vm-ssh-bar select,
+.vm-ssh-bar textarea,
+.vm-ai-box textarea {
+  background: rgba(5, 8, 16, 0.52) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08) !important;
+}
+
+.vm-home-input:focus,
+.vm-map-coord-bar input:focus,
+.vm-avatar-name-input:focus,
+.vm-ssh-bar input:focus,
+.vm-ssh-bar select:focus,
+.vm-ssh-bar textarea:focus,
+.vm-ai-box textarea:focus {
+  border: none !important;
+  box-shadow: inset 0 0 0 1.5px rgba(56, 226, 212, 0.7) !important;
+}
+
+/* Clean frameless World Map canvas */
+.vm-home-card .vm-home-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* Avatar Studio & Lobby badge borderless polish */
+.vm-home-lobby-count {
+  background: rgba(56, 226, 212, 0.14) !important;
+  border: none !important;
+  border-radius: 999px !important;
+  padding: 1px 7px !important;
+}
+
+.vm-avatar-preview-box {
+  background: rgba(255, 255, 255, 0.042) !important;
+  border: none !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+
+.vm-color-grid label {
+  background: rgba(255, 255, 255, 0.045) !important;
+  border: none !important;
+  border-radius: 8px !important;
+}
+
+.vm-color-grid input[type='color'] {
+  border: none !important;
+  border-radius: 6px !important;
+  background: rgba(5, 8, 16, 0.55) !important;
+}
+
+.vm-home-card .vm-avatar-builtin-card,
+.vm-home-card .vm-avatar-saved-card,
+.vm-home-card [data-avatar-card],
+.vm-home-card .vm-eco-grid > div,
+.vm-home-card .vm-eco-grid > button {
+  border: none !important;
+  border-radius: 10px !important;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.vm-map-canvas {
+  border: none !important;
+  border-radius: 12px !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 0 22px rgba(5, 9, 18, 0.55) !important;
 }

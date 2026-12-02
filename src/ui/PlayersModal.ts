@@ -275,7 +275,7 @@ export class PlayersModal {
     this.roomNameEl.textContent = isZh ? `当前房间 · ${roomLabel}` : `Room · ${roomLabel}`;
 
     this.copyLinkLabelEl.textContent = isZh ? '复制邀请链接' : 'INVITE LINK';
-    this.switchRoomBtnEl.textContent = isZh ? '切换房间' : 'ROOMS';
+    this.setIconButton(this.switchRoomBtnEl, 'door', isZh ? '切换房间' : 'ROOMS');
   }
 
   private computeSignature(): string {

@@ -3,7 +3,6 @@ import {
   BIKE_MOD_SPECS,
   MAX_BIKE_MOD_LEVEL,
   UNLOCKABLE_WEAPONS,
-  computeGarageModifiers,
   createDefaultGarageState,
   getNextModPrice,
   isWeaponUnlocked,
@@ -28,6 +27,23 @@ import { ITEM_ICON_MAP, WEAPON_ICON_MAP, getPixelIconSvg, type PixelIconId } fro
 export type EconomyTab = 'shop' | 'garage' | 'market' | 'bag' | 'blueprints';
 type VisibleEconomyTab = 'shop' | 'market' | 'bag' | 'blueprints';
 type ShopCategory = 'all' | 'weapons' | 'mods' | 'gear' | 'blocks';
+
+interface ShopTileEntry {
+  key: string;
+  name: string;
+  tag?: string;
+  desc: string;
+  statsHtml?: string;
+  accent?: string;
+  iconHtml?: string;
+  imgSrc?: string;
+  isBlock?: boolean;
+  ctaLabel: string;
+  ctaCoin?: boolean;
+  ctaEquip?: boolean;
+  ctaDisabled: boolean;
+  onAction: () => void;
+}
 
 export interface BlueprintSelectionInfo {
   pos1: { gx: number; gy: number; gz: number } | null;
@@ -72,9 +88,10 @@ export class EconomyModal {
   private readonly cb: EconomyModalCallbacks;
 
   private readonly overlayEl: HTMLDivElement;
+  private readonly titleIconEl: HTMLSpanElement;
+  private readonly titleTextEl: HTMLSpanElement;
   private readonly coinPillEl: HTMLSpanElement;
   private readonly shieldPillEl: HTMLSpanElement;
-  private readonly tabBtns: Record<VisibleEconomyTab, HTMLButtonElement>;
   private readonly errorEl: HTMLDivElement;
   private readonly bodyEl: HTMLDivElement;
 
@@ -144,7 +161,7 @@ export class EconomyModal {
     });
 
     const card = document.createElement('div');
-    card.className = 'vm-slab vm-home-card vm-modal-card--md';
+    card.className = 'vm-slab vm-home-card vm-modal-card--md vm-eco-modal-card';
     card.style.maxHeight = 'var(--vm-modal-max-h, calc(100dvh - 20px))';
     card.style.overflowY = 'auto';
     card.style.overflowX = 'hidden';
@@ -155,33 +172,32 @@ export class EconomyModal {
     head.className = 'vm-home-head';
     head.style.flexWrap = 'wrap';
     head.style.gap = '6px';
+    head.style.flexShrink = '0';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'vm-home-title';
-    const titleIcon = document.createElement('span');
-    titleIcon.className = 'vm-btn-icon';
-    titleIcon.innerHTML = getPixelIconSvg('crate');
-    const titleText = document.createElement('span');
-    titleText.textContent = getLang() === 'zh' ? '世界商店' : 'WORLD SHOP';
-    titleWrap.append(titleIcon, titleText);
+    this.titleIconEl = document.createElement('span');
+    this.titleIconEl.className = 'vm-btn-icon';
+    this.titleIconEl.innerHTML = getPixelIconSvg('shop');
+    this.titleTextEl = document.createElement('span');
+    this.titleTextEl.textContent = getLang() === 'zh' ? '商店' : 'SHOP';
+    titleWrap.append(this.titleIconEl, this.titleTextEl);
 
     const statusWrap = document.createElement('div');
     statusWrap.className = 'vm-home-status';
     statusWrap.style.flexWrap = 'wrap';
 
     this.coinPillEl = document.createElement('span');
-    this.coinPillEl.className = 'vm-coin-pill vm-home-room-pill';
-    this.coinPillEl.style.borderColor = 'var(--vm-gold)';
+    this.coinPillEl.className = 'vm-coin-pill vm-home-room-pill vm-eco-pill';
     this.coinPillEl.style.color = 'var(--vm-gold)';
 
     this.shieldPillEl = document.createElement('span');
-    this.shieldPillEl.className = 'vm-shield-pill vm-home-room-pill';
-    this.shieldPillEl.style.borderColor = 'var(--vm-cyan)';
+    this.shieldPillEl.className = 'vm-shield-pill vm-home-room-pill vm-eco-pill';
     this.shieldPillEl.style.color = 'var(--vm-cyan)';
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.className = 'vm-home-btn vm-home-btn-resume';
+    closeBtn.className = 'vm-home-btn vm-home-btn-resume vm-eco-close-btn';
     closeBtn.dataset.hudAction = 'close-modal';
     closeBtn.setAttribute('aria-label', 'Close');
     closeBtn.style.minWidth = '36px';
@@ -194,37 +210,6 @@ export class EconomyModal {
     statusWrap.append(this.coinPillEl, this.shieldPillEl, closeBtn);
     head.append(titleWrap, statusWrap);
 
-    // 4-Tab Bar (Shop is flattened with inline type categories; no separate Garage subpage)
-    const tabBar = document.createElement('div');
-    tabBar.className = 'vm-eco-tabs';
-    tabBar.style.display = 'grid';
-    tabBar.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
-    tabBar.style.gap = '6px';
-
-    const makeTab = (id: VisibleEconomyTab, label: string): HTMLButtonElement => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'vm-home-btn';
-      btn.dataset.ecoTab = id;
-      btn.style.minWidth = '0';
-      btn.style.overflow = 'hidden';
-      btn.style.textOverflow = 'ellipsis';
-      btn.style.whiteSpace = 'nowrap';
-      btn.textContent = label;
-      btn.addEventListener('click', () => {
-        this.switchTab(id);
-      });
-      tabBar.appendChild(btn);
-      return btn;
-    };
-
-    this.tabBtns = {
-      shop: makeTab('shop', '商店'),
-      market: makeTab('market', '交易行'),
-      bag: makeTab('bag', '道具袋'),
-      blueprints: makeTab('blueprints', '蓝图'),
-    };
-
     this.errorEl = document.createElement('div');
     this.errorEl.className = 'vm-home-error is-hidden';
 
@@ -236,7 +221,7 @@ export class EconomyModal {
     this.bodyEl.style.minHeight = '0';
     this.bodyEl.style.minWidth = '0';
 
-    card.append(head, tabBar, this.errorEl, this.bodyEl);
+    card.append(head, this.errorEl, this.bodyEl);
     this.overlayEl.appendChild(card);
     container.appendChild(this.overlayEl);
 
@@ -327,16 +312,19 @@ export class EconomyModal {
   }
 
   private updateTabHighlight(): void {
-    const keys: VisibleEconomyTab[] = ['shop', 'market', 'bag', 'blueprints'];
-    for (const k of keys) {
-      const btn = this.tabBtns[k];
-      if (k === this.activeTab) {
-        btn.classList.add('vm-home-btn-primary');
-        btn.classList.add('is-active');
-      } else {
-        btn.classList.remove('vm-home-btn-primary');
-        btn.classList.remove('is-active');
-      }
+    const zh = getLang() === 'zh';
+    if (this.activeTab === 'shop') {
+      this.titleIconEl.innerHTML = getPixelIconSvg('shop');
+      this.titleTextEl.textContent = zh ? '商店' : 'SHOP';
+    } else if (this.activeTab === 'market') {
+      this.titleIconEl.innerHTML = getPixelIconSvg('coin');
+      this.titleTextEl.textContent = zh ? '交易行' : 'MARKET';
+    } else if (this.activeTab === 'bag') {
+      this.titleIconEl.innerHTML = getPixelIconSvg('bag');
+      this.titleTextEl.textContent = zh ? '道具袋' : 'ITEM BAG';
+    } else {
+      this.titleIconEl.innerHTML = getPixelIconSvg('blueprint');
+      this.titleTextEl.textContent = zh ? '建筑蓝图' : 'BLUEPRINTS';
     }
   }
 
@@ -411,60 +399,160 @@ export class EconomyModal {
   }
 
   // -------------------------------------------------------------------------
-  // TAB 1: WORLD SHOP (Flat Type-Categorized Shop: Weapons / Mods / Gear / Materials)
+  // TAB 1: WORLD SHOP (Classic Compact Icon + Price Grid with Hover/Tap Detail Bar)
   // -------------------------------------------------------------------------
   private shopBuyQty: 1 | 5 = 1;
+  private inspectedShopKey: string | null = null;
+  private shopTileEls = new Map<string, HTMLButtonElement>();
+  private shopEntryMap = new Map<string, ShopTileEntry>();
+  private shopDetailEl: HTMLDivElement | null = null;
+
+  private bindShopSlotInteractions(slot: HTMLButtonElement, entry: ShopTileEntry): void {
+    this.shopEntryMap.set(entry.key, entry);
+    this.shopTileEls.set(entry.key, slot);
+    if (this.inspectedShopKey === entry.key) {
+      slot.classList.add('is-selected');
+    }
+    slot.addEventListener('pointerenter', (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') {
+        this.inspectShopItem(entry.key);
+      }
+    });
+    slot.addEventListener('click', () => {
+      this.inspectShopItem(entry.key);
+    });
+  }
+
+  private inspectShopItem(key: string | null): void {
+    this.inspectedShopKey = key;
+    for (const [k, el] of this.shopTileEls) {
+      el.classList.toggle('is-selected', key !== null && k === key);
+    }
+    this.renderShopDetailBar();
+  }
+
+  private renderShopDetailBar(): void {
+    const bar = this.shopDetailEl;
+    if (!bar) return;
+    const entry = this.inspectedShopKey ? this.shopEntryMap.get(this.inspectedShopKey) : undefined;
+    if (!entry) {
+      bar.classList.add('is-hidden');
+      bar.textContent = '';
+      return;
+    }
+
+    const zh = getLang() === 'zh';
+    bar.classList.remove('is-hidden');
+    bar.textContent = '';
+
+    const main = document.createElement('div');
+    main.className = 'vm-shop-detail-main';
+
+    const iconBox = document.createElement('div');
+    iconBox.className = 'vm-shop-detail-icon';
+    if (entry.accent) {
+      iconBox.style.setProperty('--mod-accent', entry.accent);
+    }
+    if (entry.imgSrc) {
+      const img = document.createElement('img');
+      img.src = entry.imgSrc;
+      img.alt = entry.name;
+      iconBox.appendChild(img);
+    } else if (entry.iconHtml) {
+      iconBox.innerHTML = entry.iconHtml;
+    }
+
+    const info = document.createElement('div');
+    info.className = 'vm-shop-detail-info';
+
+    const head = document.createElement('div');
+    head.className = 'vm-shop-detail-head';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'vm-shop-detail-name';
+    nameEl.textContent = entry.name;
+    head.appendChild(nameEl);
+
+    if (entry.tag) {
+      const tagEl = document.createElement('span');
+      tagEl.className = 'vm-shop-detail-tag';
+      tagEl.textContent = entry.tag;
+      head.appendChild(tagEl);
+    }
+
+    const descEl = document.createElement('div');
+    descEl.className = 'vm-shop-detail-desc';
+    descEl.textContent = entry.desc;
+
+    info.append(head, descEl);
+
+    if (entry.statsHtml) {
+      const statsEl = document.createElement('div');
+      statsEl.className = 'vm-shop-detail-stats';
+      statsEl.innerHTML = entry.statsHtml;
+      info.appendChild(statsEl);
+    }
+
+    main.append(iconBox, info);
+
+    const actions = document.createElement('div');
+    actions.className = 'vm-shop-detail-actions';
+
+    if (entry.isBlock) {
+      const qtyToggle = document.createElement('div');
+      qtyToggle.className = 'vm-shop-qty-toggle';
+      for (const q of [1, 5] as const) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = this.shopBuyQty === q ? 'vm-shop-qty-btn is-active' : 'vm-shop-qty-btn';
+        b.textContent = `×${q}`;
+        b.addEventListener('click', () => {
+          this.shopBuyQty = q;
+          this.renderActiveTab();
+        });
+        qtyToggle.appendChild(b);
+      }
+      actions.appendChild(qtyToggle);
+    }
+
+    const ctaBtn = document.createElement('button');
+    ctaBtn.type = 'button';
+    ctaBtn.className = `vm-shop-detail-cta${entry.ctaEquip ? ' is-equip' : ''}`;
+    ctaBtn.disabled = entry.ctaDisabled;
+    if (entry.ctaCoin) {
+      this.setIconText(ctaBtn, 'coin', entry.ctaLabel, 'vm-icon-xs', false);
+    } else {
+      ctaBtn.textContent = entry.ctaLabel;
+    }
+    ctaBtn.addEventListener('click', () => {
+      entry.onAction();
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'vm-shop-detail-close';
+    closeBtn.setAttribute('aria-label', zh ? '收起介绍' : 'Hide details');
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => {
+      this.inspectShopItem(null);
+    });
+
+    actions.append(ctaBtn, closeBtn);
+    bar.append(main, actions);
+  }
 
   private renderShopTab(): void {
     const zh = getLang() === 'zh';
-    const shieldRem = getShieldRemainingSeconds(this.state.shieldUntil);
+    this.shopTileEls.clear();
+    this.shopEntryMap.clear();
 
-    // Compact status + flat category filter bar (no secondary pages, no unrelated building bar)
-    const summary = document.createElement('div');
-    summary.className = 'vm-shop-summary';
-
-    const statsWrap = document.createElement('div');
-    statsWrap.className = 'vm-shop-stats';
-
-    const s1 = document.createElement('span');
-    s1.className = 'vm-shop-stat is-gold';
-    this.setIconText(s1, 'coin', String(this.state.coins), 'vm-icon-sm', false);
-
-    const s2 = document.createElement('span');
-    s2.className = shieldRem > 0 ? 'vm-shop-stat is-cyan' : 'vm-shop-stat';
-    this.setIconText(
-      s2,
-      'shield',
-      shieldRem > 0 ? formatCountdown(shieldRem) : zh ? '未开启' : 'OFF',
-      'vm-icon-sm',
-      false
-    );
-
-    const s3 = document.createElement('span');
-    s3.className = 'vm-shop-stat is-green';
-    this.setIconText(
-      s3,
-      'bag',
-      `${this.state.savedItems.length}/${this.state.bagCapacity}`,
-      'vm-icon-sm',
-      false
-    );
-
-    const s4 = document.createElement('span');
-    s4.className = 'vm-shop-stat is-sky';
-    this.setIconText(s4, 'teleport', String(this.state.teleportCards ?? 0), 'vm-icon-sm', false);
-
-    statsWrap.append(s1, s2, s3, s4);
-    summary.appendChild(statsWrap);
-    this.bodyEl.appendChild(summary);
-
-    // Inline category filter pills: All | Weapons | Mods | Gear | Materials
+    // Single-level category segmented bar: All | Weapons | Mods | Gear | Materials
     const catBar = document.createElement('div');
-    catBar.className = 'vm-shop-qty-toggle';
+    catBar.className = 'vm-eco-tabs';
     catBar.style.display = 'grid';
     catBar.style.gridTemplateColumns = 'repeat(5, minmax(0, 1fr))';
-    catBar.style.gap = '6px';
+    catBar.style.gap = '4px';
     catBar.style.width = '100%';
+    catBar.style.flexShrink = '0';
 
     const categories: readonly { id: ShopCategory; zh: string; en: string }[] = [
       { id: 'all', zh: '全部', en: 'ALL' },
@@ -476,7 +564,7 @@ export class EconomyModal {
     for (const cat of categories) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = this.shopCategory === cat.id ? 'vm-shop-qty-btn is-active' : 'vm-shop-qty-btn';
+      btn.className = this.shopCategory === cat.id ? 'is-active' : '';
       btn.dataset.shopCategory = cat.id;
       btn.style.minHeight = '32px';
       btn.style.padding = '0 6px';
@@ -503,6 +591,165 @@ export class EconomyModal {
     if (showAll || this.shopCategory === 'blocks') {
       this.renderBlocksSection(zh);
     }
+
+    if (this.inspectedShopKey && !this.shopEntryMap.has(this.inspectedShopKey)) {
+      this.inspectedShopKey = null;
+    }
+
+    // Sticky detail inspector bar (appears on hover or tap)
+    this.shopDetailEl = document.createElement('div');
+    this.shopDetailEl.className = 'vm-shop-detail-bar is-hidden';
+    this.bodyEl.appendChild(this.shopDetailEl);
+    this.renderShopDetailBar();
+  }
+
+  private renderWeaponsSection(zh: boolean): void {
+    const wepTitle = document.createElement('div');
+    wepTitle.className = 'vm-shop-sec-title is-gold';
+    wepTitle.textContent = zh ? '武器' : 'WEAPONS';
+    this.bodyEl.appendChild(wepTitle);
+
+    const wepGrid = document.createElement('div');
+    wepGrid.className = 'vm-shop-slot-grid';
+
+    for (const meta of UNLOCKABLE_WEAPONS) {
+      const spec = WEAPONS[meta.id];
+      const unlocked = isWeaponUnlocked(this.garageState, meta.id);
+      const equipped = this.equippedWeapon === meta.id;
+      const cantAfford = !unlocked && this.state.coins < meta.price;
+      const name = weaponName(meta.id);
+      const iconHtml = getPixelIconSvg(WEAPON_ICON_MAP[meta.id], 'vm-icon-md');
+
+      const slot = document.createElement('button');
+      slot.type = 'button';
+      slot.className = `vm-shop-slot is-weapon${equipped ? ' is-equipped' : unlocked ? ' is-unlocked' : cantAfford ? ' is-locked' : ''}`;
+      slot.style.setProperty('--mod-accent', meta.accent);
+      slot.dataset.garageWeapon = String(meta.id);
+
+      if (equipped || unlocked) {
+        const badge = document.createElement('span');
+        badge.className = 'vm-shop-slot-badge';
+        badge.textContent = equipped ? (zh ? '已装备' : 'ON') : zh ? '已拥有' : 'OWNED';
+        slot.appendChild(badge);
+      }
+
+      const iconBox = document.createElement('div');
+      iconBox.className = 'vm-shop-slot-icon';
+      iconBox.innerHTML = iconHtml;
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'vm-shop-slot-name';
+      nameEl.textContent = name;
+
+      const priceEl = document.createElement('div');
+      priceEl.className = 'vm-shop-slot-price';
+      if (equipped) {
+        priceEl.textContent = zh ? '已装备' : 'ON';
+      } else if (unlocked) {
+        priceEl.textContent = zh ? '装备' : 'EQUIP';
+      } else {
+        this.setIconText(priceEl, 'coin', String(meta.price), 'vm-icon-xs', false);
+      }
+
+      slot.append(iconBox, nameEl, priceEl);
+
+      this.bindShopSlotInteractions(slot, {
+        key: `weapon:${meta.id}`,
+        name,
+        tag: zh ? meta.zhTag : meta.enTag,
+        desc: zh ? meta.zhDesc : meta.enDesc,
+        statsHtml:
+          `<span>${zh ? '伤' : 'DMG'} <b>${spec.damage}</b></span>` +
+          `<span>${zh ? '距' : 'RNG'} <b>${spec.reach.toFixed(1)}m</b></span>` +
+          `<span>${zh ? '退' : 'KB'} <b>${spec.knockback}</b></span>` +
+          `<span>${zh ? '冷' : 'CD'} <b>${spec.cooldown.toFixed(2)}s</b></span>`,
+        accent: meta.accent,
+        iconHtml,
+        ctaLabel: equipped
+          ? zh
+            ? '已装备'
+            : 'EQUIPPED'
+          : unlocked
+            ? zh
+              ? '立即装备'
+              : 'EQUIP NOW'
+            : `${zh ? '解锁' : 'UNLOCK'} · ${meta.price}`,
+        ctaCoin: !unlocked,
+        ctaEquip: unlocked && !equipped,
+        ctaDisabled: this.busy || equipped || cantAfford,
+        onAction: () => {
+          void this.cb.onBuyOrEquipWeapon?.(meta.id);
+        },
+      });
+
+      wepGrid.appendChild(slot);
+    }
+    this.bodyEl.appendChild(wepGrid);
+  }
+
+  private renderModsSection(zh: boolean): void {
+    const modTitle = document.createElement('div');
+    modTitle.className = 'vm-shop-sec-title is-cyan';
+    modTitle.textContent = zh ? '改装' : 'MODS';
+    this.bodyEl.appendChild(modTitle);
+
+    const modGrid = document.createElement('div');
+    modGrid.className = 'vm-shop-slot-grid';
+
+    for (const spec of BIKE_MOD_SPECS) {
+      const lv = this.garageState.mods[spec.id] ?? 0;
+      const nextPrice = getNextModPrice(this.garageState, spec.id);
+      const maxed = nextPrice === null;
+      const cantAfford = !maxed && this.state.coins < nextPrice;
+      const name = zh ? spec.zhName : spec.enName;
+      const iconHtml = getPixelIconSvg(spec.icon, 'vm-icon-md');
+
+      const slot = document.createElement('button');
+      slot.type = 'button';
+      slot.className = `vm-shop-slot is-mod${maxed ? ' is-maxed' : cantAfford ? ' is-locked' : ''}`;
+      slot.style.setProperty('--mod-accent', spec.accent);
+      slot.dataset.garageMod = spec.id;
+
+      const badge = document.createElement('span');
+      badge.className = 'vm-shop-slot-badge';
+      badge.textContent = maxed ? 'MAX' : `LV.${lv}/${MAX_BIKE_MOD_LEVEL}`;
+
+      const iconBox = document.createElement('div');
+      iconBox.className = 'vm-shop-slot-icon';
+      iconBox.innerHTML = iconHtml;
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'vm-shop-slot-name';
+      nameEl.textContent = name;
+
+      const priceEl = document.createElement('div');
+      priceEl.className = 'vm-shop-slot-price';
+      if (maxed) {
+        priceEl.textContent = zh ? '已满' : 'MAX';
+      } else {
+        this.setIconText(priceEl, 'coin', String(nextPrice), 'vm-icon-xs', false);
+      }
+
+      slot.append(badge, iconBox, nameEl, priceEl);
+
+      this.bindShopSlotInteractions(slot, {
+        key: `mod:${spec.id}`,
+        name,
+        tag: `LV.${lv}/${MAX_BIKE_MOD_LEVEL}`,
+        desc: zh ? `${spec.zhDesc}（永久生效）` : `${spec.enDesc} (Permanent)`,
+        accent: spec.accent,
+        iconHtml,
+        ctaLabel: maxed ? (zh ? '已满级' : 'MAXED') : `${zh ? '升级' : 'UPGRADE'} · ${nextPrice}`,
+        ctaCoin: !maxed,
+        ctaDisabled: this.busy || maxed || cantAfford,
+        onAction: () => {
+          void this.cb.onUpgradeBikeMod?.(spec.id);
+        },
+      });
+
+      modGrid.appendChild(slot);
+    }
+    this.bodyEl.appendChild(modGrid);
   }
 
   private renderGearSection(zh: boolean): void {
@@ -513,7 +760,7 @@ export class EconomyModal {
 
     const secTitle = document.createElement('div');
     secTitle.className = 'vm-shop-sec-title is-cyan';
-    secTitle.textContent = zh ? '功能装备' : 'GEAR';
+    secTitle.textContent = zh ? '装备' : 'GEAR';
     this.bodyEl.appendChild(secTitle);
 
     const gearGrid = document.createElement('div');
@@ -528,27 +775,29 @@ export class EconomyModal {
       const slot = document.createElement('button');
       slot.type = 'button';
       slot.className = `vm-shop-slot is-${item.kind}${maxed ? ' is-maxed' : cantAfford ? ' is-locked' : ''}`;
-      slot.disabled = this.busy || maxed || cantAfford;
 
       let badgeText = '';
       let iconHtml = '';
       let shortTitle = item.zhName;
+      let desc = '';
       if (item.kind === 'bag') {
         badgeText = `${this.state.bagCapacity}/12`;
         iconHtml = getPixelIconSvg('bag');
         shortTitle = zh ? '道具袋 +3' : 'Bag +3';
-        slot.title = '永久保存赛道拾取的道具';
+        desc = zh ? '扩充 3 格道具袋容量，永久保存赛道拾取的道具' : 'Add +3 permanent item bag slots';
       } else if (item.kind === 'teleport') {
         badgeText = zh ? `拥有 ${this.state.teleportCards ?? 0}` : `Owned ${this.state.teleportCards ?? 0}`;
         iconHtml = getPixelIconSvg('teleport');
         shortTitle = (item.qty ?? 1) > 1 ? `传送卡 ×${item.qty}` : '传送卡';
-        slot.title = '用于传送到入侵者当前位置';
+        desc = zh ? '在大地图直接传送至入侵者实时位置' : 'Teleport directly to an intruder on the world map';
       } else {
         const mins = Math.round((item.durationSec ?? 600) / 60);
         badgeText = `+${mins}分`;
         iconHtml = getPixelIconSvg('shield');
         shortTitle = zh ? '防护盾' : 'Shield';
-        slot.title = '保护你的建筑不被破坏，时长可叠加';
+        desc = zh
+          ? `为建筑开启 ${mins} 分钟防护盾，防止被他人破坏，时长可叠加`
+          : `Protect your buildings for +${mins} min (stackable)`;
       }
 
       const badge = document.createElement('span');
@@ -572,9 +821,21 @@ export class EconomyModal {
       }
 
       slot.append(badge, iconBox, nameEl, priceEl);
-      slot.addEventListener('click', () => {
-        void this.handleBuyShop(item.id, 1, item.kind);
+
+      this.bindShopSlotInteractions(slot, {
+        key: `gear:${item.id}`,
+        name: shortTitle,
+        tag: badgeText,
+        desc,
+        iconHtml,
+        ctaLabel: maxed ? (zh ? '已满' : 'MAX') : `${zh ? '购买' : 'BUY'} · ${item.price}`,
+        ctaCoin: !maxed,
+        ctaDisabled: this.busy || maxed || cantAfford,
+        onAction: () => {
+          void this.handleBuyShop(item.id, 1, item.kind);
+        },
       });
+
       gearGrid.appendChild(slot);
     }
     this.bodyEl.appendChild(gearGrid);
@@ -590,7 +851,7 @@ export class EconomyModal {
     const matTitle = document.createElement('div');
     matTitle.className = 'vm-shop-sec-title is-gold';
     matTitle.style.margin = '0';
-    matTitle.textContent = zh ? '建造材料' : 'MATERIALS';
+    matTitle.textContent = zh ? '材料' : 'MATERIALS';
 
     const qtyToggle = document.createElement('div');
     qtyToggle.className = 'vm-shop-qty-toggle';
@@ -623,12 +884,11 @@ export class EconomyModal {
       const buyQty = full ? 1 : Math.min(this.shopBuyQty, remSpace);
       const totalCost = item.price * buyQty;
       const cantAfford = this.state.coins < totalCost;
+      const swatchUrl = getBlockSwatchUrl(bId);
 
       const slot = document.createElement('button');
       slot.type = 'button';
       slot.className = `vm-shop-slot is-block${full ? ' is-maxed' : cantAfford ? ' is-locked' : ''}`;
-      slot.disabled = this.busy || full || cantAfford;
-      slot.title = `#${bId} ${catalog.zhName} (${cur}/${cap})`;
 
       const badge = document.createElement('span');
       badge.className = 'vm-shop-slot-badge';
@@ -638,7 +898,7 @@ export class EconomyModal {
       iconBox.className = 'vm-shop-slot-icon';
       const img = document.createElement('img');
       img.className = 'vm-shop-block-img';
-      img.src = getBlockSwatchUrl(bId);
+      img.src = swatchUrl;
       img.alt = catalog.zhName;
       iconBox.appendChild(img);
 
@@ -661,221 +921,34 @@ export class EconomyModal {
       }
 
       slot.append(badge, iconBox, nameEl, priceEl);
-      slot.addEventListener('click', () => {
-        void this.handleBuyShop(item.id, buyQty, 'block');
+
+      this.bindShopSlotInteractions(slot, {
+        key: `block:${item.id}`,
+        name: catalog.zhName,
+        tag: `${cur}/${cap}`,
+        desc: zh
+          ? `建筑方块 #${bId} · 单价 ${item.price} 金币（下车建造使用）`
+          : `Building block #${bId} · ${item.price} coins each`,
+        imgSrc: swatchUrl,
+        isBlock: true,
+        ctaLabel: full
+          ? zh
+            ? '库存已满'
+            : 'FULL'
+          : buyQty > 1
+            ? `${zh ? '购买' : 'BUY'} ×${buyQty} · ${totalCost}`
+            : `${zh ? '购买' : 'BUY'} · ${totalCost}`,
+        ctaCoin: !full,
+        ctaDisabled: this.busy || full || cantAfford,
+        onAction: () => {
+          void this.handleBuyShop(item.id, buyQty, 'block');
+        },
       });
+
       blockGrid.appendChild(slot);
     }
 
     this.bodyEl.appendChild(blockGrid);
-  }
-
-  private renderModsSection(zh: boolean): void {
-    const mods = computeGarageModifiers(this.garageState);
-
-    // Bike Mods Title + Performance Telemetry
-    const modTitle = document.createElement('div');
-    modTitle.className = 'vm-shop-sec-title is-cyan';
-    modTitle.textContent = zh ? '摩托改装（永久生效 · Lv.0 → Lv.3）' : 'BIKE MODIFICATIONS (Lv.0 → Lv.3)';
-    this.bodyEl.appendChild(modTitle);
-
-    const perfBox = document.createElement('div');
-    perfBox.className = 'vm-garage-perf';
-
-    const topKmh = Math.round(58 * 3.6 * mods.topSpeedMul);
-    const nitroKmh = Math.round(74 * 3.6 * mods.topSpeedMul);
-    const maxHp = 100 + mods.maxHpBonus;
-    const nitroEndurance = Math.round((1 / mods.nitroDrainMul) * 100);
-    const gripPct = Math.round(mods.steerGripMul * 100);
-
-    const perfStats: readonly { label: string; value: string; pct: number; cls: string }[] = [
-      {
-        label: zh ? '极速 / 氮气' : 'TOP / N2O',
-        value: `${topKmh} / ${nitroKmh} km/h`,
-        pct: Math.min(100, 58 + mods.engineLevel * 14),
-        cls: 'is-orange',
-      },
-      {
-        label: zh ? '氮气续航' : 'NITRO CAP',
-        value: `${nitroEndurance}%`,
-        pct: Math.min(100, 55 + mods.nitroLevel * 15),
-        cls: 'is-cyan',
-      },
-      {
-        label: zh ? '护甲血量' : 'MAX HP',
-        value: `${maxHp} HP`,
-        pct: Math.min(100, 52 + mods.crashBarLevel * 16),
-        cls: 'is-gold',
-      },
-      {
-        label: zh ? '操控抓地' : 'GRIP',
-        value: `${gripPct}%`,
-        pct: Math.min(100, 58 + mods.tiresLevel * 14),
-        cls: 'is-green',
-      },
-    ];
-
-    for (const st of perfStats) {
-      const cell = document.createElement('div');
-      cell.className = 'vm-garage-perf-cell';
-      const top = document.createElement('div');
-      top.className = 'vm-garage-perf-top';
-      const lbl = document.createElement('span');
-      lbl.textContent = st.label;
-      const val = document.createElement('span');
-      val.className = `vm-garage-perf-val ${st.cls}`;
-      val.textContent = st.value;
-      top.append(lbl, val);
-
-      const bar = document.createElement('div');
-      bar.className = 'vm-garage-perf-bar';
-      const fill = document.createElement('div');
-      fill.className = `vm-garage-perf-fill ${st.cls}`;
-      fill.style.width = `${st.pct}%`;
-      bar.appendChild(fill);
-
-      cell.append(top, bar);
-      perfBox.appendChild(cell);
-    }
-    this.bodyEl.appendChild(perfBox);
-
-    const modGrid = document.createElement('div');
-    modGrid.className = 'vm-garage-grid';
-
-    for (const spec of BIKE_MOD_SPECS) {
-      const lv = this.garageState.mods[spec.id] ?? 0;
-      const nextPrice = getNextModPrice(this.garageState, spec.id);
-      const maxed = nextPrice === null;
-      const cantAfford = !maxed && this.state.coins < nextPrice;
-
-      const card = document.createElement('div');
-      card.className = `vm-garage-card${maxed ? ' is-maxed' : ''}`;
-      card.style.setProperty('--mod-accent', spec.accent);
-
-      const head = document.createElement('div');
-      head.className = 'vm-garage-card-head';
-      const iconWrap = document.createElement('span');
-      iconWrap.className = 'vm-garage-card-icon';
-      iconWrap.innerHTML = getPixelIconSvg(spec.icon, 'vm-icon-md');
-      const titleBox = document.createElement('div');
-      titleBox.className = 'vm-garage-card-titles';
-      const nameEl = document.createElement('div');
-      nameEl.className = 'vm-garage-card-name';
-      nameEl.textContent = zh ? spec.zhName : spec.enName;
-      const descEl = document.createElement('div');
-      descEl.className = 'vm-garage-card-desc';
-      descEl.textContent = zh ? spec.zhDesc : spec.enDesc;
-      titleBox.append(nameEl, descEl);
-
-      const lvBadge = document.createElement('span');
-      lvBadge.className = 'vm-garage-lv-badge';
-      lvBadge.textContent = `LV.${lv}/${MAX_BIKE_MOD_LEVEL}`;
-      head.append(iconWrap, titleBox, lvBadge);
-
-      const pips = document.createElement('div');
-      pips.className = 'vm-garage-pips';
-      for (let i = 0; i < MAX_BIKE_MOD_LEVEL; i++) {
-        const pip = document.createElement('span');
-        pip.className = i < lv ? 'vm-garage-pip is-lit' : 'vm-garage-pip';
-        pips.appendChild(pip);
-      }
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `vm-garage-btn${maxed ? ' is-maxed' : ''}`;
-      btn.dataset.garageMod = spec.id;
-      btn.disabled = this.busy || maxed || cantAfford;
-      if (maxed) {
-        btn.textContent = zh ? '已满级 MAX' : 'MAXED';
-      } else {
-        this.setIconText(
-          btn,
-          'coin',
-          `${zh ? '升级' : 'UPGRADE'} · ${nextPrice}`,
-          'vm-icon-xs',
-          false
-        );
-      }
-      btn.addEventListener('click', () => {
-        void this.cb.onUpgradeBikeMod?.(spec.id);
-      });
-
-      card.append(head, pips, btn);
-      modGrid.appendChild(card);
-    }
-    this.bodyEl.appendChild(modGrid);
-  }
-
-  private renderWeaponsSection(zh: boolean): void {
-    const wepTitle = document.createElement('div');
-    wepTitle.className = 'vm-shop-sec-title is-gold';
-    wepTitle.textContent = zh
-      ? '近战武器（解锁后按 TAB 切换 · 骑行/徒步通用）'
-      : 'MELEE WEAPONS (TAB to cycle · Riding & On-Foot)';
-    this.bodyEl.appendChild(wepTitle);
-
-    const wepGrid = document.createElement('div');
-    wepGrid.className = 'vm-garage-grid';
-
-    for (const meta of UNLOCKABLE_WEAPONS) {
-      const spec = WEAPONS[meta.id];
-      const unlocked = isWeaponUnlocked(this.garageState, meta.id);
-      const equipped = this.equippedWeapon === meta.id;
-      const cantAfford = !unlocked && this.state.coins < meta.price;
-
-      const card = document.createElement('div');
-      card.className = `vm-garage-card is-weapon${equipped ? ' is-equipped' : unlocked ? ' is-unlocked' : ''}`;
-      card.style.setProperty('--mod-accent', meta.accent);
-
-      const head = document.createElement('div');
-      head.className = 'vm-garage-card-head';
-      const iconWrap = document.createElement('span');
-      iconWrap.className = 'vm-garage-card-icon';
-      iconWrap.innerHTML = getPixelIconSvg(WEAPON_ICON_MAP[meta.id], 'vm-icon-md');
-
-      const titleBox = document.createElement('div');
-      titleBox.className = 'vm-garage-card-titles';
-      const nameRow = document.createElement('div');
-      nameRow.className = 'vm-garage-card-name';
-      nameRow.textContent = weaponName(meta.id);
-      const descEl = document.createElement('div');
-      descEl.className = 'vm-garage-card-desc';
-      descEl.textContent = zh ? meta.zhDesc : meta.enDesc;
-      titleBox.append(nameRow, descEl);
-
-      const tagEl = document.createElement('span');
-      tagEl.className = 'vm-garage-lv-badge';
-      tagEl.textContent = zh ? meta.zhTag : meta.enTag;
-      head.append(iconWrap, titleBox, tagEl);
-
-      const statsRow = document.createElement('div');
-      statsRow.className = 'vm-garage-wep-stats';
-      statsRow.innerHTML =
-        `<span>${zh ? '伤' : 'DMG'} <b>${spec.damage}</b></span>` +
-        `<span>${zh ? '距' : 'RNG'} <b>${spec.reach.toFixed(1)}m</b></span>` +
-        `<span>${zh ? '退' : 'KB'} <b>${spec.knockback}</b></span>` +
-        `<span>${zh ? '冷' : 'CD'} <b>${spec.cooldown.toFixed(2)}s</b></span>`;
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `vm-garage-btn${equipped ? ' is-equipped' : unlocked ? ' is-equip' : ''}`;
-      btn.dataset.garageWeapon = String(meta.id);
-      btn.disabled = this.busy || equipped || cantAfford;
-      if (equipped) {
-        btn.textContent = zh ? '已装备' : 'EQUIPPED';
-      } else if (unlocked) {
-        btn.textContent = zh ? '立即装备' : 'EQUIP NOW';
-      } else {
-        this.setIconText(btn, 'coin', `${zh ? '解锁' : 'UNLOCK'} · ${meta.price}`, 'vm-icon-xs', false);
-      }
-      btn.addEventListener('click', () => {
-        void this.cb.onBuyOrEquipWeapon?.(meta.id);
-      });
-
-      card.append(head, statsRow, btn);
-      wepGrid.appendChild(card);
-    }
-    this.bodyEl.appendChild(wepGrid);
   }
 
   // -------------------------------------------------------------------------
