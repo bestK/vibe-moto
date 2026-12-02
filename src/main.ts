@@ -76,7 +76,14 @@ import {
   VoxelNetEvent,
   WEAPONS,
   WeaponType,
+  isWeaponType,
 } from './game/types';
+import {
+  loadSessionState,
+  saveSessionState,
+  type SavedCameraMode,
+  type SavedSessionState,
+} from './game/SessionStateStore';
 import { CameraMode, WorldRenderer } from './game/WorldRenderer';
 import { WeatherCallbacks, WeatherId, WeatherSystem } from './game/WeatherSystem';
 import { deliveryName, getLang, itemName, t, weaponName, weatherName } from './i18n';
@@ -285,6 +292,28 @@ const footTouchState = {
   jump: false,
   sprint: false,
 };
+let mobileJumpPulseTimer: number | null = null;
+
+function clearMobileJumpPulse(): void {
+  if (mobileJumpPulseTimer !== null) {
+    window.clearTimeout(mobileJumpPulseTimer);
+    mobileJumpPulseTimer = null;
+  }
+  footTouchState.jump = false;
+}
+
+function triggerMobileFootJumpPulse(): void {
+  if (!onFoot.state.active || isUiBlockingGameplay()) return;
+  audio.unlock();
+  footTouchState.jump = true;
+  if (mobileJumpPulseTimer !== null) {
+    window.clearTimeout(mobileJumpPulseTimer);
+  }
+  mobileJumpPulseTimer = window.setTimeout(() => {
+    mobileJumpPulseTimer = null;
+    footTouchState.jump = false;
+  }, 110);
+}
 let pendingLookYaw = 0;
 let pendingLookPitch = 0;
 let dragLookPointerId: number | null = null;
@@ -417,6 +446,9 @@ let vfxHud!: VfxCombatHud;
 let handleIncomingSkillEventRef: ((ev: SkillNetEvent) => void) | null = null;
 let handleIncomingRelicEventRef: ((ev: RelicNetEvent) => void) | null = null;
 let handleIncomingWeatherEventRef: ((ev: WeatherNetEvent) => void) | null = null;
+let restoredSessionOnBoot = false;
+let sessionPersistenceReady = false;
+let lastSessionAutosaveMs = 0;
 
 function resetStreetPursuit(): void {
   streetPursuit.reset();
@@ -460,6 +492,7 @@ const mqtt = new MqttSync(
       hud.setConnectionStatus(status, lastOnlineCount);
     },
     onInitialPackSpawn(target: PackSpawnTarget) {
+      if (restoredSessionOnBoot) return;
       spawnPackWarpFx(target);
     },
     onIncomingHit(ev: CombatHitEvent) {
@@ -733,7 +766,7 @@ function clearHeldInputs(): void {
   touchState.analogSteer = null;
   footTouchState.forward = 0;
   footTouchState.strafe = 0;
-  footTouchState.jump = false;
+  clearMobileJumpPulse();
   footTouchState.sprint = false;
   dragLookPointerId = null;
   pendingLookYaw = 0;
@@ -774,10 +807,12 @@ function cycleCamera(): number {
     hud.setOnFootCameraMode(mode);
     const key = mode === 0 ? 'camFpOnFoot' : mode === 1 ? 'camTpRearOnFoot' : 'camTpFrontOnFoot';
     hud.showToast(t(key), 'cyan', 'camera');
+    saveCurrentSessionState();
     return mode;
   }
   world.cameraMode = ((world.cameraMode + 1) % 3) as CameraMode;
   hud.setCameraMode(world.cameraMode);
+  saveCurrentSessionState();
   return world.cameraMode;
 }
 
@@ -815,7 +850,7 @@ function toggleDismount(): void {
     touchState.analogSteer = null;
     footTouchState.forward = 0;
     footTouchState.strafe = 0;
-    footTouchState.jump = false;
+    clearMobileJumpPulse();
     footTouchState.sprint = false;
     dragLookPointerId = null;
     dragLookButton = -1;
@@ -839,7 +874,7 @@ function toggleDismount(): void {
     player.remountAt(pose.wx, pose.wy, pose.ws, pose.yaw);
     footTouchState.forward = 0;
     footTouchState.strafe = 0;
-    footTouchState.jump = false;
+    clearMobileJumpPulse();
     footTouchState.sprint = false;
     dragLookPointerId = null;
     dragLookButton = -1;
@@ -847,6 +882,7 @@ function toggleDismount(): void {
     hud.showToast(far ? t('summonBikeToast') : t('mountToast'), 'gold', 'bike');
   }
   syncHudState();
+  saveCurrentSessionState();
 }
 
 function returnToTrack(): void {
@@ -859,6 +895,7 @@ function returnToTrack(): void {
   player.returnToTrack();
   audio.playSpawnChime();
   hud.showToast(t('backToTrackToast'), 'cyan', 'road');
+  saveCurrentSessionState();
 }
 
 function getBlueprintSelectionInfo(): BlueprintSelectionInfo {
@@ -1456,6 +1493,7 @@ async function teleportPlayerTo(
   const lat = wx - roadX(s);
   world.spawnParticles(s, lat, 1.0, 22, 0x38e2d4, 7.5, 0.18, 0.5, 6, 0);
   hud.showToast(t('teleportSuccess', { name: label }), 'cyan', 'teleport');
+  saveCurrentSessionState();
 }
 
 function teleportToArcadeEntrance(): Promise<void> {
@@ -2639,6 +2677,7 @@ const emoteWheel = new EmoteWheel(hudContainer, {
     if (!onFoot.state.active || isUiBlockingGameplay()) return;
     if (onFoot.toggleCrouch()) {
       audio.playUiClick();
+      saveCurrentSessionState();
     }
   },
   onToggleProne() {
@@ -2646,6 +2685,7 @@ const emoteWheel = new EmoteWheel(hudContainer, {
     if (!onFoot.state.active || isUiBlockingGameplay()) return;
     if (onFoot.toggleProne()) {
       audio.playUiClick();
+      saveCurrentSessionState();
     }
   },
   onTriggerRoll() {
@@ -2656,6 +2696,11 @@ const emoteWheel = new EmoteWheel(hudContainer, {
     }
   },
 });
+const mobileFootJumpBtn = hud.getFootJumpButton();
+if (mobileFootJumpBtn) {
+  hud.markFootJumpWheelBound(true);
+  emoteWheel.bindMobileJumpTrigger(mobileFootJumpBtn, triggerMobileFootJumpPulse);
+}
 syncHudState();
 
 minimapHud = new MinimapHud(hudContainer, {
@@ -3200,6 +3245,248 @@ if (savedStyle === 'pixel') {
 }
 syncEconomyUi(serverClient.getCachedEconomyState());
 syncGarageToControllers(true);
+
+function normalizeAngleRad(rad: number): number {
+  if (!Number.isFinite(rad)) return 0;
+  let a = rad % (Math.PI * 2);
+  if (a > Math.PI) a -= Math.PI * 2;
+  else if (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function buildCurrentSessionState(): SavedSessionState | null {
+  if (!sessionPersistenceReady || !player || !onFoot || !world) return null;
+  if (player.isWandCollapsed() || onFoot.isWandCollapsed()) return null;
+
+  const st = player.state;
+  const bikePose = player.getWorldPose();
+  const camMode: SavedCameraMode =
+    world.cameraMode === 0 || world.cameraMode === 1 || world.cameraMode === 2
+      ? world.cameraMode
+      : 0;
+  const lap = Math.max(1, lastLap, getLapNumber(st.s));
+  const mode = onFoot.state.active ? 'onFoot' : 'riding';
+  const freeRoam = Boolean(st.freeRoam);
+  const bikeHeading = normalizeAngleRad(
+    typeof st.heading === 'number' && Number.isFinite(st.heading) ? st.heading : bikePose.yaw
+  );
+  const freeHeading = normalizeAngleRad(bikePose.yaw);
+
+  const bike = {
+    s: st.s,
+    x: st.x,
+    y: st.y,
+    speed: st.speed,
+    lap,
+    heading: bikeHeading,
+    freeWx: bikePose.wx,
+    freeWy: bikePose.wy,
+    freeWs: bikePose.ws,
+    freeHeading,
+    weapon: st.weapon,
+    nitro: Math.max(0, Math.min(100, st.nitro)),
+    hp: Math.max(0, st.hp),
+    cameraMode: camMode,
+  };
+
+  const room = mqtt?.displayRoom || initialRoomInfo?.room;
+
+  if (mode === 'onFoot') {
+    const f = onFoot.state;
+    const pb = f.parkedBike;
+    const pbS = Number.isFinite(pb.ws) ? pb.ws : st.s;
+    const pbX = Number.isFinite(pb.wx) ? pb.wx - roadX(pbS) : st.x;
+    const pbY = Number.isFinite(pb.wy)
+      ? Math.max(0, pb.wy - openWorldGroundY(pb.wx, pbS))
+      : st.y;
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      room,
+      mode: 'onFoot',
+      freeRoam,
+      bike,
+      onFoot: {
+        wx: f.wx,
+        wy: f.wy,
+        ws: f.ws,
+        yaw: normalizeAngleRad(f.yaw),
+        pitch: Math.max(-1.45, Math.min(1.45, f.pitch)),
+        stance: f.stance,
+        cameraMode: f.cameraMode,
+        selectedBlock: f.selectedBlock,
+        parkedBikeS: pbS,
+        parkedBikeX: pbX,
+        parkedBikeY: pbY,
+        parkedBikeWx: pb.wx,
+        parkedBikeWy: pb.wy,
+        parkedBikeWs: pb.ws,
+        parkedBikeHeading: normalizeAngleRad(pb.yaw),
+        parkedBikeFreeRoam: freeRoam,
+      },
+    };
+  }
+
+  return {
+    version: 1,
+    savedAt: Date.now(),
+    room,
+    mode: 'riding',
+    freeRoam,
+    bike,
+  };
+}
+
+function saveCurrentSessionState(): void {
+  const snap = buildCurrentSessionState();
+  if (!snap) return;
+  saveSessionState(snap);
+  lastSessionAutosaveMs = performance.now();
+}
+
+function restoreSavedSessionOnBoot(): boolean {
+  const saved = loadSessionState();
+  if (!saved) return false;
+  if (saved.room && saved.room !== initialRoomInfo.room) return false;
+
+  const maxHp = player.getMaxHp();
+  const restoredHp = saved.bike.hp > 0 ? Math.min(maxHp, saved.bike.hp) : maxHp;
+  const restoredNitro = Math.max(0, Math.min(100, saved.bike.nitro));
+  const restoredWeapon =
+    isWeaponType(saved.bike.weapon) && isWeaponUnlocked(garageState, saved.bike.weapon)
+      ? saved.bike.weapon
+      : null;
+
+  if (saved.bike.cameraMode !== undefined) {
+    world.cameraMode = saved.bike.cameraMode as CameraMode;
+    hud.setCameraMode(world.cameraMode);
+  }
+
+  if (saved.mode === 'onFoot' && saved.onFoot) {
+    const f = saved.onFoot;
+    const pbWx = f.parkedBikeWx;
+    const pbWs = f.parkedBikeWs;
+    const pbGroundY = openWorldGroundY(pbWx, pbWs);
+    let pbWy = Math.max(
+      pbGroundY,
+      voxels.getSupportHeight(pbWx, pbWs, 0.45, 0.85, Math.max(f.parkedBikeWy + 1.2, pbGroundY + 64))
+    );
+    if (f.parkedBikeWy > pbWy && f.parkedBikeWy - pbWy < 12) {
+      pbWy = f.parkedBikeWy;
+    }
+
+    player.remountAt(pbWx, pbWy, pbWs, f.parkedBikeHeading);
+    player.parkForDismount();
+    player.state.hp = restoredHp;
+    player.state.nitro = restoredNitro;
+    if (restoredWeapon !== null) {
+      player.cycleWeapon(restoredWeapon);
+    }
+
+    onFoot.dismountFromBike(pbWx, pbWy, pbWs, f.parkedBikeHeading, voxels);
+
+    const footGroundY = openWorldGroundY(f.wx, f.ws);
+    let safeFootWy = Math.max(
+      footGroundY,
+      voxels.getSupportHeight(f.wx, f.ws, 0.34, 0.34, Math.max(f.wy + 1.2, footGroundY + 64))
+    );
+    if (f.wy > safeFootWy && f.wy - safeFootWy < 12) {
+      safeFootWy = f.wy;
+    }
+    let guard = 0;
+    while (guard < 16 && voxels.overlapsBox(f.wx, safeFootWy + 0.05, f.ws, 0.34, 1.67, 0.34)) {
+      safeFootWy += 1.0;
+      guard++;
+    }
+
+    onFoot.state.wx = f.wx;
+    onFoot.state.wy = safeFootWy;
+    onFoot.state.ws = f.ws;
+    onFoot.state.vx = 0;
+    onFoot.state.vy = 0;
+    onFoot.state.vs = 0;
+    onFoot.state.yaw = f.yaw;
+    onFoot.state.facingYaw = f.yaw;
+    onFoot.state.pitch = Math.max(-1.45, Math.min(1.45, f.pitch));
+    onFoot.state.grounded = true;
+    onFoot.state.supportY = safeFootWy;
+    onFoot.state.stance = f.stance;
+    onFoot.state.slideTimer = 0;
+    onFoot.state.rollTimer = 0;
+    onFoot.state.eyeHeightOffset =
+      f.stance === 'prone' ? -1.06 : f.stance === 'crouch' ? -0.46 : 0;
+    onFoot.setCameraMode(f.cameraMode);
+    onFoot.selectBlock(f.selectedBlock as BlockType);
+    onFoot.state.distToBike = Math.hypot(
+      onFoot.state.wx - pbWx,
+      onFoot.state.wy - pbWy,
+      signedTrackDelta(onFoot.state.ws, pbWs)
+    );
+    onFoot.refreshAim(voxels);
+
+    syncLocalOnFootToPlayerState();
+    lastLap = Math.max(1, saved.bike.lap, getLapNumber(player.state.s));
+    animals.setSpawnSafeOrigin(onFoot.state.ws);
+    hud.setOnFootCameraMode(onFoot.state.cameraMode);
+    hud.setOpenWorldMode(
+      true,
+      true,
+      onFoot.state.selectedBlock,
+      onFoot.state.distToBike,
+      Boolean(onFoot.state.aimHit)
+    );
+    syncHudState();
+    return true;
+  }
+
+  if (saved.freeRoam) {
+    const fx = saved.bike.freeWx;
+    const fs = saved.bike.freeWs;
+    const groundY = openWorldGroundY(fx, fs);
+    let safeWy = Math.max(
+      groundY,
+      voxels.getSupportHeight(fx, fs, 0.45, 0.85, Math.max(saved.bike.freeWy + 1.2, groundY + 64))
+    );
+    if (saved.bike.freeWy > safeWy && saved.bike.freeWy - safeWy < 12) {
+      safeWy = saved.bike.freeWy;
+    }
+    let guard = 0;
+    while (guard < 16 && voxels.overlapsBox(fx, safeWy + 0.08, fs, 0.45, 1.4, 0.45)) {
+      safeWy += 1.0;
+      guard++;
+    }
+    player.remountAt(fx, safeWy, fs, saved.bike.freeHeading);
+  } else {
+    const safeS = Math.max(0, saved.bike.s);
+    const safeX = Math.max(-10.2, Math.min(10.2, saved.bike.x));
+    player.spawnAt(safeS, safeX, 0);
+    player.state.x = safeX;
+    player.state.y = Math.max(0, Math.min(12, saved.bike.y));
+  }
+
+  player.state.hp = restoredHp;
+  player.state.nitro = restoredNitro;
+  if (restoredWeapon !== null) {
+    player.cycleWeapon(restoredWeapon);
+  }
+  lastLap = Math.max(1, saved.bike.lap, getLapNumber(player.state.s));
+  animals.setSpawnSafeOrigin(player.state.s);
+  hud.setOpenWorldMode(
+    Boolean(player.state.freeRoam),
+    false,
+    onFoot.state.selectedBlock,
+    0,
+    false
+  );
+  syncHudState();
+  return true;
+}
+
+restoredSessionOnBoot = restoreSavedSessionOnBoot();
+sessionPersistenceReady = true;
+lastSessionAutosaveMs = performance.now();
+window.addEventListener('beforeunload', saveCurrentSessionState);
+window.addEventListener('pagehide', saveCurrentSessionState);
 serverClient.connectRoom(initialRoomInfo.room);
 void serverClient.verifySession().then(async (acc) => {
   if (acc) {
@@ -5087,6 +5374,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
       audio.unlock();
       if (onFoot.toggleProne()) {
         audio.playUiClick();
+        saveCurrentSessionState();
       }
       return;
     }
@@ -5180,6 +5468,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
         audio.unlock();
         if (onFoot.toggleCrouch()) {
           audio.playUiClick();
+          saveCurrentSessionState();
         }
         return;
       }
@@ -6827,6 +7116,9 @@ function scheduleNextFrame(): void {
 
 document.addEventListener('visibilitychange', () => {
   isPageHidden = document.hidden;
+  if (isPageHidden || document.visibilityState === 'hidden') {
+    saveCurrentSessionState();
+  }
   if (isPageHidden) {
     clearHeldInputs();
     if (rafId !== null) {
@@ -7040,6 +7332,9 @@ function frame(nowPerfMs: number): void {
     // Publish post-simulation local pose immediately (eliminates 1-frame outbound latency)
     syncLocalOnFootToPlayerState();
     mqtt.publishLocal(player.state, nowPerfMs);
+    if (sessionPersistenceReady && nowPerfMs - lastSessionAutosaveMs >= 1500) {
+      saveCurrentSessionState();
+    }
 
     // Crossing village animals on the Chinese National Highway (only hit when riding on road)
     currentAnimals = animals.update(

@@ -505,6 +505,9 @@ export class Hud {
   private pubgRideItemBadgeEl: HTMLSpanElement | null = null;
   private pubgRideDismountBtnEl: HTMLButtonElement | null = null;
   private pubgFootBreakBtnEl: HTMLButtonElement | null = null;
+  private pubgFootJumpBtnEl: HTMLButtonElement | null = null;
+  private footJumpWheelBound = false;
+  private resetLeftStickFn: (() => void) | null = null;
   private pubgFootPlaceBtnEl: HTMLButtonElement | null = null;
   private pubgFootPlaceSwatchEl: HTMLImageElement | null = null;
   private pubgFootPlaceCountEl: HTMLSpanElement | null = null;
@@ -3014,6 +3017,7 @@ export class Hud {
     this.drawerToggleBtnEl.classList.toggle('is-active', open);
     this.drawerToggleBtnEl.setAttribute('aria-expanded', String(open));
     if (open) {
+      this.resetVirtualJoystick();
       document.addEventListener('pointerdown', this.onDocPointerDown);
       document.addEventListener('keydown', this.onDocKeyDown, true);
     } else {
@@ -3393,6 +3397,7 @@ export class Hud {
   }
 
   openHomeModal(prefillRoom?: string, errorMsg?: string, requireAuth = false): void {
+    this.resetVirtualJoystick();
     if (this.drawerOpen) {
       this.setDrawerOpen(false);
     }
@@ -3604,6 +3609,18 @@ export class Hud {
     this.buildDockEl.classList.toggle('is-skill-focus', skillFocus);
   }
 
+  getFootJumpButton(): HTMLButtonElement | null {
+    return this.pubgFootJumpBtnEl;
+  }
+
+  markFootJumpWheelBound(bound = true): void {
+    this.footJumpWheelBound = bound;
+  }
+
+  resetVirtualJoystick(): void {
+    this.resetLeftStickFn?.();
+  }
+
   setOpenWorldMode(
     freeRoam: boolean,
     onFoot: boolean,
@@ -3612,8 +3629,12 @@ export class Hud {
     hasAimTarget: boolean
   ): void {
     const bikeFar = onFoot && distToBike > 6.0;
+    const modeChanged = onFoot !== this.isOnFoot;
 
-    if (onFoot !== this.isOnFoot || bikeFar !== this.lastBikeFar) {
+    if (modeChanged || bikeFar !== this.lastBikeFar) {
+      if (modeChanged) {
+        this.resetVirtualJoystick();
+      }
       this.isOnFoot = onFoot;
       this.lastBikeFar = bikeFar;
       this.root.classList.toggle('is-on-foot', onFoot);
@@ -3977,6 +3998,7 @@ export class Hud {
 
   openServerModal(): void {
     if (this.serverModalOpen) return;
+    this.resetVirtualJoystick();
     if (this.drawerOpen) this.setDrawerOpen(false);
     if (this.avatarPopoverOpen) this.setAvatarPopoverOpen(false);
     if (this.homeModalOpen) this.closeHomeModal();
@@ -4880,6 +4902,7 @@ export class Hud {
     this.avatarBtnEl.setAttribute('aria-expanded', String(open));
 
     if (open) {
+      this.resetVirtualJoystick();
       if (this.drawerOpen) {
         this.setDrawerOpen(false);
       }
@@ -5134,6 +5157,8 @@ export class Hud {
     joyZone.appendChild(leftStick);
 
     let leftPid: number | null = null;
+    let leftEngaged = false;
+    let leftMouseHadButtons = false;
     let leftCx = 0;
     let leftCy = 0;
     let leftMaxR = 38;
@@ -5192,28 +5217,59 @@ export class Hud {
     };
 
     const resetLeftStick = (): void => {
+      const prevPid = leftPid;
+      const wasEngaged =
+        leftEngaged ||
+        prevPid !== null ||
+        this.joyNitro ||
+        this.joyBrake ||
+        leftStick.classList.contains('is-active');
+
       leftPid = null;
+      leftEngaged = false;
+      leftMouseHadButtons = false;
       lastSprintLock = false;
       this.joyNitro = false;
       this.joyBrake = false;
-      leftStick.classList.remove('is-active', 'is-sprint-lock');
+      leftStick.classList.remove('is-active', 'is-sprint-lock', 'is-sprinting');
       leftStick.style.transform = '';
       leftKnob.style.transform = 'translate3d(0, 0, 0)';
-      if (this.isOnFoot) {
-        this.callbacks.onFootTouchInput?.({ forward: 0, strafe: 0, sprint: false });
+
+      if (prevPid !== null) {
+        try {
+          if (joyZone.hasPointerCapture(prevPid)) {
+            joyZone.releasePointerCapture(prevPid);
+          }
+        } catch {
+          // Ignore synthetic or already-released pointer captures
+        }
       }
-      this.callbacks.onTouchInput?.({
-        analogSteer: null,
-        nitro: this.btnNitro,
-        brake: this.btnBrake,
-      });
+
+      if (wasEngaged) {
+        this.callbacks.onFootTouchInput?.({ forward: 0, strafe: 0, sprint: false });
+        this.callbacks.onTouchInput?.({
+          analogSteer: null,
+          left: false,
+          right: false,
+          nitro: this.btnNitro,
+          brake: this.btnBrake,
+        });
+      }
     };
+    this.resetLeftStickFn = resetLeftStick;
 
     joyZone.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      if (leftPid !== null || RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
+      if (RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
+      // Recover automatically from any stale/missed-release pointer instead of deadlocking
+      if (leftPid !== null) {
+        resetLeftStick();
+      }
       leftPid = e.pointerId;
+      leftEngaged = true;
+      leftMouseHadButtons = e.pointerType === 'mouse' && (e.buttons & 1) !== 0;
       try {
         joyZone.setPointerCapture(e.pointerId);
       } catch {
@@ -5249,6 +5305,14 @@ export class Hud {
 
     joyZone.addEventListener('pointermove', (e: PointerEvent) => {
       if (e.pointerId !== leftPid) return;
+      if (
+        e.pointerType === 'mouse' &&
+        (e.buttons & 1) === 0 &&
+        (e.isTrusted || leftMouseHadButtons)
+      ) {
+        resetLeftStick();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       updateLeftStick(e.clientX, e.clientY);
@@ -5263,6 +5327,54 @@ export class Hud {
     joyZone.addEventListener('pointerup', onLeftRelease);
     joyZone.addEventListener('pointercancel', onLeftRelease);
     joyZone.addEventListener('lostpointercapture', onLeftRelease);
+    joyZone.addEventListener('contextmenu', (e: Event) => {
+      e.preventDefault();
+      if (leftPid !== null || leftEngaged) {
+        resetLeftStick();
+      }
+    });
+
+    // Global anti-stuck safety nets for missed releases, off-screen drags, OS gestures, & tab switches
+    window.addEventListener('pointermove', (e: PointerEvent) => {
+      if (leftPid === null || e.pointerId !== leftPid) return;
+      if (
+        e.pointerType === 'mouse' &&
+        (e.buttons & 1) === 0 &&
+        (e.isTrusted || leftMouseHadButtons)
+      ) {
+        resetLeftStick();
+        return;
+      }
+      updateLeftStick(e.clientX, e.clientY);
+    });
+    const onWindowPointerRelease = (e: PointerEvent): void => {
+      if (leftPid === null || e.pointerId !== leftPid) return;
+      resetLeftStick();
+    };
+    window.addEventListener('pointerup', onWindowPointerRelease, true);
+    window.addEventListener('pointercancel', onWindowPointerRelease, true);
+    window.addEventListener('blur', () => {
+      if (leftPid !== null || leftEngaged) {
+        resetLeftStick();
+      }
+    });
+    window.addEventListener('contextmenu', () => {
+      if (leftPid !== null || leftEngaged) {
+        resetLeftStick();
+      }
+    });
+    const onWindowTouchEnd = (e: TouchEvent): void => {
+      if (leftPid !== null && e.touches.length === 0) {
+        resetLeftStick();
+      }
+    };
+    window.addEventListener('touchend', onWindowTouchEnd, { passive: true, capture: true });
+    window.addEventListener('touchcancel', onWindowTouchEnd, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && (leftPid !== null || leftEngaged)) {
+        resetLeftStick();
+      }
+    });
 
     // Helper for circular PUBG Mobile action buttons (zero text labels)
     const makePubgBtn = (
@@ -5313,10 +5425,12 @@ export class Hud {
 
     const bindHoldBtn = (
       btn: HTMLButtonElement,
-      onChange: (pressed: boolean) => void
+      onChange: (pressed: boolean) => void,
+      canHandle?: () => boolean
     ): void => {
       let activePid: number | null = null;
       btn.addEventListener('pointerdown', (e: PointerEvent) => {
+        if (canHandle && !canHandle()) return;
         e.preventDefault();
         e.stopPropagation();
         if (activePid !== null || RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
@@ -5446,11 +5560,16 @@ export class Hud {
       'vm-pubg-btn vm-pubg-foot-jump',
       'pubg-foot-jump',
       'ctl_jump',
-      'Jump'
+      'Jump · Hold for Actions'
     );
-    bindHoldBtn(footJump.btn, (pressed) => {
-      this.callbacks.onFootTouchInput?.({ jump: pressed });
-    });
+    this.pubgFootJumpBtnEl = footJump.btn;
+    bindHoldBtn(
+      footJump.btn,
+      (pressed) => {
+        this.callbacks.onFootTouchInput?.({ jump: pressed });
+      },
+      () => !this.footJumpWheelBound
+    );
 
     const footPlace = makePubgBtn(
       'vm-pubg-btn vm-pubg-foot-place',

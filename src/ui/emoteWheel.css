@@ -7,10 +7,10 @@
  * ========================================================================== */
 
 .vm-emote-root {
-  position: fixed;
+  position: absolute;
   inset: 0;
+  z-index: auto;
   pointer-events: none;
-  z-index: var(--vm-z-radial-wheel, 55);
   font-family: var(--vm-font-ui, 'Silkscreen', monospace), 'PingFang SC', 'Microsoft YaHei', sans-serif;
   color: var(--vm-text, #f0f5fc);
   user-select: none;
@@ -33,6 +33,7 @@ html[data-drawer='open'] .vm-emote-root {
 .vm-emote-backdrop {
   position: fixed;
   inset: 0;
+  z-index: var(--vm-z-radial-wheel, 55);
   background: rgba(6, 10, 18, 0.16);
   pointer-events: auto;
   opacity: 0;
@@ -52,6 +53,7 @@ html[data-drawer='open'] .vm-emote-root {
  * -------------------------------------------------------------------------- */
 .vm-stance-dock {
   position: fixed;
+  z-index: var(--vm-z-dock, 25);
   right: max(var(--vm-edge-gap, 12px), var(--vm-safe-right, 0px));
   bottom: calc(max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px)) + 56px);
   display: inline-flex;
@@ -323,6 +325,7 @@ html[data-drawer='open'] .vm-emote-root {
  * -------------------------------------------------------------------------- */
 .vm-emote-panel {
   position: fixed;
+  z-index: calc(var(--vm-z-radial-wheel, 55) + 1);
   right: max(var(--vm-edge-gap, 12px), var(--vm-safe-right, 0px));
   bottom: calc(max(var(--vm-edge-gap, 12px), var(--vm-safe-bottom, 0px)) + 112px);
   width: min(352px, calc(100vw - 24px));
@@ -660,18 +663,190 @@ html[data-drawer='open'] .vm-emote-root {
 }
 
 /* --------------------------------------------------------------------------
- * Layout Tier & Coarse-Pointer Ergonomics (Zero Overlap Guarantee)
+ * Mobile Merged Jump + Radial Action Wheel Trigger (.vm-pubg-foot-jump.vm-jump-wheel-bound)
+ * - ZERO extra floating buttons: the 2-ring RadialWheelOverlay is bound directly
+ *   onto the existing PUBG mobile Jump button (tap = Jump, hold >= 180ms = fan).
+ * - Keeps the crisp Jump icon as default face, adds a delicate 3-dot hold hint
+ *   at the bottom, and shows a semantic glow ring + tiny corner SVG badge when
+ *   a stance (crouch / prone / slide / roll) or looping emote is active.
  * -------------------------------------------------------------------------- */
+.vm-pubg-foot-jump.vm-jump-wheel-bound {
+  overflow: visible;
+}
 
-/* Hide keyboard hints on touch / coarse-pointer devices */
-:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-emote-fab-key,
-:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-stance-key,
-:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-emote-num,
-:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-emote-hint {
+.vm-pubg-foot-jump.vm-jump-wheel-bound .vm-pubg-icon-wrap {
+  transform: translateY(-1.5px);
+}
+
+/* Subtle 3-dot arc hint at bottom edge indicating long-press radial wheel */
+.vm-jump-wheel-dots {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  pointer-events: none;
+  opacity: 0.54;
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+
+.vm-jump-wheel-dots span {
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.vm-jump-wheel-dots span:nth-child(2) {
+  transform: translateY(1px);
+}
+
+/* Tiny crisp SVG corner badge showing active stance / emote icon */
+.vm-jump-state-badge {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(13, 18, 30, 0.92);
+  color: #ffd166;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.5),
+    0 0 0 1.5px rgba(245, 158, 11, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  pointer-events: none;
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease;
+}
+
+.vm-jump-state-badge.is-hidden {
   display: none;
 }
 
-/* Compact desktop */
+.vm-jump-state-badge-svg {
+  width: 11px !important;
+  height: 11px !important;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+}
+
+/* Active stance glow ring (Crouch = amber, Prone = emerald) */
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-active {
+  background: rgba(245, 158, 11, 0.24);
+  color: #ffd166;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0 0 1.5px rgba(245, 158, 11, 0.72),
+    0 0 16px rgba(245, 158, 11, 0.34),
+    0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-active[data-action-state='prone'] {
+  background: rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0 0 1.5px rgba(52, 211, 153, 0.74),
+    0 0 16px rgba(52, 211, 153, 0.34),
+    0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-active[data-action-state='prone'] .vm-jump-state-badge {
+  color: #6ee7b7;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.5),
+    0 0 0 1.5px rgba(52, 211, 153, 0.82),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Sprint-Slide high-energy cyan glow */
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-slide {
+  background: rgba(56, 189, 248, 0.28);
+  color: #67e8f9;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 0 0 1.5px rgba(56, 189, 248, 0.84),
+    0 0 18px rgba(56, 189, 248, 0.45),
+    0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-slide .vm-jump-state-badge,
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-roll .vm-jump-state-badge {
+  color: #67e8f9;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.5),
+    0 0 0 1.5px rgba(56, 189, 248, 0.86),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* Dodge Roll active pulse */
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-roll {
+  background: rgba(56, 189, 248, 0.26);
+  color: #67e8f9;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 0 0 1.5px rgba(56, 189, 248, 0.82),
+    0 0 16px rgba(56, 189, 248, 0.42);
+  animation: vm-stance-roll-pulse 420ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Active looping emote violet glow */
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-emote-active {
+  background: rgba(192, 132, 252, 0.26);
+  color: #e9d5ff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 0 0 1.5px var(--vm-jump-emote-accent, rgba(192, 132, 252, 0.78)),
+    0 0 16px rgba(192, 132, 252, 0.38),
+    0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-emote-active .vm-jump-state-badge {
+  color: var(--vm-jump-emote-accent, #e9d5ff);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.5),
+    0 0 0 1.5px var(--vm-jump-emote-accent, rgba(192, 132, 252, 0.84)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-stance-active .vm-jump-wheel-dots,
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-emote-active .vm-jump-wheel-dots {
+  opacity: 0.82;
+}
+
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-pressed .vm-jump-wheel-dots,
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-wheel-open .vm-jump-wheel-dots {
+  opacity: 0.96;
+}
+
+.vm-pubg-foot-jump.vm-jump-wheel-bound.is-wheel-open,
+.vm-pubg-foot-jump.vm-jump-wheel-bound[data-action-state].is-wheel-open {
+  transform: scale(0.95);
+  background: rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 0 0 2px rgba(255, 255, 255, 0.32),
+    0 4px 16px rgba(0, 0, 0, 0.38);
+  color: #ffffff;
+}
+
+/* Action Radial Wheel overlay suppression whenever modals/drawers open */
+html[data-modal]:not([data-modal='none']) .vm-radial-wheel-overlay--action,
+html[data-drawer='open'] .vm-radial-wheel-overlay--action {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * Layout Tier & Coarse-Pointer Ergonomics (Zero Overlap Guarantee)
+ * -------------------------------------------------------------------------- */
+
+/* Compact desktop (fine pointer) */
 html[data-layout-tier='compact'] .vm-stance-dock {
   bottom: calc(max(var(--vm-edge-gap, 10px), var(--vm-safe-bottom, 0px)) + 52px);
   gap: 6px;
@@ -697,149 +872,41 @@ html[data-layout-tier='compact'] .vm-emote-panel {
   width: min(332px, calc(100vw - 20px));
 }
 
-/* Tablet with touch controls: float cleanly above PUBG foot cluster */
-html[data-layout-tier='tablet'][data-pointer='coarse'] .vm-stance-dock {
-  bottom: calc(max(14px, var(--vm-safe-bottom, 0px)) + 216px);
+/* Mobile & Touch (coarse pointer): desktop 4-button dock + 2x4 panel hidden (merged onto Jump button) */
+:is(
+  html[data-layout-tier='mobile-portrait'],
+  html[data-layout-tier='mobile-landscape'],
+  html[data-pointer='coarse']
+) .vm-stance-dock,
+:is(
+  html[data-layout-tier='mobile-portrait'],
+  html[data-layout-tier='mobile-landscape'],
+  html[data-pointer='coarse']
+) .vm-emote-panel,
+:is(
+  html[data-layout-tier='mobile-portrait'],
+  html[data-layout-tier='mobile-landscape'],
+  html[data-pointer='coarse']
+) .vm-emote-backdrop {
+  display: none !important;
+  pointer-events: none !important;
 }
 
-html[data-layout-tier='tablet'][data-pointer='coarse'] .vm-emote-panel {
-  left: 50%;
-  right: auto;
-  bottom: max(20px, calc(var(--vm-safe-bottom, 0px) + 16px));
-  transform: translate(-50%, 8px) scale(0.95);
-  transform-origin: bottom center;
+@media (hover: none) and (pointer: coarse) {
+  .vm-stance-dock,
+  .vm-emote-panel,
+  .vm-emote-backdrop {
+    display: none !important;
+    pointer-events: none !important;
+  }
 }
 
-html[data-layout-tier='tablet'][data-pointer='coarse'] .vm-emote-root.is-open .vm-emote-panel {
-  transform: translate(-50%, 0) scale(1);
+html[data-layout-tier='mobile-landscape'] .vm-jump-state-badge {
+  width: 16px;
+  height: 16px;
 }
 
-/* Mobile Portrait (390x844, 375x667): Stance mini-bar + Emote FAB sit cleanly above right PUBG foot cluster,
-   panel opens as a centered frosted bottom sheet leaving the 3D character unobstructed */
-html[data-layout-tier='mobile-portrait'] .vm-stance-dock {
-  right: max(10px, var(--vm-safe-right, 0px));
-  bottom: calc(max(20px, calc(var(--vm-safe-bottom, 0px) + 12px)) + 212px);
-  gap: 6px;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-stance-bar {
-  padding: 3px;
-  gap: 3px;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-stance-btn {
-  width: 38px;
-  height: 38px;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-stance-svg {
-  width: 19px !important;
-  height: 19px !important;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-emote-fab {
-  width: 42px;
-  height: 42px;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-emote-panel {
-  left: 50%;
-  right: auto;
-  bottom: max(16px, calc(var(--vm-safe-bottom, 0px) + 12px));
-  width: min(344px, calc(100vw - 20px));
-  padding: 10px 10px 11px;
-  transform: translate(-50%, 10px) scale(0.96);
-  transform-origin: bottom center;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-emote-root.is-open .vm-emote-panel {
-  transform: translate(-50%, 0) scale(1);
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-emote-card {
-  min-height: 70px;
-  padding: 8px 3px 7px;
-  gap: 5px;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-emote-icon-well {
-  width: 32px;
-  height: 32px;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-emote-svg {
-  width: 19px !important;
-  height: 19px !important;
-}
-
-html[data-layout-tier='mobile-portrait'] .vm-emote-label {
-  font-size: 10.5px;
-}
-
-/* Mobile Landscape (844x390, 667x375): Dock sits cleanly in right gap between minimap & foot cluster */
-html[data-layout-tier='mobile-landscape'] .vm-stance-dock {
-  top: calc(max(var(--vm-edge-gap, 5px), var(--vm-safe-top, 0px)) + 114px);
-  bottom: auto;
-  right: max(10px, var(--vm-safe-right, 0px));
-  gap: 5px;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-stance-bar {
-  padding: 2px;
-  gap: 3px;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-stance-btn {
-  width: 32px;
-  height: 32px;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-stance-svg {
-  width: 16px !important;
-  height: 16px !important;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-fab {
-  width: 38px;
-  height: 38px;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-fab-svg {
-  width: 18px !important;
-  height: 18px !important;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-panel {
-  left: 50%;
-  right: auto;
-  bottom: max(10px, var(--vm-safe-bottom, 0px));
-  width: min(360px, calc(100vw - 24px));
-  padding: 8px 10px 9px;
-  gap: 6px;
-  transform: translate(-50%, 8px) scale(0.95);
-  transform-origin: bottom center;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-root.is-open .vm-emote-panel {
-  transform: translate(-50%, 0) scale(1);
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-card {
-  min-height: 60px;
-  padding: 6px 3px;
-  gap: 4px;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-icon-well {
-  width: 28px;
-  height: 28px;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-svg {
-  width: 18px !important;
-  height: 18px !important;
-}
-
-html[data-layout-tier='mobile-landscape'] .vm-emote-label {
-  font-size: 10px;
+html[data-layout-tier='mobile-landscape'] .vm-jump-state-badge-svg {
+  width: 10px !important;
+  height: 10px !important;
 }

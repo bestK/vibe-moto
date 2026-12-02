@@ -4,7 +4,13 @@ import {
   type EmoteId,
 } from '../game/HumanoidAnimLibrary';
 import { getLang, onLangChange } from '../i18n';
-import { getPixelIconSvg } from './PixelIcons';
+import { getPixelIconSvg, type PixelIconId } from './PixelIcons';
+import {
+  RadialWheelOverlay,
+  type RadialWheelItem,
+  type RadialWheelLayer,
+  type RadialWheelSelection,
+} from './RadialWheelOverlay';
 
 export type TacticalStance = 'stand' | 'crouch' | 'prone';
 
@@ -16,6 +22,43 @@ export interface EmoteWheelCallbacks {
   onTriggerRoll?: () => void;
 }
 
+const ACTION_WHEEL_STORAGE_KEY = 'vm-action-wheel-v1';
+const ACTION_WHEEL_LONG_PRESS_MS = 180;
+const ACTION_WHEEL_START_ANGLE_DEG = 155;
+const ACTION_WHEEL_END_ANGLE_DEG = 275;
+
+const EMOTE_ACCENTS: Readonly<Record<EmoteId, string>> = {
+  dance: '#c084fc',
+  fold_arms: '#ffb444',
+  phone: '#78b4f8',
+  sit: '#f28c28',
+  yes: '#57d996',
+  no: '#f25c66',
+  roll: '#38bdf8',
+  zombie: '#a3e635',
+};
+
+const EMOTE_SHORT_EN: Readonly<Record<EmoteId, string>> = {
+  dance: 'Dnce',
+  fold_arms: 'Fold',
+  phone: 'Phne',
+  sit: 'Sit',
+  yes: 'Yes',
+  no: 'No',
+  roll: 'Roll',
+  zombie: 'Zmb',
+};
+
+const EMOTE_BY_ID: ReadonlyMap<EmoteId, EmoteCatalogEntry> = new Map(
+  EMOTE_CATALOG.map((entry) => [entry.id, entry])
+);
+
+const OUTER_RING_EMOTES: readonly EmoteCatalogEntry[] = EMOTE_CATALOG.filter(
+  (entry) => entry.id !== 'roll'
+);
+
+type MobileJumpVisualState = 'idle' | 'crouch' | 'prone' | 'slide' | 'roll' | 'emote';
+
 export class EmoteWheel {
   private readonly root: HTMLDivElement;
   private readonly backdrop: HTMLDivElement;
@@ -26,6 +69,7 @@ export class EmoteWheel {
   private readonly proneBtn: HTMLButtonElement;
   private readonly rollBtn: HTMLButtonElement;
   private readonly fabBtn: HTMLButtonElement;
+  private readonly actionWheel: RadialWheelOverlay;
   private readonly panel: HTMLDivElement;
   private readonly titleEl: HTMLSpanElement;
   private readonly hintEl: HTMLSpanElement;
@@ -37,12 +81,19 @@ export class EmoteWheel {
   private readonly callbacks: EmoteWheelCallbacks;
   private readonly unsubLang: () => void;
 
-  private visible = false;
+  private onFootVisible = false;
   private openState = false;
   private activeEmote: EmoteId | null = null;
   private stance: TacticalStance = 'stand';
   private sliding = false;
   private rolling = false;
+  private boundJumpBtn: HTMLButtonElement | null = null;
+  private boundJumpDotsEl: HTMLSpanElement | null = null;
+  private boundJumpBadgeEl: HTMLSpanElement | null = null;
+  private unbindJumpTrigger: (() => void) | null = null;
+  private jumpBadgeIconId: PixelIconId | null = null;
+  private jumpVisualState: MobileJumpVisualState = 'idle';
+  private jumpEmoteAccent = '';
 
   constructor(container: HTMLElement, callbacks: EmoteWheelCallbacks) {
     this.callbacks = callbacks;
@@ -51,7 +102,7 @@ export class EmoteWheel {
     this.root.className = 'vm-emote-root is-hidden';
     this.root.dataset.emoteWheel = 'closed';
 
-    // Click-outside dismissal scrim
+    // Click-outside dismissal scrim (desktop 2x4 panel)
     this.backdrop = document.createElement('div');
     this.backdrop.className = 'vm-emote-backdrop';
     this.backdrop.addEventListener('pointerdown', (e) => {
@@ -61,7 +112,7 @@ export class EmoteWheel {
     });
     this.root.appendChild(this.backdrop);
 
-    // Unified bottom-right on-foot dock: compact tactical stance mini-bar + Emote Wheel FAB
+    // Unified bottom-right on-foot dock (desktop): compact tactical stance mini-bar + Emote Wheel FAB
     this.dock = document.createElement('div');
     this.dock.className = 'vm-stance-dock';
     this.dock.setAttribute('role', 'toolbar');
@@ -136,7 +187,7 @@ export class EmoteWheel {
 
     this.stanceBar.append(this.crouchBtn, this.proneBtn, this.rollBtn);
 
-    // Floating compact circular Emote Wheel action button
+    // Floating compact circular Emote Wheel action button (desktop)
     this.fabBtn = document.createElement('button');
     this.fabBtn.type = 'button';
     this.fabBtn.className = 'vm-emote-fab';
@@ -158,7 +209,36 @@ export class EmoteWheel {
     this.dock.append(this.stanceBar, this.fabBtn);
     this.root.appendChild(this.dock);
 
-    // Frosted-glass 2x4 Emote Panel
+    // Multi-touch-safe 2-layer radial action wheel (mounted on container #hud so z-index: 55 renders above HUD/minimap)
+    this.actionWheel = new RadialWheelOverlay({
+      storageKey: ACTION_WHEEL_STORAGE_KEY,
+      kind: 'action',
+      container,
+      longPressMs: ACTION_WHEEL_LONG_PRESS_MS,
+      cancelRadius: 40,
+      layerThickness: 56,
+      layerGap: 4,
+      startAngleDeg: ACTION_WHEEL_START_ANGLE_DEG,
+      endAngleDeg: ACTION_WHEEL_END_ANGLE_DEG,
+      cancelText: getLang() === 'zh' ? '回中心取消' : 'Cancel',
+      defaultLayer: 0,
+      defaultSlots: [0, 0],
+      allowSelectDisabled: true,
+      enableDirectionalAim: false,
+      getLayers: () => this.buildActionWheelLayers(),
+      onOpen: () => {
+        this.boundJumpBtn?.setAttribute('aria-expanded', 'true');
+        this.callbacks.onOpenChange?.(true);
+      },
+      onClose: () => {
+        this.boundJumpBtn?.setAttribute('aria-expanded', 'false');
+        if (!this.openState) {
+          this.callbacks.onOpenChange?.(false);
+        }
+      },
+    });
+
+    // Frosted-glass 2x4 Emote Panel (desktop)
     this.panel = document.createElement('div');
     this.panel.className = 'vm-emote-panel';
     this.panel.setAttribute('role', 'dialog');
@@ -227,7 +307,256 @@ export class EmoteWheel {
     this.refreshLabels();
     this.unsubLang = onLangChange(() => {
       this.refreshLabels();
+      if (this.actionWheel.isOpen()) {
+        this.actionWheel.refresh();
+      }
     });
+  }
+
+  /**
+   * Merge the 2-layer mobile action/stance/emote radial wheel directly onto
+   * the existing PUBG mobile Jump button (`.vm-pubg-foot-jump`):
+   * - Quick Tap (< 180ms): fires `onJumpTap()` with zero extra buttons
+   * - Long-Press (>= 180ms) + Drag + Release: opens the 2-ring concentric SVG fan
+   */
+  public bindMobileJumpTrigger(jumpBtn: HTMLButtonElement | null, onJumpTap: () => void): void {
+    this.unbindMobileJumpTrigger();
+    if (!jumpBtn) return;
+
+    this.boundJumpBtn = jumpBtn;
+    jumpBtn.classList.add('vm-jump-wheel-bound');
+    jumpBtn.setAttribute('aria-haspopup', 'true');
+    jumpBtn.setAttribute('aria-expanded', 'false');
+    jumpBtn.dataset.actionState = 'idle';
+
+    // Remove any stale helper nodes if re-bound on the same element
+    jumpBtn.querySelector('.vm-jump-wheel-dots')?.remove();
+    jumpBtn.querySelector('.vm-jump-state-badge')?.remove();
+
+    const dots = document.createElement('span');
+    dots.className = 'vm-jump-wheel-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    dots.innerHTML = '<span></span><span></span><span></span>';
+
+    const badge = document.createElement('span');
+    badge.className = 'vm-jump-state-badge is-hidden';
+    badge.setAttribute('aria-hidden', 'true');
+
+    jumpBtn.append(dots, badge);
+    this.boundJumpDotsEl = dots;
+    this.boundJumpBadgeEl = badge;
+
+    this.unbindJumpTrigger = this.actionWheel.bindTrigger(jumpBtn, {
+      longPressMs: ACTION_WHEEL_LONG_PRESS_MS,
+      startAngleDeg: ACTION_WHEEL_START_ANGLE_DEG,
+      endAngleDeg: ACTION_WHEEL_END_ANGLE_DEG,
+      canOpenWheel: () => this.onFootVisible,
+      onTap: () => {
+        if (!this.onFootVisible) return;
+        onJumpTap();
+      },
+      onSelect: (selection) => {
+        this.handleActionWheelSelect(selection);
+      },
+      onPressChange: (pressed) => {
+        jumpBtn.classList.toggle('is-pressed', pressed);
+      },
+    });
+
+    this.refreshBoundJumpLabel();
+    this.syncJumpButtonVisuals(true);
+  }
+
+  private unbindMobileJumpTrigger(): void {
+    if (this.unbindJumpTrigger) {
+      this.unbindJumpTrigger();
+      this.unbindJumpTrigger = null;
+    }
+    this.boundJumpDotsEl?.remove();
+    this.boundJumpDotsEl = null;
+    this.boundJumpBadgeEl?.remove();
+    this.boundJumpBadgeEl = null;
+    if (this.boundJumpBtn) {
+      this.boundJumpBtn.classList.remove(
+        'vm-jump-wheel-bound',
+        'is-stance-active',
+        'is-stance-slide',
+        'is-stance-roll',
+        'is-emote-active',
+        'is-pressed',
+        'is-wheel-open'
+      );
+      this.boundJumpBtn.removeAttribute('aria-haspopup');
+      this.boundJumpBtn.removeAttribute('aria-expanded');
+      delete this.boundJumpBtn.dataset.actionState;
+      this.boundJumpBtn.style.removeProperty('--vm-jump-emote-accent');
+      this.boundJumpBtn = null;
+    }
+    this.jumpBadgeIconId = null;
+    this.jumpVisualState = 'idle';
+    this.jumpEmoteAccent = '';
+  }
+
+  private refreshBoundJumpLabel(): void {
+    if (!this.boundJumpBtn) return;
+    const zh = getLang() === 'zh';
+    this.boundJumpBtn.title = zh ? '跳跃 / 长按切换姿态与表情' : 'Jump / Hold for Actions';
+    this.boundJumpBtn.setAttribute(
+      'aria-label',
+      zh ? '跳跃 (长按扇形切换姿态与表情)' : 'Jump · Hold for Actions'
+    );
+  }
+
+  private buildActionWheelLayers(): readonly RadialWheelLayer[] {
+    const zh = getLang() === 'zh';
+    const activeBadge = zh ? '开' : 'ON';
+
+    const innerItems: RadialWheelItem[] = [
+      {
+        id: 'stance:crouch',
+        label: this.sliding
+          ? zh
+            ? '滑铲'
+            : 'Slide'
+          : zh
+            ? '下蹲'
+            : 'Crouch',
+        shortLabel: this.sliding
+          ? zh
+            ? '滑铲'
+            : 'Slide'
+          : zh
+            ? '下蹲'
+            : 'Crch',
+        iconSvg: getPixelIconSvg(this.sliding ? 'stance_slide' : 'stance_crouch'),
+        accentColor: '#f59e0b',
+        badgeText: this.stance === 'crouch' ? activeBadge : undefined,
+      },
+      {
+        id: 'stance:prone',
+        label: zh ? '趴下' : 'Prone',
+        shortLabel: zh ? '趴下' : 'Prne',
+        iconSvg: getPixelIconSvg('stance_prone'),
+        accentColor: '#34d399',
+        badgeText: this.stance === 'prone' ? activeBadge : undefined,
+      },
+      {
+        id: 'stance:roll',
+        label: zh ? '翻滚' : 'Roll',
+        shortLabel: zh ? '翻滚' : 'Roll',
+        iconSvg: getPixelIconSvg('emote_roll'),
+        accentColor: '#38bdf8',
+      },
+    ];
+
+    const outerItems: RadialWheelItem[] = OUTER_RING_EMOTES.map((entry) => ({
+      id: `emote:${entry.id}`,
+      label: zh ? entry.labelZh : entry.labelEn,
+      shortLabel: zh ? entry.labelZh : EMOTE_SHORT_EN[entry.id],
+      iconSvg: getPixelIconSvg(entry.iconId),
+      accentColor: EMOTE_ACCENTS[entry.id],
+      badgeText: this.activeEmote === entry.id ? activeBadge : undefined,
+    }));
+
+    return [
+      {
+        label: zh ? '姿态' : 'STANCE',
+        items: innerItems,
+      },
+      {
+        label: zh ? '表情' : 'EMOTE',
+        items: outerItems,
+      },
+    ];
+  }
+
+  private handleActionWheelSelect(selection: RadialWheelSelection): void {
+    if (!this.onFootVisible) return;
+    const id = selection.item.id;
+    if (id === 'stance:crouch') {
+      this.callbacks.onToggleCrouch?.();
+      return;
+    }
+    if (id === 'stance:prone') {
+      this.callbacks.onToggleProne?.();
+      return;
+    }
+    if (id === 'stance:roll') {
+      this.callbacks.onTriggerRoll?.();
+      return;
+    }
+    if (id.startsWith('emote:')) {
+      const emoteId = id.slice(6) as EmoteId;
+      const entry = EMOTE_BY_ID.get(emoteId);
+      if (entry && entry.loop && this.activeEmote === entry.id) {
+        this.callbacks.onSelectEmote(null);
+      } else if (entry) {
+        this.callbacks.onSelectEmote(entry.id);
+      }
+    }
+  }
+
+  private syncJumpButtonVisuals(force = false): void {
+    const btn = this.boundJumpBtn;
+    const badge = this.boundJumpBadgeEl;
+    if (!btn || !badge) return;
+
+    let nextState: MobileJumpVisualState = 'idle';
+    let nextIconId: PixelIconId | null = null;
+    let nextEmoteAccent = '';
+
+    if (this.sliding) {
+      nextState = 'slide';
+      nextIconId = 'stance_slide';
+    } else if (this.rolling) {
+      nextState = 'roll';
+      nextIconId = 'emote_roll';
+    } else if (this.activeEmote !== null) {
+      const entry = EMOTE_BY_ID.get(this.activeEmote);
+      nextState = 'emote';
+      nextIconId = entry ? entry.iconId : 'emote_wheel';
+      nextEmoteAccent = EMOTE_ACCENTS[this.activeEmote] ?? '#c084fc';
+    } else if (this.stance === 'prone') {
+      nextState = 'prone';
+      nextIconId = 'stance_prone';
+    } else if (this.stance === 'crouch') {
+      nextState = 'crouch';
+      nextIconId = 'stance_crouch';
+    }
+
+    if (force || nextIconId !== this.jumpBadgeIconId) {
+      this.jumpBadgeIconId = nextIconId;
+      if (nextIconId === null) {
+        badge.classList.add('is-hidden');
+        badge.innerHTML = '';
+      } else {
+        badge.innerHTML = getPixelIconSvg(nextIconId, 'vm-jump-state-badge-svg');
+        badge.classList.remove('is-hidden');
+      }
+    }
+
+    if (force || nextEmoteAccent !== this.jumpEmoteAccent) {
+      this.jumpEmoteAccent = nextEmoteAccent;
+      if (nextEmoteAccent) {
+        btn.style.setProperty('--vm-jump-emote-accent', nextEmoteAccent);
+      } else {
+        btn.style.removeProperty('--vm-jump-emote-accent');
+      }
+    }
+
+    if (force || nextState !== this.jumpVisualState) {
+      this.jumpVisualState = nextState;
+      btn.dataset.actionState = nextState;
+      const stanceActive =
+        nextState === 'crouch' ||
+        nextState === 'prone' ||
+        nextState === 'slide' ||
+        nextState === 'roll';
+      btn.classList.toggle('is-stance-active', stanceActive);
+      btn.classList.toggle('is-stance-slide', nextState === 'slide');
+      btn.classList.toggle('is-stance-roll', nextState === 'roll');
+      btn.classList.toggle('is-emote-active', nextState === 'emote');
+    }
   }
 
   private createEmoteCard(entry: EmoteCatalogEntry, index: number): HTMLButtonElement {
@@ -298,6 +627,7 @@ export class EmoteWheel {
     this.rollBtn.setAttribute('aria-label', zh ? '翻滚' : 'Dodge Roll');
     this.fabBtn.title = zh ? '动作表情 [B]' : 'Emotes [B]';
     this.fabBtn.setAttribute('aria-label', zh ? '动作表情' : 'Emotes');
+    this.refreshBoundJumpLabel();
     this.closeBtn.title = zh ? '关闭 [ESC]' : 'Close [ESC]';
     this.closeBtn.setAttribute('aria-label', zh ? '关闭' : 'Close');
     this.panel.setAttribute('aria-label', zh ? '动作表情面板' : 'Emote Panel');
@@ -344,15 +674,33 @@ export class EmoteWheel {
 
     this.rollBtn.classList.toggle('is-rolling', rolling);
     this.rollBtn.setAttribute('aria-pressed', rolling ? 'true' : 'false');
+
+    this.syncJumpButtonVisuals();
+    if (this.actionWheel.isOpen()) {
+      this.actionWheel.refresh();
+    }
   }
 
   public setVisible(visible: boolean): void {
-    if (this.visible === visible) return;
-    this.visible = visible;
-    this.root.classList.toggle('is-hidden', !visible);
-    if (!visible && this.openState) {
-      this.close();
+    if (this.onFootVisible === visible) {
+      if (!visible && (this.actionWheel.isOpen() || this.actionWheel.getActivePointerId() !== null)) {
+        this.actionWheel.cancel();
+      }
+      return;
     }
+    this.onFootVisible = visible;
+    this.root.classList.toggle('is-hidden', !visible);
+    if (!visible) {
+      if (this.openState) {
+        this.close();
+      }
+      this.actionWheel.cancel();
+    }
+  }
+
+  public hide(): void {
+    this.setVisible(false);
+    this.actionWheel.cancel();
   }
 
   public setActiveEmote(active: EmoteId | null): void {
@@ -365,14 +713,18 @@ export class EmoteWheel {
       card.classList.toggle('is-active', isAct);
       card.setAttribute('aria-pressed', isAct ? 'true' : 'false');
     }
+    this.syncJumpButtonVisuals();
+    if (this.actionWheel.isOpen()) {
+      this.actionWheel.refresh();
+    }
   }
 
   public isOpen(): boolean {
-    return this.openState;
+    return this.openState || this.actionWheel.isOpen();
   }
 
   public open(): void {
-    if (!this.visible || this.openState) return;
+    if (!this.onFootVisible || this.openState) return;
     this.openState = true;
     this.root.classList.add('is-open');
     this.root.dataset.emoteWheel = 'open';
@@ -381,6 +733,9 @@ export class EmoteWheel {
   }
 
   public close(): void {
+    if (this.actionWheel.isOpen() || this.actionWheel.getActivePointerId() !== null) {
+      this.actionWheel.cancel();
+    }
     if (!this.openState) return;
     this.openState = false;
     this.root.classList.remove('is-open');
@@ -397,7 +752,7 @@ export class EmoteWheel {
     }
   }
 
-  /** Trigger emote by 0-based slot index (0..7 for keys 1..8) while open. */
+  /** Trigger emote by 0-based slot index (0..7 for keys 1..8) while desktop panel is open. */
   public selectByIndex(index: number): boolean {
     if (!this.openState) return false;
     const entry = EMOTE_CATALOG[index];
@@ -407,6 +762,8 @@ export class EmoteWheel {
   }
 
   public dispose(): void {
+    this.unbindMobileJumpTrigger();
+    this.actionWheel.destroy();
     this.unsubLang();
     this.root.remove();
   }
