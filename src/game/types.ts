@@ -1,4 +1,8 @@
 import type { PixelIconId } from '../ui/PixelIcons';
+import type { EmoteId } from './HumanoidAnimLibrary';
+
+export type { EmoteId };
+export type OnFootStance = 'stand' | 'crouch' | 'prone';
 
 // IDs are stable across garage saves and multiplayer snapshots.
 export type WeaponType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
@@ -216,6 +220,11 @@ export interface RiderRenderState {
   footBlock?: number;
   footSwing?: number;
   footFanSwing?: boolean; // melee only, not a block placement/break animation
+  stance?: OnFootStance;
+  sliding?: boolean;
+  rolling?: boolean;
+  emote?: EmoteId | null;
+  emoteSeq?: number;
   wandSlow?: number; // 0..1 remaining slow intensity/ratio during 1.0s slow
   wandCollapse?: number; // 0..1 (> 0 while collapsed on ground; 0 when normal)
   wandCollapseElapsed?: number; // 0..3.0s elapsed into 3.0s limp collapse

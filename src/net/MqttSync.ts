@@ -8,8 +8,10 @@ import {
   WAND_STACK_WINDOW,
   isWeaponType,
   type CombatHitEvent,
+  type EmoteId,
   type ItemNetEvent,
   type ItemType,
+  type OnFootStance,
   type RiderRenderState,
   type VoxelNetEvent,
   type WandHitResult,
@@ -227,6 +229,11 @@ interface OpenWorldPose {
   fb?: number;
   sw?: number;
   fanSwing?: boolean;
+  stance?: OnFootStance;
+  sliding?: boolean;
+  rolling?: boolean;
+  emote?: EmoteId | null;
+  emoteSeq?: number;
   wslow?: number;
   wcol?: number;
   wstk?: number;
@@ -273,6 +280,11 @@ interface RemotePeer {
   wandCollapseElapsed: number;
   wandHitStacks: number;
   wandStackDecayTimer: number;
+  stance: OnFootStance;
+  sliding: boolean;
+  rolling: boolean;
+  emote: EmoteId | null;
+  emoteSeq: number;
   render: RiderRenderState;
 }
 
@@ -478,6 +490,32 @@ function isValidAbilityId(val: unknown): val is AbilityId {
   return typeof val === 'string' && Object.prototype.hasOwnProperty.call(ABILITY_BY_ID, val);
 }
 
+const VALID_EMOTE_IDS: ReadonlySet<EmoteId> = new Set<EmoteId>([
+  'dance',
+  'fold_arms',
+  'phone',
+  'sit',
+  'yes',
+  'no',
+  'roll',
+  'zombie',
+]);
+
+function isValidEmoteId(val: unknown): val is EmoteId {
+  return typeof val === 'string' && VALID_EMOTE_IDS.has(val as EmoteId);
+}
+
+function parseWireStance(val: unknown): OnFootStance {
+  if (val === 1) return 'crouch';
+  if (val === 2) return 'prone';
+  return 'stand';
+}
+
+function parseWireEmoteSeq(val: unknown): number {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return 0;
+  return Math.min(Math.trunc(val), 0x7fffffff);
+}
+
 function packCustomSkin(skin: CustomAvatarSkin): string[] {
   return [
     skin.head,
@@ -615,6 +653,11 @@ export class MqttSync {
   private prevLocalFootBlock = -1;
   private prevLocalFootSwing = 0;
   private prevLocalFootFanSwing = false;
+  private prevLocalStance: OnFootStance = 'stand';
+  private prevLocalSliding = false;
+  private prevLocalRolling = false;
+  private prevLocalEmote: EmoteId | null = null;
+  private prevLocalEmoteSeq = 0;
   private prevLocalWandSlow = false;
   private prevLocalWandCollapse = false;
   private prevLocalWandStacks = 0;
@@ -1042,6 +1085,22 @@ export class MqttSync {
         wandColActive !== this.prevLocalWandCollapse ||
         wandStacks !== this.prevLocalWandStacks;
 
+      const stance: OnFootStance = owOnFoot
+        ? local.stance === 'crouch' || local.stance === 'prone'
+          ? local.stance
+          : 'stand'
+        : 'stand';
+      const sliding = owOnFoot && Boolean(local.sliding);
+      const rolling = owOnFoot && Boolean(local.rolling);
+      const emote: EmoteId | null = owOnFoot && isValidEmoteId(local.emote) ? local.emote : null;
+      const emoteSeq = owOnFoot ? parseWireEmoteSeq(local.emoteSeq) : 0;
+      const stanceEmoteChanged =
+        stance !== this.prevLocalStance ||
+        sliding !== this.prevLocalSliding ||
+        rolling !== this.prevLocalRolling ||
+        emote !== this.prevLocalEmote ||
+        emoteSeq !== this.prevLocalEmoteSeq;
+
       const bikeSpeed = Math.hypot(local.worldVx ?? 0, local.worldVs ?? 0);
       const bikeMovingNow =
         !owOnFoot &&
@@ -1082,21 +1141,23 @@ export class MqttSync {
           sw > 0.01);
 
       const isStopEdge = bikeStopEdge || footStopEdge;
-      const owInterval =
-        !this.hasSentOw ||
-        modeChanged ||
-        swingEdge ||
-        blockChanged ||
-        groundChanged ||
-        isStopEdge ||
-        wandChanged
+      const isPriorityEdge = isStopEdge || stanceEmoteChanged;
+      const owInterval = stanceEmoteChanged
+        ? 0
+        : !this.hasSentOw ||
+            modeChanged ||
+            swingEdge ||
+            blockChanged ||
+            groundChanged ||
+            isStopEdge ||
+            wandChanged
           ? OW_EDGE_PUBLISH_MS
           : bikeMoved || footMoved || wandColActive
             ? OW_ACTIVE_PUBLISH_MS
             : OW_IDLE_PUBLISH_MS;
 
       if (clockMs - this.lastOwPublishMs >= owInterval) {
-        if (this.publishOpenWorldPose(local, isStopEdge)) {
+        if (this.publishOpenWorldPose(local, isPriorityEdge)) {
           this.lastOwPublishMs = clockMs;
           this.hasSentOw = true;
           this.prevLocalOwActive = true;
@@ -1115,6 +1176,11 @@ export class MqttSync {
           this.prevLocalFootBlock = fb;
           this.prevLocalFootSwing = sw;
           this.prevLocalFootFanSwing = fanSwing;
+          this.prevLocalStance = stance;
+          this.prevLocalSliding = sliding;
+          this.prevLocalRolling = rolling;
+          this.prevLocalEmote = emote;
+          this.prevLocalEmoteSeq = emoteSeq;
           this.prevLocalWandSlow = wandSlowActive;
           this.prevLocalWandCollapse = wandColActive;
           this.prevLocalWandStacks = wandStacks;
@@ -1131,6 +1197,11 @@ export class MqttSync {
       this.prevLocalFootGrounded = true;
       this.prevLocalFootSwing = 0;
       this.prevLocalFootFanSwing = false;
+      this.prevLocalStance = 'stand';
+      this.prevLocalSliding = false;
+      this.prevLocalRolling = false;
+      this.prevLocalEmote = null;
+      this.prevLocalEmoteSeq = 0;
       this.prevLocalWandStacks = 0;
     }
   }
@@ -1867,6 +1938,24 @@ export class MqttSync {
       if (local.footSwing !== undefined && Number.isFinite(local.footSwing) && local.footSwing > 0.005) {
         body.sw = round3(clamp(local.footSwing, 0, 1));
         if (local.footFanSwing) body.fan = 1;
+      }
+      if (local.stance === 'crouch') {
+        body.stn = 1;
+      } else if (local.stance === 'prone') {
+        body.stn = 2;
+      }
+      if (local.sliding) {
+        body.sld = 1;
+      }
+      if (local.rolling) {
+        body.rll = 1;
+      }
+      if (isValidEmoteId(local.emote)) {
+        body.emo = local.emote;
+      }
+      const eseq = parseWireEmoteSeq(local.emoteSeq);
+      if (eseq > 0) {
+        body.eseq = eseq;
       }
     }
 
@@ -2681,6 +2770,11 @@ export class MqttSync {
       turboShieldTimer: turboShield ? 1 : 0,
       spinOutTimer: spinOut ? 1.3 : 0,
       incomingLockName: null,
+      stance: 'stand',
+      sliding: false,
+      rolling: false,
+      emote: null,
+      emoteSeq: 0,
       wandSlow: 0,
       wandCollapse: 0,
       wandCollapseElapsed: 0,
@@ -2714,6 +2808,18 @@ export class MqttSync {
         if (pendingOw.wp !== undefined) render.footWalkPhase = pendingOw.wp;
         if (pendingOw.fb !== undefined) render.footBlock = pendingOw.fb;
         if (pendingOw.sw !== undefined) render.footSwing = pendingOw.sw;
+        if (pendingOw.fanSwing) render.footFanSwing = true;
+        render.stance = pendingOw.stance ?? 'stand';
+        render.sliding = Boolean(pendingOw.sliding);
+        render.rolling = Boolean(pendingOw.rolling);
+        render.emote = pendingOw.emote ?? null;
+        render.emoteSeq = pendingOw.emoteSeq ?? 0;
+      } else {
+        render.stance = 'stand';
+        render.sliding = false;
+        render.rolling = false;
+        render.emote = null;
+        render.emoteSeq = 0;
       }
     }
 
@@ -2759,6 +2865,11 @@ export class MqttSync {
       wandCollapseElapsed: 0,
       wandHitStacks: 0,
       wandStackDecayTimer: 0,
+      stance: render.stance ?? 'stand',
+      sliding: Boolean(render.sliding),
+      rolling: Boolean(render.rolling),
+      emote: render.emote ?? null,
+      emoteSeq: render.emoteSeq ?? 0,
       render,
     };
     this.peers.set(peerId, peer);
@@ -2805,6 +2916,11 @@ export class MqttSync {
     peer.errFootWy = 0;
     peer.errFootWs = 0;
     peer.wasExtrapFoot = false;
+    peer.stance = 'stand';
+    peer.sliding = false;
+    peer.rolling = false;
+    peer.emote = null;
+    peer.emoteSeq = 0;
     const r = peer.render;
     r.freeRoam = false;
     r.onFoot = false;
@@ -2827,6 +2943,11 @@ export class MqttSync {
     r.footBlock = undefined;
     r.footSwing = undefined;
     r.footFanSwing = undefined;
+    r.stance = 'stand';
+    r.sliding = false;
+    r.rolling = false;
+    r.emote = null;
+    r.emoteSeq = 0;
   }
 
   private handleOpenWorldObject(peerId: string, obj: Record<string, unknown>): void {
@@ -2875,6 +2996,11 @@ export class MqttSync {
           : undefined,
       sw: num(obj.sw, 0, 1),
       fanSwing: onFoot && obj.fan === 1,
+      stance: onFoot ? parseWireStance(obj.stn) : 'stand',
+      sliding: onFoot && obj.sld === 1,
+      rolling: onFoot && obj.rll === 1,
+      emote: onFoot && isValidEmoteId(obj.emo) ? obj.emo : null,
+      emoteSeq: onFoot ? parseWireEmoteSeq(obj.eseq) : 0,
       wslow: num(obj.wslow, 0, 1),
       wcol: num(obj.wcol, 0, WAND_COLLAPSE_DURATION),
       wstk:
@@ -3039,6 +3165,24 @@ export class MqttSync {
       if (pose.sw !== undefined && pose.sw > (peer.render.footSwing ?? 0)) {
         peer.render.footSwing = pose.sw;
       }
+      if (pose.onFoot) {
+        peer.stance = pose.stance ?? 'stand';
+        peer.sliding = Boolean(pose.sliding);
+        peer.rolling = Boolean(pose.rolling);
+        peer.emote = pose.emote ?? null;
+        peer.emoteSeq = pose.emoteSeq ?? 0;
+      } else {
+        peer.stance = 'stand';
+        peer.sliding = false;
+        peer.rolling = false;
+        peer.emote = null;
+        peer.emoteSeq = 0;
+      }
+      peer.render.stance = peer.stance;
+      peer.render.sliding = peer.sliding;
+      peer.render.rolling = peer.rolling;
+      peer.render.emote = peer.emote;
+      peer.render.emoteSeq = peer.emoteSeq;
     }
     this.openWorldPoses.set(peerId, pose);
   }
@@ -3500,6 +3644,11 @@ export class MqttSync {
     this.prevLocalFootBlock = -1;
     this.prevLocalFootSwing = 0;
     this.prevLocalFootFanSwing = false;
+    this.prevLocalStance = 'stand';
+    this.prevLocalSliding = false;
+    this.prevLocalRolling = false;
+    this.prevLocalEmote = null;
+    this.prevLocalEmoteSeq = 0;
     this.prevLocalWandSlow = false;
     this.prevLocalWandCollapse = false;
     this.prevLocalWandStacks = 0;
@@ -3951,6 +4100,18 @@ export class MqttSync {
       }
 
       // 2b. On-foot walking character: jitter-buffered Hermite spline with true velocity & facing
+      if (ow.onFoot) {
+        peer.stance = ow.stance ?? 'stand';
+        peer.sliding = Boolean(ow.sliding);
+        peer.rolling = Boolean(ow.rolling);
+        peer.emote = ow.emote ?? null;
+        peer.emoteSeq = ow.emoteSeq ?? 0;
+        r.stance = peer.stance;
+        r.sliding = peer.sliding;
+        r.rolling = peer.rolling;
+        r.emote = peer.emote;
+        r.emoteSeq = peer.emoteSeq;
+      }
       if (ow.onFoot && owNext.fx !== undefined && owNext.fy !== undefined && owNext.fs !== undefined) {
         let fWx = owNext.fx;
         let fWy = owNext.fy;
@@ -4146,6 +4307,16 @@ export class MqttSync {
         r.footBlock = undefined;
         r.footSwing = undefined;
         r.footFanSwing = undefined;
+        peer.stance = 'stand';
+        peer.sliding = false;
+        peer.rolling = false;
+        peer.emote = null;
+        peer.emoteSeq = 0;
+        r.stance = 'stand';
+        r.sliding = false;
+        r.rolling = false;
+        r.emote = null;
+        r.emoteSeq = 0;
       }
     } else if (r.freeRoam || r.onFoot) {
       this.clearPeerOpenWorld(peer);

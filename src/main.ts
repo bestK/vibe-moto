@@ -1157,6 +1157,8 @@ function cancelNavigation(silent = false): void {
   }
 }
 
+let localEmoteSeq = 0;
+
 function syncLocalOnFootToPlayerState(): void {
   if (onFoot.state.active) {
     player.state.onFoot = true;
@@ -1173,6 +1175,11 @@ function syncLocalOnFootToPlayerState(): void {
     player.state.footBlock = onFoot.state.selectedBlock;
     player.state.footSwing = onFoot.state.swingTimer;
     player.state.footFanSwing = onFoot.state.swingUsesPalmFan && onFoot.state.swingTimer > 0;
+    player.state.stance = onFoot.state.stance;
+    player.state.sliding = onFoot.state.slideTimer > 0;
+    player.state.rolling = onFoot.state.rollTimer > 0;
+    player.state.emote = world.getLocalActiveEmote();
+    player.state.emoteSeq = localEmoteSeq;
     player.state.wandSlow = onFoot.state.wandSlow;
     player.state.wandCollapse = onFoot.state.wandCollapse;
     player.state.wandCollapseElapsed = onFoot.state.wandCollapseElapsed;
@@ -1184,6 +1191,10 @@ function syncLocalOnFootToPlayerState(): void {
     player.state.footVs = 0;
     player.state.footGrounded = true;
     player.state.footFanSwing = false;
+    player.state.stance = 'stand';
+    player.state.sliding = false;
+    player.state.rolling = false;
+    player.state.emote = null;
   }
 }
 
@@ -2696,8 +2707,13 @@ const emoteWheel = new EmoteWheel(hudContainer, {
     audio.playUiClick();
     if (!onFoot.state.active) return;
     if (emote === 'roll') {
-      onFoot.triggerRoll();
+      if (onFoot.triggerRoll()) {
+        localEmoteSeq++;
+      }
     } else {
+      if (emote !== null) {
+        localEmoteSeq++;
+      }
       world.playLocalEmote(emote);
     }
   },
@@ -2727,6 +2743,7 @@ const emoteWheel = new EmoteWheel(hudContainer, {
     audio.unlock();
     if (!onFoot.state.active || isUiBlockingGameplay()) return;
     if (onFoot.triggerRoll()) {
+      localEmoteSeq++;
       audio.playUiClick();
     }
   },
@@ -5669,7 +5686,9 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     }
     if (e.code === 'KeyX') {
       audio.unlock();
-      onFoot.triggerRoll();
+      if (onFoot.triggerRoll()) {
+        localEmoteSeq++;
+      }
       return;
     }
     if (e.code === 'KeyR') {

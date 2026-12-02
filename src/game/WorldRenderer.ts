@@ -908,7 +908,16 @@ export class WorldRenderer {
   private readonly remoteCharMap = new Map<string, PlayerCharacterVisual>();
   private readonly remoteCharAnim = new Map<
     string,
-    { lastWx: number; lastWy: number; lastWs: number; smoothSpeed: number; smoothVy: number }
+    {
+      lastWx: number;
+      lastWy: number;
+      lastWs: number;
+      smoothSpeed: number;
+      smoothVy: number;
+      lastEmote: EmoteId | null;
+      lastEmoteSeq: number;
+      lastHp: number;
+    }
   >();
   private readonly activeRemoteFootIds = new Set<string>();
 
@@ -6429,6 +6438,9 @@ export class WorldRenderer {
             lastWs: r.footWs,
             smoothSpeed: initSpd,
             smoothVy: initVy,
+            lastEmote: null,
+            lastEmoteSeq: 0,
+            lastHp: r.hp,
           };
           this.remoteCharAnim.set(r.id, anim);
         } else if (dt > 0.0001) {
@@ -6461,6 +6473,7 @@ export class WorldRenderer {
         if (Math.abs(footDs) > 260 || footDx > 260) {
           charVis.root.visible = false;
           charVis.root.matrixWorldAutoUpdate = false;
+          anim.lastHp = r.hp;
         } else {
           charVis.root.visible = true;
           charVis.root.matrixWorldAutoUpdate = true;
@@ -6469,6 +6482,28 @@ export class WorldRenderer {
           const blockId = (rawBlock >= 1 && rawBlock <= 10 ? rawBlock : 3) as BlockType;
           charVis.setHeldBlock(blockId);
           charVis.setWeapon(r.weapon);
+          charVis.setTacticalStance(
+            r.stance ?? 'stand',
+            Boolean(r.sliding),
+            Boolean(r.rolling)
+          );
+          const remoteEmote = r.emote ?? null;
+          const remoteEmoteSeq = r.emoteSeq ?? 0;
+          if (remoteEmote !== null) {
+            if (remoteEmote !== anim.lastEmote || remoteEmoteSeq !== anim.lastEmoteSeq) {
+              charVis.playEmote(remoteEmote);
+              anim.lastEmote = remoteEmote;
+              anim.lastEmoteSeq = remoteEmoteSeq;
+            }
+          } else if (anim.lastEmote !== null) {
+            charVis.playEmote(null);
+            anim.lastEmote = null;
+            anim.lastEmoteSeq = remoteEmoteSeq;
+          }
+          if (anim.lastHp - r.hp >= 8) {
+            charVis.triggerHitReaction(anim.lastHp - r.hp >= 22);
+          }
+          anim.lastHp = r.hp;
           const remoteGroundY = openWorldGroundY(r.footWx, r.footWs);
           const remoteClearance = Math.max(0, r.footWy - remoteGroundY);
           const remoteGrounded =
