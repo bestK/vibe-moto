@@ -88,6 +88,12 @@ type SfxKey =
   | 'voice_atk_9'
   | 'voice_atk_heavy_9'
   | 'voice_select_9'
+  | 'voice_atk_12'
+  | 'voice_atk_heavy_12'
+  | 'voice_select_12'
+  | 'voice_atk_13'
+  | 'voice_atk_heavy_13'
+  | 'voice_select_13'
   | 'voice_hurt_0'
   | 'voice_hurt_1'
   | 'voice_hurt_2'
@@ -99,6 +105,10 @@ type SfxKey =
   | 'voice_hurt_8'
   | 'voice_hurt_9'
   | 'voice_ko_9'
+  | 'voice_hurt_12'
+  | 'voice_ko_12'
+  | 'voice_hurt_13'
+  | 'voice_ko_13'
   | 'footstep_run'
   | 'footstep_grass'
   | 'footstep_wood'
@@ -165,6 +175,12 @@ const SFX_MANIFEST: Record<SfxKey, string> = {
   voice_atk_9: 'voice_atk_9.mp3',
   voice_atk_heavy_9: 'voice_atk_heavy_9.mp3',
   voice_select_9: 'voice_select_9.mp3',
+  voice_atk_12: 'voice_atk_12.mp3',
+  voice_atk_heavy_12: 'voice_atk_heavy_12.mp3',
+  voice_select_12: 'voice_select_12.mp3',
+  voice_atk_13: 'voice_atk_13.mp3',
+  voice_atk_heavy_13: 'voice_atk_heavy_13.mp3',
+  voice_select_13: 'voice_select_13.mp3',
   voice_hurt_0: 'voice_hurt_0.mp3',
   voice_hurt_1: 'voice_hurt_1.mp3',
   voice_hurt_2: 'voice_hurt_2.mp3',
@@ -176,6 +192,10 @@ const SFX_MANIFEST: Record<SfxKey, string> = {
   voice_hurt_8: 'voice_hurt_8.mp3',
   voice_hurt_9: 'voice_hurt_9.mp3',
   voice_ko_9: 'voice_ko_9.mp3',
+  voice_hurt_12: 'voice_hurt_12.mp3',
+  voice_ko_12: 'voice_ko_12.mp3',
+  voice_hurt_13: 'voice_hurt_13.mp3',
+  voice_ko_13: 'voice_ko_13.mp3',
   footstep_run: 'footstep_run.mp3',
   footstep_grass: 'footstep_grass.mp3',
   footstep_wood: 'footstep_wood.mp3',
@@ -188,6 +208,9 @@ const SFX_MANIFEST: Record<SfxKey, string> = {
 };
 
 const SFX_KEYS = Object.keys(SFX_MANIFEST) as SfxKey[];
+
+/** Avatars with full 5-clip dedicated voice packs (select / atk / atk_heavy / hurt / ko). */
+const FULL_VOICE_AVATARS = new Set<number>([9, 12, 13]);
 
 const SKILL_SFX_KINDS = [
   'rift_sever',
@@ -1221,8 +1244,8 @@ export class RetroAudio {
     const rawAv =
       avatarIdx !== undefined && Number.isFinite(avatarIdx) ? Math.floor(avatarIdx) : -1;
     if (
-      rawAv === 9 &&
-      this.playSample('voice_select_9', {
+      FULL_VOICE_AVATARS.has(rawAv) &&
+      this.playSample(`voice_select_${rawAv}` as SfxKey, {
         volume: 0.9,
         rate: 1.0,
         rateJitter: 0.02,
@@ -1242,13 +1265,11 @@ export class RetroAudio {
 
     const rawAv =
       avatarIdx !== undefined && Number.isFinite(avatarIdx) ? Math.floor(avatarIdx) : -1;
-    const isDoubao = rawAv === 9;
-    const validAvatar = rawAv >= 0 && rawAv <= 9 ? rawAv : -1;
+    const hasFullPack = FULL_VOICE_AVATARS.has(rawAv);
+    const validAvatar = hasFullPack || (rawAv >= 0 && rawAv <= 9) ? rawAv : -1;
 
-    const key: SfxKey = isDoubao
-      ? heavy
-        ? 'voice_atk_heavy_9'
-        : 'voice_atk_9'
+    const key: SfxKey = hasFullPack
+      ? ((heavy ? `voice_atk_heavy_${rawAv}` : `voice_atk_${rawAv}`) as SfxKey)
       : validAvatar >= 0
         ? (`voice_atk_${validAvatar}` as SfxKey)
         : heavy
@@ -1261,9 +1282,9 @@ export class RetroAudio {
 
     if (
       this.playSample(key, {
-        volume: isDoubao ? (heavy ? 0.88 : 0.82) : heavy ? 0.8 : 0.72,
-        rate: isDoubao ? 1.0 : heavy ? 0.96 : 1.02,
-        rateJitter: isDoubao ? 0.035 : 0.055,
+        volume: hasFullPack ? (heavy ? 0.88 : 0.82) : heavy ? 0.8 : 0.72,
+        rate: hasFullPack ? 1.0 : heavy ? 0.96 : 1.02,
+        rateJitter: hasFullPack ? 0.035 : 0.055,
         pan: (Math.random() * 2 - 1) * 0.14,
         delay: 0.012,
         cooldownMs: 260,
@@ -1318,13 +1339,11 @@ export class RetroAudio {
 
     const rawAv =
       avatarIdx !== undefined && Number.isFinite(avatarIdx) ? Math.floor(avatarIdx) : -1;
-    const isDoubao = rawAv === 9;
-    const validAvatar = rawAv >= 0 && rawAv <= 9 ? rawAv : -1;
+    const hasFullPack = FULL_VOICE_AVATARS.has(rawAv);
+    const validAvatar = hasFullPack || (rawAv >= 0 && rawAv <= 9) ? rawAv : -1;
 
-    const key: SfxKey = isDoubao
-      ? ko
-        ? 'voice_ko_9'
-        : 'voice_hurt_9'
+    const key: SfxKey = hasFullPack
+      ? ((ko ? `voice_ko_${rawAv}` : `voice_hurt_${rawAv}`) as SfxKey)
       : validAvatar >= 0
         ? (`voice_hurt_${validAvatar}` as SfxKey)
         : ko
@@ -1333,7 +1352,7 @@ export class RetroAudio {
             ? 'hurt_grunt_1'
             : 'hurt_grunt_2';
 
-    const volume = isDoubao
+    const volume = hasFullPack
       ? ko
         ? isEnemy
           ? 0.68
@@ -1348,8 +1367,8 @@ export class RetroAudio {
         : isEnemy
           ? 0.54
           : 0.8;
-    // Slightly lower pitch on KO for non-Doubao clips; keep Doubao's dedicated KO voice natural!
-    const baseRate = isDoubao
+    // Keep dedicated full-pack KO voices natural; pitch-drop legacy single-clip KO fallbacks
+    const baseRate = hasFullPack
       ? isEnemy
         ? 1.03
         : 1.0
@@ -1369,7 +1388,7 @@ export class RetroAudio {
       this.playSample(key, {
         volume,
         rate: baseRate,
-        rateJitter: isDoubao ? 0.03 : 0.055,
+        rateJitter: hasFullPack ? 0.03 : 0.055,
         pan: isEnemy ? (Math.random() * 2 - 1) * 0.34 : 0,
         delay: 0.025,
         cooldownMs: 200,

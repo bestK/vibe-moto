@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 
 const source = await readFile(new URL('./RetroAudio.ts', import.meta.url), 'utf8');
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
@@ -64,4 +64,35 @@ test('heartbeat and drums do not duplicate per frame or play while muted', () =>
   audio.ctx.currentTime += 2;
   audio.updateCombatMusic(6, 0.2, 0.016, true);
   assert.equal(events.filter(e => e[0] === 'start').length, count);
+});
+
+test('Cyber Neko (12) and Officer (13) route select, attack, heavy, hurt and KO to dedicated clips', async () => {
+  const { audio } = setup();
+  const played = [];
+  audio.playSample = (key) => {
+    played.push(key);
+    return true;
+  };
+  for (const id of [9, 12, 13]) {
+    audio.lastAttackVoiceMs = -10000;
+    audio.lastHurtVoiceMs = -10000;
+    audio.playSelectVoice(id);
+    audio.lastAttackVoiceMs = -10000;
+    audio.playAttackVoice(false, id);
+    audio.lastAttackVoiceMs = -10000;
+    audio.playAttackVoice(true, id);
+    audio.lastHurtVoiceMs = -10000;
+    audio.playHurtVoice(false, false, id);
+    audio.lastHurtVoiceMs = -10000;
+    audio.playHurtVoice(true, false, id);
+  }
+  assert.deepEqual(played, [
+    'voice_select_9', 'voice_atk_9', 'voice_atk_heavy_9', 'voice_hurt_9', 'voice_ko_9',
+    'voice_select_12', 'voice_atk_12', 'voice_atk_heavy_12', 'voice_hurt_12', 'voice_ko_12',
+    'voice_select_13', 'voice_atk_13', 'voice_atk_heavy_13', 'voice_hurt_13', 'voice_ko_13',
+  ]);
+  for (const key of played) {
+    const info = await stat(new URL(`../../public/sfx/${key}.mp3`, import.meta.url));
+    assert.ok(info.size > 1000, `${key}.mp3 should be non-empty`);
+  }
 });
