@@ -1420,8 +1420,21 @@ export class WorldRenderer {
     const localBikeVisible = Boolean(this.bikeMap.get(local.id)?.root.visible);
     this.worldVfx.updateHighSpeedAndOffroadVfx(local, onFoot, localBikeVisible, this.cameraRig.cameraMode, dt);
 
-    // 6. Camera rig (arcade chase / free-roam / on-foot 1P & 3P with occlusion & speed FOV)
-    this.cameraRig.update(this.camera, local, originS, originX, originY, dt, onFoot, traffic, voxels, timeSec);
+    // 6. Camera rig (arcade chase / free-roam / 1P handlebar cockpit / on-foot 1P & 3P with occlusion & speed FOV)
+    const localBikeVis = !onFoot?.active ? this.bikeMap.get(local.id) ?? null : null;
+    this.cameraRig.update(
+      this.camera,
+      local,
+      originS,
+      originX,
+      originY,
+      dt,
+      onFoot,
+      traffic,
+      voxels,
+      timeSec,
+      localBikeVis
+    );
 
     // 7. Shared PBR world uniforms, grass, sky & texel-snapped sun shadow frustum
     if (isHq) {
@@ -1640,6 +1653,7 @@ export class WorldRenderer {
           vis.root.position.copy(pos);
           setRoadBasisQuaternion(f, vis.root.quaternion);
         }
+        vis.setFirstPersonCockpit(Boolean(r.isLocal && !r.onFoot && this.cameraRig.cameraMode === 2));
         vis.updateVisuals(r, timeSec);
         if (!r.onFoot && !r.crashed && r.weapon === PALM_FAN_WEAPON_ID && r.attackSide !== 0) {
           this.worldVfx.palmFanGusts.show(

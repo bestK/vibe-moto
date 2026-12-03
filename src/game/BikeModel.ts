@@ -706,6 +706,8 @@ export class BikeVisual {
   private prevRiderHp = -1;
   private rideHitFlinch = 0;
   private lastRideAnimTime = -1;
+  private isFirstPersonCockpit = false;
+  private lastSpeedTuck = 0;
 
   constructor(palette: BikePalette, showNameplate: boolean) {
     this.currentPrimaryHex = parseHexColor(palette.primary);
@@ -957,6 +959,29 @@ export class BikeVisual {
       this.plateSprite.scale.set(2.8, 0.7, 1);
       this.root.add(this.plateSprite);
     }
+  }
+
+  setFirstPersonCockpit(enabled: boolean): void {
+    this.isFirstPersonCockpit = enabled;
+  }
+
+  /**
+   * Computes exact first-person rider-eye world position & forward look target directly
+   * from `bikePivot`, framing both hands gripping the handlebars + Ducati dash/mirrors.
+   */
+  getFirstPersonEyeWorld(outPos: THREE.Vector3, outLook: THREE.Vector3): boolean {
+    if (!this.root.visible) return false;
+    this.root.updateMatrixWorld(true);
+    let eyeY = 1.29;
+    if (this.hqBikeGroup?.userData.isDedicatedDeliveryScooter) {
+      eyeY = this.deliveryRole === 'eleme' ? 1.37 : 1.28;
+    }
+    const eyeX = this.riderGroup.position.x * 0.42;
+    outPos.set(eyeX, eyeY - this.lastSpeedTuck * 0.055, 0.14);
+    outLook.set(eyeX * 0.5, 0.68, -16.0);
+    outPos.applyMatrix4(this.bikePivot.matrixWorld);
+    outLook.applyMatrix4(this.bikePivot.matrixWorld);
+    return true;
   }
 
   setDistanceLod(absDs: number): void {
@@ -1595,6 +1620,7 @@ export class BikeVisual {
 
       const wheeliePitch = Math.max(state.wheelie * 0.42, state.wheelieCharge * 0.92);
       const speedTuck = Math.min(1, Math.abs(state.speed) / 58);
+      this.lastSpeedTuck = speedTuck;
 
       if (wEnv.collapseW > 0.001) {
         // 3-Phase Riding Collapse:
@@ -1691,7 +1717,7 @@ export class BikeVisual {
         this.wandAnimState.timeSec = timeSec;
 
         // Compute live fork-steered handlebar grip positions in hqHumanRig.root local space
-        let gx = 0.362;
+        let gx = 0.325;
         let gy = 1.005;
         let gz = -0.392;
         let forkZ = -0.5;
@@ -1748,6 +1774,19 @@ export class BikeVisual {
           this.rideHitFlinch,
           this.rideGripTargets
         );
+
+        // In 1st-person cockpit view, collapse head/neck bones so hair/hats never clip into the lens
+        // while keeping both shoulders, forearms, hands, and weapons fully visible gripping the handlebars!
+        const hideHead = this.isFirstPersonCockpit && !state.crashed;
+        const headScale = hideHead ? 0.0001 : 1;
+        const headBone = this.hqHumanRig.bones['head'];
+        const neckBone = this.hqHumanRig.bones['neck'];
+        if (headBone) headBone.scale.setScalar(headScale);
+        if (neckBone) neckBone.scale.setScalar(headScale);
+      } else if (!hqOn) {
+        const hidePixelHead = this.isFirstPersonCockpit && !state.crashed;
+        this.upperBodyMesh.visible = !hidePixelHead;
+        if (this.hasCharFloat) this.charFloatMesh.visible = !hidePixelHead;
       }
 
       // Delicate pinkish-white dizzy / tingle wave rings hovering cleanly above the rider's head

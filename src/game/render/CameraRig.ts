@@ -206,7 +206,8 @@ export class CameraRig {
     onFoot?: OnFootState,
     traffic?: TrafficCar[],
     voxels?: VoxelWorld,
-    timeSec = 0
+    timeSec = 0,
+    firstPersonBike?: { getFirstPersonEyeWorld(outPos: THREE.Vector3, outLook: THREE.Vector3): boolean } | null
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     const portraitBoost = camera.aspect < 0.85 ? Math.min(18, (0.85 - camera.aspect) * 42) : 0;
@@ -408,7 +409,7 @@ export class CameraRig {
             ? 4.6
             : 0;
     const dynamicFovAdd = Math.min(13.0, highSpeedSurge + overdriveBonus);
-    const hoodOffset = this.cameraMode === 2 ? 3.0 : 0;
+    const hoodOffset = this.cameraMode === 2 ? 10.0 : 0;
     const bikeTargetFov = 68 + hoodOffset + cruiseFov + dynamicFovAdd + portraitBoost;
     this.currentFov += (bikeTargetFov - this.currentFov) * (1 - Math.exp(-6.8 * safeDt));
     // Punchy nitro ignition FOV kick that settles smoothly (layered on top of the speed-ramped FOV)
@@ -445,6 +446,37 @@ export class CameraRig {
         this._v1.x += Math.sin(timeSec * 29.0) * rumble * 0.55;
       }
     };
+
+    // MODE B0: First-Person Rider-Eye Handlebar Cockpit Camera (works identically on highway & free-roam!)
+    if (
+      this.cameraMode === 2 &&
+      !local.crashed &&
+      firstPersonBike &&
+      firstPersonBike.getFirstPersonEyeWorld(this._v1, this._v2)
+    ) {
+      this.camOccludePull = 0;
+      this.camOccludeLift = 0;
+      if (local.freeRoam && local.worldX !== undefined && local.worldS !== undefined) {
+        applyOffroadRumble(local.worldX, local.worldS, true);
+      } else {
+        roadToWorldAbs(local.s, local.x, local.y, this._camBikeAbs);
+        applyOffroadRumble(this._camBikeAbs.wx, this._camBikeAbs.ws, local.y <= 0.15);
+      }
+      if (this.shakeTime > 0) {
+        this.shakeTime -= dt;
+        const mag = this.shakeIntensity * Math.max(0, this.shakeTime / 0.24) * 0.45;
+        this._v1.x += (Math.random() - 0.5) * mag;
+        this._v1.y += (Math.random() - 0.5) * mag * 0.7;
+      } else {
+        this.computeRideMicroShake(speedKmh, local.nitroActive || local.turboShieldTimer > 0, timeSec, this._camShake);
+        this._v1.x += this._camShake.x * 0.35;
+        this._v1.y += this._camShake.y * 0.35;
+      }
+      camera.position.copy(this._v1);
+      camera.lookAt(this._v2);
+      camera.rotateZ(this.currentCamRoll * 0.75);
+      return;
+    }
 
     // MODE B: Open-World 360-deg Free-Roam Motorcycle Camera
     if (local.freeRoam && local.worldX !== undefined && local.worldY !== undefined && local.worldS !== undefined) {
