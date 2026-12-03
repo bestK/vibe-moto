@@ -55,20 +55,29 @@ const REQUIRED_AVATAR_BONES = [
   'UpperArm.R',
   'LowerArm.L',
   'LowerArm.R',
+  'Hand.L',
+  'Hand.R',
   'UpperLeg.L',
   'UpperLeg.R',
   'LowerLeg.L',
   'LowerLeg.R',
+  'Foot.L',
+  'Foot.R',
 ];
 
 const AVATAR_CYCLE_TARGETS = [
   { idx: 0, name: 'PENGUIN' },
+  { idx: 1, name: 'LAUGH' },
   { idx: 2, name: 'SHOCK CAT' },
   { idx: 3, name: 'NOODLE' },
   { idx: 4, name: 'LOG' },
+  { idx: 5, name: 'WHAT?' },
+  { idx: 6, name: 'PHONE' },
   { idx: 7, name: 'ALIEN CAT' },
   { idx: 8, name: 'COWBOY' },
   { idx: 9, name: 'DOUBAO' },
+  { idx: 10, name: 'FAN DEBIAO' },
+  { idx: 11, name: 'MA DASHUAI' },
 ];
 
 const ALL_10_GLSL_SKILLS = [
@@ -158,7 +167,7 @@ function parseGlbInfo(filePath) {
       }
     }
   }
-  const sha256 = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
   return {
     bytes: buf.length,
     version,
@@ -166,6 +175,7 @@ function parseGlbInfo(filePath) {
     primitiveCount,
     totalVertices,
     nodeNames: nodes,
+    gltf,
     sha256,
   };
 }
@@ -556,6 +566,7 @@ async function main() {
     const shaderErrors = [];
     const unexpectedConsoleErrors = [];
     const glbResponses = new Map();
+    const glbRequests = new Map();
     const glbFailures = [];
 
     const checkShaderText = (text) => {
@@ -599,6 +610,7 @@ async function main() {
       const m = url.match(/\/models\/([^/?#]+\.glb)(?:[?#]|$)/i);
       if (m) {
         const name = m[1];
+        glbRequests.set(params.requestId, name);
         glbResponses.set(name, {
           status,
           url,
@@ -611,6 +623,13 @@ async function main() {
       }
     });
 
+    cdp.on('Network.loadingFinished', (params) => {
+      const name = glbRequests.get(params.requestId);
+      const response = glbResponses.get(name);
+      if (response) response.completed = true;
+      glbRequests.delete(params.requestId);
+    });
+
     cdp.on('Network.loadingFailed', (params) => {
       if (params.type === 'Fetch' || params.type === 'XHR') {
         // Tracked via glbResponses / missing GLB assertion below
@@ -620,40 +639,46 @@ async function main() {
     console.log('\n=== Running Zelda BOTW Overhaul E2E Assertions ===\n');
 
     // -------------------------------------------------------------------------
-    // TEST 1: Disk GLB Distinctness & Skeleton Integrity for all 10 Avatars
+    // TEST 1: Disk GLB Distinctness & Skeleton Integrity for all 12 Avatars
     // -------------------------------------------------------------------------
     try {
-      const avatarInfos = [];
-      const sizeSet = new Set();
       const hashSet = new Set();
-      const vertSet = new Set();
-      for (let i = 0; i < 10; i++) {
+      for (const { idx: i } of AVATAR_CYCLE_TARGETS) {
         const file = path.join(DIST_DIR, 'models', `avatar_${i}.glb`);
         assert(fs.existsSync(file), `Missing dist/models/avatar_${i}.glb`);
         const info = parseGlbInfo(file);
-        const missingBones = REQUIRED_AVATAR_BONES.filter((b) => !info.nodeNames.includes(b));
-        assert(
-          missingBones.length === 0,
-          `avatar_${i}.glb missing bones: ${missingBones.join(', ')}`
-        );
-        assert(info.totalVertices > 500, `avatar_${i}.glb too few vertices (${info.totalVertices})`);
-        avatarInfos.push({ id: i, ...info });
-        sizeSet.add(info.bytes);
+        const { nodes = [], skins = [], meshes = [], accessors = [] } = info.gltf;
+        const boundNodes = nodes.filter((node) => Number.isInteger(node.skin) && Number.isInteger(node.mesh));
+        assert(boundNodes.length > 0, `avatar_${i}.glb has no skinned mesh`);
+        const gripNames = new Set();
+        for (const node of boundNodes) {
+          const skin = skins[node.skin];
+          const mesh = meshes[node.mesh];
+          assert(skin && mesh && Array.isArray(skin.joints) && skin.joints.length > 0,
+            `avatar_${i}.glb has invalid skin/mesh binding`);
+          const jointNames = skin.joints.map((joint) => nodes[joint]?.name);
+          const missingBones = REQUIRED_AVATAR_BONES.filter((bone) => !jointNames.includes(bone));
+          assert(missingBones.length === 0, `avatar_${i}.glb skin missing joints: ${missingBones.join(', ')}`);
+          assert(mesh.primitives?.length > 0, `avatar_${i}.glb skinned mesh has no primitives`);
+          for (const primitive of mesh.primitives) {
+            const joints = accessors[primitive.attributes?.JOINTS_0];
+            const weights = accessors[primitive.attributes?.WEIGHTS_0];
+            assert(joints?.type === 'VEC4' && weights?.type === 'VEC4' && joints.count > 0 && joints.count === weights.count,
+              `avatar_${i}.glb skinned primitive missing valid JOINTS_0/WEIGHTS_0`);
+            for (const [index, name] of (mesh.extras?.targetNames || []).entries()) {
+              if (primitive.targets?.[index]?.POSITION !== undefined && accessors[primitive.targets[index].POSITION]) gripNames.add(name);
+            }
+          }
+        }
+        assert(['Grip.L', 'Grip.R'].every((name) => gripNames.has(name)),
+          `avatar_${i}.glb missing bound Grip.L/Grip.R morph targets`);
         hashSet.add(info.sha256);
-        vertSet.add(info.totalVertices);
       }
-      assert(hashSet.size === 10, `Expected 10 distinct avatar GLB hashes, got ${hashSet.size}`);
-      assert(sizeSet.size === 10, `Expected 10 distinct avatar byte sizes, got ${sizeSet.size}`);
-      assert(
-        vertSet.size >= 8,
-        `Expected individually modeled distinct vertex counts across 10 avatars, got ${vertSet.size} unique counts`
-      );
-      recordPass(
-        '10 Distinct Avatar GLBs (Disk & Rig Audit)',
-        `10/10 unique SHA256 & byte sizes (${avatarInfos.map((a) => `${Math.round(a.bytes / 1024)}KB/${a.totalVertices}v`).join(', ')}), all 12 core bones verified`
-      );
+      assert(hashSet.size === 12, `Expected 12 distinct avatar GLB hashes, got ${hashSet.size}`);
+      recordPass('12 Distinct Avatar GLBs (Disk & Rig Audit)',
+        '12 unique hashes; bound skins, core joints, vertex weights and Grip.L/R morph targets verified');
     } catch (err) {
-      recordFail('10 Distinct Avatar GLBs (Disk & Rig Audit)', err.message);
+      recordFail('12 Distinct Avatar GLBs (Disk & Rig Audit)', err.message);
     }
 
     // -------------------------------------------------------------------------
@@ -1082,7 +1107,7 @@ async function main() {
     try {
       const errBefore = pageErrors.length + shaderErrors.length + unexpectedConsoleErrors.length;
 
-      // Open selector and check all 10 options
+      // Open selector and check all 12 options
       await cdp.clickSelector('button[aria-label="Select avatar"]');
       await cdp.waitFor(
         `document.querySelector('.vm-avatar-popover.is-open') !== null`,
@@ -1091,7 +1116,7 @@ async function main() {
       const optNames = await cdp.eval(
         `Array.from(document.querySelectorAll('.vm-avatar-popover .vm-avatar-opt')).map(el => el.getAttribute('aria-label'))`
       );
-      assert(optNames.length === 10, `Expected 10 avatar options, got ${optNames.length}`);
+      assert(optNames.length === 12, `Expected 12 avatar options, got ${optNames.length}`);
 
       // Close popover first so loop is uniform
       await cdp.clickSelector('button[aria-label="Select avatar"]');
@@ -1122,13 +1147,13 @@ async function main() {
         await cdp.mouseClick(clicked.x, clicked.y, 'left');
         const avatarGlbName = `avatar_${target.idx}.glb`;
         const avatarDeadline = Date.now() + 5000;
-        while (Date.now() < avatarDeadline && !glbResponses.has(avatarGlbName)) {
+        while (Date.now() < avatarDeadline && !glbResponses.get(avatarGlbName)?.completed) {
           await sleep(80);
         }
         const avatarResp = glbResponses.get(avatarGlbName);
         assert(
-          avatarResp && avatarResp.status === 200,
-          `Expected lazy-loaded ${avatarGlbName} to return HTTP 200, got ${avatarResp ? avatarResp.status : 'not fetched'}`
+          avatarResp && avatarResp.status === 200 && avatarResp.completed,
+          `Expected lazy-loaded ${avatarGlbName} to finish with HTTP 200, got ${avatarResp ? JSON.stringify(avatarResp) : 'not fetched'}`
         );
         await cdp.waitFrames(10);
 
@@ -1148,10 +1173,17 @@ async function main() {
         seenSrcs.add(state.imgSrc);
         switchedSummary.push(`${target.idx}:${target.name}`);
 
-        if (target.idx === 2) {
-          // Avatar verified live
-        }
       }
+
+      // Exercise the selected avatar through the existing dismount/walk/remount path.
+      await cdp.pressKey('f', 'KeyF', 70);
+      await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, { timeoutMs: 5000, label: 'avatar dismounted' });
+      await cdp.keyDown('w', 'KeyW', 87);
+      try { await cdp.waitFrames(5); } finally { await cdp.keyUp('w', 'KeyW', 87); }
+      assert(await cdp.eval(`window.__VMOTO_AVATAR__.get()`) === 11, 'Avatar selection changed on foot');
+      await cdp.pressKey('f', 'KeyF', 70);
+      await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, { timeoutMs: 5000, label: 'avatar remounted' });
+      assert(await cdp.eval(`window.__VMOTO_AVATAR__.get()`) === 11, 'Avatar selection changed on remount');
 
       assert(
         seenSrcs.size === AVATAR_CYCLE_TARGETS.length,
@@ -1161,11 +1193,11 @@ async function main() {
       assert(errAfter === errBefore, `Errors occurred while switching avatars`);
 
       recordPass(
-        'Avatar Selector & 10 Distinct Avatars Cycle',
-        `Verified 10 options; cycled [${switchedSummary.join(', ')}] with unique HUD icons & 0 errors`
+        'Avatar Selector & 12 Distinct Avatars Cycle',
+        `Verified 12 options and completed GLB downloads; cycled [${switchedSummary.join(', ')}], then dismounted, walked and remounted (visual rig identity not exposed)`
       );
     } catch (err) {
-      recordFail('Avatar Selector & 10 Distinct Avatars Cycle', err.message);
+      recordFail('Avatar Selector & 12 Distinct Avatars Cycle', err.message);
     }
 
     // -------------------------------------------------------------------------

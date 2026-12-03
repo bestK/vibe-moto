@@ -81,6 +81,7 @@ SKULL_PRINT = __SKULL_PRINT__
 HEAD_MPFB_BLEND = __HEAD_MPFB_BLEND__
 BLEND_PATH = __BLEND_PATH__
 ONLY_FAN = __ONLY_FAN__
+ONLY_MA = __ONLY_MA__
 
 
 def srgb_to_linear(c: float) -> float:
@@ -1451,47 +1452,29 @@ def build_avatar_10_fandebiao() -> dict:
             return hit.y
         return eye_w.y + 0.008 + 0.35 * (x_world * x_world)
 
-    # Small smoked wraparounds perched cleanly on the sculpted forehead above the brows, temples resting on real ears.
-    frame = make_mat("fdb_frames", 0x24201E, metallic=0.18, roughness=0.30)
-    lens = make_mat("fdb_shades_lens", 0x232634, metallic=0.34, roughness=0.12, coat=0.65)
+    # No eyewear in the reference. Fit a slightly open mouth to the actual head surface.
     steel = make_mat("fdb_steel", 0xC2BAB1, metallic=0.78, roughness=0.22)
-    bridge = []
-    for sign in (-1, 1):
-        points = []
-        for j in range(24):
-            theta = math.tau * j / 24
-            cx, sz = math.cos(theta), math.sin(theta)
-            dx = 0.0325 * math.copysign(abs(cx) ** 0.82, cx)
-            x = sign * (0.038 + dx)
-            z = eye_w.z + 0.056 + 0.0145 * math.copysign(abs(sz) ** 0.82, sz) - 0.11 * dx
-            y = forehead_y(x, z) - 0.0068 - 0.0042 * (1.0 - (dx / 0.0325) ** 2)
-            points.append(Vector((x, y, z)))
-        bm = bmesh.new()
-        rings = [[bm.verts.new(p + Vector((0, depth, 0))) for p in points] for depth in (0.0005, 0.0038)]
-        for j in range(24):
-            k = (j + 1) % 24
-            bm.faces.new((rings[0][j], rings[0][k], rings[1][k], rings[1][j]))
-        for row, ring in enumerate(rings):
-            center = sum((v.co for v in ring), Vector()) / len(ring) + Vector((0, -0.0055 + 0.0085 * row, 0))
-            v = bm.verts.new(center)
-            for j in range(24):
-                bm.faces.new((v, ring[j], ring[(j + 1) % 24]))
-        b._add_prop_bm(bm, lens, "Head", subsurf=0)
-        b.prop_tube(points + [points[0]], [0.0026] * 25, frame, "Head", segs=7, subsurf=0)
-        bridge.append(points[12])
-        # Raycast side temple points slightly outside sculpted skull so arms wrap snugly over the ears
-        def temple_pt(y_target, z_target, pad=0.0045):
-            hit, _, _, _ = head_bvh.ray_cast(Vector((sign * 0.25, y_target, z_target)), Vector((-sign, 0.0, 0.0)), 0.30)
-            x_val = (hit.x + sign * pad) if hit is not None else sign * 0.095
-            return Vector((x_val, y_target, z_target))
-        p_t1 = temple_pt(eye_w.y + 0.025, eye_w.z + 0.044, 0.0045)
-        p_t2 = temple_pt(eye_w.y + 0.068, eye_w.z + 0.025, 0.0045)
-        p_t3 = temple_pt(eye_w.y + 0.106, eye_w.z + 0.009, 0.0035)
-        temple = [points[0], p_t1, p_t2, p_t3]
-        b.prop_tube(temple, [0.0040, 0.0042, 0.0035, 0.0028], frame, "Head", segs=8)
-        b.prop_sphere(p_t1 + Vector((sign * 0.0025, 0, 0)), (0.0017, 0.0048, 0.0022), steel, "Head", segs=10, rings=8)
-    b.prop_tube([bridge[0], bridge[0].lerp(bridge[1], 0.5) + Vector((0, -0.0014, 0.0022)), bridge[1]],
-                [0.0030, 0.0032, 0.0030], frame, "Head", segs=9, subsurf=0)
+    mouth_mat = make_mat("fdb_open_mouth", 0x321915, roughness=0.72)
+    mouth = bmesh.new()
+    rings = []
+    for radius in (0.0, 0.5, 1.0):
+        ring = []
+        for i in range(32):
+            a = math.tau * i / 32
+            x = 0.023 * radius * math.cos(a)
+            z = eye_w.z - 0.067 + 0.0075 * radius * math.sin(a)
+            hit, _, _, _ = head_bvh.ray_cast(Vector((x, -0.4, z)), Vector((0, 1, 0)), 0.5)
+            if hit is not None:
+                ring.append(mouth.verts.new(hit + Vector((0, -0.0014, 0))))
+        rings.append(ring)
+    if all(len(r) == 32 for r in rings):
+        for inner, outer in zip(rings, rings[1:]):
+            for i in range(32):
+                j = (i + 1) % 32
+                mouth.faces.new((inner[i], outer[i], outer[j], inner[j]))
+        b._add_prop_bm(mouth, mouth_mat, "Head", subsurf=0)
+    else:
+        mouth.free()
 
     collar = make_mat("fdb_ribbed_collar", 0xA51C20, roughness=0.92)
     bm = bmesh.new()
@@ -1572,7 +1555,7 @@ def build_avatar_10_fandebiao() -> dict:
         b._add_prop_bm(sole, rubber, f"Foot.{side}", subsurf=1)
         b._add_prop_bm(upper, shoe, f"Foot.{side}", subsurf=1)
 
-    hem, cuff = 0.850, 0.455
+    hem, cuff = 0.850, abs(anc["Hand.L"].x) + 0.005
     pants = hex_rgb_lin(0x222228)
     def paint_body(p, n):
         if p.z <= hem + 0.005:
@@ -1635,7 +1618,7 @@ def fit_sweatshirt_texture(body, sample_torso, hem, cuff):
         for loop_i, p in zip(poly.loop_indices, points):
             sleeve = smoothstep(0.235, 0.322, abs(p.x))
             # A linear cross-arm mapping keeps both color seams straight after triangulation.
-            sleeve_y = 0.332 + (abs(p.x) - 0.340) * 5.68
+            sleeve_y = 0.332 + (abs(p.x) - 0.340) * (0.50 / max(0.01, cuff - 0.340 - 0.065))
             row = (1.472 - p.z) / (1.472 - hem)
             row += (sleeve_y - row) * sleeve
             u = 0.444 + p.x * 1.82 if front else 0.950
@@ -1671,7 +1654,7 @@ def build_avatar_11_madashuai() -> dict:
 
     # 2) Dedicated Sculpted Honest Warm Head (leaner cheekbones, sincere warm smile, weathered charm!)
     h = anc["Head"] + Vector((0.0, -0.004, 0.146))
-    rx_b, ry_b, rz_b = 0.182, 0.194, 0.216
+    rx_b, ry_b, rz_b = 0.164, 0.194, 0.216
 
     def eval_mds_head(u_in: Vector) -> Vector:
         ux, uy, uz = u_in.x, u_in.y, u_in.z
@@ -1774,13 +1757,13 @@ def build_avatar_11_madashuai() -> dict:
     build_sculpted_head_common(
         arm, h, "Avatar11_MaDashuai_Head", rx_b, ry_b, rz_b,
         eval_mds_head, paint_mds_head,
-        neck_rx=0.114, neck_ry=0.110, ear_x=0.180, ear_z=-0.018,
+        neck_rx=0.114, neck_ry=0.110, ear_x=0.164, ear_z=-0.018,
         ear_scale=(0.017, 0.036, 0.054), cuts=16,
     )
 
     # 3) Body vertex colors (90s Olive-Khaki Work Jacket + Plain Oatmeal Tee + Dark Coarse Pants!)
-    c_jkt_hi = hex_rgb_lin(0x848768)    # Vintage Northeast olive-khaki grey work jacket!
-    c_jkt_lo = hex_rgb_lin(0x696C52)    # Woven cotton crease/shadow
+    c_jkt_hi = hex_rgb_lin(0x805851)    # Vintage Northeast olive-khaki grey work jacket!
+    c_jkt_lo = hex_rgb_lin(0x553630)    # Woven cotton crease/shadow
     c_tee = hex_rgb_lin(0xEAE2D0)       # Plain off-white crewneck undershirt
     c_pants_hi = hex_rgb_lin(0x323945)  # Durable coarse slate-navy work trousers
     c_pants_lo = hex_rgb_lin(0x232831)
@@ -1802,8 +1785,8 @@ def build_avatar_11_madashuai() -> dict:
         return mix_rgb(c_jkt_lo, c_jkt_hi, 0.48 + 0.34 * weave)
 
     # 4) Materials (Safe fabric names — matte authentic 90s texture!)
-    m_cap = make_mat("mds_cap_cloth", 0x2F4058, roughness=0.86, coat=0.0)
-    m_cap_brim = make_mat("mds_cap_brim", 0x253348, roughness=0.82, coat=0.02)
+    m_cap = make_mat("mds_cap_cloth", 0x1B2736, roughness=0.86, coat=0.0)
+    m_cap_brim = make_mat("mds_cap_brim", 0x141F2D, roughness=0.82, coat=0.02)
     m_hair = make_mat("mds_hair_short", 0x221F1E, roughness=0.84)
     m_brow = make_mat("mds_brow_hair", 0x201B19, roughness=0.80)
     m_mouth_ln = make_mat("mds_mouth_line", 0x76372C, roughness=0.58)
@@ -1811,29 +1794,20 @@ def build_avatar_11_madashuai() -> dict:
     m_iris = make_mat("mds_eye_iris", 0x1E1510, roughness=0.08, coat=0.95)
     m_glint = make_mat("mds_glint", 0xFFFFFF, roughness=0.05, emission_hex=0xFFFFFF, emission_strength=0.85)
     m_lid = make_mat("mds_eyelid_skin", 0xCB8F69, roughness=0.72)
-    m_jkt = make_mat("mds_jacket_cloth", 0x7A7E61, roughness=0.86, coat=0.0)
-    m_jkt_trim = make_mat("mds_jacket_trim", 0x62664D, roughness=0.88, coat=0.0)
+    m_jkt = make_mat("mds_jacket_cloth", 0x79514A, roughness=0.86, coat=0.0)
+    m_jkt_trim = make_mat("mds_jacket_trim", 0x68423D, roughness=0.88, coat=0.0)
     m_tee = make_mat("mds_shirt_crew", 0xECE5D4, roughness=0.84)
     m_btn = make_mat("mds_button_horn", 0x3A342A, roughness=0.45, coat=0.18)
     m_belt = make_mat("mds_belt_canvas", 0x35322C, roughness=0.82)
     m_brass = make_mat("mds_metal_brass", 0xB8964A, metallic=0.84, roughness=0.32)
-    m_shoe_cvs = make_mat("mds_shoe_canvas", 0x2D362E, roughness=0.88)
-    m_shoe_rub = make_mat("mds_shoe_rubber", 0xBC9458, roughness=0.76)
-    m_shoe_pip = make_mat("mds_shoe_piping", 0xE2DAC6, roughness=0.80)
+    m_shoe_cvs = make_mat("mds_shoe_canvas", 0x272626, roughness=0.88)
+    m_shoe_rub = make_mat("mds_shoe_rubber", 0x1A1B1D, roughness=0.76)
+    m_shoe_pip = make_mat("mds_shoe_piping", 0x343436, roughness=0.80)
 
     def torso_w(co: Vector) -> dict[str, float]:
         return b.compute_organic_weights(co)
 
     # 5) WARM EARNEST EYES + THICK SINCERE EYEBROWS + HONEST WARM SMILE ("浓眉大眼、温暖憨厚")!
-    b.prop_tube(
-        [
-            h + Vector((-0.052, -0.175, -0.074)),
-            h + Vector((-0.018, -0.186, -0.086)),
-            h + Vector(( 0.018, -0.186, -0.086)),
-            h + Vector(( 0.052, -0.175, -0.074)),
-        ],
-        [0.0040, 0.0058, 0.0058, 0.0040], m_mouth_ln, "Head", segs=8, subsurf=1,
-    )
     for sx in (-1.0, 1.0):
         ex = sx * 0.056
         ey = -0.184
@@ -1969,98 +1943,63 @@ def build_avatar_11_madashuai() -> dict:
         bm_br.faces.new((b_top[iv][-1], b_top[iv + 1][-1], b_bot[iv + 1][-1], b_bot[iv][-1]))
     b._add_prop_bm(bm_br, m_cap_brim, "Head", subsurf=1, smooth=True)
 
-    # 7) 90s NORTHEAST VINTAGE KHAKI-OLIVE WORK JACKET DETAILS (翻领 + 门襟纽扣 + 双胸袋 + 下口袋 + 圆领内搭!)
-    # (a) Plain off-white crewneck undershirt rim right at open throat
-    tee_pts = []
-    for i in range(9):
-        a = math.radians(-140.0 + i * 12.5)
-        tee_pts.append(Vector((math.cos(a) * 0.112, -0.032 + math.sin(a) * 0.112, 1.448)))
-    b.prop_tube(tee_pts, [0.011] * 9, m_tee, "Chest", segs=8, subsurf=1)
+    # Tailored chestnut suit: blue shirt, wide pointed lapels and patterned tie.
+    shirt = make_mat("mds_blue_shirt", 0xB8CBD4, roughness=0.8)
+    tie = make_mat("mds_red_tie", 0x8C302E, roughness=0.8)
+    tie_mark = make_mat("mds_tie_pattern", 0xD5BAA4, roughness=0.8)
+    pen = make_mat("mds_blue_pen", 0x235F98, roughness=0.45)
+    def panel(points, material):
+        mesh = bmesh.new()
+        mesh.faces.new([mesh.verts.new(Vector(p)) for p in points])
+        b._add_prop_bm(mesh, material, torso_w, subsurf=0, smooth=False)
+    def fy(x, z, offset=0.022):
+        return torso_front_y(x, z, shrink=1.0) - offset
+    panel([(-0.099, fy(-0.099,1.42),1.42), (0.099,fy(0.099,1.42),1.42),
+           (0.044,fy(0.044,1.19),1.19), (-0.044,fy(-0.044,1.19),1.19)], shirt)
+    for sx in (-1, 1):
+        panel([(sx*0.035,fy(sx*0.035,1.45,0.034),1.45),
+               (sx*0.154,fy(sx*0.154,1.40,0.034),1.40),
+               (sx*0.192,fy(sx*0.192,1.31,0.034),1.31),
+               (sx*0.109,fy(sx*0.109,1.32,0.034),1.32),
+               (sx*0.054,fy(sx*0.054,1.19,0.034),1.19)], m_jkt)
+        panel([(sx*0.018,fy(sx*0.018,1.435,0.042),1.435),
+               (sx*0.076,fy(sx*0.076,1.423,0.042),1.423),
+               (sx*0.055,fy(sx*0.055,1.355,0.042),1.355),
+               (sx*0.012,fy(sx*0.012,1.397,0.042),1.397)], shirt)
+    panel([(-0.016,fy(0,1.405,0.050),1.405), (0.016,fy(0,1.405,0.050),1.405),
+           (0.023,fy(0,1.225,0.050),1.225), (0,fy(0,1.205,0.050),1.205),
+           (-0.023,fy(0,1.225,0.050),1.225)], tie)
+    for z in (1.25,1.29,1.33,1.37):
+        for x in (-0.009, 0.008):
+            b.prop_sphere(Vector((x,fy(x,z,0.054),z)), (0.003,0.002,0.004), tie_mark, torso_w, segs=8, rings=6)
+    for z in (0.84,0.96,1.08,1.18):
+        b.prop_cone(Vector((0.013,fy(0.013,z,0.018),z)), 0.011,0.011,0.007,m_btn,torso_w,segs=12,rot=(math.pi/2,0,0),subsurf=0)
+    # One patch pocket on the wearer's left (picture right), with two blue pens.
+    x,z = 0.145,1.265
+    y = fy(x,z,0.020)
+    b.prop_box(Vector((x,y,z)), (0.090,0.012,0.078),m_jkt,torso_w,bevel=0.003,subsurf=0)
+    for dx in (-0.014,0.010):
+        b.prop_cone(Vector((x+dx,y-0.008,z+0.051)),0.003,0.003,0.046,pen,torso_w,segs=8,subsurf=0)
 
-    # (b) Crisp folded 3D turn-down vintage work-jacket collar ("翻领")
-    col_back = []
-    for i in range(13):
-        a = math.radians(-28.0 + i * 19.6)
-        col_back.append(Vector((math.cos(a) * 0.146, -0.024 + math.sin(a) * 0.136, 1.452)))
-    b.prop_tube(col_back, [0.022] * 13, m_jkt, "Chest", segs=10, subsurf=1)
-    for sx in (-1.0, 1.0):
-        # Pointed fold-down shirt/work-jacket collar flaps left & right!
-        b.prop_box(
-            Vector((sx * 0.088, -0.150, 1.418)), (0.104, 0.024, 0.078),
-            m_jkt, "Chest", rot=(0.45, sx * 0.24, -sx * 0.34), bevel=0.006, subsurf=1,
-        )
-
-    # (c) Full center-front vertical button placket ("门襟") + 5 vintage buttons!
-    bm_plk = bmesh.new()
-    nv_pl = 10
-    pl_o, pl_i = [], []
-    for iv in range(nv_pl):
-        vv = iv / (nv_pl - 1)
-        zp = 0.775 + vv * (1.375 - 0.775)
-        yp = torso_front_y(0.0, zp, shrink=0.995) - 0.013
-        row_o = [bm_plk.verts.new((-0.028, yp, zp)), bm_plk.verts.new((0.028, yp, zp))]
-        row_i = [bm_plk.verts.new((-0.028, yp + 0.016, zp)), bm_plk.verts.new((0.028, yp + 0.016, zp))]
-        pl_o.append(row_o)
-        pl_i.append(row_i)
-    for iv in range(nv_pl - 1):
-        bm_plk.faces.new((pl_o[iv][0], pl_o[iv][1], pl_o[iv + 1][1], pl_o[iv + 1][0]))
-        bm_plk.faces.new((pl_i[iv][0], pl_i[iv + 1][0], pl_i[iv + 1][1], pl_i[iv][1]))
-        bm_plk.faces.new((pl_o[iv][0], pl_i[iv][0], pl_i[iv + 1][0], pl_o[iv + 1][0]))
-        bm_plk.faces.new((pl_o[iv][1], pl_o[iv + 1][1], pl_i[iv + 1][1], pl_i[iv][1]))
-    bm_plk.faces.new((pl_o[0][0], pl_i[0][0], pl_i[0][1], pl_o[0][1]))
-    bm_plk.faces.new((pl_o[-1][0], pl_o[-1][1], pl_i[-1][1], pl_i[-1][0]))
-    b._add_prop_bm(bm_plk, m_jkt_trim, torso_w, subsurf=1, smooth=True)
-
-    for zb in (0.84, 0.96, 1.08, 1.20, 1.32):
-        yb = torso_front_y(0.0, zb, shrink=1.00) - 0.019
-        b.prop_cone(Vector((0.0, yb, zb)), 0.0125, 0.0125, 0.008, m_btn, torso_w, segs=12, rot=(math.pi * 0.5, 0.0, 0.0), subsurf=0)
-
-    # (d) Iconic symmetrical twin chest pockets ("双胸袋") with buttoned flaps + twin lower patch pockets!
-    for sx in (-1.0, 1.0):
-        # Upper chest pocket
-        xc = sx * 0.118
-        zc = 1.225
-        yc = torso_front_y(xc, zc, shrink=1.00) - 0.015
-        b.prop_box(Vector((xc, yc, zc)), (0.096, 0.020, 0.104), m_jkt, torso_w, rot=(0.0, 0.0, -sx * 0.34), bevel=0.006, subsurf=1)
-        # Chest pocket buttoned flap
-        b.prop_box(Vector((xc, yc - 0.006, zc + 0.042)), (0.100, 0.018, 0.036), m_jkt_trim, torso_w, rot=(0.06, 0.0, -sx * 0.34), bevel=0.005, subsurf=1)
-        b.prop_cone(Vector((xc, yc - 0.015, zc + 0.034)), 0.009, 0.009, 0.007, m_btn, torso_w, segs=10, rot=(math.pi * 0.5, 0.0, -sx * 0.34), subsurf=0)
-
-        # Lower front patch pocket
-        xl = sx * 0.126
-        zl = 0.915
-        yl = torso_front_y(xl, zl, shrink=1.00) - 0.015
-        b.prop_box(Vector((xl, yl, zl)), (0.106, 0.020, 0.114), m_jkt, torso_w, rot=(0.0, 0.0, -sx * 0.38), bevel=0.006, subsurf=1)
-        b.prop_box(Vector((xl, yl - 0.005, zl + 0.046)), (0.108, 0.016, 0.026), m_jkt_trim, torso_w, rot=(0.0, 0.0, -sx * 0.38), bevel=0.004, subsurf=1)
-
-    # (e) Structured work-jacket hem waistband + buttoned sleeve cuffs + simple waist belt
-    bm_hem = bmesh.new()
-    n_h = 28
-    h_rows = []
-    for zh, rxh, ryh, yoh in ((0.762, 0.214, 0.178, -0.038), (0.818, 0.220, 0.184, -0.041)):
-        row = []
-        for k in range(n_h):
-            a = (2.0 * math.pi * k) / n_h
-            row.append(bm_hem.verts.new((math.cos(a) * rxh, yoh + math.sin(a) * ryh, zh)))
-        h_rows.append(row)
-    for k in range(n_h):
-        k2 = (k + 1) % n_h
-        bm_hem.faces.new((h_rows[0][k], h_rows[0][k2], h_rows[1][k2], h_rows[1][k]))
-    for idx_r, dz_c in ((0, 0.006), (-1, -0.006)):
-        in_row = [bm_hem.verts.new((v.co.x * 0.88, -0.040 + (v.co.y + 0.040) * 0.88, v.co.z + dz_c)) for v in h_rows[idx_r]]
-        for k in range(n_h):
-            k2 = (k + 1) % n_h
-            if idx_r == 0:
-                bm_hem.faces.new((h_rows[0][k2], h_rows[0][k], in_row[k], in_row[k2]))
-            else:
-                bm_hem.faces.new((h_rows[-1][k], h_rows[-1][k2], in_row[k2], in_row[k]))
-    b._add_prop_bm(bm_hem, m_jkt_trim, torso_w, subsurf=1, smooth=True)
-
-    # Buttoned vintage work cuffs at both wrists
-    for sx, side in ((1.0, "L"), (-1.0, "R")):
-        p_wr = anc[f"Hand.{side}"]
-        b.prop_cone(p_wr + Vector((-sx * 0.034, 0.0, 0.0)), 0.064, 0.058, 0.056, m_jkt_trim, f"LowerArm.{side}", segs=16, rot=(0.0, sx * math.pi * 0.5, 0.0), subsurf=1)
-        b.prop_cone(p_wr + Vector((-sx * 0.032, 0.058, 0.0)), 0.009, 0.009, 0.007, m_btn, f"LowerArm.{side}", segs=10, rot=(math.pi * 0.5, 0.0, 0.0), subsurf=0)
+    # Fine metal spectacles, side arms and a dark retaining cord.
+    metal = make_mat("mds_spectacles_metal",0xB5AAA0,metallic=0.85,roughness=0.28)
+    cord = make_mat("mds_glasses_cord",0x17191C,roughness=0.8)
+    for sx in (-1,1):
+        pts = []
+        for i in range(33):
+            a = math.tau*i/32
+            pts.append(h + Vector((sx*0.058 + 0.045*math.cos(a), -0.207 + 0.018*abs(math.cos(a)), 0.002 + 0.029*math.sin(a))))
+        b.prop_tube(pts,[0.0018]*len(pts),metal,"Head",segs=6,subsurf=0)
+        b.prop_tube([h+Vector((sx*0.102,-0.190,0.002)),h+Vector((sx*0.166,-0.083,0.005)),h+Vector((sx*0.174,0.015,-0.024))],[0.002]*3,metal,"Head",segs=6,subsurf=0)
+        b.prop_tube([h+Vector((sx*0.174,0.015,-0.024)),h+Vector((sx*0.173,0.048,-0.13)),h+Vector((sx*0.13,0.09,-0.21))],[0.0025]*3,cord,"Head",segs=6,subsurf=0)
+    b.prop_tube([h+Vector((-0.014,-0.207,0.008)),h+Vector((0,-0.217,0.014)),h+Vector((0.014,-0.207,0.008))],[0.0018]*3,metal,"Head",segs=6,subsurf=0)
+    moustache = make_mat("mds_moustache",0x29211F,roughness=0.92)
+    mouth = make_mat("mds_open_mouth",0x391A18,roughness=0.8)
+    teeth = make_mat("mds_upper_teeth",0xE6DDD0,roughness=0.5)
+    b.prop_sphere(h+Vector((0,-0.186,-0.083)),(0.033,0.005,0.009),mouth,"Head",segs=20,rings=10)
+    b.prop_box(h+Vector((0,-0.192,-0.079)),(0.043,0.003,0.004),teeth,"Head",bevel=0.001,subsurf=0)
+    for sx in (-1,1):
+        b.prop_tube([h+Vector((0,-0.194,-0.061)),h+Vector((sx*0.017,-0.193,-0.060)),h+Vector((sx*0.031,-0.185,-0.065))],[0.003,0.004,0.002],moustache,"Head",segs=7,subsurf=1)
 
     # 8) AUTHENTIC VINTAGE RUBBER-SOLED CLOTH / JIEFANG SHOES ("老式布鞋 / 胶底解放鞋", grounded at Z=0.0!)
     for sgn, side in ((1.0, "L"), (-1.0, "R")):
@@ -2074,20 +2013,11 @@ def build_avatar_11_madashuai() -> dict:
             (0.028, 0.084, sy_f,         sy_b),
         ], n_s=16, toe_taper=0.02)
         b._add_prop_bm(bm_rub, m_shoe_rub, f"Foot.{side}", subsurf=1, smooth=True)
-        # Iconic Jiefang rubber toe bumper cap wrapping up front of toe!
-        b.prop_sphere(Vector((sx_c, sy_f + 0.034, 0.034)), (0.072, 0.044, 0.030), m_shoe_rub, f"Foot.{side}", segs=16, rings=10)
-        # Durable olive-charcoal canvas cloth shoe upper
-        bm_cvs = make_shoe_loft(sx_c, [
-            (0.026, 0.080, sy_f + 0.012, sy_b - 0.004),
-            (0.060, 0.077, sy_f + 0.024, sy_b - 0.008),
-            (0.090, 0.070, sy_f + 0.074, sy_b - 0.012),
-            (0.118, 0.062, sy_f + 0.122, sy_b - 0.018),
-        ], n_s=16, toe_taper=0.0)
-        b._add_prop_bm(bm_cvs, m_shoe_cvs, f"Foot.{side}", subsurf=1, smooth=True)
-        # Classic cream-beige canvas collar trim & simple shoe tongue/laces
-        b.prop_torus(Vector((sx_c, p_ft.y - 0.012, 0.114)), 0.056, 0.010, m_shoe_pip, f"Foot.{side}", maj_s=18, min_s=8, scale=(1.02, 1.18, 0.85))
-        for y_l, z_l in ((p_ft.y - 0.098, 0.096), (p_ft.y - 0.130, 0.082)):
-            b.prop_box(Vector((sx_c, y_l, z_l)), (0.088, 0.014, 0.010), m_shoe_pip, f"Foot.{side}", rot=(0.28, 0.0, 0.0), bevel=0.003, subsurf=0)
+        bm_upper = make_shoe_loft(sx_c, [
+            (0.026,0.078,sy_f+0.012,sy_b-0.004),
+            (0.060,0.074,sy_f+0.025,sy_b-0.008),
+            (0.100,0.062,sy_f+0.105,sy_b-0.018)], n_s=16, toe_taper=0.0)
+        b._add_prop_bm(bm_upper,m_shoe_cvs,f"Foot.{side}",subsurf=1,smooth=True)
 
     b.finish("Avatar11_MaDashuai", paint_mds_body, voxel_size=0.015, smooth_iters=10, decimate_ratio=0.44, roughness=0.84, coat=0.02)
     return export_avatar_glb("avatar_11.glb")
@@ -2303,8 +2233,72 @@ def save_fandebiao_showcase():
         bpy.ops.render.render(write_still=True)
 
 
-result = {"avatar_10": build_avatar_10_fandebiao()}
-if ONLY_FAN:
+def save_madashuai_showcase():
+    # Stage after export: the document case is never part of the game GLB.
+    global BLEND_PATH, PREVIEW_PATH
+    blend, preview = BLEND_PATH, PREVIEW_PATH
+    BLEND_PATH = PREVIEW_PATH = None
+    save_fandebiao_showcase()
+    BLEND_PATH, PREVIEW_PATH = blend, preview
+    scene = bpy.context.scene
+    scene.name = "马大帅 · 展示"
+    arm = next(o for o in scene.objects if o.type == "ARMATURE")
+    for joint, direction in (("UpperArm.R", (-0.75, -0.20, -0.63)),
+                             ("LowerArm.R", (-0.16, -0.24, 0.96))):
+        bone = arm.pose.bones[joint]
+        world_to_local = (arm.matrix_world @ bone.matrix).to_quaternion().inverted()
+        bone.rotation_mode = "QUATERNION"
+        bone.rotation_quaternion = Vector((0, 1, 0)).rotation_difference(world_to_local @ Vector(direction).normalized())
+        bpy.context.view_layer.update()
+    head = arm.pose.bones["Head"]
+    head.rotation_mode = "XYZ"
+    head.rotation_euler.y = -0.08
+    studio = bpy.data.collections["Studio · preview only"]
+    case_mat = make_mat("mds_document_case", 0x1B3029, roughness=0.62)
+    zip_mat = make_mat("mds_case_zip", 0x859186, metallic=0.55, roughness=0.35)
+    def case_box(name, location, scale, material):
+        bpy.ops.mesh.primitive_cube_add(size=1, location=location)
+        obj = bpy.context.object
+        obj.name = name
+        obj.dimensions = scale
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        for collection in list(obj.users_collection):
+            collection.objects.unlink(obj)
+        studio.objects.link(obj)
+        obj.data.materials.append(material)
+        bevel = obj.modifiers.new("Soft edges", "BEVEL")
+        bevel.width, bevel.segments = 0.012, 3
+    case_box("Document case · display only", (0.36, 0.015, 0.84), (0.095, 0.27, 0.28), case_mat)
+    case_box("Case zipper", (0.36, 0.015, 0.984), (0.07, 0.24, 0.006), zip_mat)
+    camera = scene.camera
+    target = Vector((0, 0, 0.91))
+    for name, position in (("Front", (0, -4.5, 1.05)), ("Side", (4.5, 0, 1.05)), ("Back", (0, 4.5, 1.05))):
+        cam = camera if name == "Front" else camera.copy()
+        if name != "Front":
+            cam.data = camera.data.copy()
+            studio.objects.link(cam)
+        cam.name = name
+        cam.location = position
+        cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+    if blend:
+        os.makedirs(os.path.dirname(blend), exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=blend, compress=True)
+    if preview:
+        os.makedirs(os.path.dirname(preview), exist_ok=True)
+        stem, ext = os.path.splitext(preview)
+        for name in ("Front", "Side", "Back"):
+            scene.camera = bpy.data.objects[name]
+            scene.render.filepath = stem + "_" + name.lower() + (ext or ".png")
+            bpy.ops.render.render(write_still=True)
+
+
+result = {} if ONLY_MA else {"avatar_10": build_avatar_10_fandebiao()}
+if ONLY_MA:
+    result["avatar_11"] = build_avatar_11_madashuai()
+    if BLEND_PATH or PREVIEW_PATH:
+        save_madashuai_showcase()
+        result.update(blend=BLEND_PATH, preview=PREVIEW_PATH)
+elif ONLY_FAN:
     if BLEND_PATH or PREVIEW_PATH:
         save_fandebiao_showcase()
         result.update(blend=BLEND_PATH, preview=PREVIEW_PATH)
@@ -2320,26 +2314,29 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build Fan Debiao & Ma Dashuai in Blender")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--only", choices=("both", "fandebiao"), default="both")
+    parser.add_argument("--only", choices=("both", "fandebiao", "madashuai"), default="both")
     parser.add_argument("--out-dir", default=OUT_DIR, help="Directory for generated game GLBs")
+    parser.add_argument("--template", default=TEMPLATE_GLB, help="Source GLB for the game armature")
     parser.add_argument("--preview", help="Path for the Blender render PNG")
     parser.add_argument("--blend", help="Path for the editable Fan Debiao scene (single-character build)")
     args = parser.parse_args(argv)
     only_fan = args.only == "fandebiao"
-    if args.blend and not only_fan:
-        parser.error("--blend requires --only fandebiao")
+    only_ma = args.only == "madashuai"
+    if args.blend and args.only == "both":
+        parser.error("--blend requires a single character")
     out_dir = os.path.abspath(args.out_dir)
     os.makedirs(out_dir, exist_ok=True)
-    preview = args.preview or (None if only_fan else os.path.join(REPO_ROOT, "fandebiao_madashuai_preview.png"))
+    preview = args.preview or (None if only_fan or only_ma else os.path.join(REPO_ROOT, "fandebiao_madashuai_preview.png"))
     code = (
         BLENDER_BUILD_CODE
         .replace("__OUT_DIR__", repr(out_dir))
-        .replace("__TEMPLATE_GLB__", repr(TEMPLATE_GLB))
+        .replace("__TEMPLATE_GLB__", repr(os.path.abspath(args.template)))
         .replace("__PREVIEW_PATH__", repr(os.path.abspath(preview) if preview else None))
         .replace("__BLEND_PATH__", repr(os.path.abspath(args.blend) if args.blend else None))
         .replace("__SKULL_PRINT__", repr(os.path.join(REPO_ROOT, "art", "fandebiao", "sweatshirt.png")))
         .replace("__HEAD_MPFB_BLEND__", repr(os.path.join(REPO_ROOT, "art", "fandebiao", "head_mpfb2.blend")))
         .replace("__ONLY_FAN__", repr(only_fan))
+        .replace("__ONLY_MA__", repr(only_ma))
     )
     if in_blender:
         ns = {}
