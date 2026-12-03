@@ -2714,6 +2714,157 @@ export function setHqHumanWeaponVisual(
 const _tmpDeltaQ = new THREE.Quaternion();
 const _tmpEuler = new THREE.Euler();
 
+// Reusable zero-GC scratch objects for exact 2-bone analytic handlebar IK
+const _ikChain: THREE.Object3D[] = [];
+const _ikParentMat = new THREE.Matrix4();
+const _ikUpperMat = new THREE.Matrix4();
+const _ikLowerMat = new THREE.Matrix4();
+const _ikHandMat = new THREE.Matrix4();
+const _ikS = new THREE.Vector3();
+const _ikE = new THREE.Vector3();
+const _ikH = new THREE.Vector3();
+const _ikT = new THREE.Vector3();
+const _ikTDir = new THREE.Vector3();
+const _ikPole = new THREE.Vector3();
+const _ikBendDir = new THREE.Vector3();
+const _ikETarget = new THREE.Vector3();
+const _ikCurDir = new THREE.Vector3();
+const _ikDesDir = new THREE.Vector3();
+const _ikParentQ = new THREE.Quaternion();
+const _ikParentQInv = new THREE.Quaternion();
+const _ikDeltaWorldQ = new THREE.Quaternion();
+const _ikDeltaLocalQ = new THREE.Quaternion();
+
+export interface RideHandlebarTargets {
+  /** Left handlebar grip position in `rig.root` local space */
+  left: THREE.Vector3;
+  /** Right handlebar grip position in `rig.root` local space */
+  right: THREE.Vector3;
+}
+
+/**
+ * Exact zero-allocation 2-bone analytic arm IK in `rig.root` space.
+ * Places the rider's clenched palm (`Hand` + 0.055m palm offset) squarely onto the
+ * motorcycle handlebar grip with natural outward-downward biker elbow bend,
+ * regardless of avatar arm proportions, speed tuck, corner lean, or fork steering!
+ */
+function solveRideArmGripIK(
+  rig: HqHumanRig,
+  side: 'L' | 'R',
+  targetInRoot: THREE.Vector3
+): void {
+  const isLeft = side === 'L';
+  const uKey = isLeft ? 'upperarml' : 'upperarmr';
+  const lKey = isLeft ? 'lowerarml' : 'lowerarmr';
+  const hKey = isLeft ? 'handl' : 'handr';
+  const upper = rig.bones[uKey];
+  const lower = rig.bones[lKey];
+  const hand = rig.bones[hKey];
+  const restU = rig.restQuats[uKey];
+  const restL = rig.restQuats[lKey];
+  const restH = rig.restQuats[hKey];
+  if (!upper || !lower || !hand || !restU || !restL) return;
+
+  // Start from clean T-pose bind orientations on this arm so twist never accumulates
+  upper.quaternion.copy(restU);
+  lower.quaternion.copy(restL);
+  if (restH) hand.quaternion.copy(restH);
+
+  // Build ancestor chain from rig.root down to upper.parent (in rig.root local space)
+  _ikChain.length = 0;
+  let cur: THREE.Object3D | null = upper.parent;
+  while (cur && cur !== rig.root) {
+    _ikChain.push(cur);
+    cur = cur.parent;
+  }
+  _ikParentMat.identity();
+  for (let i = _ikChain.length - 1; i >= 0; i--) {
+    const node = _ikChain[i];
+    node.updateMatrix();
+    _ikParentMat.multiply(node.matrix);
+  }
+
+  upper.updateMatrix();
+  _ikUpperMat.multiplyMatrices(_ikParentMat, upper.matrix);
+  lower.updateMatrix();
+  _ikLowerMat.multiplyMatrices(_ikUpperMat, lower.matrix);
+  hand.updateMatrix();
+  _ikHandMat.multiplyMatrices(_ikLowerMat, hand.matrix);
+
+  _ikS.setFromMatrixPosition(_ikUpperMat);
+  _ikE.setFromMatrixPosition(_ikLowerMat);
+  _ikH.setFromMatrixPosition(_ikHandMat);
+
+  const l1 = _ikE.distanceTo(_ikS);
+  const rawL2 = _ikH.distanceTo(_ikE);
+  // Add wrist-to-palm center offset (~0.052m in rig.root meters) so fingers wrap the grip bar
+  const l2 = rawL2 + 0.052;
+  if (l1 < 0.05 || l2 < 0.05) return;
+
+  _ikT.subVectors(targetInRoot, _ikS);
+  const rawDist = _ikT.length();
+  if (rawDist < 1e-4) return;
+
+  const minReach = Math.abs(l1 - l2) + 0.025;
+  const maxReach = l1 + l2 - 0.004;
+  const dist = Math.max(minReach, Math.min(maxReach, rawDist));
+
+  const cosAlpha = Math.max(-1, Math.min(1, (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist)));
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+
+  _ikTDir.copy(_ikT).divideScalar(rawDist);
+  // Natural streetfighter biker elbow pole in rig.root space (-Z forward, +Y up, -X left, +X right)
+  _ikPole.set(isLeft ? -0.66 : 0.66, -0.72, 0.28).normalize();
+  const poleProj = _ikPole.dot(_ikTDir);
+  _ikBendDir.copy(_ikPole).addScaledVector(_ikTDir, -poleProj);
+  if (_ikBendDir.lengthSq() < 1e-6) {
+    _ikBendDir.set(isLeft ? -1 : 1, -0.5, 0).normalize();
+  } else {
+    _ikBendDir.normalize();
+  }
+
+  _ikETarget
+    .copy(_ikS)
+    .addScaledVector(_ikTDir, l1 * cosAlpha)
+    .addScaledVector(_ikBendDir, l1 * sinAlpha);
+
+  // 1. Aim UpperArm so S -> E aligns with S -> E_target
+  _ikCurDir.subVectors(_ikE, _ikS).normalize();
+  _ikDesDir.subVectors(_ikETarget, _ikS).normalize();
+  _ikDeltaWorldQ.setFromUnitVectors(_ikCurDir, _ikDesDir);
+
+  _ikParentQ.setFromRotationMatrix(_ikParentMat).normalize();
+  _ikParentQInv.copy(_ikParentQ).invert();
+  _ikDeltaLocalQ.copy(_ikParentQInv).multiply(_ikDeltaWorldQ).multiply(_ikParentQ);
+  upper.quaternion.premultiply(_ikDeltaLocalQ).normalize();
+
+  // Recompute UpperArm -> LowerArm -> Hand in rig.root space after UpperArm rotation
+  upper.updateMatrix();
+  _ikUpperMat.multiplyMatrices(_ikParentMat, upper.matrix);
+  lower.updateMatrix();
+  _ikLowerMat.multiplyMatrices(_ikUpperMat, lower.matrix);
+  hand.updateMatrix();
+  _ikHandMat.multiplyMatrices(_ikLowerMat, hand.matrix);
+
+  _ikE.setFromMatrixPosition(_ikLowerMat);
+  _ikH.setFromMatrixPosition(_ikHandMat);
+
+  // 2. Aim LowerArm so E -> H aligns cleanly with E -> grip target
+  _ikCurDir.subVectors(_ikH, _ikE).normalize();
+  _ikDesDir.subVectors(targetInRoot, _ikE).normalize();
+  _ikDeltaWorldQ.setFromUnitVectors(_ikCurDir, _ikDesDir);
+
+  _ikParentQ.setFromRotationMatrix(_ikUpperMat).normalize();
+  _ikParentQInv.copy(_ikParentQ).invert();
+  _ikDeltaLocalQ.copy(_ikParentQInv).multiply(_ikDeltaWorldQ).multiply(_ikParentQ);
+  lower.quaternion.premultiply(_ikDeltaLocalQ).normalize();
+
+  // Natural over-bar grip twist so knuckles face up/forward around the throttle & clutch grips
+  _tmpEuler.set(0, isLeft ? 0.32 : -0.32, 0, 'XYZ');
+  _tmpDeltaQ.setFromEuler(_tmpEuler);
+  lower.quaternion.multiply(_tmpDeltaQ).normalize();
+}
+
 export function applyBoneEulerDelta(
   rig: HqHumanRig,
   name: string,
@@ -2744,7 +2895,8 @@ export function poseHqHumanRiding(
   attackPhase: number,
   lean = 0,
   wand?: WandStatusAnimState,
-  hitFlinch = 0
+  hitFlinch = 0,
+  gripTargets?: RideHandlebarTargets
 ): void {
   const tuck = Math.max(0, Math.min(1, speedTuck));
   const clampedLean = Math.max(-1, Math.min(1, lean));
@@ -2775,19 +2927,19 @@ export function poseHqHumanRiding(
     torsoTwistY = -pose.torsoYaw * 0.65;
   }
 
-  // Torso leans forward into speed tuck & subtly into turns; head stays level scanning the road ahead
+  // Torso leans forward into athletic streetfighter stance & speed tuck; head stays level scanning the road ahead
   applyBoneEulerDelta(rig, 'Abdomen', 0, 0, 0);
   applyBoneEulerDelta(
     rig,
     'Torso',
-    0.34 + tuck * 0.25 + pose.torsoPitch * 0.35,
+    0.26 + tuck * 0.24 + pose.torsoPitch * 0.35,
     torsoTwistY * 0.6,
     -clampedLean * 0.16
   );
   applyBoneEulerDelta(
     rig,
     'Chest',
-    0.16 + tuck * 0.15 + pose.torsoPitch * 0.25,
+    0.12 + tuck * 0.14 + pose.torsoPitch * 0.25,
     torsoTwistY * 0.45,
     -clampedLean * 0.1
   );
@@ -2795,7 +2947,7 @@ export function poseHqHumanRiding(
   applyBoneEulerDelta(
     rig,
     'Head',
-    -(0.38 + tuck * 0.28),
+    -(0.32 + tuck * 0.26),
     -torsoTwistY * 0.4 + clampedLean * 0.18,
     clampedLean * 0.14
   );
@@ -2871,6 +3023,17 @@ export function poseHqHumanRiding(
     applyBoneEulerAdditive(rig, 'Chest', -0.18 * flinch, 0.10 * flinch, -0.06 * flinch);
     applyBoneEulerAdditive(rig, 'Neck', -0.14 * flinch, -0.06 * flinch, 0);
     applyBoneEulerAdditive(rig, 'Head', -0.18 * flinch, -0.10 * flinch, 0.12 * flinch);
+  }
+
+  // Exact 2-bone analytic handlebar IK: locks non-attacking hands squarely onto the Ducati / scooter grips!
+  const wandCollapsing = Boolean(wand && wand.wandCollapse > 0);
+  if (gripTargets && !wandCollapsing) {
+    if (attackSide !== 1 || pose.active <= 0.001) {
+      solveRideArmGripIK(rig, 'L', gripTargets.left);
+    }
+    if ((attackSide !== 2 || pose.active <= 0.001) && weapon === 0) {
+      solveRideArmGripIK(rig, 'R', gripTargets.right);
+    }
   }
 
   if (wand && (wand.wandCollapse > 0 || wand.wandSlow > 0)) {

@@ -42,6 +42,7 @@ import {
   type HqAssetBank,
   type HqCharacterPalette,
   type HqHumanRig,
+  type RideHandlebarTargets,
   type WandCollapseEnvelope,
   type WandStatusAnimState,
 } from './HqAssets';
@@ -698,6 +699,10 @@ export class BikeVisual {
   };
   private readonly wandEnv = createWandCollapseEnvelope();
   private readonly tmpHeadWorld = new THREE.Vector3();
+  private readonly rideGripTargets: RideHandlebarTargets = {
+    left: new THREE.Vector3(),
+    right: new THREE.Vector3(),
+  };
   private prevRiderHp = -1;
   private rideHitFlinch = 0;
   private lastRideAnimTime = -1;
@@ -1684,6 +1689,54 @@ export class BikeVisual {
         this.wandAnimState.wandCollapse = state.wandCollapse ?? 0;
         this.wandAnimState.wandCollapseElapsed = state.wandCollapseElapsed ?? 0;
         this.wandAnimState.timeSec = timeSec;
+
+        // Compute live fork-steered handlebar grip positions in hqHumanRig.root local space
+        let gx = 0.362;
+        let gy = 1.005;
+        let gz = -0.392;
+        let forkZ = -0.5;
+        if (this.hqBikeGroup?.userData.isDedicatedDeliveryScooter) {
+          if (this.deliveryRole === 'eleme') {
+            gx = 0.38;
+            gy = 1.14;
+            gz = -0.47;
+          } else {
+            gx = 0.37;
+            gy = 0.98;
+            gz = -0.42;
+          }
+        }
+        if (this.hqForkNode) {
+          forkZ = this.hqForkNode.position.z;
+        }
+        const forkYaw = this.hqForkNode ? this.hqForkNode.rotation.y : 0;
+        const cosFy = Math.cos(forkYaw);
+        const sinFy = Math.sin(forkYaw);
+        const dz = gz - forkZ;
+
+        const rPos = this.riderGroup.position;
+        const cosRz = Math.cos(-this.riderGroup.rotation.z);
+        const sinRz = Math.sin(-this.riderGroup.rotation.z);
+        const hPos = this.hqHumanRig.root.position;
+        const invScale = 1 / (this.hqHumanRig.root.scale.x || 1);
+
+        for (let sIdx = 0; sIdx < 2; sIdx++) {
+          const sx = sIdx === 0 ? -gx : gx;
+          // Rotate grip around fork steering axis Y
+          const bx = sx * cosFy + dz * sinFy;
+          const by = gy;
+          const bz = forkZ - sx * sinFy + dz * cosFy;
+          // bikePivot -> riderGroup local
+          const rx = bx - rPos.x;
+          const ry = by - rPos.y;
+          const rz = bz - rPos.z;
+          const ux = rx * cosRz - ry * sinRz;
+          const uy = rx * sinRz + ry * cosRz;
+          // riderGroup -> hqHumanRig.root local
+          const out = sIdx === 0 ? this.rideGripTargets.left : this.rideGripTargets.right;
+          out.set((ux - hPos.x) * invScale, (uy - hPos.y) * invScale, (rz - hPos.z) * invScale);
+        }
+
         poseHqHumanRiding(
           this.hqHumanRig,
           speedTuck,
@@ -1692,7 +1745,8 @@ export class BikeVisual {
           state.attackPhase,
           state.lean,
           wEnv.active ? this.wandAnimState : undefined,
-          this.rideHitFlinch
+          this.rideHitFlinch,
+          this.rideGripTargets
         );
       }
 
