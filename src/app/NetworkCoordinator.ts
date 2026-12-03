@@ -1,7 +1,6 @@
 import { combatImpactTier } from '../game/CombatFeel';
 import {
   SavedCustomAvatar,
-  renderSkinPortraitDataUrl,
   setPeerCustomSkin,
 } from '../game/CustomAvatarSystem';
 import { isWeaponUnlocked } from '../game/GarageSystem';
@@ -102,9 +101,22 @@ export function initMqttAndPlayer(ctx: GameContext): void {
   function applyActiveCustomAvatar(av: SavedCustomAvatar | null, broadcast = true): void {
     st.activeCustomAvatarId = av?.id ?? '';
     setPeerCustomSkin(ctx.mqtt.clientId, av ? av.skin : null);
-    const portrait = av
-      ? av.portraitDataUrl || renderSkinPortraitDataUrl(av.skin)
-      : loadSavedCustomAvatar();
+    if (av && !av.portraitDataUrl) {
+      if (broadcast) {
+        ctx.mqtt.setCustomSkin(av.skin);
+      }
+      void import('../game/CustomAvatarStudio').then(({ renderSkinPortraitDataUrl }) => {
+        if (st.activeCustomAvatarId !== av.id) return;
+        const portrait = renderSkinPortraitDataUrl(av.skin);
+        setCustomAvatar(ctx.mqtt.clientId, portrait);
+        if (broadcast) {
+          ctx.mqtt.setCustomAvatar(portrait);
+        }
+        ctx.hud.refreshLocalAvatar();
+      });
+      return;
+    }
+    const portrait = av ? av.portraitDataUrl ?? null : loadSavedCustomAvatar();
     setCustomAvatar(ctx.mqtt.clientId, portrait);
     if (broadcast) {
       ctx.mqtt.setCustomSkin(av ? av.skin : null);

@@ -1,11 +1,13 @@
 import {
-  generateLocalCustomSkin,
-  renderSkinPortraitDataUrl,
   sanitizeCustomSkin,
   type CustomAccessory,
   type CustomAvatarSkin,
   type SavedCustomAvatar,
 } from '../game/CustomAvatarSystem';
+import {
+  generateLocalCustomSkin,
+  renderSkinPortraitDataUrl,
+} from '../game/CustomAvatarStudio';
 import { AVATAR_COUNT, PIXEL_AVATARS, getAvatarDataUrl } from '../game/PixelAvatars';
 import { getLang } from '../i18n';
 import { getPixelIconSvg } from './PixelIcons';

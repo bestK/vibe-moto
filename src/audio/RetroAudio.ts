@@ -1,5 +1,32 @@
 import { WeaponType } from '../game/types';
-import { SkillAudioSynth } from './SkillAudioSynth';
+import type { SkillAudioSynth } from './SkillAudioSynth';
+
+const SKILL_SYNTH_KINDS: ReadonlySet<string> = new Set([
+  'rift_sever',
+  'rift_burst',
+  'phoenix_cast',
+  'phoenix_impact',
+  'singularity_cast',
+  'singularity_burst',
+  'worldroot_cast',
+  'worldroot_bloom',
+  'ice_cast',
+  'ice_impact',
+  'storm_cast',
+  'storm_impact',
+  'meteor_cast',
+  'meteor_impact',
+  'beam_charge',
+  'beam_fire',
+  'snare_cast',
+  'snare_snap',
+  'glacier_cast',
+  'glacier_bloom',
+  'skill_arm',
+  'relic_start',
+  'relic_wave_clear',
+  'relic_upgrade',
+]);
 
 const GEAR_BOUNDS = [0, 16, 28, 41, 54, 78] as const;
 
@@ -311,7 +338,8 @@ export class RetroAudio {
 
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
-  private skillSynth = new SkillAudioSynth();
+  private skillSynth: SkillAudioSynth | null = null;
+  private skillSynthLoading: Promise<SkillAudioSynth | null> | null = null;
 
   // Lazy non-blocking studio sample bank (CC0 Freesound SFX curated via vibe-motion/sound)
   private samples = new Map<SfxKey, AudioBuffer>();
@@ -3935,7 +3963,27 @@ export class RetroAudio {
       return true;
     }
 
-    return this.skillSynth.play(kind, this.ctx, this.sfxBus, this.noiseBuffer, pan);
+    if (this.skillSynth) {
+      return this.skillSynth.play(kind, this.ctx, this.sfxBus, this.noiseBuffer, pan);
+    }
+    if (!SKILL_SYNTH_KINDS.has(kind)) return false;
+
+    if (!this.skillSynthLoading) {
+      this.skillSynthLoading = import('./SkillAudioSynth')
+        .then(({ SkillAudioSynth: Ctor }) => {
+          this.skillSynth = new Ctor();
+          return this.skillSynth;
+        })
+        .catch(() => {
+          this.skillSynthLoading = null;
+          return null;
+        });
+    }
+    void this.skillSynthLoading.then((synth) => {
+      if (!synth || !this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+      synth.play(kind, this.ctx, this.sfxBus, this.noiseBuffer, pan);
+    });
+    return true;
   }
 
   playUiClick(): void {

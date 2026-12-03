@@ -1,3 +1,4 @@
+import './emoteWheel.css';
 import {
   EMOTE_CATALOG,
   type EmoteCatalogEntry,

@@ -33,7 +33,7 @@ import type { ItemVisuals } from './ItemSystem';
 import type { PatrolVisual } from '../gameplay/StreetPursuit';
 import { ON_FOOT_SWING_SEC, type OnFootState } from './OnFootController';
 import type { EmoteId } from './HumanoidAnimLibrary';
-import { PlayerCharacterVisual } from './PlayerCharacterVisual';
+import type { PlayerCharacterVisual } from './PlayerCharacterVisual';
 import type { ResourceNode } from './ResourceNodes';
 import { getLang } from '../i18n';
 import {
@@ -251,7 +251,12 @@ export class WorldRenderer {
   private voxelAnchorX = Number.NaN;
   private voxelAnchorY = 0;
   private voxelAnchorS = Number.NaN;
-  private readonly charVisual: PlayerCharacterVisual;
+  private charVisual: PlayerCharacterVisual | null = null;
+  private charVisualCtor: (new () => PlayerCharacterVisual) | null = null;
+  private charVisualLoading: Promise<void> | null = null;
+  private pendingLocalEmote: EmoteId | null = null;
+  private pendingLocalRoll = false;
+  private pendingLocalHitHeavy: boolean | null = null;
   private readonly bikeBeaconMesh: THREE.Mesh;
 
   // Grass floating-origin cache & shadow state
@@ -447,11 +452,6 @@ export class WorldRenderer {
 
     this.voxelVisual = new VoxelWorldVisual();
     this.scene.add(this.voxelVisual.group);
-
-    this.charVisual = new PlayerCharacterVisual();
-    this.charVisual.root.visible = false;
-    this.scene.add(this.charVisual.root);
-    this.camera.add(this.charVisual.fpHandGroup);
 
     const beaconGeo = new THREE.OctahedronGeometry(0.42, 0);
     this.bikeBeaconMesh = new THREE.Mesh(
@@ -718,7 +718,7 @@ export class WorldRenderer {
 
     // 4. Voxels, characters & bikes
     this.voxelVisual.setHqMode(useHqModels, bank);
-    this.charVisual.setHqMode(useHqModels, bank);
+    this.charVisual?.setHqMode(useHqModels, bank);
     for (const charVis of this.remoteCharMap.values()) {
       charVis.setHqMode(useHqModels, bank);
     }
@@ -774,20 +774,74 @@ export class WorldRenderer {
     this.cameraRig.triggerShake(intensity, duration);
   }
 
+  preloadOnFootVisual(): void {
+    this.ensureCharVisualLoaded();
+  }
+
+  private ensureCharVisualLoaded(): void {
+    if (this.charVisual && this.charVisualCtor) return;
+    if (this.charVisualLoading || this.disposed) return;
+    this.charVisualLoading = import('./PlayerCharacterVisual')
+      .then(({ PlayerCharacterVisual: Ctor }) => {
+        if (this.disposed) return;
+        this.charVisualCtor = Ctor;
+        if (!this.charVisual) {
+          const vis = new Ctor();
+          vis.root.visible = false;
+          vis.fpHandGroup.visible = false;
+          const useHqModels = this.hqModelsApplied && Boolean(this.hqBank);
+          vis.setHqMode(useHqModels, this.hqBank);
+          this.scene.add(vis.root);
+          this.camera.add(vis.fpHandGroup);
+          this.charVisual = vis;
+          if (this.pendingLocalEmote !== null) {
+            vis.playEmote(this.pendingLocalEmote);
+            this.pendingLocalEmote = null;
+          }
+          if (this.pendingLocalRoll) {
+            vis.triggerRoll();
+            this.pendingLocalRoll = false;
+          }
+          if (this.pendingLocalHitHeavy !== null) {
+            vis.triggerHitReaction(this.pendingLocalHitHeavy);
+            this.pendingLocalHitHeavy = null;
+          }
+        }
+      })
+      .catch(() => {
+        this.charVisualLoading = null;
+      });
+  }
+
   playLocalEmote(emote: EmoteId | null): void {
-    this.charVisual.playEmote(emote);
+    if (this.charVisual) {
+      this.charVisual.playEmote(emote);
+    } else {
+      this.pendingLocalEmote = emote;
+      if (emote !== null) this.ensureCharVisualLoaded();
+    }
   }
 
   getLocalActiveEmote(): EmoteId | null {
-    return this.charVisual.getActiveEmote();
+    return this.charVisual ? this.charVisual.getActiveEmote() : this.pendingLocalEmote;
   }
 
   triggerLocalRoll(): void {
-    this.charVisual.triggerRoll();
+    if (this.charVisual) {
+      this.charVisual.triggerRoll();
+    } else {
+      this.pendingLocalRoll = true;
+      this.ensureCharVisualLoaded();
+    }
   }
 
   triggerLocalHitReaction(heavy = false): void {
-    this.charVisual.triggerHitReaction(heavy);
+    if (this.charVisual) {
+      this.charVisual.triggerHitReaction(heavy);
+    } else {
+      this.pendingLocalHitHeavy = heavy;
+      this.ensureCharVisualLoaded();
+    }
   }
 
   // =========================================================================
@@ -1300,34 +1354,37 @@ export class WorldRenderer {
 
     // 4b. Sync local on-foot 3D character visual & parked bike beacon
     if (onFoot?.active) {
-      const footCamMode = onFoot.cameraMode ?? (onFoot.firstPerson ? 0 : 1);
-      const isFirstPerson = footCamMode === 0;
-      this.charVisual.setAvatar(local.avatarIdx, getPeerCustomSkin(local.id));
-      this.charVisual.setHeldBlock(onFoot.selectedBlock);
-      this.charVisual.setWeapon(local.weapon);
-      this.charVisual.setTacticalStance(onFoot.stance, onFoot.slideTimer > 0, onFoot.rollTimer > 0);
-      this.charVisual.updateAnimation(
-        onFoot.walkPhase,
-        onFoot.moveSpeed,
-        onFoot.swingTimer,
-        timeSec,
-        isFirstPerson,
-        onFoot.grounded,
-        onFoot.vy,
-        Math.max(0, onFoot.wy - onFoot.supportY),
-        local.wandSlow ?? 0,
-        local.wandCollapse ?? 0,
-        local.wandCollapseElapsed
-      );
-      if (isFirstPerson) {
-        this.charVisual.root.visible = false;
-        this.charVisual.root.matrixWorldAutoUpdate = false;
-      } else {
-        this.charVisual.root.visible = true;
-        this.charVisual.root.matrixWorldAutoUpdate = true;
-        worldAbsToLocal(onFoot.wx, onFoot.wy, onFoot.ws, originS, originX, originY, this._v1);
-        this.charVisual.root.position.copy(this._v1);
-        this.charVisual.root.rotation.set(0, onFoot.facingYaw ?? onFoot.yaw, 0);
+      this.ensureCharVisualLoaded();
+      if (this.charVisual) {
+        const footCamMode = onFoot.cameraMode ?? (onFoot.firstPerson ? 0 : 1);
+        const isFirstPerson = footCamMode === 0;
+        this.charVisual.setAvatar(local.avatarIdx, getPeerCustomSkin(local.id));
+        this.charVisual.setHeldBlock(onFoot.selectedBlock);
+        this.charVisual.setWeapon(local.weapon);
+        this.charVisual.setTacticalStance(onFoot.stance, onFoot.slideTimer > 0, onFoot.rollTimer > 0);
+        this.charVisual.updateAnimation(
+          onFoot.walkPhase,
+          onFoot.moveSpeed,
+          onFoot.swingTimer,
+          timeSec,
+          isFirstPerson,
+          onFoot.grounded,
+          onFoot.vy,
+          Math.max(0, onFoot.wy - onFoot.supportY),
+          local.wandSlow ?? 0,
+          local.wandCollapse ?? 0,
+          local.wandCollapseElapsed
+        );
+        if (isFirstPerson) {
+          this.charVisual.root.visible = false;
+          this.charVisual.root.matrixWorldAutoUpdate = false;
+        } else {
+          this.charVisual.root.visible = true;
+          this.charVisual.root.matrixWorldAutoUpdate = true;
+          worldAbsToLocal(onFoot.wx, onFoot.wy, onFoot.ws, originS, originX, originY, this._v1);
+          this.charVisual.root.position.copy(this._v1);
+          this.charVisual.root.rotation.set(0, onFoot.facingYaw ?? onFoot.yaw, 0);
+        }
       }
 
       if (onFoot.distToBike > 5.0) {
@@ -1348,10 +1405,12 @@ export class WorldRenderer {
         this.bikeBeaconMesh.visible = false;
       }
     } else {
-      this.charVisual.setTacticalStance('stand', false, false);
-      this.charVisual.root.visible = false;
-      this.charVisual.root.matrixWorldAutoUpdate = false;
-      this.charVisual.fpHandGroup.visible = false;
+      if (this.charVisual) {
+        this.charVisual.setTacticalStance('stand', false, false);
+        this.charVisual.root.visible = false;
+        this.charVisual.root.matrixWorldAutoUpdate = false;
+        this.charVisual.fpHandGroup.visible = false;
+      }
       this.bikeBeaconMesh.visible = false;
     }
 
@@ -1503,7 +1562,7 @@ export class WorldRenderer {
     }
 
     for (const [id, remaining] of this.combatFlashes) {
-      const footRoot = id === this.localRiderId ? this.charVisual.root : this.remoteCharMap.get(id)?.root;
+      const footRoot = id === this.localRiderId ? this.charVisual?.root : this.remoteCharMap.get(id)?.root;
       const bike = this.bikeMap.get(id) as unknown as { riderGroup: THREE.Group } | undefined;
       const root = footRoot?.visible ? footRoot : id === this.localRiderId && onFoot?.active ? null : bike?.riderGroup;
       root?.traverse((object) => {
@@ -1621,7 +1680,11 @@ export class WorldRenderer {
         activeFootIds.add(r.id);
         let charVis = this.remoteCharMap.get(r.id);
         if (!charVis) {
-          charVis = new PlayerCharacterVisual();
+          if (!this.charVisualCtor) {
+            this.ensureCharVisualLoaded();
+            continue;
+          }
+          charVis = new this.charVisualCtor();
           if (this.hqModelsApplied && this.hqBank) {
             charVis.setHqMode(true, this.hqBank);
           }
@@ -1791,17 +1854,21 @@ export class WorldRenderer {
     this.remoteCharMap.clear();
     this.remoteCharAnim.clear();
 
+    this.disposed = true;
     this.scene.remove(
       this.skyDome,
       this.skyDomeBlend,
       this.zeldaSky.group,
       this.zeldaGrass.group,
       this.voxelVisual.group,
-      this.charVisual.root,
       this.bikeBeaconMesh
     );
-    this.camera.remove(this.charVisual.fpHandGroup);
-    this.charVisual.dispose();
+    if (this.charVisual) {
+      this.scene.remove(this.charVisual.root);
+      this.camera.remove(this.charVisual.fpHandGroup);
+      this.charVisual.dispose();
+      this.charVisual = null;
+    }
     this.skyDome.geometry.dispose();
     this.skyDomeMat.dispose();
     this.skyDomeBlend.geometry.dispose();

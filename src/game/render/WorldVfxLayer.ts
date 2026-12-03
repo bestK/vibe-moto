@@ -22,7 +22,7 @@ import { PURSUIT_PATROL_CAPACITY, type PatrolVisual } from '../../gameplay/Stree
 import type { OnFootState } from '../OnFootController';
 import type { RiderRenderState } from '../types';
 import type { WeatherRenderSnapshot } from '../WeatherSystem';
-import { AimIndicator, ZoneIndicator } from '../../vfx/core/AimIndicators';
+import type { AimIndicator, ZoneIndicator } from '../../vfx/core/AimIndicators';
 import { DustMotes } from '../../vfx/core/DustMotes';
 import { GroundDecals } from '../../vfx/core/GroundDecals';
 import {
@@ -102,8 +102,11 @@ export class WorldVfxLayer {
   private readonly dustMotes: DustMotes;
   private readonly particleEngine: ParticleEngine;
   private readonly groundDecals: GroundDecals;
-  private readonly aimIndicator: AimIndicator;
-  private readonly zoneIndicator: ZoneIndicator;
+  private aimIndicator: AimIndicator | null = null;
+  private zoneIndicator: ZoneIndicator | null = null;
+  private aimIndicatorsLoading: Promise<void> | null = null;
+  private aimPreviewWanted = false;
+  private disposed = false;
   private readonly itemGlslVfx: ItemGlslVfx;
   private readonly vfxContext: VfxCoreContext;
 
@@ -502,8 +505,6 @@ export class WorldVfxLayer {
     this.dustMotes = new DustMotes(scene, 1000);
     this.particleEngine = new ParticleEngine(vfxScene);
     this.groundDecals = new GroundDecals(vfxScene);
-    this.aimIndicator = new AimIndicator(vfxScene);
-    this.zoneIndicator = new ZoneIndicator(vfxScene);
 
     this.vfxContext = {
       scene: vfxScene,
@@ -787,6 +788,25 @@ export class WorldVfxLayer {
     return out;
   }
 
+  private ensureAimIndicators(): void {
+    if (this.aimIndicator && this.zoneIndicator) return;
+    if (this.aimIndicatorsLoading || this.disposed) return;
+    const vfxScene = this.vfxWorldRoot as unknown as THREE.Scene;
+    this.aimIndicatorsLoading = import('../../vfx/core/AimIndicators')
+      .then(({ AimIndicator: AimCtor, ZoneIndicator: ZoneCtor }) => {
+        if (this.disposed) return;
+        this.aimIndicator = new AimCtor(vfxScene);
+        this.zoneIndicator = new ZoneCtor(vfxScene);
+        if (!this.aimPreviewWanted) {
+          this.aimIndicator.setVisible(false);
+          this.zoneIndicator.setVisible(false);
+        }
+      })
+      .catch(() => {
+        this.aimIndicatorsLoading = null;
+      });
+  }
+
   updateAimPreview(
     aimMode: AimMode,
     originVfx: THREE.Vector3,
@@ -798,6 +818,11 @@ export class WorldVfxLayer {
     reveal = 1.0,
     valid = true
   ): void {
+    this.aimPreviewWanted = true;
+    if (!this.aimIndicator || !this.zoneIndicator) {
+      this.ensureAimIndicators();
+      return;
+    }
     const sampleGround = (vx: number, vz: number) => this.getVfxGroundY(vx, vz);
     if (aimMode === 'line') {
       const dx = targetVfx.x - originVfx.x;
@@ -841,8 +866,9 @@ export class WorldVfxLayer {
   }
 
   hideAimPreview(): void {
-    this.aimIndicator.setVisible(false);
-    this.zoneIndicator.setVisible(false);
+    this.aimPreviewWanted = false;
+    this.aimIndicator?.setVisible(false);
+    this.zoneIndicator?.setVisible(false);
   }
 
   triggerFlash(colorHex: number, strength = 0.4): void {
@@ -1682,8 +1708,9 @@ export class WorldVfxLayer {
     this.dustMotes.dispose();
     this.particleEngine.dispose();
     this.groundDecals.dispose();
+    this.disposed = true;
     this.itemGlslVfx.dispose();
-    this.aimIndicator.dispose();
-    this.zoneIndicator.dispose();
+    this.aimIndicator?.dispose();
+    this.zoneIndicator?.dispose();
   }
 }

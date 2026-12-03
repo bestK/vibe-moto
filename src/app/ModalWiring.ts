@@ -27,7 +27,7 @@ import type { AiBuildBlock, AiBuilderModal } from '../ui/AiBuilderModal';
 import type { ArcadeCityModal } from '../ui/ArcadeCityModal';
 import type { AvatarStudioModal } from '../ui/AvatarStudioModal';
 import type { EconomyModal, EconomyTab } from '../ui/EconomyModal';
-import { EmoteWheel } from '../ui/EmoteWheel';
+import type { EmoteWheel } from '../ui/EmoteWheel';
 import { Hud, type TouchInputPatch } from '../ui/Hud';
 import type {
   HudCombatState,
@@ -37,7 +37,7 @@ import type {
   HudSkillTrayState,
 } from '../ui/LayoutManager';
 import { MinimapHud } from '../ui/MinimapHud';
-import { OnboardingGuide, type OnboardingTelemetry } from '../ui/OnboardingGuide';
+import type { OnboardingGuide, OnboardingTelemetry } from '../ui/OnboardingGuide';
 import { WEAPON_ICON_MAP } from '../ui/PixelIcons';
 import type { PlayersModal } from '../ui/PlayersModal';
 import type { RadialWheelAim } from '../ui/RadialWheelOverlay';
@@ -243,6 +243,7 @@ export function initHudAndCoreModals(ctx: GameContext): void {
         }
       }
       ctx.actions.resetStreetPursuit();
+      ctx.world.preloadOnFootVisual();
       const bikePose = ctx.player.parkForDismount();
       ctx.onFoot.dismountFromBike(
         bikePose.wx,
@@ -984,80 +985,273 @@ export function initHudAndCoreModals(ctx: GameContext): void {
 
   ctx.layoutManager.attachHudRoot(ctx.hud.getRootEl());
 
-  ctx.onboardingGuide = new OnboardingGuide(ctx.hudContainer, {
-    onStepComplete() {
-      ctx.audio.playPickup();
-    },
-    onComplete() {
-      const alreadyRewarded = readStorage(STORAGE_ONBOARDING_REWARD_KEY) === '1';
-      if (!alreadyRewarded) {
-        writeStorage(STORAGE_ONBOARDING_REWARD_KEY, '1');
-        ctx.actions.awardRaceCoins('race', ONBOARDING_REWARD_COINS);
-        ctx.audio.playLapComplete();
-        ctx.hud.showToast(
-          t('onboardingCompleteToast', { coins: ONBOARDING_REWARD_COINS }),
-          'gold',
-          'flag'
-        );
-      } else {
-        ctx.audio.playPickup();
-        ctx.hud.showToast(t('onboardingCompleteReplayToast'), 'cyan', 'flag');
-      }
-    },
-  });
+  // Lazy OnboardingGuide (loaded after boot only for first-time players or Replay Tutorial)
+  {
+    let guideInstance: OnboardingGuide | null = null;
+    let guideLoading: Promise<OnboardingGuide | null> | null = null;
+    let pendingForceStart: boolean | null = null;
 
-  ctx.emoteWheel = new EmoteWheel(ctx.hudContainer, {
-    onSelectEmote(emote) {
-      ctx.audio.unlock();
-      ctx.audio.playUiClick();
-      if (!ctx.onFoot.state.active) return;
-      if (emote === 'roll') {
-        if (ctx.onFoot.triggerRoll()) {
-          st.localEmoteSeq++;
-          ctx.events.emit('emote:changed', { emote: 'roll', seq: st.localEmoteSeq });
+    const isGuideStoredFinished = (): boolean => {
+      try {
+        const raw = window.localStorage.getItem('vibemoto_onboarding_v2');
+        if (!raw) return false;
+        const parsed = JSON.parse(raw) as { completed?: boolean; skipped?: boolean };
+        return Boolean(parsed?.completed || parsed?.skipped);
+      } catch {
+        return false;
+      }
+    };
+
+    const ensureGuideLoaded = (): Promise<OnboardingGuide | null> => {
+      if (guideInstance) return Promise.resolve(guideInstance);
+      if (!guideLoading) {
+        guideLoading = import('../ui/OnboardingGuide')
+          .then(({ OnboardingGuide: Ctor }) => {
+            guideInstance = new Ctor(ctx.hudContainer, {
+              onStepComplete() {
+                ctx.audio.playPickup();
+              },
+              onComplete() {
+                const alreadyRewarded = readStorage(STORAGE_ONBOARDING_REWARD_KEY) === '1';
+                if (!alreadyRewarded) {
+                  writeStorage(STORAGE_ONBOARDING_REWARD_KEY, '1');
+                  ctx.actions.awardRaceCoins('race', ONBOARDING_REWARD_COINS);
+                  ctx.audio.playLapComplete();
+                  ctx.hud.showToast(
+                    t('onboardingCompleteToast', { coins: ONBOARDING_REWARD_COINS }),
+                    'gold',
+                    'flag'
+                  );
+                } else {
+                  ctx.audio.playPickup();
+                  ctx.hud.showToast(t('onboardingCompleteReplayToast'), 'cyan', 'flag');
+                }
+              },
+            });
+            if (pendingForceStart !== null) {
+              const force = pendingForceStart;
+              pendingForceStart = null;
+              guideInstance.start(force);
+            }
+            return guideInstance;
+          })
+          .catch(() => {
+            guideLoading = null;
+            pendingForceStart = null;
+            return null;
+          });
+      }
+      return guideLoading;
+    };
+
+    ctx.onboardingGuide = {
+      isActive: () => guideInstance?.isActive() ?? false,
+      hasFinished: () => (guideInstance ? guideInstance.hasFinished() : isGuideStoredFinished()),
+      start(force = false) {
+        if (!force && !guideInstance && isGuideStoredFinished()) return;
+        if (guideInstance) {
+          guideInstance.start(force);
+          return;
         }
-      } else {
-        if (emote !== null) {
-          st.localEmoteSeq++;
+        pendingForceStart = force || pendingForceStart === true;
+        void ensureGuideLoaded();
+      },
+      restart() {
+        ctx.onboardingGuide.start(true);
+      },
+      skip() {
+        pendingForceStart = null;
+        guideInstance?.skip();
+      },
+      reset() {
+        guideInstance?.reset();
+      },
+      completeCurrentStep: () => guideInstance?.completeCurrentStep() ?? false,
+      refreshLang() {
+        guideInstance?.refreshLang();
+      },
+      update(telemetry: OnboardingTelemetry, nowMs: number) {
+        guideInstance?.update(telemetry, nowMs);
+      },
+      destroy() {
+        pendingForceStart = null;
+        guideInstance?.destroy();
+      },
+    } as unknown as OnboardingGuide;
+  }
+
+  // Lazy EmoteWheel (loaded on first dismount / pressing B, co-bundled in onfoot-avatar)
+  {
+    let emoteInstance: EmoteWheel | null = null;
+    let emoteLoading: Promise<EmoteWheel | null> | null = null;
+    let pendingVisible = false;
+    let pendingOpen = false;
+    let pendingSelectIdx: number | null = null;
+    let pendingMobileJump: { btn: HTMLButtonElement; onTap: (heldMs: number) => void } | null =
+      null;
+    let pendingActiveEmote: Parameters<EmoteWheel['setActiveEmote']>[0] = null;
+    let pendingStance: {
+      stance: Parameters<EmoteWheel['setStanceState']>[0];
+      sliding: boolean;
+      rolling: boolean;
+    } | null = null;
+
+    const ensureEmoteLoaded = (): Promise<EmoteWheel | null> => {
+      if (emoteInstance) return Promise.resolve(emoteInstance);
+      if (!emoteLoading) {
+        emoteLoading = import('../ui/EmoteWheel')
+          .then(({ EmoteWheel: Ctor }) => {
+            const inst = new Ctor(ctx.hudContainer, {
+              onSelectEmote(emote) {
+                ctx.audio.unlock();
+                ctx.audio.playUiClick();
+                if (!ctx.onFoot.state.active) return;
+                if (emote === 'roll') {
+                  if (ctx.onFoot.triggerRoll()) {
+                    st.localEmoteSeq++;
+                    ctx.events.emit('emote:changed', { emote: 'roll', seq: st.localEmoteSeq });
+                  }
+                } else {
+                  if (emote !== null) {
+                    st.localEmoteSeq++;
+                  }
+                  ctx.world.playLocalEmote(emote);
+                  ctx.events.emit('emote:changed', { emote, seq: st.localEmoteSeq });
+                }
+              },
+              onOpenChange(open) {
+                if (open) {
+                  exitPointerLockSafe();
+                  ctx.audio.unlock();
+                }
+              },
+              onToggleCrouch() {
+                ctx.audio.unlock();
+                if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
+                if (ctx.onFoot.toggleCrouch()) {
+                  ctx.audio.playUiClick();
+                  ctx.events.emit('stance:changed', { stance: ctx.onFoot.state.stance });
+                  ctx.actions.saveCurrentSessionState();
+                }
+              },
+              onToggleProne() {
+                ctx.audio.unlock();
+                if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
+                if (ctx.onFoot.toggleProne()) {
+                  ctx.audio.playUiClick();
+                  ctx.events.emit('stance:changed', { stance: ctx.onFoot.state.stance });
+                  ctx.actions.saveCurrentSessionState();
+                }
+              },
+              onTriggerRoll() {
+                ctx.audio.unlock();
+                if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
+                if (ctx.onFoot.triggerRoll()) {
+                  st.localEmoteSeq++;
+                  ctx.audio.playUiClick();
+                  ctx.events.emit('emote:changed', { emote: 'roll', seq: st.localEmoteSeq });
+                }
+              },
+            });
+            emoteInstance = inst;
+            if (pendingMobileJump) {
+              inst.bindMobileJumpTrigger(pendingMobileJump.btn, pendingMobileJump.onTap);
+            }
+            inst.setVisible(pendingVisible);
+            inst.setActiveEmote(pendingActiveEmote);
+            if (pendingStance) {
+              inst.setStanceState(
+                pendingStance.stance,
+                pendingStance.sliding,
+                pendingStance.rolling
+              );
+            }
+            if (pendingOpen) {
+              pendingOpen = false;
+              inst.open();
+            }
+            if (pendingSelectIdx !== null) {
+              const idx = pendingSelectIdx;
+              pendingSelectIdx = null;
+              inst.selectByIndex(idx);
+            }
+            return inst;
+          })
+          .catch(() => {
+            emoteLoading = null;
+            pendingOpen = false;
+            pendingSelectIdx = null;
+            return null;
+          });
+      }
+      return emoteLoading;
+    };
+
+    ctx.emoteWheel = {
+      bindMobileJumpTrigger(jumpBtn: HTMLButtonElement | null, onJumpTap: (heldMs: number) => void) {
+        if (!jumpBtn) return;
+        pendingMobileJump = { btn: jumpBtn, onTap: onJumpTap };
+        emoteInstance?.bindMobileJumpTrigger(jumpBtn, onJumpTap);
+      },
+      setVisible(visible: boolean) {
+        pendingVisible = visible;
+        if (emoteInstance) {
+          emoteInstance.setVisible(visible);
+        } else if (visible) {
+          void ensureEmoteLoaded();
         }
-        ctx.world.playLocalEmote(emote);
-        ctx.events.emit('emote:changed', { emote, seq: st.localEmoteSeq });
-      }
-    },
-    onOpenChange(open) {
-      if (open) {
-        exitPointerLockSafe();
-        ctx.audio.unlock();
-      }
-    },
-    onToggleCrouch() {
-      ctx.audio.unlock();
-      if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
-      if (ctx.onFoot.toggleCrouch()) {
-        ctx.audio.playUiClick();
-        ctx.events.emit('stance:changed', { stance: ctx.onFoot.state.stance });
-        ctx.actions.saveCurrentSessionState();
-      }
-    },
-    onToggleProne() {
-      ctx.audio.unlock();
-      if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
-      if (ctx.onFoot.toggleProne()) {
-        ctx.audio.playUiClick();
-        ctx.events.emit('stance:changed', { stance: ctx.onFoot.state.stance });
-        ctx.actions.saveCurrentSessionState();
-      }
-    },
-    onTriggerRoll() {
-      ctx.audio.unlock();
-      if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
-      if (ctx.onFoot.triggerRoll()) {
-        st.localEmoteSeq++;
-        ctx.audio.playUiClick();
-        ctx.events.emit('emote:changed', { emote: 'roll', seq: st.localEmoteSeq });
-      }
-    },
-  });
+      },
+      hide() {
+        pendingVisible = false;
+        pendingOpen = false;
+        emoteInstance?.hide();
+      },
+      setActiveEmote(active: Parameters<EmoteWheel['setActiveEmote']>[0]) {
+        pendingActiveEmote = active;
+        emoteInstance?.setActiveEmote(active);
+      },
+      setStanceState(
+        stance: Parameters<EmoteWheel['setStanceState']>[0],
+        sliding: boolean,
+        rolling: boolean
+      ) {
+        pendingStance = { stance, sliding, rolling };
+        emoteInstance?.setStanceState(stance, sliding, rolling);
+      },
+      isOpen: () => emoteInstance?.isOpen() ?? pendingOpen,
+      open() {
+        if (emoteInstance) {
+          emoteInstance.open();
+        } else {
+          pendingOpen = true;
+          void ensureEmoteLoaded();
+        }
+      },
+      close() {
+        pendingOpen = false;
+        emoteInstance?.close();
+      },
+      toggle() {
+        if (emoteInstance) {
+          emoteInstance.toggle();
+        } else {
+          pendingOpen = !pendingOpen;
+          if (pendingOpen) void ensureEmoteLoaded();
+        }
+      },
+      selectByIndex(index: number): boolean {
+        if (emoteInstance) {
+          return emoteInstance.selectByIndex(index);
+        }
+        pendingSelectIdx = index;
+        void ensureEmoteLoaded();
+        return true;
+      },
+      dispose() {
+        emoteInstance?.dispose();
+      },
+    } as unknown as EmoteWheel;
+  }
 
   const mobileFootJumpBtn = ctx.hud.getFootJumpButton();
   if (mobileFootJumpBtn) {

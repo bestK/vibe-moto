@@ -1,7 +1,5 @@
 import './style.css';
 import './ui/vfxCombatStyles.css';
-import './ui/onboardingGuide.css';
-import './ui/emoteWheel.css';
 import * as THREE from 'three';
 import { RetroAudio } from './audio/RetroAudio';
 import { createEngineEventBus } from './engine/EventBus';

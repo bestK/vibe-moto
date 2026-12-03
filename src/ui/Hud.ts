@@ -18,8 +18,8 @@ import type { GameAccount, GuestMigrationPreview, ServerConnStatus } from '../ne
 import { getPixelIconSvg, ITEM_ICON_MAP, type PixelIconId, WEAPON_ICON_MAP } from './PixelIcons';
 import { AvatarPopover } from './hud/AvatarPopover';
 import { BuildDock } from './hud/BuildDock';
-import { RoomLobbyModal } from './hud/RoomLobbyModal';
-import { ServerAccountModal } from './hud/ServerAccountModal';
+import type { RoomLobbyModal } from './hud/RoomLobbyModal';
+import type { ServerAccountModal } from './hud/ServerAccountModal';
 import { ToastBroadcast } from './hud/ToastBroadcast';
 import { TouchControls } from './hud/TouchControls';
 import { UtilityDrawer } from './hud/UtilityDrawer';
@@ -115,8 +115,18 @@ export class Hud {
   private readonly toastBroadcast: ToastBroadcast;
   private readonly buildDock: BuildDock;
   private readonly touchControls: TouchControls;
-  private readonly roomModal: RoomLobbyModal;
-  private readonly serverModal: ServerAccountModal;
+  private roomModal: RoomLobbyModal | null = null;
+  private roomModalLoading: Promise<RoomLobbyModal | null> | null = null;
+  private pendingRoomInfo: { room: string; locked: boolean; title?: string; isHost?: boolean } | null = null;
+  private pendingLobbyRooms: LobbyRoomSummary[] | null = null;
+  private pendingRoomError: string | null = null;
+  private pendingRoomBusy: boolean | null = null;
+
+  private serverModal: ServerAccountModal | null = null;
+  private serverModalLoading: Promise<ServerAccountModal | null> | null = null;
+  private pendingServerState: { status: ServerConnStatus; url: string } | null = null;
+  private pendingAccountState: { set: boolean; account: GameAccount | null } = { set: false, account: null };
+  private pendingFingerprintState: { fp: string; preview: GuestMigrationPreview | null } | null = null;
 
   // Top-left core bar elements
   private readonly netBadgeEl: HTMLButtonElement;
@@ -228,13 +238,13 @@ export class Hud {
   };
 
   private readonly onDocKeyDown = (e: KeyboardEvent): void => {
-    if (this.serverModal.isOpen() && e.key === 'Escape') {
+    if (this.serverModal?.isOpen() && e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       this.closeServerModal();
       return;
     }
-    if (this.roomModal.isOpen() && e.key === 'Escape') {
+    if (this.roomModal?.isOpen() && e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       this.closeHomeModal();
@@ -300,31 +310,6 @@ export class Hud {
       showToast: (text, accent, icon) => this.showToast(text, accent, icon),
     });
 
-    this.roomModal = new RoomLobbyModal(callbacks, {
-      onBeforeOpen: () => {
-        this.resetVirtualJoystick();
-        if (this.utilityDrawer.isOpen()) this.utilityDrawer.setOpen(false);
-        this.avatarPopover.finishEditingName(true);
-        if (this.avatarPopover.isOpen()) this.avatarPopover.setOpen(false);
-      },
-      onOpenChanged: (open) => {
-        this.utilityDrawer.setHomeActive(open);
-        this.syncDocListeners();
-      },
-    });
-
-    this.serverModal = new ServerAccountModal(callbacks, {
-      onBeforeOpen: () => {
-        this.resetVirtualJoystick();
-        if (this.utilityDrawer.isOpen()) this.utilityDrawer.setOpen(false);
-        if (this.avatarPopover.isOpen()) this.avatarPopover.setOpen(false);
-        if (this.roomModal.isOpen()) this.roomModal.close();
-      },
-      onOpenChanged: () => this.syncDocListeners(),
-      onServerStatusChanged: (status) => this.utilityDrawer.setServerStatus(status),
-      onAccountLabelChanged: (label) => this.utilityDrawer.setAccountLabel(label),
-    });
-
     this.utilityDrawer = new UtilityDrawer(this.root, callbacks, {
       onBeforeToggleClick: () => {
         this.avatarPopover.finishEditingName(true);
@@ -335,10 +320,10 @@ export class Hud {
         this.syncDocListeners();
       },
       onHomeClick: () => {
-        if (this.roomModal.isOpen()) this.roomModal.close();
-        else this.roomModal.open();
+        if (this.roomModal?.isOpen()) this.closeHomeModal();
+        else this.openHomeModal();
       },
-      onServerClick: () => this.serverModal.open(),
+      onServerClick: () => this.openServerModal(),
       onToggleGyro: () => this.touchControls.toggleGyro(),
       onToggleKeycaps: () => this.toastBroadcast.toggleKeycapsVisibility(),
       onCrosshairChanged: (enabled) => {
@@ -921,9 +906,7 @@ export class Hud {
       this.touchControls.layerEl,
       this.buildDock.crosshairEl,
       this.buildDock.interactPillEl,
-      this.buildDock.buildDockEl,
-      this.roomModal.overlayEl,
-      this.serverModal.overlayEl
+      this.buildDock.buildDockEl
     );
 
     container.textContent = '';
@@ -1074,36 +1057,124 @@ export class Hud {
     return this.avatarPopover.isEditingName();
   }
 
+  private ensureRoomModalLoaded(): Promise<RoomLobbyModal | null> {
+    if (this.roomModal) return Promise.resolve(this.roomModal);
+    if (!this.roomModalLoading) {
+      this.roomModalLoading = import('./hud/RoomLobbyModal')
+        .then(({ RoomLobbyModal: Ctor }) => {
+          const modal = new Ctor(this.callbacks, {
+            onBeforeOpen: () => {
+              this.resetVirtualJoystick();
+              if (this.utilityDrawer.isOpen()) this.utilityDrawer.setOpen(false);
+              this.avatarPopover.finishEditingName(true);
+              if (this.avatarPopover.isOpen()) this.avatarPopover.setOpen(false);
+            },
+            onOpenChanged: (open) => {
+              this.utilityDrawer.setHomeActive(open);
+              this.syncDocListeners();
+            },
+          });
+          this.root.appendChild(modal.overlayEl);
+          this.roomModal = modal;
+          if (this.pendingRoomInfo) {
+            modal.setRoomInfo(
+              this.pendingRoomInfo.room,
+              this.pendingRoomInfo.locked,
+              this.pendingRoomInfo.title,
+              this.pendingRoomInfo.isHost
+            );
+          }
+          if (this.pendingLobbyRooms) modal.setLobbyRooms(this.pendingLobbyRooms);
+          if (this.pendingRoomError !== null) modal.setError(this.pendingRoomError);
+          if (this.pendingRoomBusy !== null) modal.setBusy(this.pendingRoomBusy);
+          return modal;
+        })
+        .catch(() => {
+          this.roomModalLoading = null;
+          return null;
+        });
+    }
+    return this.roomModalLoading;
+  }
+
+  private ensureServerModalLoaded(): Promise<ServerAccountModal | null> {
+    if (this.serverModal) return Promise.resolve(this.serverModal);
+    if (!this.serverModalLoading) {
+      this.serverModalLoading = import('./hud/ServerAccountModal')
+        .then(({ ServerAccountModal: Ctor }) => {
+          const modal = new Ctor(this.callbacks, {
+            onBeforeOpen: () => {
+              this.resetVirtualJoystick();
+              if (this.utilityDrawer.isOpen()) this.utilityDrawer.setOpen(false);
+              if (this.avatarPopover.isOpen()) this.avatarPopover.setOpen(false);
+              if (this.roomModal?.isOpen()) this.roomModal.close();
+            },
+            onOpenChanged: () => this.syncDocListeners(),
+            onServerStatusChanged: (status) => this.utilityDrawer.setServerStatus(status),
+            onAccountLabelChanged: (label) => this.utilityDrawer.setAccountLabel(label),
+          });
+          this.root.appendChild(modal.overlayEl);
+          this.serverModal = modal;
+          if (this.pendingServerState) {
+            modal.setServerState(this.pendingServerState.status, this.pendingServerState.url);
+          }
+          if (this.pendingAccountState.set) {
+            modal.setAccountState(this.pendingAccountState.account);
+          }
+          if (this.pendingFingerprintState) {
+            modal.setFingerprintState(
+              this.pendingFingerprintState.fp,
+              this.pendingFingerprintState.preview
+            );
+          }
+          return modal;
+        })
+        .catch(() => {
+          this.serverModalLoading = null;
+          return null;
+        });
+    }
+    return this.serverModalLoading;
+  }
+
   openHomeModal(prefillRoom?: string, errorMsg?: string, requireAuth = false): void {
-    this.roomModal.open(prefillRoom, errorMsg, requireAuth);
+    if (this.roomModal) {
+      this.roomModal.open(prefillRoom, errorMsg, requireAuth);
+    } else {
+      void this.ensureRoomModalLoaded().then((m) => m?.open(prefillRoom, errorMsg, requireAuth));
+    }
   }
 
   closeHomeModal(force = false): void {
-    this.roomModal.close(force);
+    this.roomModal?.close(force);
   }
 
   isHomeModalOpen(): boolean {
-    return this.roomModal.isOpen();
+    return this.roomModal?.isOpen() ?? false;
   }
 
   isHomeAuthLocked(): boolean {
-    return this.roomModal.isAuthLocked();
+    return this.roomModal?.isAuthLocked() ?? false;
   }
 
   setRoomInfo(room: string, locked: boolean, title?: string, isHost?: boolean): void {
-    this.roomModal.setRoomInfo(room, locked, title, isHost);
+    this.pendingRoomInfo = { room, locked, title, isHost };
+    this.roomModal?.setRoomInfo(room, locked, title, isHost);
   }
 
   setLobbyRooms(rooms: LobbyRoomSummary[]): void {
-    this.roomModal.setLobbyRooms(rooms);
+    this.pendingLobbyRooms = rooms;
+    this.roomModal?.setLobbyRooms(rooms);
   }
 
   setHomeError(msg: string | null): void {
-    this.roomModal.setError(msg);
+    this.pendingRoomError = msg;
+    this.roomModal?.setError(msg);
   }
 
   setHomeBusy(busy: boolean): void {
-    this.roomModal.setBusy(busy);
+    this.pendingRoomBusy = busy;
+    this.roomModal?.setBusy(busy);
   }
 
   setEnragedWarning(hunterName: string | null): void {
@@ -1282,27 +1353,44 @@ export class Hud {
   }
 
   isServerModalOpen(): boolean {
-    return this.serverModal.isOpen();
+    return this.serverModal?.isOpen() ?? false;
   }
 
   openServerModal(): void {
-    this.serverModal.open();
+    if (this.serverModal) {
+      this.serverModal.open();
+    } else {
+      void this.ensureServerModalLoaded().then((m) => m?.open());
+    }
   }
 
   closeServerModal(): void {
-    this.serverModal.close();
+    this.serverModal?.close();
   }
 
   setServerState(status: ServerConnStatus, url: string): void {
-    this.serverModal.setServerState(status, url);
+    this.pendingServerState = { status, url };
+    if (this.serverModal) {
+      this.serverModal.setServerState(status, url);
+    } else {
+      this.utilityDrawer.setServerStatus(status);
+    }
   }
 
   setAccountState(account: GameAccount | null): void {
-    this.serverModal.setAccountState(account);
+    this.pendingAccountState = { set: true, account };
+    if (this.serverModal) {
+      this.serverModal.setAccountState(account);
+    } else {
+      this.utilityDrawer.setAccountLabel(
+        account ? account.displayName || account.username : t('serverAccountBtn')
+      );
+    }
   }
 
   setFingerprintState(fp: string, preview: GuestMigrationPreview | null): void {
-    this.serverModal.setFingerprintState(fp, preview);
+    this.pendingFingerprintState = { fp, preview };
+    this.serverModal?.setFingerprintState(fp, preview);
   }
 
   applyExternalName(name: string): void {
@@ -1317,8 +1405,11 @@ export class Hud {
 
   applyLocale(): void {
     this.utilityDrawer.applyLocale();
-    this.roomModal.applyLocale();
-    this.serverModal.applyLocale();
+    this.roomModal?.applyLocale();
+    this.serverModal?.applyLocale();
+    if (!this.serverModal && !this.pendingAccountState.account) {
+      this.utilityDrawer.setAccountLabel(t('serverAccountBtn'));
+    }
     this.toastBroadcast.applyLocale();
     this.avatarPopover.applyLocale();
     this.buildDock.applyLocale(this.lastWeapon);
@@ -1385,7 +1476,8 @@ export class Hud {
 
   private syncDocListeners(): void {
     const anyPopover = this.avatarPopover.isOpen() || this.utilityDrawer.isOpen();
-    const anyOverlay = anyPopover || this.roomModal.isOpen() || this.serverModal.isOpen();
+    const anyOverlay =
+      anyPopover || (this.roomModal?.isOpen() ?? false) || (this.serverModal?.isOpen() ?? false);
     if (anyPopover) {
       document.addEventListener('pointerdown', this.onDocPointerDown);
     } else {

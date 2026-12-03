@@ -53,13 +53,45 @@ export default defineConfig(({ mode }) => {
             ) {
               return 'arcade-games';
             }
+            if (normalized.includes('/src/gameplay/relic/')) {
+              return 'relic-combat';
+            }
+            if (
+              (normalized.includes('/src/vfx/abilities/') &&
+                !normalized.includes('/src/vfx/abilities/AbilitySpecs.ts')) ||
+              normalized.includes('/src/vfx/core/AimIndicators.ts') ||
+              normalized.includes('/src/audio/SkillAudioSynth.ts')
+            ) {
+              return 'abilities-vfx';
+            }
+            if (
+              normalized.includes('/src/game/PlayerCharacterVisual.ts') ||
+              normalized.includes('/src/game/HumanoidAnimLibrary.ts') ||
+              normalized.includes('/src/game/HqHumanWalking.ts') ||
+              normalized.includes('/src/ui/EmoteWheel.ts') ||
+              normalized.includes('/src/ui/emoteWheel.css')
+            ) {
+              return 'onfoot-avatar';
+            }
+            if (normalized.includes('/src/ui/RadialWheelOverlay.ts')) {
+              return 'radial-wheel';
+            }
+            if (
+              normalized.includes('/src/ui/OnboardingGuide.ts') ||
+              normalized.includes('/src/ui/onboardingGuide.css')
+            ) {
+              return 'onboarding-guide';
+            }
             if (
               normalized.includes('/src/ui/WorldMapModal.ts') ||
               normalized.includes('/src/ui/PlayersModal.ts') ||
               normalized.includes('/src/ui/EconomyModal.ts') ||
               normalized.includes('/src/ui/AvatarStudioModal.ts') ||
               normalized.includes('/src/ui/AiBuilderModal.ts') ||
-              normalized.includes('/src/ui/WebSshModal.ts')
+              normalized.includes('/src/ui/WebSshModal.ts') ||
+              normalized.includes('/src/ui/hud/RoomLobbyModal.ts') ||
+              normalized.includes('/src/ui/hud/ServerAccountModal.ts') ||
+              normalized.includes('/src/game/CustomAvatarStudio.ts')
             ) {
               return 'world-modals';
             }

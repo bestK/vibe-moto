@@ -4,14 +4,14 @@ import { getLang, itemName, t, weaponName } from '../../i18n';
 import { ABILITY_GLYPHS, ABILITY_SPECS } from '../../vfx/abilities/AbilitySpecs';
 import type { AbilityId } from '../../vfx/types';
 import { getPixelIconSvg, ITEM_ICON_MAP, type PixelIconId, WEAPON_ICON_MAP } from '../PixelIcons';
-import {
+import type {
+  RadialWheelAim,
+  RadialWheelCloseInfo,
+  RadialWheelHoverMeta,
+  RadialWheelItem,
+  RadialWheelLayer,
   RadialWheelOverlay,
-  type RadialWheelAim,
-  type RadialWheelCloseInfo,
-  type RadialWheelHoverMeta,
-  type RadialWheelItem,
-  type RadialWheelLayer,
-  type RadialWheelSelection,
+  RadialWheelSelection,
 } from '../RadialWheelOverlay';
 import {
   ABILITY_SHORT_EN,
@@ -77,6 +77,12 @@ export class TouchControls {
   private pubgFootInteractIconEl: HTMLSpanElement | null = null;
   private pubgFootMountBtnEl: HTMLButtonElement | null = null;
 
+  private radialWheelCtor:
+    | (typeof import('../RadialWheelOverlay'))['RadialWheelOverlay']
+    | null = null;
+  private radialWheelsLoading: Promise<void> | null = null;
+  private radialWheelStubCleanup: Array<() => void> = [];
+  private extraWeaponTriggers: readonly (HTMLButtonElement | null)[] = [];
   private materialWheel: RadialWheelOverlay | null = null;
   private skillWheel: RadialWheelOverlay | null = null;
   private weaponWheel: RadialWheelOverlay | null = null;
@@ -330,32 +336,85 @@ export class TouchControls {
   }
 
   initRadialWheels(extraWeaponTriggers: readonly (HTMLButtonElement | null)[]): void {
-    this.weaponWheel = new RadialWheelOverlay({
-      storageKey: 'vm-weapon-wheel-v1',
-      kind: 'weapon',
-      container: this.rootEl,
-      getLayers: () => [
-        {
-          label: 'WEAPON',
-          items: this.host.getUnlockedWeapons().map((id) => ({
-            id: String(id),
-            label: weaponName(id),
-            iconSvg: getPixelIconSvg(WEAPON_ICON_MAP[id], 'vm-icon-sm'),
-          })),
-        },
-      ],
-      onOpen: () => this.callbacks.onWheelOpen?.(),
-      onHoverChange: (sel, meta) => {
-        if (sel) this.callbacks.onWheelTick?.(sel.layer, Boolean(meta?.isLayerSwitch));
-      },
-      onClose: (info) => this.callbacks.onWheelClose?.(Boolean(info?.cancelled)),
-      onSelect: (sel) => {
-        const weapon = Number(sel.item.id) as WeaponType;
-        if (!this.host.getUnlockedWeapons().includes(weapon)) return;
-        this.callbacks.onWheelConfirm?.();
-        this.host.onSelectWeaponFromWheel(weapon);
-      },
-    });
+    this.extraWeaponTriggers = extraWeaponTriggers;
+
+    const bindLazyTrigger = (
+      btn: HTMLButtonElement | null,
+      onTap: () => void,
+      isKeyboardCycle = false
+    ): void => {
+      if (!btn) return;
+      if (isKeyboardCycle) {
+        btn.addEventListener('click', (event: MouseEvent) => {
+          event.stopPropagation();
+          if (event.detail === 0) onTap();
+        });
+      }
+      let activePid: number | null = null;
+      let lastX = 0;
+      let lastY = 0;
+      let lastType = 'touch';
+      const cleanupActive = (): void => {
+        activePid = null;
+        btn.classList.remove('is-pressed');
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onCancel, true);
+      };
+      const onUp = (ev: PointerEvent): void => {
+        if (ev.pointerId !== activePid) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanupActive();
+        onTap();
+      };
+      const onCancel = (ev: PointerEvent): void => {
+        if (ev.pointerId !== activePid) return;
+        cleanupActive();
+      };
+      const onDown = (e: PointerEvent): void => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (this.radialWheelCtor) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activePid = e.pointerId;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        lastType = e.pointerType;
+        btn.classList.add('is-pressed');
+        window.addEventListener('pointerup', onUp, { capture: true, passive: false });
+        window.addEventListener('pointercancel', onCancel, { capture: true, passive: false });
+        void this.ensureRadialWheelsLoaded().then(() => {
+          if (activePid === e.pointerId && this.radialWheelCtor) {
+            cleanupActive();
+            try {
+              btn.dispatchEvent(
+                new PointerEvent('pointerdown', {
+                  pointerId: e.pointerId,
+                  pointerType: lastType,
+                  clientX: lastX,
+                  clientY: lastY,
+                  button: 0,
+                  bubbles: false,
+                  cancelable: true,
+                })
+              );
+            } catch {
+              // Ignore synthetic dispatch failure in restricted environments
+            }
+          }
+        });
+      };
+      const onCtx = (e: Event): void => {
+        e.preventDefault();
+      };
+      btn.addEventListener('pointerdown', onDown, { passive: false });
+      btn.addEventListener('contextmenu', onCtx);
+      this.radialWheelStubCleanup.push(() => {
+        cleanupActive();
+        btn.removeEventListener('pointerdown', onDown);
+        btn.removeEventListener('contextmenu', onCtx);
+      });
+    };
 
     const allWeaponTriggers: Array<HTMLButtonElement | null> = [
       ...extraWeaponTriggers,
@@ -363,123 +422,205 @@ export class TouchControls {
     ];
     for (const btn of allWeaponTriggers) {
       if (!btn) continue;
-      const cycle = (): void => {
-        const next = this.host.getNextUnlockedWeapon();
-        this.host.onSelectWeaponFromWheel(next);
-        btn.blur();
-      };
-      this.weaponWheel.bindTrigger(btn, {
-        canOpenWheel: () => !RadialWheelOverlay.isAnyWheelOpen(),
-        onTap: cycle,
-      });
-      // Native keyboard activation has no pointer gesture.
-      btn.addEventListener('click', (event: MouseEvent) => {
-        event.stopPropagation();
-        if (event.detail === 0) cycle();
-      });
+      bindLazyTrigger(
+        btn,
+        () => {
+          const next = this.host.getNextUnlockedWeapon();
+          this.host.onSelectWeaponFromWheel(next);
+          btn.blur();
+        },
+        true
+      );
     }
 
-    this.materialWheel = new RadialWheelOverlay({
-      storageKey: MATERIAL_WHEEL_STORAGE_KEY,
-      kind: 'material',
-      container: this.rootEl,
-      longPressMs: 220,
-      defaultLayer: 0,
-      defaultSlots: [2, 0], // Default block 3 (WOOD planks)
-      allowSelectDisabled: true,
-      getLayers: () => this.buildMaterialWheelLayers(),
-      onOpen: () => {
-        this.callbacks.onWheelOpen?.();
-      },
-      onHoverChange: (sel: RadialWheelSelection | null, meta?: RadialWheelHoverMeta) => {
-        if (!sel) return;
-        this.callbacks.onWheelTick?.(sel.layer, Boolean(meta?.isLayerSwitch));
-      },
-      onClose: (info?: RadialWheelCloseInfo) => {
-        this.callbacks.onWheelClose?.(Boolean(info?.cancelled));
-      },
-      onSelect: (sel: RadialWheelSelection) => {
-        this.callbacks.onWheelConfirm?.();
-        const parsed = Number(sel.item.id);
-        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) return;
-        const blockId = parsed as BlockType;
-        this.host.onSelectBlockFromWheel(blockId);
-      },
+    bindLazyTrigger(this.pubgFootPlaceBtnEl, () => {
+      this.callbacks.onPlaceBlock?.();
     });
-
-    if (this.pubgFootPlaceBtnEl) {
-      this.materialWheel.bindTrigger(this.pubgFootPlaceBtnEl, {
-        onTap: () => {
-          this.callbacks.onPlaceBlock?.();
-        },
-        canOpenWheel: () => this.host.isOnFoot() && !this.isWeaponWheelOpen(),
-      });
-    }
-
-    this.skillWheel = new RadialWheelOverlay({
-      storageKey: SKILL_WHEEL_STORAGE_KEY,
-      kind: 'skill',
-      container: this.rootEl,
-      longPressMs: 220,
-      defaultLayer: 0,
-      defaultSlots: [0, 0],
-      allowSelectDisabled: true,
-      enableDirectionalAim: true,
-      getLayers: () => this.buildSkillWheelLayers(),
-      onOpen: () => {
-        this.callbacks.onWheelOpen?.();
-      },
-      onHoverChange: (sel: RadialWheelSelection | null, meta?: RadialWheelHoverMeta) => {
-        if (!sel) return;
-        this.callbacks.onWheelTick?.(
-          sel.layer,
-          Boolean(meta?.isLayerSwitch || meta?.enteringAim)
-        );
-      },
-      onActivate: () => {
-        this.callbacks.onWheelLock?.();
-      },
-      onAimChange: (sel: RadialWheelSelection, aim: RadialWheelAim | null) => {
-        const abilityId = sel.item.id as AbilityId;
-        this.callbacks.onSkillWheelAimChange?.(abilityId, aim);
-      },
-      onClose: (info?: RadialWheelCloseInfo) => {
-        this.callbacks.onWheelClose?.(Boolean(info?.cancelled));
-      },
-      onSelect: (sel: RadialWheelSelection, aim?: RadialWheelAim | null) => {
-        this.callbacks.onWheelConfirm?.();
-        const abilityId = sel.item.id as AbilityId;
-        this.callbacks.onCastAbility?.(abilityId, aim ?? null);
-      },
+    bindLazyTrigger(this.pubgRideAttackBtnEl, () => {
+      this.callbacks.onTouchInput?.({ attackAuto: true });
     });
+    bindLazyTrigger(this.pubgFootBreakBtnEl, () => {
+      this.callbacks.onBreakBlock?.();
+    });
+  }
 
-    if (this.pubgRideAttackBtnEl) {
-      this.skillWheel.bindTrigger(this.pubgRideAttackBtnEl, {
-        onTap: () => {
-          this.callbacks.onTouchInput?.({ attackAuto: true });
-        },
-        canOpenWheel: () => !this.host.isOnFoot() && !this.isWeaponWheelOpen(),
-      });
-    }
+  private ensureRadialWheelsLoaded(): Promise<void> {
+    if (this.radialWheelCtor) return Promise.resolve();
+    if (!this.radialWheelsLoading) {
+      this.radialWheelsLoading = import('../RadialWheelOverlay')
+        .then(({ RadialWheelOverlay: Ctor }) => {
+          this.radialWheelCtor = Ctor;
+          for (const dispose of this.radialWheelStubCleanup) dispose();
+          this.radialWheelStubCleanup.length = 0;
 
-    if (this.pubgFootBreakBtnEl) {
-      this.skillWheel.bindTrigger(this.pubgFootBreakBtnEl, {
-        onTap: () => {
-          this.callbacks.onBreakBlock?.();
-        },
-        canOpenWheel: () => this.host.isOnFoot() && !this.isWeaponWheelOpen(),
-      });
+          this.weaponWheel = new Ctor({
+            storageKey: 'vm-weapon-wheel-v1',
+            kind: 'weapon',
+            container: this.rootEl,
+            getLayers: () => [
+              {
+                label: 'WEAPON',
+                items: this.host.getUnlockedWeapons().map((id) => ({
+                  id: String(id),
+                  label: weaponName(id),
+                  iconSvg: getPixelIconSvg(WEAPON_ICON_MAP[id], 'vm-icon-sm'),
+                })),
+              },
+            ],
+            onOpen: () => this.callbacks.onWheelOpen?.(),
+            onHoverChange: (sel, meta) => {
+              if (sel) this.callbacks.onWheelTick?.(sel.layer, Boolean(meta?.isLayerSwitch));
+            },
+            onClose: (info) => this.callbacks.onWheelClose?.(Boolean(info?.cancelled)),
+            onSelect: (sel) => {
+              const weapon = Number(sel.item.id) as WeaponType;
+              if (!this.host.getUnlockedWeapons().includes(weapon)) return;
+              this.callbacks.onWheelConfirm?.();
+              this.host.onSelectWeaponFromWheel(weapon);
+            },
+          });
+
+          const allWeaponTriggers: Array<HTMLButtonElement | null> = [
+            ...this.extraWeaponTriggers,
+            this.pubgFootWeaponBtnEl,
+          ];
+          for (const btn of allWeaponTriggers) {
+            if (!btn) continue;
+            const cycle = (): void => {
+              const next = this.host.getNextUnlockedWeapon();
+              this.host.onSelectWeaponFromWheel(next);
+              btn.blur();
+            };
+            this.weaponWheel.bindTrigger(btn, {
+              canOpenWheel: () => !Ctor.isAnyWheelOpen(),
+              onTap: cycle,
+            });
+          }
+
+          this.materialWheel = new Ctor({
+            storageKey: MATERIAL_WHEEL_STORAGE_KEY,
+            kind: 'material',
+            container: this.rootEl,
+            longPressMs: 220,
+            defaultLayer: 0,
+            defaultSlots: [2, 0],
+            allowSelectDisabled: true,
+            getLayers: () => this.buildMaterialWheelLayers(),
+            onOpen: () => {
+              this.callbacks.onWheelOpen?.();
+            },
+            onHoverChange: (sel: RadialWheelSelection | null, meta?: RadialWheelHoverMeta) => {
+              if (!sel) return;
+              this.callbacks.onWheelTick?.(sel.layer, Boolean(meta?.isLayerSwitch));
+            },
+            onClose: (info?: RadialWheelCloseInfo) => {
+              this.callbacks.onWheelClose?.(Boolean(info?.cancelled));
+            },
+            onSelect: (sel: RadialWheelSelection) => {
+              this.callbacks.onWheelConfirm?.();
+              const parsed = Number(sel.item.id);
+              if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) return;
+              const blockId = parsed as BlockType;
+              this.host.onSelectBlockFromWheel(blockId);
+            },
+          });
+
+          if (this.pubgFootPlaceBtnEl) {
+            this.materialWheel.bindTrigger(this.pubgFootPlaceBtnEl, {
+              onTap: () => {
+                this.callbacks.onPlaceBlock?.();
+              },
+              canOpenWheel: () => this.host.isOnFoot() && !this.isWeaponWheelOpen(),
+            });
+          }
+
+          this.skillWheel = new Ctor({
+            storageKey: SKILL_WHEEL_STORAGE_KEY,
+            kind: 'skill',
+            container: this.rootEl,
+            longPressMs: 220,
+            defaultLayer: 0,
+            defaultSlots: [0, 0],
+            allowSelectDisabled: true,
+            enableDirectionalAim: true,
+            getLayers: () => this.buildSkillWheelLayers(),
+            onOpen: () => {
+              this.callbacks.onWheelOpen?.();
+            },
+            onHoverChange: (sel: RadialWheelSelection | null, meta?: RadialWheelHoverMeta) => {
+              if (!sel) return;
+              this.callbacks.onWheelTick?.(
+                sel.layer,
+                Boolean(meta?.isLayerSwitch || meta?.enteringAim)
+              );
+            },
+            onActivate: () => {
+              this.callbacks.onWheelLock?.();
+            },
+            onAimChange: (sel: RadialWheelSelection, aim: RadialWheelAim | null) => {
+              const abilityId = sel.item.id as AbilityId;
+              this.callbacks.onSkillWheelAimChange?.(abilityId, aim);
+            },
+            onClose: (info?: RadialWheelCloseInfo) => {
+              this.callbacks.onWheelClose?.(Boolean(info?.cancelled));
+            },
+            onSelect: (sel: RadialWheelSelection, aim?: RadialWheelAim | null) => {
+              this.callbacks.onWheelConfirm?.();
+              const abilityId = sel.item.id as AbilityId;
+              this.callbacks.onCastAbility?.(abilityId, aim ?? null);
+            },
+          });
+
+          if (this.pubgRideAttackBtnEl) {
+            this.skillWheel.bindTrigger(this.pubgRideAttackBtnEl, {
+              onTap: () => {
+                this.callbacks.onTouchInput?.({ attackAuto: true });
+              },
+              canOpenWheel: () => !this.host.isOnFoot() && !this.isWeaponWheelOpen(),
+            });
+          }
+
+          if (this.pubgFootBreakBtnEl) {
+            this.skillWheel.bindTrigger(this.pubgFootBreakBtnEl, {
+              onTap: () => {
+                this.callbacks.onBreakBlock?.();
+              },
+              canOpenWheel: () => this.host.isOnFoot() && !this.isWeaponWheelOpen(),
+            });
+          }
+        })
+        .catch(() => {
+          this.radialWheelsLoading = null;
+        });
     }
+    return this.radialWheelsLoading;
   }
 
   getSavedMaterialBlock(): BlockType | null {
-    const sel = this.materialWheel?.getSavedSelection();
-    if (!sel) return null;
-    const id = Number(sel.item.id);
-    if (Number.isInteger(id) && id >= 1 && id <= 10) {
-      return id as BlockType;
+    if (this.materialWheel) {
+      const sel = this.materialWheel.getSavedSelection();
+      if (!sel) return null;
+      const id = Number(sel.item.id);
+      if (Number.isInteger(id) && id >= 1 && id <= 10) {
+        return id as BlockType;
+      }
+      return null;
     }
-    return null;
+    try {
+      const raw = window.localStorage.getItem(MATERIAL_WHEEL_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { layer?: number; slots?: number[] };
+      const layers = this.buildMaterialWheelLayers();
+      const layerIdx = Math.max(0, Math.min(layers.length - 1, Math.floor(parsed.layer ?? 0)));
+      const items = layers[layerIdx]?.items ?? [];
+      if (items.length === 0) return null;
+      const rawSlot = Array.isArray(parsed.slots) ? parsed.slots[layerIdx] : 0;
+      const slotIdx = Math.max(0, Math.min(items.length - 1, Math.floor(rawSlot ?? 0)));
+      const id = Number(items[slotIdx]?.id);
+      return Number.isInteger(id) && id >= 1 && id <= 10 ? (id as BlockType) : null;
+    } catch {
+      return null;
+    }
   }
 
   hasStoredMaterialWheelSelection(): boolean {
@@ -501,11 +642,11 @@ export class TouchControls {
   }
 
   isRadialWheelOpen(): boolean {
-    return RadialWheelOverlay.isAnyWheelOpen();
+    return this.radialWheelCtor?.isAnyWheelOpen() ?? false;
   }
 
   isRadialWheelPointer(pointerId: number): boolean {
-    return RadialWheelOverlay.isAnyPointerOwned(pointerId);
+    return this.radialWheelCtor?.isAnyPointerOwned(pointerId) ?? false;
   }
 
   toggleGyro(): void {
@@ -821,7 +962,7 @@ export class TouchControls {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      if (RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
+      if (this.isRadialWheelPointer(e.pointerId)) return;
       // Recover automatically from any stale/missed-release pointer instead of deadlocking
       if (leftPid !== null) {
         resetLeftStick();
@@ -960,7 +1101,7 @@ export class TouchControls {
       btn.addEventListener('pointerdown', (e: PointerEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        if (activePid !== null || RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
+        if (activePid !== null || this.isRadialWheelPointer(e.pointerId)) return;
         activePid = e.pointerId;
         try {
           btn.setPointerCapture(e.pointerId);
@@ -992,7 +1133,7 @@ export class TouchControls {
         if (canHandle && !canHandle()) return;
         e.preventDefault();
         e.stopPropagation();
-        if (activePid !== null || RadialWheelOverlay.isAnyPointerOwned(e.pointerId)) return;
+        if (activePid !== null || this.isRadialWheelPointer(e.pointerId)) return;
         activePid = e.pointerId;
         try {
           btn.setPointerCapture(e.pointerId);

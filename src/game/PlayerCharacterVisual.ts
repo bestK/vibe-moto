@@ -16,7 +16,6 @@ import {
   ensureHqAvatarLoaded,
   evaluateWandCollapseEnvelope,
   getHqHumanHeadLocalPos,
-  poseHqHumanWalking,
   setCustomWeaponVisible,
   setHqHumanWeaponVisual,
   updateHqCharacterMaterials,
@@ -27,6 +26,7 @@ import {
   type HqJumpAnimState,
   type WandStatusAnimState,
 } from './HqAssets';
+import { poseHqHumanWalking } from './HqHumanWalking';
 import { getHqAtlas } from './HqTextures';
 import {
   computeFirstPersonFrame,

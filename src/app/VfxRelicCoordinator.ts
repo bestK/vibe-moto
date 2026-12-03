@@ -13,23 +13,26 @@ import {
 import type { TrafficSkillEffect } from '../game/TrafficSystem';
 import { StaticObstacle, collectNearbyStaticObstacles } from '../game/WorldObstacles';
 import type { TrafficCar } from '../game/types';
-import {
+import type {
+  AbilityHitReport,
   RelicLastStandManager,
-  type RelicStateSnapshot,
+  RelicStateSnapshot,
 } from '../gameplay/relic/RelicLastStandManager';
 import { getLang } from '../i18n';
 import { DamageNumbers } from '../ui/DamageNumbers';
 import type { RadialWheelAim } from '../ui/RadialWheelOverlay';
 import { VfxCombatHud } from '../ui/VfxCombatHud';
 import { ABILITY_BY_ID, ABILITY_SPECS } from '../vfx/abilities/AbilitySpecs';
-import { AbilitySystem, type AbilityTrafficQuery } from '../vfx/abilities/AbilitySystem';
-import type {
-  AbilityHitZone,
-  AbilityId,
-  AbilityUpgradeModifiers,
-  QualityLevel,
-  RelicNetEvent,
-  SkillNetEvent,
+import type { AbilitySystem, AbilityTrafficQuery } from '../vfx/abilities/AbilitySystem';
+import {
+  DEFAULT_UPGRADE_MODIFIERS,
+  type AbilityCastParams,
+  type AbilityHitZone,
+  type AbilityId,
+  type AbilityUpgradeModifiers,
+  type QualityLevel,
+  type RelicNetEvent,
+  type SkillNetEvent,
 } from '../vfx/types';
 import { HIGHWAY_SKILL_NITRO_COST, type GameContext } from './GameContext';
 
@@ -44,6 +47,406 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
   const _trafficSkillAbsTmp = { wx: 0, wy: 0, ws: 0 };
   const _trafficSkillVfxTmp = new THREE.Vector3();
   const _relicSiteObsBuf: StaticObstacle[] = [];
+
+  let abilityInstance: AbilitySystem | null = null;
+  let abilityLoading: Promise<AbilitySystem | null> | null = null;
+  let abilitySelected: AbilityId = 'rift_sever';
+  let abilityArmed: AbilityId | null = null;
+  let abilityModifiers: AbilityUpgradeModifiers = { ...DEFAULT_UPGRADE_MODIFIERS };
+  let abilityPendingLocalCast: {
+    id: AbilityId;
+    opts?: {
+      forceAheadDist?: number;
+      aim?: RadialWheelAim | null;
+      resetCooldown?: boolean;
+      ignoreNitroCost?: boolean;
+    };
+  } | null = null;
+  const abilityPendingRemoteCasts: AbilityCastParams[] = [];
+
+  let relicInstance: RelicLastStandManager | null = null;
+  let relicLoading: Promise<RelicLastStandManager | null> | null = null;
+  let relicStartPending = false;
+  let relicJoinPending = false;
+
+  const IDLE_RELIC_POS = new THREE.Vector3();
+  const EMPTY_HIT_REPORT: AbilityHitReport = {
+    hitCount: 0,
+    killCount: 0,
+    totalDamage: 0,
+    critCount: 0,
+    coinsAwarded: 0,
+    relicHealed: 0,
+  };
+
+  function makeIdleRelicSnapshot(): RelicStateSnapshot {
+    return {
+      phase: 'idle',
+      active: false,
+      wave: 0,
+      isEliteWave: false,
+      relicHp: 1000,
+      relicMaxHp: 1000,
+      relicHpRatio: 1,
+      relicPosition: IDLE_RELIC_POS,
+      enemiesAlive: 0,
+      enemiesPending: 0,
+      enemiesTotalInWave: 0,
+      kills: 0,
+      score: 0,
+      coinsEarned: 0,
+      elapsedTime: 0,
+      bestWave: 0,
+      bestScore: 0,
+      newRecord: false,
+      countdownRemaining: 0,
+      upgradeChoices: [],
+      appliedUpgrades: [],
+      modifiers: { ...DEFAULT_UPGRADE_MODIFIERS },
+      coopRole: 'solo',
+      coopRunId: '',
+      coopHostName: '',
+      coopPlayerCount: 1,
+    };
+  }
+
+  function handleAbilityTrafficEffect(query: AbilityTrafficQuery): number {
+    const absCenter = ctx.world.vfxLocalToWorldAbs(query.center);
+    const effect: TrafficSkillEffect = {
+      kind: query.kind,
+      force: query.force,
+      lift: query.lift,
+      duration: query.duration,
+      dt: query.dt,
+    };
+
+    let affected = 0;
+    if (query.shape === 'beam' && query.end) {
+      const absEnd = ctx.world.vfxLocalToWorldAbs(query.end);
+      const dirX = absEnd.wx - absCenter.wx;
+      const dirS = signedTrackDelta(absEnd.ws, absCenter.ws);
+      const length = Math.hypot(dirX, dirS);
+      if (length > 0.2) {
+        affected = ctx.traffic.applySkillToCarsAlongBeam(
+          absCenter.wx,
+          absCenter.ws,
+          dirX,
+          dirS,
+          length,
+          query.radius,
+          effect
+        );
+      }
+    } else {
+      affected = ctx.traffic.applySkillToCarsInRadius(
+        absCenter.wx,
+        absCenter.ws,
+        query.radius,
+        effect
+      );
+    }
+
+    if (affected <= 0) return 0;
+
+    const nowMs = performance.now();
+    const isPullTick = query.kind === 'pull';
+    if (isPullTick && nowMs - ctx.state.lastSkillPullSparkMs < 140) {
+      return affected;
+    }
+    if (isPullTick) {
+      ctx.state.lastSkillPullSparkMs = nowMs;
+    }
+
+    const particles = ctx.world.getVfxContext().particles;
+    const primaryColor =
+      query.kind === 'freeze'
+        ? query.abilityId === 'voltaic_snare'
+          ? 0xc084fc
+          : 0x67e8f9
+        : query.kind === 'lift'
+          ? 0x4ade80
+          : query.kind === 'pull'
+            ? 0x818cf8
+            : 0xff8c24;
+    const altColor =
+      query.kind === 'freeze'
+        ? 0xe0f2fe
+        : query.kind === 'lift'
+          ? 0xfde047
+          : query.accentHex;
+
+    const cars = ctx.traffic.getCars();
+    const maxSparkCars = isPullTick ? 3 : 6;
+    let sparked = 0;
+    for (let i = 0; i < cars.length && sparked < maxSparkCars; i++) {
+      const car = cars[i];
+      const isAffectedCar =
+        query.kind === 'freeze'
+          ? (car.frozenTimer ?? 0) > 0.1
+          : query.kind === 'launch' || query.kind === 'lift'
+            ? (car.wreckedTimer ?? 0) > 0.1 || (car.y ?? 0) > 0.08
+            : true;
+      if (!isAffectedCar) continue;
+      roadToWorldAbs(car.s, car.x + car.bumpOffset, (car.y ?? 0) + 1.0, _trafficSkillAbsTmp);
+      const dx = _trafficSkillAbsTmp.wx - absCenter.wx;
+      const ds = signedTrackDelta(_trafficSkillAbsTmp.ws, absCenter.ws);
+      const maxCheckR = query.shape === 'beam' ? 42 : query.radius + 8;
+      if (dx * dx + ds * ds > maxCheckR * maxCheckR) continue;
+
+      ctx.world.worldAbsToVfxLocal(
+        _trafficSkillAbsTmp.wx,
+        _trafficSkillAbsTmp.wy,
+        _trafficSkillAbsTmp.ws,
+        _trafficSkillVfxTmp
+      );
+      particles.emitBurst('spark', _trafficSkillVfxTmp, isPullTick ? 7 : 16, {
+        color: primaryColor,
+        colorAlt: altColor,
+        speedMin: isPullTick ? 2.5 : 5.5,
+        speedMax: isPullTick ? 7.5 : 15.5,
+        upBias: query.kind === 'lift' ? 0.85 : 0.55,
+        spread: 0.65,
+        lifeMin: 0.22,
+        lifeMax: isPullTick ? 0.42 : 0.6,
+        sizeMin: 0.16,
+        sizeMax: 0.36,
+        gravity: query.kind === 'lift' ? -6 : -14,
+      });
+      sparked++;
+    }
+
+    if (query.kind === 'launch' && nowMs - ctx.state.lastSkillTrafficSfxMs >= 220) {
+      ctx.state.lastSkillTrafficSfxMs = nowMs;
+      ctx.audio.playExplosion();
+      ctx.world.triggerShake(Math.min(0.65, 0.26 + affected * 0.08), 0.24);
+    }
+    return affected;
+  }
+
+  function ensureAbilitySystemLoaded(): Promise<AbilitySystem | null> {
+    if (abilityInstance) return Promise.resolve(abilityInstance);
+    if (!abilityLoading) {
+      abilityLoading = import('../vfx/abilities/AbilitySystem')
+        .then(({ AbilitySystem: Ctor }) => {
+          const inst = new Ctor(ctx.world.getVfxContext());
+          inst.onTrafficEffect = handleAbilityTrafficEffect;
+          inst.setUpgradeModifiers(abilityModifiers);
+          inst.selectAbility(abilitySelected);
+          if (abilityArmed) {
+            inst.armAbility(abilityArmed);
+          }
+          abilityInstance = inst;
+          if (abilityPendingRemoteCasts.length > 0) {
+            const queued = abilityPendingRemoteCasts.splice(0, abilityPendingRemoteCasts.length);
+            for (const params of queued) {
+              inst.castRemote(params);
+            }
+          }
+          if (abilityPendingLocalCast) {
+            const pending = abilityPendingLocalCast;
+            abilityPendingLocalCast = null;
+            castLocalAbility(pending.id, pending.opts);
+          }
+          return inst;
+        })
+        .catch(() => {
+          abilityLoading = null;
+          abilityPendingLocalCast = null;
+          abilityPendingRemoteCasts.length = 0;
+          ctx.hud.showToast(
+            getLang() === 'zh' ? '技能模块加载失败，请重试' : 'Failed to load abilities',
+            'red',
+            'warning'
+          );
+          return null;
+        });
+    }
+    return abilityLoading;
+  }
+
+  function ensureRelicManagerLoaded(): Promise<RelicLastStandManager | null> {
+    if (relicInstance) return Promise.resolve(relicInstance);
+    if (!relicLoading) {
+      relicLoading = import('../gameplay/relic/RelicLastStandManager')
+        .then(({ RelicLastStandManager: Ctor }) => {
+          const inst = new Ctor(
+            ctx.world.vfxWorldRoot as unknown as THREE.Scene,
+            {
+              onAwardCoins(amount: number) {
+                awardRelicCoins(amount);
+              },
+              onPlayerDamaged(amount: number, enemyPos: THREE.Vector3) {
+                if (!ctx.player.canTakeCombatHit()) return;
+                const pose = getLocalPoseForVfx();
+                const playerVfx = ctx.world.worldAbsToVfxLocal(
+                  pose.wx,
+                  pose.wy,
+                  pose.ws,
+                  _vfxOriginTmp
+                );
+                const dx = playerVfx.x - enemyPos.x;
+                const ds = enemyPos.z - playerVfx.z;
+                const impulse = 4.5 / (Math.hypot(dx, ds) || 1);
+                const before = ctx.player.state.hp;
+                const causedKo = ctx.player.applyExternalHit(
+                  amount,
+                  (dx < 0 ? -1 : 1) * 6.5,
+                  false,
+                  ctx.actions.canUseSoloCombatFeel()
+                );
+                ctx.actions.showLocalDamageDirection(dx, ds, causedKo || amount >= 22);
+                if (ctx.onFoot.state.active) {
+                  ctx.onFoot.applyKnockback(dx * impulse, ds * impulse, causedKo ? 5.6 : 3.2);
+                  ctx.world.triggerLocalHitReaction(causedKo || amount >= 22);
+                }
+                ctx.audio.playCombatImpact(0, combatImpactTier(amount, causedKo));
+                ctx.audio.playHurtVoice(causedKo, false, ctx.actions.getLocalVoiceAvatarIdx());
+                ctx.world.triggerShake(causedKo ? 0.55 : 0.26, causedKo ? 0.3 : 0.18);
+                ctx.damageNumbers.spawnPlayerHit(playerVfx, before - ctx.player.state.hp);
+              },
+              onPlayerHealed(amount: number, fullHeal?: boolean) {
+                const mods = inst.getModifiers();
+                const gMods = computeGarageModifiers(ctx.state.garageState);
+                ctx.player.setMaxHp(100 + gMods.maxHpBonus + mods.maxHpBonus);
+                const maxHp = ctx.player.getMaxHp();
+                const before = ctx.player.state.hp;
+                ctx.player.state.hp = fullHeal
+                  ? maxHp
+                  : Math.min(maxHp, ctx.player.state.hp + amount);
+                const gained = Math.max(0, Math.round(ctx.player.state.hp - before));
+                if (gained > 0) {
+                  const pose = getLocalPoseForVfx();
+                  const playerVfx = ctx.world.worldAbsToVfxLocal(
+                    pose.wx,
+                    pose.wy,
+                    pose.ws,
+                    _vfxOriginTmp
+                  );
+                  ctx.damageNumbers.spawnHeal(playerVfx, gained, fullHeal ? '圣物赐福' : '治疗');
+                }
+              },
+              onModifiersChanged(mods) {
+                syncUpgradeModifiersToControllers(mods);
+              },
+              onAnnouncement(payload) {
+                if (!/^(wave-clear|coop-clear|upgrade)-/.test(payload.key)) {
+                  ctx.vfxHud.announce(payload);
+                }
+              },
+              onWaveClear(wave, coins) {
+                ctx.audio.playSkillSfx('relic_wave_clear');
+                ctx.vfxHud.showCombatNotice(
+                  getLang() === 'zh'
+                    ? `第 ${wave} 波肃清 · +${coins} 金币`
+                    : `Wave ${wave} cleared · +${coins} coins`,
+                  'trophy'
+                );
+                ctx.world
+                  .getVfxContext()
+                  .particles.emitBurst('spark', inst.getRelicPosition(), 22, {
+                    color: 0xffdc8a,
+                    colorAlt: 0xa7f3d0,
+                    speedMin: 3,
+                    speedMax: 9,
+                    upBias: 0.7,
+                    spread: 0.7,
+                    lifeMin: 0.32,
+                    lifeMax: 0.62,
+                    sizeMin: 0.13,
+                    sizeMax: 0.24,
+                  });
+              },
+              onUpgradeSelected({ card }) {
+                if (!ctx.audio.playSkillSfx('relic_upgrade')) ctx.audio.playPickup();
+                const pose = getLocalPoseForVfx();
+                const at = ctx.world.worldAbsToVfxLocal(
+                  pose.wx,
+                  pose.wy + 0.35,
+                  pose.ws,
+                  _impactTmp
+                );
+                ctx.world.getVfxContext().particles.emitBurst('spark', at, 16, {
+                  color: 0x9ef0ef,
+                  colorAlt: 0xffefb1,
+                  speedMin: 2.5,
+                  speedMax: 7,
+                  upBias: 0.85,
+                  spread: 0.52,
+                  lifeMin: 0.3,
+                  lifeMax: 0.55,
+                  sizeMin: 0.11,
+                  sizeMax: 0.21,
+                });
+                ctx.vfxHud.showCombatNotice(
+                  getLang() === 'zh' ? `已强化：${card.titleZh}` : `Upgrade: ${card.titleEn}`,
+                  card.icon
+                );
+              },
+              onEnemyDeathVfx(pos, archetype, isVolatile) {
+                if (isVolatile || archetype === 'elite') {
+                  ctx.world.triggerExplosionGlslAtVfx(
+                    pos,
+                    isVolatile ? 0xff6b24 : 0xa855f7,
+                    archetype === 'elite' ? 1.25 : 0.85
+                  );
+                  ctx.audio.playExplosion();
+                } else {
+                  ctx.world.getVfxContext().particles.emitBurst('spark', pos, 14, {
+                    color: 0xffd166,
+                    colorAlt: 0xff5d22,
+                    speedMin: 4,
+                    speedMax: 12,
+                    upBias: 0.55,
+                    spread: 0.4,
+                    lifeMin: 0.22,
+                    lifeMax: 0.5,
+                    sizeMin: 0.16,
+                    sizeMax: 0.34,
+                    gravity: -12,
+                  });
+                }
+              },
+              onRelicDamagedVfx(pos, _amount, critical) {
+                ctx.world.triggerShake(critical ? 0.35 : 0.16, 0.18);
+                ctx.world.getVfxContext().particles.emitBurst('spark', pos, 12, {
+                  color: 0x4cecff,
+                  colorAlt: 0xff4d6d,
+                  speedMin: 4,
+                  speedMax: 11,
+                  upBias: 0.5,
+                  spread: 0.5,
+                  lifeMin: 0.2,
+                  lifeMax: 0.45,
+                  sizeMin: 0.14,
+                  sizeMax: 0.3,
+                });
+              },
+              onStateChange(snapshot: RelicStateSnapshot) {
+                ctx.vfxHud.syncRelicState(snapshot);
+              },
+              onCoopEmit(ev) {
+                ctx.mqtt.publishRelicEvent(ev);
+              },
+            },
+            ctx.damageNumbers
+          );
+          relicInstance = inst;
+          return inst;
+        })
+        .catch(() => {
+          relicLoading = null;
+          relicStartPending = false;
+          relicJoinPending = false;
+          ctx.hud.showToast(
+            getLang() === 'zh' ? '遗迹守卫模块加载失败，请重试' : 'Failed to load Relic mode',
+            'red',
+            'warning'
+          );
+          return null;
+        });
+    }
+    return relicLoading;
+  }
 
   function getLocalPoseForVfx(): {
     wx: number;
@@ -330,6 +733,12 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
       return false;
     }
 
+    if (!abilityInstance) {
+      abilityPendingLocalCast = { id, opts };
+      void ensureAbilitySystemLoaded();
+      return true;
+    }
+
     const { origin, target } = opts?.aim
       ? getRadialAimTargetVfx(id, opts.aim)
       : getAimTargetVfx(id, opts?.forceAheadDist);
@@ -395,8 +804,22 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
   function joinPendingCoopRelic(): boolean {
     const inv = ctx.state.pendingCoopInvite;
     if (!inv) return false;
-    ctx.actions.resetStreetPursuit();
     ctx.audio.unlock();
+    if (!relicInstance) {
+      if (!relicJoinPending) {
+        relicJoinPending = true;
+        void Promise.all([ensureRelicManagerLoaded(), ensureAbilitySystemLoaded()]).then(
+          ([loadedRelic]) => {
+            relicJoinPending = false;
+            if (loadedRelic && ctx.state.pendingCoopInvite) {
+              joinPendingCoopRelic();
+            }
+          }
+        );
+      }
+      return true;
+    }
+    ctx.actions.resetStreetPursuit();
 
     // Warp player smoothly right beside the shared Relic crystal (10m away facing it)
     const spawnWx = inv.wx - 10;
@@ -536,6 +959,21 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
       return;
     }
 
+    if (!relicInstance) {
+      if (!relicStartPending) {
+        relicStartPending = true;
+        void Promise.all([ensureRelicManagerLoaded(), ensureAbilitySystemLoaded()]).then(
+          ([loadedRelic]) => {
+            relicStartPending = false;
+            if (loadedRelic && !loadedRelic.isActive()) {
+              startRelicMode();
+            }
+          }
+        );
+      }
+      return;
+    }
+
     ctx.actions.resetStreetPursuit();
     ctx.actions.resetCombatFlow();
     const pose = getLocalPoseForVfx();
@@ -609,279 +1047,274 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
     }
   }
 
-  // Instantiate core VFX & Relic managers
+  // Instantiate lightweight DamageNumbers + lazy proxies for AbilitySystem & RelicLastStandManager
   const damageNumbers = new DamageNumbers(ctx.world.getVfxCamera());
   damageNumbers.setWorldRoot(ctx.world.vfxWorldRoot);
   ctx.damageNumbers = damageNumbers;
 
-  const abilitySystem = new AbilitySystem(ctx.world.getVfxContext());
-  abilitySystem.onTrafficEffect = (query: AbilityTrafficQuery): number => {
-    const absCenter = ctx.world.vfxLocalToWorldAbs(query.center);
-    const effect: TrafficSkillEffect = {
-      kind: query.kind,
-      force: query.force,
-      lift: query.lift,
-      duration: query.duration,
-      dt: query.dt,
-    };
+  const abilitySystemProxy = {
+    get armedAbility(): AbilityId | null {
+      return abilityInstance ? abilityInstance.getArmedAbility() : abilityArmed;
+    },
+    set armedAbility(val: AbilityId | null) {
+      abilityArmed = val;
+      if (abilityInstance) abilityInstance.armedAbility = val;
+    },
+    get selectedAbility(): AbilityId {
+      return abilityInstance ? abilityInstance.getSelectedAbility() : abilitySelected;
+    },
+    set selectedAbility(val: AbilityId) {
+      abilitySelected = val;
+      if (abilityInstance) abilityInstance.selectedAbility = val;
+    },
+    warmupFrame(compile: (root: THREE.Object3D) => void): boolean {
+      return abilityInstance ? abilityInstance.warmupFrame(compile) : true;
+    },
+    setTrafficEffectHandler(fn: ((query: AbilityTrafficQuery) => number) | undefined): void {
+      if (abilityInstance) abilityInstance.setTrafficEffectHandler(fn);
+    },
+    selectAbility(id: AbilityId): void {
+      if (!ABILITY_BY_ID[id]) return;
+      abilitySelected = id;
+      abilityInstance?.selectAbility(id);
+    },
+    armAbility(id: AbilityId): void {
+      if (!ABILITY_BY_ID[id]) return;
+      abilitySelected = id;
+      if (abilityInstance) {
+        abilityInstance.armAbility(id);
+        abilityArmed = abilityInstance.getArmedAbility();
+      } else {
+        abilityArmed = id;
+        void ensureAbilitySystemLoaded();
+      }
+    },
+    disarm(): void {
+      abilityArmed = null;
+      abilityInstance?.disarm();
+    },
+    getArmedAbility(): AbilityId | null {
+      return abilityInstance ? abilityInstance.getArmedAbility() : abilityArmed;
+    },
+    getSelectedAbility(): AbilityId {
+      return abilityInstance ? abilityInstance.getSelectedAbility() : abilitySelected;
+    },
+    canCast(id: AbilityId): boolean {
+      return abilityInstance ? abilityInstance.canCast(id) : Boolean(ABILITY_BY_ID[id]);
+    },
+    getCooldownRemaining(id: AbilityId): number {
+      return abilityInstance ? abilityInstance.getCooldownRemaining(id) : 0;
+    },
+    getCooldownRatio(id: AbilityId): number {
+      return abilityInstance ? abilityInstance.getCooldownRatio(id) : 0;
+    },
+    setUpgradeModifiers(mods: AbilityUpgradeModifiers): void {
+      abilityModifiers = { ...mods };
+      abilityInstance?.setUpgradeModifiers(mods);
+    },
+    castLocal(
+      id: AbilityId,
+      origin: THREE.Vector3,
+      target: THREE.Vector3,
+      casterId: string,
+      casterName: string
+    ): AbilityCastParams | null {
+      if (abilityInstance) {
+        return abilityInstance.castLocal(id, origin, target, casterId, casterName);
+      }
+      const spec = ABILITY_BY_ID[id];
+      if (!spec) return null;
+      const originClone = origin.clone();
+      const targetClone = target.clone();
+      const seed = Math.floor(Math.random() * 1_000_000_000);
+      void ensureAbilitySystemLoaded().then((inst) => {
+        inst?.castLocal(id, originClone, targetClone, casterId, casterName);
+      });
+      return {
+        id,
+        casterId,
+        casterName,
+        isLocal: true,
+        origin: originClone,
+        target: targetClone,
+        groundY: ctx.world.getVfxGroundY(targetClone.x, targetClone.z),
+        seed,
+      };
+    },
+    castRemote(params: AbilityCastParams): void {
+      if (abilityInstance) {
+        abilityInstance.castRemote(params);
+        return;
+      }
+      if (abilityPendingRemoteCasts.length < 6) {
+        abilityPendingRemoteCasts.push(params);
+      }
+      void ensureAbilitySystemLoaded();
+    },
+    update(dt: number, elapsed: number): void {
+      abilityInstance?.update(dt, elapsed);
+    },
+    getActiveCount(): number {
+      return abilityInstance ? abilityInstance.getActiveCount() : 0;
+    },
+    hasLocalActiveAbility(): boolean {
+      return abilityInstance ? abilityInstance.hasLocalActiveAbility() : false;
+    },
+    resetCooldowns(): void {
+      abilityInstance?.resetCooldowns();
+    },
+    dispose(): void {
+      abilityInstance?.dispose();
+    },
+  } as unknown as AbilitySystem;
+  ctx.abilitySystem = abilitySystemProxy;
 
-    let affected = 0;
-    if (query.shape === 'beam' && query.end) {
-      const absEnd = ctx.world.vfxLocalToWorldAbs(query.end);
-      const dirX = absEnd.wx - absCenter.wx;
-      const dirS = signedTrackDelta(absEnd.ws, absCenter.ws);
-      const length = Math.hypot(dirX, dirS);
-      if (length > 0.2) {
-        affected = ctx.traffic.applySkillToCarsAlongBeam(
-          absCenter.wx,
-          absCenter.ws,
-          dirX,
-          dirS,
-          length,
-          query.radius,
-          effect
+  const relicManagerProxy = {
+    setDamageNumbers(dn: DamageNumbers | null): void {
+      relicInstance?.setDamageNumbers(dn);
+    },
+    getUpgradeSystem() {
+      if (relicInstance) return relicInstance.getUpgradeSystem();
+      return {
+        rollChoices: () => {
+          void ensureRelicManagerLoaded();
+          return [];
+        },
+        applyUpgrade: () => {
+          void ensureRelicManagerLoaded();
+          return null;
+        },
+      };
+    },
+    getEnemySystem() {
+      return relicInstance?.getEnemySystem();
+    },
+    getModifiers(): AbilityUpgradeModifiers {
+      return relicInstance ? relicInstance.getModifiers() : { ...DEFAULT_UPGRADE_MODIFIERS };
+    },
+    isActive(): boolean {
+      return relicInstance ? relicInstance.isActive() : false;
+    },
+    getPhase() {
+      return relicInstance ? relicInstance.getPhase() : 'idle';
+    },
+    getRelicPosition(): THREE.Vector3 {
+      return relicInstance ? relicInstance.getRelicPosition() : IDLE_RELIC_POS;
+    },
+    start(
+      x: number,
+      z: number,
+      getGroundY: (vx: number, vz: number) => number,
+      opts?: { hostId: string; hostName: string; absPos: { wx: number; wy: number; ws: number } }
+    ): void {
+      if (relicInstance) {
+        relicInstance.start(x, z, getGroundY, opts);
+      } else {
+        void ensureRelicManagerLoaded().then((inst) => inst?.start(x, z, getGroundY, opts));
+      }
+    },
+    joinCoop(
+      runId: string,
+      hostId: string,
+      hostName: string,
+      x: number,
+      z: number,
+      getGroundY: (vx: number, vz: number) => number,
+      wave: number,
+      relicHp: number,
+      relicMaxHp: number
+    ): void {
+      if (relicInstance) {
+        relicInstance.joinCoop(
+          runId,
+          hostId,
+          hostName,
+          x,
+          z,
+          getGroundY,
+          wave,
+          relicHp,
+          relicMaxHp
+        );
+      } else {
+        void ensureRelicManagerLoaded().then((inst) =>
+          inst?.joinCoop(runId, hostId, hostName, x, z, getGroundY, wave, relicHp, relicMaxHp)
         );
       }
-    } else {
-      affected = ctx.traffic.applySkillToCarsInRadius(
-        absCenter.wx,
-        absCenter.ws,
-        query.radius,
-        effect
-      );
-    }
-
-    if (affected <= 0) return 0;
-
-    const nowMs = performance.now();
-    const isPullTick = query.kind === 'pull';
-    if (isPullTick && nowMs - ctx.state.lastSkillPullSparkMs < 140) {
-      return affected;
-    }
-    if (isPullTick) {
-      ctx.state.lastSkillPullSparkMs = nowMs;
-    }
-
-    const particles = ctx.world.getVfxContext().particles;
-    const primaryColor =
-      query.kind === 'freeze'
-        ? query.abilityId === 'voltaic_snare'
-          ? 0xc084fc
-          : 0x67e8f9
-        : query.kind === 'lift'
-          ? 0x4ade80
-          : query.kind === 'pull'
-            ? 0x818cf8
-            : 0xff8c24;
-    const altColor =
-      query.kind === 'freeze'
-        ? 0xe0f2fe
-        : query.kind === 'lift'
-          ? 0xfde047
-          : query.accentHex;
-
-    const cars = ctx.traffic.getCars();
-    const maxSparkCars = isPullTick ? 3 : 6;
-    let sparked = 0;
-    for (let i = 0; i < cars.length && sparked < maxSparkCars; i++) {
-      const car = cars[i];
-      const isAffectedCar =
-        query.kind === 'freeze'
-          ? (car.frozenTimer ?? 0) > 0.1
-          : query.kind === 'launch' || query.kind === 'lift'
-            ? (car.wreckedTimer ?? 0) > 0.1 || (car.y ?? 0) > 0.08
-            : true;
-      if (!isAffectedCar) continue;
-      roadToWorldAbs(car.s, car.x + car.bumpOffset, (car.y ?? 0) + 1.0, _trafficSkillAbsTmp);
-      const dx = _trafficSkillAbsTmp.wx - absCenter.wx;
-      const ds = signedTrackDelta(_trafficSkillAbsTmp.ws, absCenter.ws);
-      const maxCheckR = query.shape === 'beam' ? 42 : query.radius + 8;
-      if (dx * dx + ds * ds > maxCheckR * maxCheckR) continue;
-
-      ctx.world.worldAbsToVfxLocal(
-        _trafficSkillAbsTmp.wx,
-        _trafficSkillAbsTmp.wy,
-        _trafficSkillAbsTmp.ws,
-        _trafficSkillVfxTmp
-      );
-      particles.emitBurst('spark', _trafficSkillVfxTmp, isPullTick ? 7 : 16, {
-        color: primaryColor,
-        colorAlt: altColor,
-        speedMin: isPullTick ? 2.5 : 5.5,
-        speedMax: isPullTick ? 7.5 : 15.5,
-        upBias: query.kind === 'lift' ? 0.85 : 0.55,
-        spread: 0.65,
-        lifeMin: 0.22,
-        lifeMax: isPullTick ? 0.42 : 0.6,
-        sizeMin: 0.16,
-        sizeMax: 0.36,
-        gravity: query.kind === 'lift' ? -6 : -14,
-      });
-      sparked++;
-    }
-
-    if (query.kind === 'launch' && nowMs - ctx.state.lastSkillTrafficSfxMs >= 220) {
-      ctx.state.lastSkillTrafficSfxMs = nowMs;
-      ctx.audio.playExplosion();
-      ctx.world.triggerShake(Math.min(0.65, 0.26 + affected * 0.08), 0.24);
-    }
-    return affected;
-  };
-  ctx.abilitySystem = abilitySystem;
-
-  const relicManager = new RelicLastStandManager(
-    ctx.world.vfxWorldRoot as unknown as THREE.Scene,
-    {
-      onAwardCoins(amount: number) {
-        awardRelicCoins(amount);
-      },
-      onPlayerDamaged(amount: number, enemyPos: THREE.Vector3) {
-        if (!ctx.player.canTakeCombatHit()) return;
-        const pose = getLocalPoseForVfx();
-        const playerVfx = ctx.world.worldAbsToVfxLocal(
-          pose.wx,
-          pose.wy,
-          pose.ws,
-          _vfxOriginTmp
-        );
-        const dx = playerVfx.x - enemyPos.x;
-        const ds = enemyPos.z - playerVfx.z;
-        const impulse = 4.5 / (Math.hypot(dx, ds) || 1);
-        const before = ctx.player.state.hp;
-        const causedKo = ctx.player.applyExternalHit(
-          amount,
-          (dx < 0 ? -1 : 1) * 6.5,
-          false,
-          ctx.actions.canUseSoloCombatFeel()
-        );
-        ctx.actions.showLocalDamageDirection(dx, ds, causedKo || amount >= 22);
-        if (ctx.onFoot.state.active) {
-          ctx.onFoot.applyKnockback(dx * impulse, ds * impulse, causedKo ? 5.6 : 3.2);
-          ctx.world.triggerLocalHitReaction(causedKo || amount >= 22);
-        }
-        ctx.audio.playCombatImpact(0, combatImpactTier(amount, causedKo));
-        ctx.audio.playHurtVoice(causedKo, false, ctx.actions.getLocalVoiceAvatarIdx());
-        ctx.world.triggerShake(causedKo ? 0.55 : 0.26, causedKo ? 0.3 : 0.18);
-        ctx.damageNumbers.spawnPlayerHit(playerVfx, before - ctx.player.state.hp);
-      },
-      onPlayerHealed(amount: number, fullHeal?: boolean) {
-        const mods = ctx.relicManager.getModifiers();
-        const gMods = computeGarageModifiers(ctx.state.garageState);
-        ctx.player.setMaxHp(100 + gMods.maxHpBonus + mods.maxHpBonus);
-        const maxHp = ctx.player.getMaxHp();
-        const before = ctx.player.state.hp;
-        ctx.player.state.hp = fullHeal ? maxHp : Math.min(maxHp, ctx.player.state.hp + amount);
-        const gained = Math.max(0, Math.round(ctx.player.state.hp - before));
-        if (gained > 0) {
-          const pose = getLocalPoseForVfx();
-          const playerVfx = ctx.world.worldAbsToVfxLocal(
-            pose.wx,
-            pose.wy,
-            pose.ws,
-            _vfxOriginTmp
-          );
-          ctx.damageNumbers.spawnHeal(playerVfx, gained, fullHeal ? '圣物赐福' : '治疗');
-        }
-      },
-      onModifiersChanged(mods) {
-        syncUpgradeModifiersToControllers(mods);
-      },
-      onAnnouncement(payload) {
-        if (!/^(wave-clear|coop-clear|upgrade)-/.test(payload.key)) ctx.vfxHud.announce(payload);
-      },
-      onWaveClear(wave, coins) {
-        ctx.audio.playSkillSfx('relic_wave_clear');
-        ctx.vfxHud.showCombatNotice(
-          getLang() === 'zh'
-            ? `第 ${wave} 波肃清 · +${coins} 金币`
-            : `Wave ${wave} cleared · +${coins} coins`,
-          'trophy'
-        );
-        ctx.world
-          .getVfxContext()
-          .particles.emitBurst('spark', ctx.relicManager.getRelicPosition(), 22, {
-            color: 0xffdc8a,
-            colorAlt: 0xa7f3d0,
-            speedMin: 3,
-            speedMax: 9,
-            upBias: 0.7,
-            spread: 0.7,
-            lifeMin: 0.32,
-            lifeMax: 0.62,
-            sizeMin: 0.13,
-            sizeMax: 0.24,
-          });
-      },
-      onUpgradeSelected({ card }) {
-        if (!ctx.audio.playSkillSfx('relic_upgrade')) ctx.audio.playPickup();
-        const pose = getLocalPoseForVfx();
-        const at = ctx.world.worldAbsToVfxLocal(pose.wx, pose.wy + 0.35, pose.ws, _impactTmp);
-        ctx.world.getVfxContext().particles.emitBurst('spark', at, 16, {
-          color: 0x9ef0ef,
-          colorAlt: 0xffefb1,
-          speedMin: 2.5,
-          speedMax: 7,
-          upBias: 0.85,
-          spread: 0.52,
-          lifeMin: 0.3,
-          lifeMax: 0.55,
-          sizeMin: 0.11,
-          sizeMax: 0.21,
-        });
-        ctx.vfxHud.showCombatNotice(
-          getLang() === 'zh' ? `已强化：${card.titleZh}` : `Upgrade: ${card.titleEn}`,
-          card.icon
-        );
-      },
-      onEnemyDeathVfx(pos, archetype, isVolatile) {
-        if (isVolatile || archetype === 'elite') {
-          ctx.world.triggerExplosionGlslAtVfx(
-            pos,
-            isVolatile ? 0xff6b24 : 0xa855f7,
-            archetype === 'elite' ? 1.25 : 0.85
-          );
-          ctx.audio.playExplosion();
-        } else {
-          ctx.world.getVfxContext().particles.emitBurst('spark', pos, 14, {
-            color: 0xffd166,
-            colorAlt: 0xff5d22,
-            speedMin: 4,
-            speedMax: 12,
-            upBias: 0.55,
-            spread: 0.4,
-            lifeMin: 0.22,
-            lifeMax: 0.5,
-            sizeMin: 0.16,
-            sizeMax: 0.34,
-            gravity: -12,
-          });
-        }
-      },
-      onRelicDamagedVfx(pos, _amount, critical) {
-        ctx.world.triggerShake(critical ? 0.35 : 0.16, 0.18);
-        ctx.world.getVfxContext().particles.emitBurst('spark', pos, 12, {
-          color: 0x4cecff,
-          colorAlt: 0xff4d6d,
-          speedMin: 4,
-          speedMax: 11,
-          upBias: 0.5,
-          spread: 0.5,
-          lifeMin: 0.2,
-          lifeMax: 0.45,
-          sizeMin: 0.14,
-          sizeMax: 0.3,
-        });
-      },
-      onStateChange(snapshot: RelicStateSnapshot) {
-        ctx.vfxHud.syncRelicState(snapshot);
-      },
-      onCoopEmit(ev) {
-        ctx.mqtt.publishRelicEvent(ev);
-      },
     },
-    damageNumbers
-  );
-  ctx.relicManager = relicManager;
+    canUseSoloAssist(): boolean {
+      return relicInstance ? relicInstance.canUseSoloAssist() : false;
+    },
+    recordSoloPlayerKo(): void {
+      relicInstance?.recordSoloPlayerKo();
+    },
+    isCoopClient(): boolean {
+      return relicInstance ? relicInstance.isCoopClient() : false;
+    },
+    isCoopHost(): boolean {
+      return relicInstance ? relicInstance.isCoopHost() : false;
+    },
+    getCoopRunId(): string {
+      return relicInstance ? relicInstance.getCoopRunId() : '';
+    },
+    handleIncomingCoopEvent(
+      ev: RelicNetEvent,
+      getGroundY: (vx: number, vz: number) => number
+    ): void {
+      if (relicInstance) {
+        relicInstance.handleIncomingCoopEvent(ev, getGroundY);
+      }
+    },
+    retry(): void {
+      relicInstance?.retry();
+    },
+    stop(): void {
+      relicInstance?.stop();
+    },
+    forceUpgradePhase() {
+      return relicInstance ? relicInstance.forceUpgradePhase() : [];
+    },
+    selectUpgrade(id: string) {
+      return relicInstance ? relicInstance.selectUpgrade(id) : null;
+    },
+    applyAbilityHitZone(zone: AbilityHitZone): AbilityHitReport {
+      return relicInstance ? relicInstance.applyAbilityHitZone(zone) : EMPTY_HIT_REPORT;
+    },
+    hasWeaponTarget(pos: THREE.Vector3, radius: number): boolean {
+      return relicInstance ? relicInstance.hasWeaponTarget(pos, radius) : false;
+    },
+    applyWeaponOrItemHit(
+      pos: THREE.Vector3,
+      radius: number,
+      damage: number,
+      color?: string
+    ): AbilityHitReport {
+      return relicInstance
+        ? relicInstance.applyWeaponOrItemHit(pos, radius, damage, color)
+        : EMPTY_HIT_REPORT;
+    },
+    update(
+      dt: number,
+      elapsed: number,
+      playerPos: THREE.Vector3,
+      playerAlive: boolean,
+      getGroundY: (vx: number, vz: number) => number,
+      cameraPos?: THREE.Vector3
+    ): void {
+      if (!relicInstance) return;
+      relicInstance.update(dt, elapsed, playerPos, playerAlive, getGroundY, cameraPos);
+    },
+    getSnapshot(): RelicStateSnapshot {
+      return relicInstance ? relicInstance.getSnapshot() : makeIdleRelicSnapshot();
+    },
+    healRelic(amount: number): number {
+      return relicInstance ? relicInstance.healRelic(amount) : 0;
+    },
+    dispose(): void {
+      relicInstance?.dispose();
+    },
+  } as unknown as RelicLastStandManager;
+  ctx.relicManager = relicManagerProxy;
 
   const vfxHud = new VfxCombatHud(
     {
@@ -961,7 +1394,7 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
     ctx.hudContainer
   );
   ctx.vfxHud = vfxHud;
-  vfxHud.setSelectedAbility(abilitySystem.getSelectedAbility());
+  vfxHud.setSelectedAbility(ctx.abilitySystem.getSelectedAbility());
   vfxHud.setQuality(ctx.world.getVfxQuality());
   vfxHud.setSkillModeEnabled(ctx.state.skillModeEnabled);
   ctx.hud.setPerfToggleActive(vfxHud.isPerfVisible());

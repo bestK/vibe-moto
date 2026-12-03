@@ -1,3 +1,4 @@
+import './onboardingGuide.css';
 import { getLang, onLangChange, type Lang } from '../i18n';
 import { getPixelIconSvg, type PixelIconId } from './PixelIcons';
 
