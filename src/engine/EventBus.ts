@@ -53,7 +53,7 @@ export interface EngineEventMap {
     coinsAwarded: number;
   };
   'pursuit:outcome': {
-    outcome: 'escaped' | 'busted' | 'crashed';
+    outcome: 'escaped' | 'busted' | 'crashed' | 'downed';
   };
   'system:visibility': {
     hidden: boolean;

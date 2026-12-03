@@ -284,6 +284,10 @@ export function registerBuildCoordinator(ctx: GameContext): void {
     const hit = ctx.onFoot.state.aimHit;
     if (
       hit?.hitType !== 'block' ||
+      ctx.actions.findStreetPursuitCounter(
+        ctx.actions.getFootMeleeReach(weapon),
+        ctx.actions.getFootCounterAim()
+      ) ||
       (weapon !== 0 &&
         (ctx.actions.findFootMeleeTarget(weapon, true) ||
           ctx.relicManager?.hasWeaponTarget(

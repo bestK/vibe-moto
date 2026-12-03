@@ -242,7 +242,6 @@ export function initHudAndCoreModals(ctx: GameContext): void {
           ctx.onFoot.selectBlock(savedBlock);
         }
       }
-      ctx.actions.resetStreetPursuit();
       ctx.world.preloadOnFootVisual();
       const bikePose = ctx.player.parkForDismount();
       ctx.onFoot.dismountFromBike(
@@ -292,6 +291,7 @@ export function initHudAndCoreModals(ctx: GameContext): void {
       ctx.audio.playDismount(false);
       ctx.hud.showToast(far ? t('summonBikeToast') : t('mountToast'), 'gold', 'bike');
     }
+    ctx.actions.syncLocalOnFootToPlayerState();
     syncHudState();
     ctx.actions.saveCurrentSessionState();
   }

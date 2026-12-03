@@ -12,6 +12,22 @@ export function combatImpactTier(damage: number, finishing = false): CombatImpac
   return finishing ? 'finisher' : damage >= 38 ? 'heavy' : 'light';
 }
 
+export function footMeleeDistanceSq(
+  dx: number,
+  dy: number,
+  ds: number,
+  forwardDot: number,
+  reach: number
+): number {
+  if (Math.abs(dy) > 2.6) return Infinity;
+  const distSq = dx * dx + ds * ds;
+  if (distSq > reach * reach) return Infinity;
+  if (distSq > 1.7 * 1.7 && (forwardDot <= 0 || forwardDot * forwardDot < 0.0225 * distSq)) {
+    return Infinity;
+  }
+  return distSq;
+}
+
 /** A last sliver of HP is harder to lose, with one lethal grace per recovery. */
 export class SoloSurvival {
   private graceUsed = false;

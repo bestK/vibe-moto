@@ -95,6 +95,8 @@ export const ON_FOOT_SWING_SEC = 0.32;
 
 const WALK_SPEED = 6.4;
 const SPRINT_SPEED = 9.8;
+const POLICE_DRAG_DURATION = 0.12;
+const POLICE_DRAG_SPEED_MULT = 0.85;
 const JUMP_VEL = 9.2; // clears ground-aligned 1m voxel blocks + sloped road plinths (~1.76m peak)
 const GRAVITY = 24.0;
 const GROUND_ACCEL = 48.0; // m/s² crisp Zelda-style ground acceleration
@@ -184,6 +186,7 @@ export class OnFootController {
   private knockbackTimer = 0;
   private knockStunTimer = 0;
   private carHitInvulnTimer = 0;
+  private policeDragTimer = 0;
   private peakFallSpeed = 0;
   private speedMultiplier = 1.0;
   private wandSlowTimer = 0;
@@ -859,6 +862,7 @@ export class OnFootController {
     this.knockbackTimer = 0;
     this.knockStunTimer = 0;
     this.carHitInvulnTimer = 0;
+    this.clearPoliceDrag();
     st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
     this.resetStanceState();
@@ -875,6 +879,7 @@ export class OnFootController {
     this.knockbackTimer = 0;
     this.knockStunTimer = 0;
     this.carHitInvulnTimer = 0;
+    this.clearPoliceDrag();
     st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
     this.resetStanceState();
@@ -968,6 +973,7 @@ export class OnFootController {
     this.knockbackTimer = 0;
     this.knockStunTimer = 0;
     this.carHitInvulnTimer = 0;
+    this.clearPoliceDrag();
     st.knockStunTimer = 0;
     this.peakFallSpeed = 0;
     this.resetStanceState();
@@ -999,6 +1005,16 @@ export class OnFootController {
     if (this.wandCollapseTimer > 0) return;
     this.state.swingUsesPalmFan = usesPalmFan;
     this.state.swingTimer = ON_FOOT_SWING_SEC;
+  }
+
+  applyPoliceDrag(): boolean {
+    if (!this.state.active) return false;
+    this.policeDragTimer = POLICE_DRAG_DURATION;
+    return true;
+  }
+
+  clearPoliceDrag(): void {
+    this.policeDragTimer = 0;
   }
 
   /**
@@ -1217,6 +1233,8 @@ export class OnFootController {
     if (this.carHitInvulnTimer > 0) {
       this.carHitInvulnTimer = Math.max(0, this.carHitInvulnTimer - step);
     }
+    const policeSpeedMul = this.policeDragTimer > 0 ? POLICE_DRAG_SPEED_MULT : 1;
+    this.policeDragTimer = Math.max(0, this.policeDragTimer - step);
     st.knockStunTimer = this.knockStunTimer;
 
     this.stepWandTimers(step);
@@ -1279,7 +1297,7 @@ export class OnFootController {
     const effWalkSpeed = effBaseWalkSpeed * stanceSpeedMul;
     const effSprintSpeed = SPRINT_SPEED * spdMul;
     const wantsSprint = !controlsLocked && input.sprint && st.stance === 'stand';
-    const maxSpd = wantsSprint ? effSprintSpeed : effWalkSpeed;
+    const maxSpd = (wantsSprint ? effSprintSpeed : effWalkSpeed) * policeSpeedMul;
     const inKnockback = this.knockbackTimer > 0;
     const hasMoveInput = !controlsLocked && moveLen >= 0.02;
     const targetVx = hasMoveInput ? moveX * maxSpd : 0;

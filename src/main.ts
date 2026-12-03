@@ -673,17 +673,26 @@ ctx.systems.register({
     );
     const outcome = ctx.streetPursuit.update(dt, ctx.player.state);
     if (ctx.streetPursuit.dragDirection) {
-      ctx.player.applyPoliceDrag(dt * 0.48, ctx.streetPursuit.dragDirection * 4.5);
+      ctx.actions.applyLocalPoliceDrag(dt * 0.48, ctx.streetPursuit.dragDirection * 4.5);
     }
     if (outcome === 'escaped') {
       ctx.audio.playLapComplete();
       ctx.hud.showToast(t('pursuitEscaped'), 'cyan', 'item_police');
       ctx.events.emit('pursuit:outcome', { outcome: 'escaped' });
     } else if (outcome) {
-      if (outcome === 'busted') ctx.player.state.speed = Math.min(ctx.player.state.speed, 11);
+      if (outcome === 'busted' && !ctx.onFoot.state.active) {
+        ctx.player.state.speed = Math.min(ctx.player.state.speed, 11);
+      }
+      ctx.onFoot.clearPoliceDrag();
       ctx.items.clearPoliceCounterTargets();
       ctx.hud.showToast(
-        t(outcome === 'busted' ? 'pursuitBusted' : 'pursuitCrash'),
+        t(
+          outcome === 'busted'
+            ? 'pursuitBusted'
+            : outcome === 'downed'
+              ? 'pursuitDowned'
+              : 'pursuitCrash'
+        ),
         'red',
         'item_police'
       );
@@ -1029,9 +1038,18 @@ ctx.systems.register({
       }
     }
 
+    const pursuitWeapon = ctx.player.state.weapon;
+    const counterHint = ctx.onFoot.state.active
+      ? ctx.actions.findStreetPursuitCounter(
+          ctx.actions.getFootMeleeReach(pursuitWeapon),
+          ctx.actions.getFootCounterAim()
+        )
+        ? 'foot'
+        : 0
+      : ctx.actions.getStreetPursuitCounterSide(WEAPONS[pursuitWeapon].reach);
     ctx.hud.setStreetPursuit(
       ctx.streetPursuit.stars,
-      ctx.actions.getStreetPursuitCounterSide(WEAPONS[ctx.player.state.weapon].reach),
+      counterHint,
       ctx.streetPursuit.nearestM,
       ctx.streetPursuit.escapeProgress,
       ctx.streetPursuit.catchProgress

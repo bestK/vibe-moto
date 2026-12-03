@@ -10,7 +10,7 @@ const vite = await createServer({
   appType: 'custom',
 });
 after(() => vite.close());
-const [{ ItemSystem }, { PlayerPhysics }, { StreetPursuit }, { signedTrackDelta, wrapTrackS }] = await Promise.all([
+const [{ ItemSystem }, { PlayerPhysics }, { StreetPursuit }, { openWorldGroundY, roadX, signedTrackDelta, wrapTrackS }] = await Promise.all([
   vite.ssrLoadModule('/src/game/ItemSystem.ts'),
   vite.ssrLoadModule('/src/game/PlayerPhysics.ts'),
   vite.ssrLoadModule('/src/gameplay/StreetPursuit.ts'),
@@ -104,9 +104,6 @@ test('only a successful same-vehicle intercept opens a melee counter, including 
   local.y = 1.8;
   assert.equal(items.counterPolice(local, FIST_REACH, 2), null, 'too high');
   local.y = 0;
-  local.freeRoam = true;
-  assert.equal(items.counterPolice(local, FIST_REACH, 2), null, 'off the highway');
-  local.freeRoam = false;
   const hit = items.counterPolice(local, FIST_REACH, 2);
   assert.ok(hit && hit.s < 4, 'a wrapped car can be hit across s=2400');
   assert.equal(items.counterPolice(local, FIST_REACH, 2), null, 'the same car cannot count twice');
@@ -155,7 +152,7 @@ test('automatic side selection and the normal active swing permit at most one po
   const pcb = {
     onAttackSwing: noop, onHitLanded: noop, onBoostPad: noop, onNearMiss: noop,
     onCrash: noop, onParticles: noop,
-    onHighwayMeleeContact(side, _weapon, reach) {
+    onPatrolMeleeContact(side, _weapon, reach) {
       if (!items.counterPolice(local, reach, side)) return false;
       landed++;
       pursuit.registerCounter(local);
@@ -221,7 +218,43 @@ test('continuous boxing can bust the rider; crashes and cancellation clear the c
   rider.crashed = false;
   pursuit.registerCounter(rider);
   rider.onFoot = true;
-  assert.equal(pursuit.update(STEP, rider), null);
+  assert.equal(pursuit.update(STEP, rider), null, 'dismounting preserves wanted stars');
+  assert.equal(pursuit.stars, 1);
+  rider.hp = 0;
+  assert.equal(pursuit.update(STEP, rider), 'downed', 'zero HP on foot ends the chase as downed');
   assert.equal(pursuit.stars, 0);
   assert.ok(pursuit.patrols.every((car) => !car.active));
+});
+
+test('on-foot and free-roam police counters respect facing aim and clear line of sight', () => {
+  const player = riderAt(120, 0, 0);
+  const local = player.state;
+  const items = new ItemSystem();
+  const pursuit = new StreetPursuit();
+  const cb = itemCallbacks(player);
+
+  const wx = roadX(120);
+  const wy = openWorldGroundY(wx, 120);
+  local.onFoot = true;
+  local.hp = 100;
+  local.footWx = wx;
+  local.footWy = wy;
+  local.footWs = 120;
+  local.heading = 0;
+  spawnItemCop(items, player, cb, { s: 122.4, x: 0 });
+  // Trigger boxing while on foot
+  items.update(STEP, local, [], [local], {
+    ...cb,
+    onLocalPoliceDrag: () => true,
+  });
+
+  const facingAway = { wx, wy, ws: 120, yaw: Math.PI };
+  const blocked = { wx, wy, ws: 120, yaw: 0, clearPath: () => false };
+  const clear = { wx, wy, ws: 120, yaw: 0, clearPath: () => true };
+  assert.equal(items.findPoliceCounter(local, 3.6, 0, facingAway), null, 'facing away cannot counter');
+  assert.equal(items.findPoliceCounter(local, 3.6, 0, blocked), null, 'blocked line of sight cannot counter');
+  const countered = items.counterPolice(local, 3.6, 0, clear);
+  assert.ok(countered, 'facing cruiser with clear path counters cleanly');
+  pursuit.registerCounter(local);
+  assert.equal(pursuit.stars, 1);
 });

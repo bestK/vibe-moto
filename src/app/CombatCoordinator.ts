@@ -4,6 +4,7 @@ import type { AnimalCallbacks, AnimalSpecies } from '../game/AnimalSystem';
 import {
   SOLO_MELEE_REACH_BONUS,
   combatImpactTier,
+  footMeleeDistanceSq,
   type CombatImpactTier,
 } from '../game/CombatFeel';
 import { type ItemCallbacks, getRiderWorldPos } from '../game/ItemSystem';
@@ -26,7 +27,12 @@ import {
   WEAPONS,
   type WeaponType,
 } from '../game/types';
-import type { CounterSide } from '../gameplay/StreetPursuit';
+import {
+  patrolCounterSide,
+  type CounterSide,
+  type FootCounterAim,
+  type PatrolVisual,
+} from '../gameplay/StreetPursuit';
 import { getLang, itemName, t } from '../i18n';
 import type { PackSpawnTarget } from '../net/MqttSync';
 import type { BroadcastAccent } from '../ui/Hud';
@@ -57,6 +63,7 @@ export function registerCombatCoordinator(ctx: GameContext): void {
 
   function resetStreetPursuit(): void {
     ctx.streetPursuit.reset();
+    ctx.onFoot.clearPoliceDrag();
     ctx.items.clearPoliceCounterTargets();
     ctx.hud?.setStreetPursuit(0, 0, null, 0, 0);
   }
@@ -87,12 +94,18 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     ctx.hud.showToast(t('packSpawn', { name: target.targetName }), 'cyan', 'bolt');
   }
 
-  function getStreetPursuitCounterSide(reach: number): CounterSide {
-    if (ctx.relicManager?.isActive() || ctx.actions.isUiBlockingGameplay()) return 0;
+  function findStreetPursuitCounter(reach: number, footAim?: FootCounterAim): PatrolVisual | null {
+    if (ctx.relicManager?.isActive() || ctx.actions.isUiBlockingGameplay()) return null;
     const rider = ctx.player.state;
-    const car =
-      ctx.items.findPoliceCounter(rider, reach) ?? ctx.streetPursuit.findCounter(rider, reach);
-    return car ? (car.x < rider.x ? 1 : 2) : 0;
+    return (
+      ctx.items.findPoliceCounter(rider, reach, 0, footAim) ??
+      ctx.streetPursuit.findCounter(rider, reach, 0, footAim)
+    );
+  }
+
+  function getStreetPursuitCounterSide(reach: number): CounterSide {
+    const car = findStreetPursuitCounter(reach);
+    return car ? patrolCounterSide(ctx.player.state, car) : 0;
   }
 
   function applyLocalWandHit(knockX = 0) {
@@ -296,12 +309,33 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     showLocalDamageDirection(p.wx - wx, signedTrackDelta(p.ws, ws), strong);
   }
 
+  function getFootMeleeReach(weapon: WeaponType): number {
+    return WEAPONS[weapon].reach + (weapon === 7 ? 0.5 : 1.1);
+  }
+
+  function clearFootCounterPath(wx: number, wy: number, ws: number): boolean {
+    if (!ctx.voxels.getBlockCount()) return true;
+    const st = ctx.onFoot.state;
+    const dx = wx - st.wx;
+    const dy = wy - st.wy;
+    const ds = signedTrackDelta(ws, st.ws);
+    return (
+      ctx.voxels.raycast(st.wx, st.wy + 0.9, st.ws, dx, dy, ds, Math.hypot(dx, dy, ds))
+        ?.hitType !== 'block'
+    );
+  }
+
+  function getFootCounterAim(): FootCounterAim {
+    const { wx, wy, ws, yaw } = ctx.onFoot.state;
+    return { wx, wy, ws, yaw, clearPath: clearFootCounterPath };
+  }
+
   function findFootMeleeTarget(
     weapon: WeaponType,
     includeProtected = false
   ): RiderRenderState | null {
     const st = ctx.onFoot.state;
-    const reach = WEAPONS[weapon].reach + (weapon === 7 ? 0.5 : 1.1);
+    const reach = getFootMeleeReach(weapon);
     const solo = canUseSoloCombatFeel();
     const fx = -Math.sin(st.yaw);
     const fs = Math.cos(st.yaw);
@@ -319,11 +353,10 @@ export function registerCombatCoordinator(ctx: GameContext): void {
       const tp = getRiderWorldPos(target);
       const dx = tp.wx - st.wx;
       const ds = signedTrackDelta(tp.ws, st.ws);
-      const dist = Math.hypot(dx, ds);
       const bonus = solo && target.isBot ? SOLO_MELEE_REACH_BONUS : 0;
-      if (dist > reach + bonus || dist > bestDist || Math.abs(tp.wy - st.wy) > 2.6) continue;
-      if (dist > 1.7 && (dx * fx + ds * fs) / dist < 0.15) continue;
-      bestDist = dist;
+      const distance = footMeleeDistanceSq(dx, tp.wy - st.wy, ds, dx * fx + ds * fs, reach + bonus);
+      if (!Number.isFinite(distance) || distance > bestDist) continue;
+      bestDist = distance;
       bestTarget = target;
     }
     return bestTarget;
@@ -367,7 +400,16 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     }
     if (st.footMeleeContact > 0) {
       st.footMeleeContact = Math.max(0, st.footMeleeContact - dt);
-      if (st.footMeleeContact === 0 && st.footMeleeWeapon === ctx.player.state.weapon) {
+      if (
+        st.footMeleeContact === 0 &&
+        st.footMeleeWeapon === ctx.player.state.weapon &&
+        !counterStreetPursuit(
+          st.footMeleeWeapon,
+          getFootMeleeReach(st.footMeleeWeapon),
+          0,
+          getFootCounterAim()
+        )
+      ) {
         const spec = WEAPONS[st.footMeleeWeapon];
         const target = findFootMeleeTarget(st.footMeleeWeapon);
         if (target) {
@@ -638,7 +680,7 @@ export function registerCombatCoordinator(ctx: GameContext): void {
       }
     },
     onLocalPoliceDrag(dt, shoveX) {
-      return ctx.player.applyPoliceDrag(dt, shoveX);
+      return applyLocalPoliceDrag(dt, shoveX);
     },
     onLocalActivateTurbo(duration) {
       ctx.player.activateTurboShield(duration);
@@ -709,6 +751,51 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     },
   };
 
+  function applyLocalPoliceDrag(dt: number, shoveX: number): boolean {
+    if (!ctx.onFoot.state.active) return ctx.player.applyPoliceDrag(dt, shoveX);
+    if (
+      ctx.relicManager?.isActive() ||
+      ctx.player.state.hp <= 0 ||
+      ctx.player.state.turboShieldTimer > 0
+    ) {
+      return false;
+    }
+    return ctx.onFoot.applyPoliceDrag();
+  }
+
+  function counterStreetPursuit(
+    weapon: WeaponType,
+    reach: number,
+    side: CounterSide,
+    footAim?: FootCounterAim
+  ): boolean {
+    if (ctx.relicManager?.isActive() || ctx.actions.isUiBlockingGameplay()) return false;
+    const rider = ctx.player.state;
+    const car =
+      ctx.items.counterPolice(rider, reach, side, footAim) ??
+      ctx.streetPursuit.counterPatrol(rider, reach, side, footAim);
+    if (!car) return false;
+
+    ctx.streetPursuit.registerCounter(rider);
+    rider.nitro = Math.min(100, rider.nitro + 18);
+    const impactX = roadX(car.s) + car.x;
+    const impactY = openWorldGroundY(impactX, car.s) + 1;
+    if (rider.onFoot) {
+      ctx.onFoot.clearPoliceDrag();
+    } else if (!rider.freeRoam) {
+      spawnParticlePreset('spark', car.s, car.x, 1.0, rider.speed * 0.4);
+      spawnParticlePreset('smoke', car.s, car.x, 0.8, rider.speed * 0.3);
+    }
+    playLandedImpact(
+      weapon,
+      combatImpactTier(WEAPONS[weapon].damage),
+      ctx.world.worldAbsToVfxLocal(impactX, impactY, car.s, combatImpactPos)
+    );
+    ctx.audio.playSiren();
+    ctx.hud.showToast(t('pursuitCounterHit'), 'gold', 'item_police');
+    return true;
+  }
+
   const playerCallbacks: PlayerCallbacks = {
     onAttackSwing(_side: 1 | 2, weapon: WeaponType) {
       playMeleeWindup(weapon);
@@ -737,27 +824,8 @@ export function registerCombatCoordinator(ctx: GameContext): void {
         if (hits > 0) ctx.player.state.nitro = Math.min(100, ctx.player.state.nitro + 8 * hits);
       }
     },
-    onHighwayMeleeContact(side, weapon, reach) {
-      if (ctx.relicManager?.isActive() || ctx.actions.isUiBlockingGameplay()) return false;
-      const rider = ctx.player.state;
-      const car =
-        ctx.items.counterPolice(rider, reach, side) ??
-        ctx.streetPursuit.counterPatrol(rider, reach, side);
-      if (!car) return false;
-
-      ctx.streetPursuit.registerCounter(rider);
-      rider.nitro = Math.min(100, rider.nitro + 18);
-      spawnParticlePreset('spark', car.s, car.x, 1.0, rider.speed * 0.4);
-      spawnParticlePreset('smoke', car.s, car.x, 0.8, rider.speed * 0.3);
-      const pose = roadToWorldAbs(car.s, car.x, 1.0, absTmp);
-      playLandedImpact(
-        weapon,
-        combatImpactTier(WEAPONS[weapon].damage),
-        ctx.world.worldAbsToVfxLocal(pose.wx, pose.wy, pose.ws, combatImpactPos)
-      );
-      ctx.audio.playSiren();
-      ctx.hud.showToast(t('pursuitCounterHit'), 'gold', 'item_police');
-      return true;
+    onPatrolMeleeContact(side, weapon, reach) {
+      return counterStreetPursuit(weapon, reach, side);
     },
     onHitLanded(
       target: RiderRenderState,
@@ -1168,7 +1236,11 @@ export function registerCombatCoordinator(ctx: GameContext): void {
   ctx.actions.resetCombatFlow = resetCombatFlow;
   ctx.actions.resetStreetPursuit = resetStreetPursuit;
   ctx.actions.spawnPackWarpFx = spawnPackWarpFx;
+  ctx.actions.findStreetPursuitCounter = findStreetPursuitCounter;
   ctx.actions.getStreetPursuitCounterSide = getStreetPursuitCounterSide;
+  ctx.actions.getFootMeleeReach = getFootMeleeReach;
+  ctx.actions.getFootCounterAim = getFootCounterAim;
+  ctx.actions.applyLocalPoliceDrag = applyLocalPoliceDrag;
   ctx.actions.applyLocalWandHit = applyLocalWandHit;
   ctx.actions.stashCurrentHeldItem = stashCurrentHeldItem;
   ctx.actions.fireBagItem = fireBagItem;

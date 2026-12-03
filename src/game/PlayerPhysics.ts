@@ -58,7 +58,7 @@ export type ParticleKind = 'spark' | 'smoke' | 'dust' | 'nitro' | 'crash' | 'wat
 export interface PlayerCallbacks {
   onAttackSwing(side: 1 | 2, weapon: WeaponType): void;
   onMeleeContact?(side: 1 | 2, weapon: WeaponType): void;
-  onHighwayMeleeContact?(side: 1 | 2, weapon: WeaponType, reach: number): boolean;
+  onPatrolMeleeContact?(side: 1 | 2, weapon: WeaponType, reach: number): boolean;
   onHitLanded(
     target: RiderRenderState,
     dmg: number,
@@ -234,7 +234,7 @@ export class PlayerPhysics {
     name: string,
     colorIdx: number,
     avatarIdx = 0,
-    private readonly pickHighwayCounterSide?: (reach: number) => 0 | 1 | 2
+    private readonly pickPatrolCounterSide?: (reach: number) => 0 | 1 | 2
   ) {
     this.state = {
       id,
@@ -835,7 +835,7 @@ export class PlayerPhysics {
 
     const spec = WEAPONS[st.weapon];
     let chosenSide = side;
-    if (!chosenSide && !st.freeRoam) chosenSide = this.pickHighwayCounterSide?.(spec.reach) ?? 0;
+    if (!chosenSide) chosenSide = this.pickPatrolCounterSide?.(spec.reach) ?? 0;
     if (!chosenSide) {
       // Auto-pick nearest live rider on left or right if there's no counter target.
       let bestDistSq = Infinity;
@@ -1692,7 +1692,7 @@ export class PlayerPhysics {
         const side = st.attackSide;
         if (inWindup) cb.onMeleeContact?.(side, st.weapon);
         const knockDir = side === 1 ? -1 : 1;
-        if (!this.hitPatrolThisSwing && cb.onHighwayMeleeContact?.(side, st.weapon, spec.reach)) {
+        if (!this.hitPatrolThisSwing && cb.onPatrolMeleeContact?.(side, st.weapon, spec.reach)) {
           this.hitPatrolThisSwing = true;
         }
 
@@ -3162,6 +3162,9 @@ export class PlayerPhysics {
       if (st.attackPhase >= 0.3 && st.attackPhase <= 0.68) {
         const side = st.attackSide;
         if (inWindup) cb.onMeleeContact?.(side, st.weapon);
+        if (!this.hitPatrolThisSwing && cb.onPatrolMeleeContact?.(side, st.weapon, spec.reach)) {
+          this.hitPatrolThisSwing = true;
+        }
         const knockDir = side === 1 ? -1 : 1;
         const rightX = Math.cos(this.freeYaw);
         const rightS = Math.sin(this.freeYaw);

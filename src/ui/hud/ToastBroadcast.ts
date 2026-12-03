@@ -520,13 +520,13 @@ export class ToastBroadcast {
 
   setStreetPursuit(
     stars: number,
-    counterSide: 0 | 1 | 2,
+    counterHint: 0 | 1 | 2 | 'foot',
     nearestM: number | null,
     escapeProgress: number,
     catchProgress: number
   ): void {
     const panel = this.streetPursuitEl;
-    if (!stars && !counterSide) {
+    if (!stars && !counterHint) {
       if (this.streetPursuitKey) {
         panel.classList.add('is-hidden');
         panel.dataset.stars = '0';
@@ -540,12 +540,12 @@ export class ToastBroadcast {
     const distance = nearestM === null ? null : Math.round(nearestM / 2) * 2;
     const escapePct = Math.ceil(escapeProgress * 20) * 5;
     const catchPct = Math.ceil(catchProgress * 20) * 5;
-    const key = `${getLang()}:${touch}:${stars}:${counterSide}:${distance}:${escapePct}:${catchPct}`;
+    const key = `${getLang()}:${touch}:${stars}:${counterHint}:${distance}:${escapePct}:${catchPct}`;
     if (key === this.streetPursuitKey) return;
     this.streetPursuitKey = key;
 
     panel.dataset.stars = String(stars);
-    panel.dataset.counterSide = String(counterSide);
+    panel.dataset.counterSide = String(counterHint);
     panel.dataset.pressure = catchPct ? 'catch' : escapePct ? 'escape' : 'none';
     this.streetPursuitStarsEl.setAttribute('aria-label', t('pursuitWanted', { stars }));
     const progress = catchPct
@@ -560,11 +560,13 @@ export class ToastBroadcast {
         : range
       : t('pursuitIntercept');
     this.streetPursuitCounterEl.textContent =
-      counterSide === 1
-        ? t(touch ? 'pursuitCounterLeftTouch' : 'pursuitCounterLeft')
-        : counterSide === 2
-          ? t(touch ? 'pursuitCounterRightTouch' : 'pursuitCounterRight')
-          : '';
+      counterHint === 'foot'
+        ? t(touch ? 'pursuitCounterFootTouch' : 'pursuitCounterFoot')
+        : counterHint === 1
+          ? t(touch ? 'pursuitCounterLeftTouch' : 'pursuitCounterLeft')
+          : counterHint === 2
+            ? t(touch ? 'pursuitCounterRightTouch' : 'pursuitCounterRight')
+            : '';
     panel.classList.remove('is-hidden');
   }
 

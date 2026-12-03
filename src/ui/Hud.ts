@@ -1183,12 +1183,12 @@ export class Hud {
 
   setStreetPursuit(
     stars: number,
-    counterSide: 0 | 1 | 2,
+    counterHint: 0 | 1 | 2 | 'foot',
     nearestM: number | null,
     escapeProgress: number,
     catchProgress: number
   ): void {
-    this.toastBroadcast.setStreetPursuit(stars, counterSide, nearestM, escapeProgress, catchProgress);
+    this.toastBroadcast.setStreetPursuit(stars, counterHint, nearestM, escapeProgress, catchProgress);
   }
 
   flashTapAttack(side: 'left' | 'right'): void {

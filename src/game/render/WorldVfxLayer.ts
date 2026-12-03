@@ -1109,7 +1109,7 @@ export class WorldVfxLayer {
       if (!cop.active) continue;
       const ds = signedTrackDelta(cop.s, originS);
       if (ds < -35 || ds > 290) continue;
-      placeItemOnSurface(cop.s, cop.x, 0, originS, originX, originY, pos, this._q, f);
+      placeItemOnSurface(cop.s, cop.x, 0, originS, originX, originY, pos, this._q, f, cop.yaw);
       this._scale.set(1, 1, 1);
       this._m4.compose(pos, this._q, this._scale);
       this.interceptorInst.setMatrixAt(copC++, this._m4);

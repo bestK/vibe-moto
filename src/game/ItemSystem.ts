@@ -5,6 +5,7 @@ import {
   ROAD_HALF_WIDTH,
   hash1,
   openWorldGroundY,
+  roadForwardYaw,
   roadX,
   roadY,
   signedTrackDelta,
@@ -22,10 +23,15 @@ import {
 } from './types';
 import type { CarItemEffectKind } from './TrafficSystem';
 import {
-  canCounterOnHighway,
+  canCounterPolice,
+  FOOT_POLICE_BOX_RADIUS,
+  FOOT_POLICE_GAP,
+  footPatrolVelocity,
   patrolMeleeDistanceSq,
   type CounterSide,
+  type FootCounterAim,
   type PatrolPose,
+  type PatrolVisual,
 } from '../gameplay/StreetPursuit';
 
 export interface RoadCrateVisual {
@@ -79,14 +85,11 @@ export interface BombVisual {
   maxFuse: number;
 }
 
-export interface InterceptorVisual {
-  active: boolean;
+export interface InterceptorVisual extends PatrolVisual {
   ownerId: string;
   ownerName: string;
   isBotOwner: boolean;
   targetId: string | null;
-  s: number;
-  x: number;
   speed: number;
   life: number;
   sirenTimer: number;
@@ -482,13 +485,18 @@ export class ItemSystem {
     for (const cop of this.interceptors) cop.hasInterceptedLocal = false;
   }
 
-  findPoliceCounter(local: RiderRenderState, reach: number, side: CounterSide = 0): InterceptorVisual | null {
-    if (!canCounterOnHighway(local)) return null;
+  findPoliceCounter(
+    local: RiderRenderState,
+    reach: number,
+    side: CounterSide = 0,
+    footAim?: FootCounterAim
+  ): InterceptorVisual | null {
+    if (!canCounterPolice(local)) return null;
     let best: InterceptorVisual | null = null;
     let bestDistance = Infinity;
     for (const cop of this.interceptors) {
       if (!cop.active || !cop.hasInterceptedLocal || cop.targetId !== local.id || cop.ownerId === local.id) continue;
-      const distance = patrolMeleeDistanceSq(local, cop, reach, side);
+      const distance = patrolMeleeDistanceSq(local, cop, reach, side, footAim);
       if (distance < bestDistance) {
         bestDistance = distance;
         best = cop;
@@ -497,8 +505,13 @@ export class ItemSystem {
     return best;
   }
 
-  counterPolice(local: RiderRenderState, reach: number, side: 1 | 2): PatrolPose | null {
-    const cop = this.findPoliceCounter(local, reach, side);
+  counterPolice(
+    local: RiderRenderState,
+    reach: number,
+    side: CounterSide,
+    footAim?: FootCounterAim
+  ): PatrolPose | null {
+    const cop = this.findPoliceCounter(local, reach, side, footAim);
     if (cop) cop.active = false;
     return cop;
   }
@@ -1917,32 +1930,55 @@ export class ItemSystem {
       if (target && !target.crashed) {
         const tp = getRiderWorldPos(target);
         const tRelX = tp.wx - roadX(tp.ws);
-        const targetOffTrack = isRiderOffTrack(target);
 
-        // Pull up alongside/slightly ahead to box target (works on highway AND open world/on-foot)
-        const errS = signedTrackDelta(tp.ws + (targetOffTrack ? 0.5 : 1.8), cop.s);
-        cop.speed = targetOffTrack
-          ? clamp(target.speed + errS * 2.8, -24, 62)
-          : clamp(target.speed + errS * 2.8, 22, 86);
-        cop.s += cop.speed * dt;
+        if (target.onFoot) {
+          const copWx = roadX(cop.s) + cop.x;
+          const { vx, vs } = footPatrolVelocity(target, copWx, cop.s, FOOT_POLICE_GAP);
+          const scale = Math.min(1, 16 / (Math.hypot(vx, vs) || 1));
+          cop.speed = vs * scale;
+          cop.s += cop.speed * dt;
+          cop.x = copWx + vx * scale * dt - roadX(cop.s);
+          if (Math.abs(vx) + Math.abs(vs) > 0.1) cop.yaw = Math.atan2(-vx, vs);
+        } else if (target.freeRoam) {
+          // Keep alongside a roaming bike even when it rides across or against the highway.
+          const yaw = target.heading ?? roadForwardYaw(tp.ws);
+          const sin = Math.sin(yaw);
+          const cos = Math.cos(yaw);
+          const copWx = roadX(cop.s) + cop.x;
+          const dx = copWx - tp.wx;
+          const ds = signedTrackDelta(cop.s, tp.ws);
+          const sideOffset = dx * cos + ds * sin >= 0 ? 1.85 : -1.85;
+          const vx = -sin * target.speed + (cos * sideOffset - sin * 0.5 - dx) * 5;
+          const vs = cos * target.speed + (sin * sideOffset + cos * 0.5 - ds) * 2.8;
+          const scale = Math.min(1, 62 / (Math.hypot(vx, vs) || 1));
+          cop.speed = vs * scale;
+          cop.s += cop.speed * dt;
+          cop.x = copWx + vx * scale * dt - roadX(cop.s);
+          if (Math.abs(vx) + Math.abs(vs) > 0.1) cop.yaw = Math.atan2(-vx, vs);
+        } else {
+          cop.yaw = undefined;
+          const errS = signedTrackDelta(tp.ws + 1.8, cop.s);
+          cop.speed = clamp(target.speed + errS * 2.8, 22, 86);
+          cop.s += cop.speed * dt;
 
-        const copWxBefore = roadX(cop.s) + cop.x;
-        const sideOffset = copWxBefore >= tp.wx ? 1.85 : -1.85;
-        const desiredX = targetOffTrack
-          ? tRelX + sideOffset
-          : clamp(tRelX + sideOffset, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
-        const maxLatRate = targetOffTrack ? 18 : 10;
-        cop.x += clamp((desiredX - cop.x) * 5.0, -maxLatRate, maxLatRate) * dt;
+          const sideOffset = roadX(cop.s) + cop.x >= tp.wx ? 1.85 : -1.85;
+          const desiredX = clamp(tRelX + sideOffset, -ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH - 1.2);
+          cop.x += clamp((desiredX - cop.x) * 5.0, -10, 10) * dt;
+        }
 
         const copWx = roadX(cop.s) + cop.x;
-        const boxing =
-          Math.abs(signedTrackDelta(cop.s, tp.ws)) < 6.0 && Math.abs(copWx - tp.wx) < 3.6;
+        const ds = signedTrackDelta(cop.s, tp.ws);
+        const dx = copWx - tp.wx;
+        const boxing = target.onFoot
+          ? dx * dx + ds * ds < FOOT_POLICE_BOX_RADIUS ** 2 &&
+            Math.abs(tp.wy - openWorldGroundY(copWx, cop.s)) <= 1.5
+          : Math.abs(ds) < 6.0 && Math.abs(dx) < 3.6;
         if (boxing) {
           const shoveX = tp.wx >= copWx ? 7.5 : -7.5;
           if (target.id === local.id) {
             const scale = cop.isBotOwner ? 0.65 : 1.0;
             const applied = cb.onLocalPoliceDrag(dt * scale, shoveX * scale);
-            if (applied && cop.ownerId !== local.id && canCounterOnHighway(local)) {
+            if (applied && cop.ownerId !== local.id && canCounterPolice(local)) {
               cop.hasInterceptedLocal = true;
             }
           } else if (cop.ownerId === local.id) {
@@ -1957,6 +1993,7 @@ export class ItemSystem {
           }
         }
       } else {
+        cop.yaw = undefined;
         cop.s += cop.speed * dt;
       }
 
@@ -2374,6 +2411,7 @@ export class ItemSystem {
         cop.targetId = targetId;
         cop.s = s;
         cop.x = x;
+        cop.yaw = undefined;
         cop.speed = 62;
         cop.life = isBotOwner ? 3.5 : 4.5;
         cop.sirenTimer = 0.1;

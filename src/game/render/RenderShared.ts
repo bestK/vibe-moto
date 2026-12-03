@@ -211,7 +211,8 @@ export function placeItemOnSurface(
   originY: number,
   outPos: THREE.Vector3,
   outQuat: THREE.Quaternion,
-  f: RoadFrame
+  f: RoadFrame,
+  yaw?: number
 ): void {
   sampleRoadFrame(s, f);
   const wx = f.x + relX;
@@ -219,16 +220,20 @@ export function placeItemOnSurface(
   worldAbsToLocal(wx, groundY + heightAboveGround, s, originS, originX, originY, outPos);
 
   if (Math.abs(relX) <= ROAD_HALF_WIDTH + CURB_WIDTH) {
-    setRoadBasisQuaternion(f, outQuat);
-    return;
+    if (yaw === undefined) {
+      setRoadBasisQuaternion(f, outQuat);
+      return;
+    }
+    _basisU.set(f.ux, f.uy, f.uz);
+  } else {
+    const eps = 0.85;
+    const dYdX = (openWorldGroundY(wx + eps, s) - openWorldGroundY(wx - eps, s)) / (2 * eps);
+    const dYdZ = -(openWorldGroundY(wx, s + eps) - openWorldGroundY(wx, s - eps)) / (2 * eps);
+    _basisU.set(-dYdX, 1, -dYdZ).normalize();
   }
 
-  const eps = 0.85;
-  const dYdX = (openWorldGroundY(wx + eps, s) - openWorldGroundY(wx - eps, s)) / (2 * eps);
-  const dYdZ = -(openWorldGroundY(wx, s + eps) - openWorldGroundY(wx, s - eps)) / (2 * eps);
-  _basisU.set(-dYdX, 1, -dYdZ).normalize();
-
-  _basisB.set(-f.tx, 0, -f.tz);
+  if (yaw === undefined) _basisB.set(-f.tx, 0, -f.tz);
+  else _basisB.set(Math.sin(yaw), 0, Math.cos(yaw));
   if (_basisB.lengthSq() < 1e-6) {
     _basisB.set(0, 0, 1);
   } else {
