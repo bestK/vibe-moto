@@ -482,7 +482,7 @@ func (s *Store) Register(username, password, displayName string, colorIdx, avata
 		DisplayName:   dn,
 		PasswordHash:  string(hash),
 		ColorIdx:      ((colorIdx % 8) + 8) % 8,
-		AvatarIdx:     ((avatarIdx % 10) + 10) % 10,
+		AvatarIdx:     ((avatarIdx % 14) + 14) % 14,
 		CreatedAt:     now,
 		LastLoginAt:   now,
 		Coins:         InitialCoins,
@@ -599,7 +599,7 @@ func (s *Store) UpdateProfile(id string, displayName *string, colorIdx *int, ava
 		acc.ColorIdx = ((*colorIdx % 8) + 8) % 8
 	}
 	if avatarIdx != nil {
-		acc.AvatarIdx = ((*avatarIdx % 10) + 10) % 10
+		acc.AvatarIdx = ((*avatarIdx % 14) + 14) % 14
 	}
 	_ = s.saveLocked()
 	return acc.Public(), nil

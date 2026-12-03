@@ -15,7 +15,11 @@ import {
   wrapTrackS,
 } from '../RoadMath';
 import { getPixelAtlas } from '../PixelTextures';
-import type { HqAssetBank } from '../HqAssets';
+import {
+  cloneHqPoliceChopper,
+  ensureHqPoliceChopperLoaded,
+  type HqAssetBank,
+} from '../HqAssets';
 import { setZeldaToonSpecular } from '../ZeldaToon';
 import { MAX_INTERCEPTORS, type ItemVisuals } from '../ItemSystem';
 import {
@@ -173,6 +177,11 @@ export class WorldVfxLayer {
   private readonly chopperBodyMesh: THREE.Mesh;
   private readonly chopperMainRotor: THREE.Mesh;
   private readonly chopperTailRotor: THREE.Mesh;
+  private hqChopperGroup: THREE.Group | null = null;
+  private hqChopperMainRotor: THREE.Object3D | null = null;
+  private hqChopperTailRotor: THREE.Object3D | null = null;
+  private hqAssetBank: HqAssetBank | null = null;
+  private useHqModels = false;
   private readonly chopperRedStrobe: THREE.Mesh;
   private readonly chopperBlueStrobe: THREE.Mesh;
   private readonly chopperBeamMesh: THREE.Mesh;
@@ -743,6 +752,8 @@ export class WorldVfxLayer {
   }
 
   applyVisualStyle(useHqModels: boolean, bank: HqAssetBank | null): void {
+    this.useHqModels = useHqModels;
+    this.hqAssetBank = bank;
     this.crateInst.castShadow = useHqModels;
     if (useHqModels && bank) {
       setZeldaToonSpecular(bank.police.material, 0.36, 40, 0xf0f8ff);
@@ -761,6 +772,23 @@ export class WorldVfxLayer {
 
       this.crateInst.geometry = this.pixelCrateGeo;
       this.crateInst.material = this.pixelCrateMat;
+    }
+    this.syncChopperVisualMode();
+  }
+
+  private syncChopperVisualMode(): void {
+    const showHq = Boolean(this.useHqModels && this.hqChopperGroup);
+    if (this.hqChopperGroup) this.hqChopperGroup.visible = showHq;
+    this.chopperBodyMesh.visible = !showHq;
+    this.chopperMainRotor.visible = !showHq;
+    this.chopperTailRotor.visible = !showHq;
+    if (showHq) {
+      // Align red/blue strobes beneath the Blue Hawk fuselage belly/skid struts
+      this.chopperRedStrobe.position.set(-0.92, -0.78, -1.65);
+      this.chopperBlueStrobe.position.set(0.92, -0.78, -1.65);
+    } else {
+      this.chopperRedStrobe.position.set(-0.8, -0.88, -0.5);
+      this.chopperBlueStrobe.position.set(0.8, -0.88, -0.5);
     }
   }
 
@@ -1448,10 +1476,23 @@ export class WorldVfxLayer {
         this._vfxTmp
       );
       this.chopperGroup.visible = true;
+      if (this.useHqModels && this.hqAssetBank && !this.hqChopperGroup) {
+        const chopperScene = ensureHqPoliceChopperLoaded(this.hqAssetBank);
+        if (chopperScene) {
+          const cloned = cloneHqPoliceChopper(chopperScene);
+          this.hqChopperGroup = cloned.group;
+          this.hqChopperMainRotor = cloned.mainRotor;
+          this.hqChopperTailRotor = cloned.tailRotor;
+          this.chopperGroup.add(cloned.group);
+          this.syncChopperVisualMode();
+        }
+      }
       this.chopperGroup.position.copy(this._vfxTmp);
       this.chopperGroup.rotation.set(0.14, pursuitChopper.yaw, Math.sin(timeSec * 1.9) * 0.12);
       this.chopperMainRotor.rotation.y = timeSec * 26;
       this.chopperTailRotor.rotation.x = timeSec * 38;
+      if (this.hqChopperMainRotor) this.hqChopperMainRotor.rotation.y = timeSec * 26;
+      if (this.hqChopperTailRotor) this.hqChopperTailRotor.rotation.x = timeSec * 38;
       const strobePhase = Math.floor(timeSec * 8) % 2 === 0;
       this.chopperRedStrobe.visible = strobePhase;
       this.chopperBlueStrobe.visible = !strobePhase;

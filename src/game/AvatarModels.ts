@@ -597,6 +597,76 @@ const AVATAR_CHARACTER_SPECS: readonly {
       visor: '#ece5d4',
     },
   },
+
+  // 12: CYBER NEKO (赛博猫耳 — Navy cat-ear hood + lavender-black bangs + neon green cropped jacket + purple cyber suit)
+  {
+    head: [
+      // Stylized anime face
+      { w: 0.34, h: 0.36, d: 0.34, x: 0, y: -0.01, z: 0, color: 0xf4d3c5 },
+      // Split black & neon-lavender bangs + back hair
+      { w: 0.18, h: 0.16, d: 0.10, x: -0.09, y: 0.08, z: -0.15, color: 0x1e1926 },
+      { w: 0.19, h: 0.18, d: 0.10, x: 0.09, y: 0.08, z: -0.15, color: 0xd682f8 },
+      // Deep navy cyber hood wrap
+      { w: 0.44, h: 0.42, d: 0.42, x: 0, y: 0.04, z: 0.05, color: 0x1e2749 },
+      { w: 0.40, h: 0.06, d: 0.10, x: 0, y: 0.21, z: -0.14, color: 0xef3b4a },
+      // Twin gold-lined cat ears atop the hood
+      { w: 0.12, h: 0.15, d: 0.10, x: -0.15, y: 0.29, z: 0.02, rz: 0.24, color: 0x1e2749 },
+      { w: 0.12, h: 0.15, d: 0.10, x: 0.15, y: 0.29, z: 0.02, rz: -0.24, color: 0x1e2749 },
+      { w: 0.06, h: 0.09, d: 0.05, x: -0.15, y: 0.28, z: -0.02, rz: 0.24, color: 0xe5c158 },
+      { w: 0.06, h: 0.09, d: 0.05, x: 0.15, y: 0.28, z: -0.02, rz: -0.24, color: 0xe5c158 },
+      // Teal cyber eyes + black choker
+      { w: 0.06, h: 0.06, d: 0.04, x: -0.08, y: 0.0, z: -0.17, color: 0x24d2c6 },
+      { w: 0.06, h: 0.06, d: 0.04, x: 0.08, y: 0.0, z: -0.17, color: 0x24d2c6 },
+      { w: 0.22, h: 0.05, d: 0.22, x: 0, y: -0.19, z: 0.0, color: 0x14171f },
+    ],
+    torsoExtra: [
+      // Neon-green bolero shoulder harness + cyber cat tail behind
+      { w: 0.52, h: 0.16, d: 0.36, x: 0, y: 0.48, z: -0.08, rx: -0.42, color: 0x7cff6b },
+      { w: 0.06, h: 0.06, d: 0.52, x: 0, y: 0.04, z: 0.34, rx: -0.35, color: 0x1e6b6b },
+      { w: 0.10, h: 0.10, d: 0.10, x: 0, y: -0.05, z: 0.60, color: 0xe5c158 },
+    ],
+    outfit: {
+      jacket: '#7d4cd8',
+      pants: '#7d4cd8',
+      stripe: '#7cff6b',
+      bikePrimary: '#7d4cd8',
+      bikeAccent: '#7cff6b',
+      visor: '#24d2c6',
+    },
+  },
+
+  // 13: OFFICER (酷飒女警 — Blue peaked police cap + silver bob hair + blue tactical shirt + black tie & belt)
+  {
+    head: [
+      // Stylized anime face
+      { w: 0.34, h: 0.36, d: 0.34, x: 0, y: -0.01, z: 0, color: 0xf4cfc0 },
+      // Silver-white wavy bob hair
+      { w: 0.42, h: 0.26, d: 0.38, x: 0, y: 0.04, z: 0.05, color: 0xdce4ee },
+      { w: 0.09, h: 0.22, d: 0.18, x: -0.19, y: -0.04, z: -0.02, color: 0xdce4ee },
+      { w: 0.09, h: 0.22, d: 0.18, x: 0.19, y: -0.04, z: -0.02, color: 0xdce4ee },
+      // Blue peaked police cap + glossy black visor + gold emblem badge
+      { w: 0.44, h: 0.14, d: 0.44, x: 0, y: 0.21, z: 0.0, color: 0x1864ab },
+      { w: 0.38, h: 0.05, d: 0.18, x: 0, y: 0.14, z: -0.23, rx: 0.22, color: 0x14171f },
+      { w: 0.10, h: 0.09, d: 0.04, x: 0, y: 0.22, z: -0.22, color: 0xf5c451 },
+      // Crisp crimson-dark eyes
+      { w: 0.06, h: 0.06, d: 0.04, x: -0.08, y: 0.0, z: -0.17, color: 0x2a161b },
+      { w: 0.06, h: 0.06, d: 0.04, x: 0.08, y: 0.0, z: -0.17, color: 0x2a161b },
+    ],
+    torsoExtra: [
+      // Black necktie + gold-buckled tactical utility belt
+      { w: 0.08, h: 0.26, d: 0.05, x: 0, y: 0.40, z: -0.22, rx: -0.42, color: 0x14171f },
+      { w: 0.52, h: 0.11, d: 0.36, x: 0, y: 0.05, z: -0.02, color: 0x1c2029 },
+      { w: 0.12, h: 0.09, d: 0.06, x: 0, y: 0.05, z: -0.20, color: 0xf5c451 },
+    ],
+    outfit: {
+      jacket: '#1864ab',
+      pants: '#1c2029',
+      stripe: '#38bdf8',
+      bikePrimary: '#1864ab',
+      bikeAccent: '#f5c451',
+      visor: '#38bdf8',
+    },
+  },
 ];
 
 function parseCssHex(cssHex: string): number {

@@ -40,11 +40,12 @@ export interface HqAssetBank {
   raceCar: HqInstancedMeshSpec;
   truck: HqInstancedMeshSpec;
   police: HqInstancedMeshSpec;
+  policeChopperScene: THREE.Group | null;
   crate: HqInstancedMeshSpec;
   crystal: HqInstancedMeshSpec;
   // 5 Distinct Zelda Cel-Shaded Sculpted Animals
   animals: Record<HqAnimalKind, HqInstancedMeshSpec>;
-  // 12 Unique Sculpted Rigged 3D Avatars (avatar_0.glb .. avatar_11.glb, lazy-loaded on demand) + Fallback Human & Delivery Pod
+  // 14 Unique Sculpted Rigged 3D Avatars (avatar_0.glb .. avatar_13.glb, lazy-loaded on demand) + Fallback Human & Delivery Pod
   avatarScenes: (THREE.Group | null)[];
   characterHumanScene: THREE.Group;
   deliveryBoxScene: THREE.Group;
@@ -1812,8 +1813,76 @@ export function getHqAssetBankSync(): HqAssetBank | null {
   return _cachedBank;
 }
 
+let _policeChopperLoadPromise: Promise<THREE.Group | null> | null = null;
+
+function preparePoliceChopperMaster(scene: THREE.Group): THREE.Group {
+  scene.updateMatrixWorld(true);
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const convertMat = (m: THREE.Material): THREE.Material => {
+      const std = m as THREE.MeshStandardMaterial;
+      const toon = createZeldaToonMaterial({
+        name: m.name || 'police_chopper',
+        color: std.color ? std.color.clone() : 0xffffff,
+        map: std.map ?? null,
+        roughness: 0.32,
+        metalness: 0.22,
+        envMapIntensity: 1.45,
+        side: m.side,
+        microDetailStrength: 0,
+      });
+      toon.userData.hqShared = true;
+      m.dispose();
+      return toon;
+    };
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(convertMat);
+    } else if (mesh.material) {
+      mesh.material = convertMat(mesh.material);
+    }
+  });
+  return scene;
+}
+
 /**
- * Lazily fetches and caches a sculpted rigged avatar GLB (`avatar_0..11.glb`) on demand.
+ * Lazily fetches and caches the 3-star pursuit police helicopter GLB (`police_chopper.glb`)
+ * on demand so startup stays fast while 3-star pursuits render the detailed Blue Hawk chopper.
+ */
+export function ensureHqPoliceChopperLoaded(bank: HqAssetBank): THREE.Group | null {
+  if (bank.policeChopperScene) return bank.policeChopperScene;
+  if (!_policeChopperLoadPromise) {
+    const loader = _sharedAvatarLoader ?? (_sharedAvatarLoader = new GLTFLoader());
+    _policeChopperLoadPromise = loadOptionalGlbScene(loader, 'police_chopper.glb').then((raw) => {
+      if (!raw) return null;
+      const prepared = preparePoliceChopperMaster(raw);
+      bank.policeChopperScene = prepared;
+      return prepared;
+    });
+  }
+  return null;
+}
+
+export function cloneHqPoliceChopper(scene: THREE.Group): {
+  group: THREE.Group;
+  mainRotor: THREE.Object3D | null;
+  tailRotor: THREE.Object3D | null;
+} {
+  const group = scene.clone(true);
+  let mainRotor: THREE.Object3D | null = null;
+  let tailRotor: THREE.Object3D | null = null;
+  group.traverse((obj) => {
+    const nl = obj.name.toLowerCase();
+    if (nl.includes('mainrotor')) mainRotor = obj;
+    else if (nl.includes('tailrotor')) tailRotor = obj;
+  });
+  return { group, mainRotor, tailRotor };
+}
+
+/**
+ * Lazily fetches and caches a sculpted rigged avatar GLB (`avatar_0..13.glb`) on demand.
  * Returns the prepared master group immediately if cached, or kicks off a deduplicated
  * background download and returns null (callers fall back to `characterHumanScene` until ready).
  */
@@ -2046,6 +2115,7 @@ export function loadHqAssetBank(): Promise<HqAssetBank> {
             vehicleKind: 'police',
             envMapIntensity: 1.55,
           }),
+          policeChopperScene: null,
           crate: extractTexturedInstancedSpec(crateRaw, {
             envMapIntensity: 0.4,
             normalScale: 1.05,

@@ -78,6 +78,8 @@ const AVATAR_CYCLE_TARGETS = [
   { idx: 9, name: 'DOUBAO' },
   { idx: 10, name: 'FAN DEBIAO' },
   { idx: 11, name: 'MA DASHUAI' },
+  { idx: 12, name: 'CYBER NEKO' },
+  { idx: 13, name: 'OFFICER' },
 ];
 
 const ALL_10_GLSL_SKILLS = [
@@ -674,11 +676,11 @@ async function main() {
           `avatar_${i}.glb missing bound Grip.L/Grip.R morph targets`);
         hashSet.add(info.sha256);
       }
-      assert(hashSet.size === 12, `Expected 12 distinct avatar GLB hashes, got ${hashSet.size}`);
-      recordPass('12 Distinct Avatar GLBs (Disk & Rig Audit)',
-        '12 unique hashes; bound skins, core joints, vertex weights and Grip.L/R morph targets verified');
+      assert(hashSet.size === AVATAR_CYCLE_TARGETS.length, `Expected ${AVATAR_CYCLE_TARGETS.length} distinct avatar GLB hashes, got ${hashSet.size}`);
+      recordPass(`${AVATAR_CYCLE_TARGETS.length} Distinct Avatar GLBs (Disk & Rig Audit)`,
+        `${AVATAR_CYCLE_TARGETS.length} unique hashes; bound skins, core joints, vertex weights and Grip.L/R morph targets verified`);
     } catch (err) {
-      recordFail('12 Distinct Avatar GLBs (Disk & Rig Audit)', err.message);
+      recordFail(`${AVATAR_CYCLE_TARGETS.length} Distinct Avatar GLBs (Disk & Rig Audit)`, err.message);
     }
 
     // -------------------------------------------------------------------------
@@ -1180,10 +1182,11 @@ async function main() {
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === true`, { timeoutMs: 5000, label: 'avatar dismounted' });
       await cdp.keyDown('w', 'KeyW', 87);
       try { await cdp.waitFrames(5); } finally { await cdp.keyUp('w', 'KeyW', 87); }
-      assert(await cdp.eval(`window.__VMOTO_AVATAR__.get()`) === 11, 'Avatar selection changed on foot');
+      const lastAvatarIdx = AVATAR_CYCLE_TARGETS[AVATAR_CYCLE_TARGETS.length - 1].idx;
+      assert(await cdp.eval(`window.__VMOTO_AVATAR__.get()`) === lastAvatarIdx, 'Avatar selection changed on foot');
       await cdp.pressKey('f', 'KeyF', 70);
       await cdp.waitFor(`window.__VMOTO_OPENWORLD__.getState().onFoot === false`, { timeoutMs: 5000, label: 'avatar remounted' });
-      assert(await cdp.eval(`window.__VMOTO_AVATAR__.get()`) === 11, 'Avatar selection changed on remount');
+      assert(await cdp.eval(`window.__VMOTO_AVATAR__.get()`) === lastAvatarIdx, 'Avatar selection changed on remount');
 
       assert(
         seenSrcs.size === AVATAR_CYCLE_TARGETS.length,
@@ -1193,11 +1196,11 @@ async function main() {
       assert(errAfter === errBefore, `Errors occurred while switching avatars`);
 
       recordPass(
-        'Avatar Selector & 12 Distinct Avatars Cycle',
-        `Verified 12 options and completed GLB downloads; cycled [${switchedSummary.join(', ')}], then dismounted, walked and remounted (visual rig identity not exposed)`
+        `Avatar Selector & ${AVATAR_CYCLE_TARGETS.length} Distinct Avatars Cycle`,
+        `Verified ${AVATAR_CYCLE_TARGETS.length} options and completed GLB downloads; cycled [${switchedSummary.join(', ')}], then dismounted, walked and remounted (visual rig identity not exposed)`
       );
     } catch (err) {
-      recordFail('Avatar Selector & 12 Distinct Avatars Cycle', err.message);
+      recordFail(`Avatar Selector & ${AVATAR_CYCLE_TARGETS.length} Distinct Avatars Cycle`, err.message);
     }
 
     // -------------------------------------------------------------------------
