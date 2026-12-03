@@ -336,6 +336,12 @@ export class RetroAudio {
   private weatherGain: GainNode | null = null;
   private smoothWeatherLevel = 0;
 
+  // Pursuit audio timers (3-star helicopter rotor beat & chasing siren cadence)
+  private chopperRotorAccum = 0;
+  private chopperRotorPhase = 0;
+  private pursuitSirenCooldown = 0;
+  private pursuitSirenAlt = false;
+
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private skillSynth: SkillAudioSynth | null = null;
@@ -3113,38 +3119,196 @@ export class RetroAudio {
     osc.stop(now + 0.19);
   }
 
-  playSiren(): void {
+  playSiren(intensity = 1, yelp = false): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
-    if (
-      this.playSample('siren', {
-        volume: 0.48,
-        rateJitter: 0.03,
-        pan: -0.24,
-        panEnd: 0.24,
-        panDuration: 0.78,
-        lowpassHz: 3800,
-        cooldownMs: 160,
-      })
-    ) {
-      return;
-    }
+    const clamped = clamp(intensity, 0.35, 1.35);
+    const playedSample = this.playSample('siren', {
+      volume: 0.56 * clamped,
+      rate: yelp ? 1.14 : 1.0,
+      rateJitter: 0.03,
+      pan: yelp ? 0.35 : -0.32,
+      panEnd: yelp ? -0.35 : 0.32,
+      panDuration: yelp ? 0.55 : 0.82,
+      lowpassHz: 4600,
+      cooldownMs: 140,
+    });
 
+    // Always layer a crisp harmonic electronic police wail/yelp horn so sirens cut through engine roar
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(640, now);
-    osc.frequency.linearRampToValueAtTime(980, now + 0.22);
-    osc.frequency.linearRampToValueAtTime(640, now + 0.44);
+    const dur = yelp ? 0.44 : 0.68;
+    const peakGain = (playedSample ? 0.1 : 0.24) * clamped;
+
+    const oscA = ctx.createOscillator();
+    const oscB = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscB.type = 'triangle';
+    if (yelp) {
+      oscA.frequency.setValueAtTime(720, now);
+      oscA.frequency.linearRampToValueAtTime(1380, now + 0.11);
+      oscA.frequency.linearRampToValueAtTime(700, now + 0.22);
+      oscA.frequency.linearRampToValueAtTime(1420, now + 0.33);
+      oscA.frequency.linearRampToValueAtTime(680, now + dur);
+      oscB.frequency.setValueAtTime(1440, now);
+      oscB.frequency.linearRampToValueAtTime(2100, now + 0.11);
+      oscB.frequency.linearRampToValueAtTime(1400, now + 0.22);
+      oscB.frequency.linearRampToValueAtTime(2150, now + 0.33);
+      oscB.frequency.linearRampToValueAtTime(1360, now + dur);
+    } else {
+      oscA.frequency.setValueAtTime(620, now);
+      oscA.frequency.linearRampToValueAtTime(1180, now + dur * 0.48);
+      oscA.frequency.linearRampToValueAtTime(610, now + dur);
+      oscB.frequency.setValueAtTime(1240, now);
+      oscB.frequency.linearRampToValueAtTime(1780, now + dur * 0.48);
+      oscB.frequency.linearRampToValueAtTime(1220, now + dur);
+    }
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.Q.value = 1.35;
+
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.22, now + 0.03);
-    g.gain.setValueAtTime(0.22, now + 0.36);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
-    osc.connect(g);
+    g.gain.linearRampToValueAtTime(peakGain, now + 0.035);
+    g.gain.setValueAtTime(peakGain * 0.92, now + dur - 0.09);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    oscA.connect(bp);
+    oscB.connect(bp);
+    bp.connect(g);
     g.connect(this.sfxBus);
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + dur + 0.02);
+    oscB.stop(now + dur + 0.02);
+  }
+
+  private playChopperRotorThump(locked: boolean): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const intensity = locked ? 1.15 : 0.82;
+    const noiseBuf = this.pinkNoiseBuffer ?? this.noiseBuffer;
+
+    if (noiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(locked ? 210 : 175, now);
+      bp.frequency.exponentialRampToValueAtTime(95, now + 0.055);
+      bp.Q.value = 1.5;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.16 * intensity, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxBus);
+      src.start(now, (this.chopperRotorPhase * 0.17) % Math.max(0.2, noiseBuf.duration - 0.1), 0.075);
+    }
+
+    // Sub-bass rotor air slap pulse
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(locked ? 64 : 54, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.052);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(0.11 * intensity, now + 0.007);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(og);
+    og.connect(this.sfxBus);
     osc.start(now);
-    osc.stop(now + 0.47);
+    osc.stop(now + 0.065);
+  }
+
+  /**
+   * Drives live police pursuit ambience: continuous 3-star helicopter rotor beat
+   * and distance-reactive chasing police sirens. Stops cleanly when inactive/muted.
+   */
+  updatePursuitAudio(
+    stars: number,
+    nearestM: number | null,
+    chopperActive: boolean,
+    chopperLocked: boolean,
+    dt: number
+  ): void {
+    if (!this.canPlaySfx() || !this.ctx || this.ctx.state !== 'running') {
+      this.chopperRotorAccum = 0;
+      return;
+    }
+    const safeDt = Math.min(0.1, Math.max(0, dt));
+
+    if (chopperActive && stars >= 3) {
+      const beatInterval = chopperLocked ? 0.074 : 0.088;
+      this.chopperRotorAccum += safeDt;
+      if (this.chopperRotorAccum >= beatInterval) {
+        this.chopperRotorAccum %= beatInterval;
+        this.chopperRotorPhase++;
+        this.playChopperRotorThump(chopperLocked);
+      }
+    } else {
+      this.chopperRotorAccum = 0;
+    }
+
+    if (stars > 0 && nearestM !== null && nearestM < 68) {
+      this.pursuitSirenCooldown -= safeDt;
+      if (this.pursuitSirenCooldown <= 0) {
+        const proximity = clamp(1 - nearestM / 68, 0.25, 1);
+        const yelp = stars >= 2 && (nearestM < 18 || this.pursuitSirenAlt);
+        this.pursuitSirenAlt = !this.pursuitSirenAlt;
+        this.playSiren(0.45 + proximity * 0.65, yelp);
+        this.pursuitSirenCooldown = nearestM < 14 ? 1.45 : nearestM < 32 ? 2.05 : 2.75;
+      }
+    } else {
+      this.pursuitSirenCooldown = Math.min(this.pursuitSirenCooldown, 0.4);
+    }
+  }
+
+  playFlashbang(hitLocal = true): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Concussive flashbang blast crack
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(1850, now);
+      hp.Q.value = 0.7;
+      const g = ctx.createGain();
+      const peak = hitLocal ? 0.42 : 0.22;
+      g.gain.setValueAtTime(peak, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(this.sfxBus);
+      src.start(now, Math.random() * 0.3, 0.24);
+    }
+
+    this.playSubPunch(150, 42, 0.22, hitLocal ? 0.36 : 0.2);
+
+    // Subtle tactical stun ring when player is caught in the blast
+    if (hitLocal) {
+      const ring = ctx.createOscillator();
+      ring.type = 'sine';
+      ring.frequency.setValueAtTime(3420, now);
+      ring.frequency.exponentialRampToValueAtTime(3180, now + 0.65);
+      const rg = ctx.createGain();
+      rg.gain.setValueAtTime(0.001, now);
+      rg.gain.linearRampToValueAtTime(0.08, now + 0.02);
+      rg.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+      ring.connect(rg);
+      rg.connect(this.sfxBus);
+      ring.start(now);
+      ring.stop(now + 0.7);
+    }
   }
 
   playBananaSlip(): void {

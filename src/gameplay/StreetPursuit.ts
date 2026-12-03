@@ -56,10 +56,35 @@ export interface PursuitRoadblockVisual {
   barriers: [PatrolPose, PatrolPose, PatrolPose];
 }
 
+export interface PursuitFlashbangVisual {
+  active: boolean;
+  s: number;
+  x: number;
+  y: number;
+  fuse: number;
+  maxFuse: number;
+}
+
+export interface PursuitSpikeVisual {
+  active: boolean;
+  s: number;
+  x: number;
+  life: number;
+}
+
+export interface PursuitFlashbangBurst {
+  active: boolean;
+  s: number;
+  x: number;
+  hitLocal: boolean;
+}
+
 export interface PursuitRenderSnapshot {
   patrols: readonly PatrolVisual[];
   chopper: PursuitChopperVisual;
   roadblock: PursuitRoadblockVisual;
+  flashbangs: readonly PursuitFlashbangVisual[];
+  spikes: readonly PursuitSpikeVisual[];
 }
 
 export interface FootCounterAim {
@@ -78,6 +103,8 @@ interface PatrolCar extends PatrolVisual {
 export const PURSUIT_PATROL_CAPACITY = 2;
 export const PURSUIT_ROADBLOCK_CAR_CAPACITY = 2;
 export const PURSUIT_ROADBLOCK_BARRIER_CAPACITY = 3;
+export const PURSUIT_FLASHBANG_CAPACITY = 4;
+export const PURSUIT_SPIKE_CAPACITY = 6;
 export const PURSUIT_ESCAPE_COINS = [0, 80, 180, 300] as const;
 export const FOOT_POLICE_GAP = 2.6;
 export const FOOT_POLICE_BOX_RADIUS = 3.8;
@@ -88,6 +115,11 @@ const ROADBLOCK_SPAWN_AHEAD_M = 115;
 const ROADBLOCK_COOLDOWN_SEC = 11;
 const CHOPPER_MAX_SPEED = 64;
 const CHOPPER_ALTITUDE_M = 18.5;
+const CHOPPER_FIRST_DROP_SEC = 2.4;
+const CHOPPER_DROP_INTERVAL_SEC = 4.6;
+const FLASHBANG_FUSE_SEC = 1.45;
+const FLASHBANG_BLAST_RADIUS = 4.4;
+const SPIKE_LIFE_SEC = 12;
 
 export function pursuitEscapeReward(stars: number): number {
   const clamped = Math.max(0, Math.min(PURSUIT_ESCAPE_COINS.length - 1, Math.floor(stars)));
@@ -251,14 +283,27 @@ export class StreetPursuit {
       { s: 0, x: 5.4 },
     ],
   };
+  readonly flashbangs: readonly PursuitFlashbangVisual[] = Array.from(
+    { length: PURSUIT_FLASHBANG_CAPACITY },
+    () => ({ active: false, s: 0, x: 0, y: 0, fuse: 0, maxFuse: FLASHBANG_FUSE_SEC })
+  );
+  readonly spikes: readonly PursuitSpikeVisual[] = Array.from(
+    { length: PURSUIT_SPIKE_CAPACITY },
+    () => ({ active: false, s: 0, x: 0, life: 0 })
+  );
   readonly visuals: PursuitRenderSnapshot = {
     patrols: this.cars,
     chopper: this.chopper,
     roadblock: this.roadblock,
+    flashbangs: this.flashbangs,
+    spikes: this.spikes,
   };
   stars = 0;
   lastEscapeReward = 0;
   roadblockHit = false;
+  spikeHit = false;
+  chopperDropKind: 'flashbang' | 'spike' | null = null;
+  readonly flashbangBurst: PursuitFlashbangBurst = { active: false, s: 0, x: 0, hitLocal: false };
   nearestM: number | null = null;
   dragDirection: -1 | 0 | 1 = 0;
   private escapeTime = 0;
@@ -268,6 +313,8 @@ export class StreetPursuit {
   private offenseHeat = 0;
   private offenseDecayDelay = 0;
   private chopperPhase = 0;
+  private chopperDropCooldown = CHOPPER_FIRST_DROP_SEC;
+  private chopperDropSeq = 0;
   private roadblockCooldown = 0;
   private roadblockSeq = 0;
   private roadblockHitConsumed = false;
@@ -347,6 +394,50 @@ export class StreetPursuit {
     this.chopper.spotlightWs = rp.ws;
     this.chopper.locked = false;
     this.chopperPhase = 0;
+    this.chopperDropCooldown = CHOPPER_FIRST_DROP_SEC;
+  }
+
+  private dropChopperOrdnance(rider: RiderRenderState, rp: { wx: number; wy: number; ws: number }): void {
+    const dropFlashbang = this.chopperDropSeq % 2 === 0;
+    this.chopperDropSeq++;
+
+    if (dropFlashbang) {
+      let slot = this.flashbangs[0];
+      for (let i = 0; i < this.flashbangs.length; i++) {
+        if (!this.flashbangs[i].active) {
+          slot = this.flashbangs[i];
+          break;
+        }
+      }
+      const leadM = rider.onFoot ? 3.2 : Math.max(12, Math.min(44, rider.speed * 0.72));
+      const yaw = rider.heading ?? roadForwardYaw(rp.ws);
+      const dropWx = rider.onFoot || rider.freeRoam ? rp.wx - Math.sin(yaw) * leadM : roadX(wrapTrackS(rp.ws + leadM)) + rider.x;
+      const dropWs = rider.onFoot || rider.freeRoam ? wrapTrackS(rp.ws + Math.cos(yaw) * leadM) : wrapTrackS(rp.ws + leadM);
+      slot.active = true;
+      slot.s = dropWs;
+      slot.x = dropWx - roadX(dropWs);
+      slot.y = CHOPPER_ALTITUDE_M;
+      slot.fuse = FLASHBANG_FUSE_SEC;
+      slot.maxFuse = FLASHBANG_FUSE_SEC;
+      this.chopperDropKind = 'flashbang';
+    } else {
+      let slot = this.spikes[0];
+      for (let i = 0; i < this.spikes.length; i++) {
+        if (!this.spikes[i].active) {
+          slot = this.spikes[i];
+          break;
+        }
+      }
+      const leadM = rider.onFoot ? 7.5 : Math.max(28, Math.min(54, rider.speed * 0.85));
+      const yaw = rider.heading ?? roadForwardYaw(rp.ws);
+      const dropWs = rider.onFoot || rider.freeRoam ? wrapTrackS(rp.ws + Math.cos(yaw) * leadM) : wrapTrackS(rp.ws + leadM);
+      const dropWx = rider.onFoot || rider.freeRoam ? rp.wx - Math.sin(yaw) * leadM : roadX(dropWs) + Math.max(-ROAD_HALF_WIDTH + 1.4, Math.min(ROAD_HALF_WIDTH - 1.4, rider.x));
+      slot.active = true;
+      slot.s = dropWs;
+      slot.x = dropWx - roadX(dropWs);
+      slot.life = SPIKE_LIFE_SEC;
+      this.chopperDropKind = 'spike';
+    }
   }
 
   private deployRoadblock(rider: RiderRenderState): void {
@@ -481,6 +572,9 @@ export class StreetPursuit {
     this.stars = 0;
     this.lastEscapeReward = 0;
     this.roadblockHit = false;
+    this.spikeHit = false;
+    this.chopperDropKind = null;
+    this.flashbangBurst.active = false;
     this.escapeTime = 0;
     this.caughtTime = 0;
     this.leadIndex = 0;
@@ -488,6 +582,7 @@ export class StreetPursuit {
     this.offenseHeat = 0;
     this.offenseDecayDelay = 0;
     this.chopperPhase = 0;
+    this.chopperDropCooldown = CHOPPER_FIRST_DROP_SEC;
     this.roadblockCooldown = 0;
     this.roadblockHitConsumed = false;
     this.nearestM = null;
@@ -495,6 +590,8 @@ export class StreetPursuit {
     this.chopper.active = false;
     this.chopper.locked = false;
     this.roadblock.active = false;
+    for (const fb of this.flashbangs) fb.active = false;
+    for (const sp of this.spikes) sp.active = false;
     for (const car of this.cars) {
       car.active = false;
       car.rejoinIn = 0;
@@ -504,6 +601,9 @@ export class StreetPursuit {
 
   update(dt: number, rider: RiderRenderState): PursuitOutcome | null {
     this.roadblockHit = false;
+    this.spikeHit = false;
+    this.chopperDropKind = null;
+    this.flashbangBurst.active = false;
     if (this.offenseDecayDelay > 0) {
       this.offenseDecayDelay = Math.max(0, this.offenseDecayDelay - dt);
     } else if (this.offenseHeat > 0) {
@@ -673,6 +773,15 @@ export class StreetPursuit {
       );
       this.chopper.locked = spotDist < 4.5 && chopperGroundDist < 28;
 
+      // Chopper periodically drops flashbang stun grenades or spike strips when close enough
+      if (chopperGroundDist < 36) {
+        this.chopperDropCooldown -= dt;
+        if (this.chopperDropCooldown <= 0) {
+          this.dropChopperOrdnance(rider, rp);
+          this.chopperDropCooldown = CHOPPER_DROP_INTERVAL_SEC;
+        }
+      }
+
       if (!rider.onFoot && !rider.freeRoam) {
         if (!this.roadblock.active) {
           this.roadblockCooldown -= dt;
@@ -707,6 +816,48 @@ export class StreetPursuit {
       this.chopper.active = false;
       this.chopper.locked = false;
       this.roadblock.active = false;
+    }
+
+    // Step active chopper flashbangs & dropped spike strips
+    for (let i = 0; i < this.flashbangs.length; i++) {
+      const fb = this.flashbangs[i];
+      if (!fb.active) continue;
+      fb.fuse -= dt;
+      const frac = Math.max(0, fb.fuse / fb.maxFuse);
+      fb.y = CHOPPER_ALTITUDE_M * frac * frac;
+      if (fb.fuse <= 0) {
+        fb.active = false;
+        const fbWx = roadX(fb.s) + fb.x;
+        const dist = Math.hypot(fbWx - rp.wx, signedTrackDelta(fb.s, rp.ws));
+        const hitLocal = dist <= FLASHBANG_BLAST_RADIUS && rider.turboShieldTimer <= 0;
+        this.flashbangBurst.active = true;
+        this.flashbangBurst.s = fb.s;
+        this.flashbangBurst.x = fb.x;
+        this.flashbangBurst.hitLocal = hitLocal;
+      }
+    }
+
+    for (let i = 0; i < this.spikes.length; i++) {
+      const sp = this.spikes[i];
+      if (!sp.active) continue;
+      sp.life -= dt;
+      if (sp.life <= 0) {
+        sp.active = false;
+        continue;
+      }
+      const spWx = roadX(sp.s) + sp.x;
+      const dx = spWx - rp.wx;
+      const ds = signedTrackDelta(sp.s, rp.ws);
+      const groundH = openWorldGroundY(spWx, sp.s);
+      if (
+        Math.abs(ds) < 1.5 &&
+        Math.abs(dx) < 1.9 &&
+        rp.wy - groundH < 0.85 &&
+        rider.turboShieldTimer <= 0
+      ) {
+        sp.active = false;
+        this.spikeHit = true;
+      }
     }
 
     this.nearestM = Number.isFinite(nearestSq) ? Math.sqrt(nearestSq) : null;

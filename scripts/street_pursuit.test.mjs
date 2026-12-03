@@ -337,3 +337,40 @@ test('3-star pursuit deploys police helicopter and highway roadblock with naviga
   assert.equal(pursuit.chopper.active, false);
   assert.equal(pursuit.roadblock.active, false);
 });
+
+test('3-star helicopter alternates dropping flashbangs and spike strips with dodge and impact checks', () => {
+  const rider = riderAt(300, 0, 58).state;
+  const pursuit = new StreetPursuit();
+  pursuit.registerCounter(rider);
+  pursuit.registerCounter(rider);
+  pursuit.registerCounter(rider);
+  assert.equal(pursuit.stars, 3);
+
+  // Advance through high-speed chase until both flashbang and spike drop occur
+  let sawFlashbangDrop = false;
+  let sawFlashbangBurst = false;
+  let sawSpikeDrop = false;
+  for (let i = 0; i < 450 && !(sawFlashbangBurst && sawSpikeDrop); i++) {
+    rider.s = wrapTrackS(rider.s + rider.speed * STEP);
+    pursuit.update(STEP, rider);
+    if (pursuit.chopperDropKind === 'flashbang') sawFlashbangDrop = true;
+    if (pursuit.flashbangBurst.active) sawFlashbangBurst = true;
+    if (pursuit.chopperDropKind === 'spike') sawSpikeDrop = true;
+  }
+  assert.equal(sawFlashbangDrop, true, 'chopper drops flashbang');
+  assert.equal(sawFlashbangBurst, true, 'dropped flashbang detonates after fuse');
+  assert.equal(sawSpikeDrop, true, 'chopper alternates and drops spike strip');
+
+  // Verify riding over an active spike triggers spikeHit once, while jumping over avoids it
+  const activeSpike = pursuit.spikes.find((sp) => sp.active);
+  assert.ok(activeSpike, 'dropped spike remains active on road');
+  rider.s = activeSpike.s;
+  rider.x = activeSpike.x;
+  rider.y = 1.4;
+  pursuit.update(STEP, rider);
+  assert.equal(pursuit.spikeHit, false, 'jumping clears dropped spike strip');
+  rider.y = 0;
+  pursuit.update(STEP, rider);
+  assert.equal(pursuit.spikeHit, true, 'grounded contact hits dropped spike strip');
+  assert.equal(activeSpike.active, false, 'consumed spike strip clears after hit');
+});

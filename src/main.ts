@@ -684,8 +684,49 @@ ctx.systems.register({
       );
       ctx.world.triggerShake(0.55, 0.32);
       ctx.audio.playCrash();
-      ctx.audio.playSiren();
+      ctx.audio.playSiren(1.2, true);
       ctx.hud.showToast(t('pursuitRoadblockHit'), 'red', 'item_police');
+    }
+    if (ctx.streetPursuit.chopperDropKind === 'flashbang') {
+      ctx.hud.showToast(t('pursuitFlashbangDrop'), 'gold', 'item_police');
+    } else if (ctx.streetPursuit.chopperDropKind === 'spike') {
+      ctx.hud.showToast(t('pursuitSpikeDrop'), 'gold', 'item_trap');
+    }
+    if (ctx.streetPursuit.flashbangBurst.active) {
+      const fb = ctx.streetPursuit.flashbangBurst;
+      ctx.world.triggerExplosionGlsl(fb.s, fb.x, 0.85, 0xe8f9ff, 1.05);
+      ctx.actions.spawnParticlePreset('spark', fb.s, fb.x, 0.9, 0);
+      ctx.audio.playFlashbang(fb.hitLocal);
+      if (fb.hitLocal) {
+        if (ctx.onFoot.state.active) {
+          ctx.onFoot.applyKnockback((Math.random() - 0.5) * 6, -4, 4.2);
+          ctx.world.triggerLocalHitReaction(true);
+        } else {
+          ctx.player.applySpinOut(0.85, 16, ctx.actions.canUseSoloCombatFeel());
+        }
+        ctx.world.triggerShake(0.62, 0.36);
+        ctx.hud.showToast(t('pursuitFlashbangHit'), 'red', 'item_police');
+      } else {
+        ctx.world.triggerShake(0.24, 0.16);
+      }
+    }
+    if (ctx.streetPursuit.spikeHit) {
+      if (ctx.onFoot.state.active) {
+        ctx.onFoot.applyKnockback(0, -5, 3.6);
+        ctx.world.triggerLocalHitReaction(false);
+      } else {
+        ctx.player.applySpinOut(0.95, 18, ctx.actions.canUseSoloCombatFeel());
+      }
+      ctx.actions.spawnParticlePreset(
+        'spark',
+        ctx.player.state.s,
+        ctx.player.state.x,
+        0.5,
+        ctx.player.state.speed * 0.3
+      );
+      ctx.world.triggerShake(0.45, 0.26);
+      ctx.audio.playCrash();
+      ctx.hud.showToast(t('pursuitSpikeHit'), 'red', 'item_trap');
     }
     if (ctx.streetPursuit.dragDirection) {
       ctx.actions.applyLocalPoliceDrag(dt * 0.48, ctx.streetPursuit.dragDirection * 4.5);
@@ -1158,8 +1199,15 @@ ctx.systems.register({
       ctx.weather.render.ambienceLevel,
       dt
     );
-    const hpRatio = ctx.player.state.hp / ctx.player.getMaxHp();
     const combatVisible = !ctx.arcadeCityModal.isHallOpen();
+    ctx.audio.updatePursuitAudio(
+      combatVisible ? ctx.streetPursuit.stars : 0,
+      ctx.streetPursuit.nearestM,
+      combatVisible && ctx.streetPursuit.chopper.active,
+      ctx.streetPursuit.chopper.locked,
+      dt
+    );
+    const hpRatio = ctx.player.state.hp / ctx.player.getMaxHp();
     ctx.audio.updateCombatMusic(
       ctx.combatFeel.hitChain,
       combatVisible ? hpRatio : 1,

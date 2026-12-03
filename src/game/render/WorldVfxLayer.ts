@@ -19,9 +19,11 @@ import type { HqAssetBank } from '../HqAssets';
 import { setZeldaToonSpecular } from '../ZeldaToon';
 import { MAX_INTERCEPTORS, type ItemVisuals } from '../ItemSystem';
 import {
+  PURSUIT_FLASHBANG_CAPACITY,
   PURSUIT_PATROL_CAPACITY,
   PURSUIT_ROADBLOCK_BARRIER_CAPACITY,
   PURSUIT_ROADBLOCK_CAR_CAPACITY,
+  PURSUIT_SPIKE_CAPACITY,
   type PatrolVisual,
   type PursuitRenderSnapshot,
 } from '../../gameplay/StreetPursuit';
@@ -162,6 +164,10 @@ export class WorldVfxLayer {
   private readonly bombInst: THREE.InstancedMesh;
   private readonly warningRingInst: THREE.InstancedMesh;
   private readonly interceptorInst: THREE.InstancedMesh;
+  private readonly policeLightRedInst: THREE.InstancedMesh;
+  private readonly policeLightBlueInst: THREE.InstancedMesh;
+  private readonly policeGlowRedInst: THREE.InstancedMesh;
+  private readonly policeGlowBlueInst: THREE.InstancedMesh;
   private readonly roadblockBarrierInst: THREE.InstancedMesh;
   private readonly chopperGroup: THREE.Group;
   private readonly chopperBodyMesh: THREE.Mesh;
@@ -183,6 +189,7 @@ export class WorldVfxLayer {
   private lastJetCount = 0;
   private lastBombCount = 0;
   private lastInterceptorCount = 0;
+  private lastPoliceLightCount = 0;
   private lastRoadblockBarrierCount = 0;
   private lastTrapCount = 0;
   private lastBananaCount = 0;
@@ -317,7 +324,12 @@ export class WorldVfxLayer {
       ],
       true
     );
-    this.bombInst = makeInstanced(scene, bombGeo, new THREE.MeshBasicMaterial({ vertexColors: true }), 16);
+    this.bombInst = makeInstanced(
+      scene,
+      bombGeo,
+      new THREE.MeshBasicMaterial({ vertexColors: true }),
+      16 + PURSUIT_FLASHBANG_CAPACITY
+    );
 
     const ringGeo = new THREE.RingGeometry(2.05, 2.75, 16);
     ringGeo.rotateX(-Math.PI / 2);
@@ -331,7 +343,7 @@ export class WorldVfxLayer {
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
-      16
+      16 + PURSUIT_FLASHBANG_CAPACITY
     );
 
     const interceptorGeo = mergeBoxGeometries(
@@ -351,11 +363,62 @@ export class WorldVfxLayer {
     const interceptorMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     this.pixelInterceptorGeo = interceptorGeo;
     this.pixelInterceptorMat = interceptorMat;
-    this.interceptorInst = makeInstanced(
+    const maxPoliceCars =
+      MAX_INTERCEPTORS + PURSUIT_PATROL_CAPACITY + PURSUIT_ROADBLOCK_CAR_CAPACITY;
+    this.interceptorInst = makeInstanced(scene, interceptorGeo, interceptorMat, maxPoliceCars);
+
+    // Enhanced LED police lightbar strobes + ground red/blue glow pools for every active cruiser
+    const strobeBarGeo = new THREE.BoxGeometry(0.62, 0.28, 0.34);
+    this.policeLightRedInst = makeInstanced(
       scene,
-      interceptorGeo,
-      interceptorMat,
-      MAX_INTERCEPTORS + PURSUIT_PATROL_CAPACITY + PURSUIT_ROADBLOCK_CAR_CAPACITY
+      strobeBarGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xff1e42,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      maxPoliceCars
+    );
+    this.policeLightBlueInst = makeInstanced(
+      scene,
+      strobeBarGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x00b4ff,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      maxPoliceCars
+    );
+
+    const glowDiscGeo = new THREE.CircleGeometry(3.4, 18);
+    glowDiscGeo.rotateX(-Math.PI * 0.5);
+    this.policeGlowRedInst = makeInstanced(
+      scene,
+      glowDiscGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xff1e42,
+        transparent: true,
+        opacity: 0.26,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      maxPoliceCars
+    );
+    this.policeGlowBlueInst = makeInstanced(
+      scene,
+      glowDiscGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x00b4ff,
+        transparent: true,
+        opacity: 0.26,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      maxPoliceCars
     );
 
     const roadblockBarrierGeo = mergeBoxGeometries(
@@ -500,7 +563,7 @@ export class WorldVfxLayer {
       scene,
       trapGeo,
       new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
-      16
+      16 + PURSUIT_SPIKE_CAPACITY
     );
 
     const bananaGeo = mergeBoxGeometries(
@@ -1167,6 +1230,8 @@ export class WorldVfxLayer {
       : ((pursuitVisuals as readonly PatrolVisual[] | undefined) ?? []);
     const pursuitChopper = snapshot?.chopper;
     const pursuitRoadblock = snapshot?.roadblock;
+    const pursuitFlashbangs = snapshot?.flashbangs ?? [];
+    const pursuitSpikes = snapshot?.spikes ?? [];
     const f = this._f;
     const pos = this._v1;
     const d = this._dummy;
@@ -1228,9 +1293,10 @@ export class WorldVfxLayer {
       this.lastJetCount = jetC;
     }
 
-    // 4. Falling airstrike bombs + pulsing red ground warning rings
+    // 4. Falling airstrike bombs & 3-star chopper flashbangs + pulsing red ground warning rings
     let bombC = 0;
-    for (let i = 0; i < vis.bombs.length && bombC < 16; i++) {
+    const maxBombs = 16 + PURSUIT_FLASHBANG_CAPACITY;
+    for (let i = 0; i < vis.bombs.length && bombC < maxBombs; i++) {
       const b = vis.bombs[i];
       if (!b.active) continue;
       placeItemOnSurface(b.s, b.x, b.y, originS, originX, originY, pos, this._q, f);
@@ -1245,6 +1311,21 @@ export class WorldVfxLayer {
       this.warningRingInst.setMatrixAt(bombC, this._m4);
       bombC++;
     }
+    for (let i = 0; i < pursuitFlashbangs.length && bombC < maxBombs; i++) {
+      const fb = pursuitFlashbangs[i];
+      if (!fb.active) continue;
+      placeItemOnSurface(fb.s, fb.x, fb.y, originS, originX, originY, pos, this._q, f);
+      this._scale.set(0.85, 0.85, 0.85);
+      this._m4.compose(pos, this._q, this._scale);
+      this.bombInst.setMatrixAt(bombC, this._m4);
+
+      placeItemOnSurface(fb.s, fb.x, 0.09, originS, originX, originY, pos, this._q, f);
+      const pulse = 0.88 + 0.48 * (fb.fuse / Math.max(0.1, fb.maxFuse)) + 0.14 * Math.sin(timeSec * 32);
+      this._scale.set(pulse, 1, pulse);
+      this._m4.compose(pos, this._q, this._scale);
+      this.warningRingInst.setMatrixAt(bombC, this._m4);
+      bombC++;
+    }
     this.bombInst.count = bombC;
     this.warningRingInst.count = bombC;
     if (bombC > 0 || this.lastBombCount > 0) {
@@ -1253,8 +1334,48 @@ export class WorldVfxLayer {
       this.lastBombCount = bombC;
     }
 
-    // 5. Item interceptors, local pursuit patrols, and 3-star roadblock cruisers
+    // 5. Item interceptors, local pursuit patrols, and 3-star roadblock cruisers + LED lightbars
     let copC = 0;
+    let redLightC = 0;
+    let blueLightC = 0;
+    const strobeStep = Math.floor(timeSec * 12) % 6;
+    const redFlash = strobeStep === 0 || strobeStep === 2;
+    const blueFlash = strobeStep === 3 || strobeStep === 5;
+    const pushPoliceStrobes = (idxSeed: number): void => {
+      const alt = (idxSeed & 1) === 1;
+      const isRedOn = alt ? blueFlash : redFlash;
+      const isBlueOn = alt ? redFlash : blueFlash;
+
+      // Local right vector from cruiser quaternion for left/right lightbar pods
+      this._vfxDir.set(1, 0, 0).applyQuaternion(this._q);
+      this._vfxTmp.set(0, 1, 0).applyQuaternion(this._q);
+
+      if (isRedOn) {
+        this._vfxTmp2.copy(pos).addScaledVector(this._vfxTmp, 1.92).addScaledVector(this._vfxDir, -0.44);
+        this._scale.set(1.25, 1.25, 1.25);
+        this._m4.compose(this._vfxTmp2, this._q, this._scale);
+        this.policeLightRedInst.setMatrixAt(redLightC, this._m4);
+
+        this._vfxTmp2.copy(pos).addScaledVector(this._vfxTmp, 0.1).addScaledVector(this._vfxDir, -1.25);
+        this._scale.set(1.15, 1, 1.15);
+        this._m4.compose(this._vfxTmp2, this._q, this._scale);
+        this.policeGlowRedInst.setMatrixAt(redLightC, this._m4);
+        redLightC++;
+      }
+      if (isBlueOn) {
+        this._vfxTmp2.copy(pos).addScaledVector(this._vfxTmp, 1.92).addScaledVector(this._vfxDir, 0.44);
+        this._scale.set(1.25, 1.25, 1.25);
+        this._m4.compose(this._vfxTmp2, this._q, this._scale);
+        this.policeLightBlueInst.setMatrixAt(blueLightC, this._m4);
+
+        this._vfxTmp2.copy(pos).addScaledVector(this._vfxTmp, 0.1).addScaledVector(this._vfxDir, 1.25);
+        this._scale.set(1.15, 1, 1.15);
+        this._m4.compose(this._vfxTmp2, this._q, this._scale);
+        this.policeGlowBlueInst.setMatrixAt(blueLightC, this._m4);
+        blueLightC++;
+      }
+    };
+
     const itemCopCount = vis.interceptors.length;
     for (let i = 0; i < itemCopCount + pursuitPatrols.length; i++) {
       const cop = i < itemCopCount ? vis.interceptors[i] : pursuitPatrols[i - itemCopCount];
@@ -1264,7 +1385,9 @@ export class WorldVfxLayer {
       placeItemOnSurface(cop.s, cop.x, 0, originS, originX, originY, pos, this._q, f, cop.yaw);
       this._scale.set(1, 1, 1);
       this._m4.compose(pos, this._q, this._scale);
-      this.interceptorInst.setMatrixAt(copC++, this._m4);
+      this.interceptorInst.setMatrixAt(copC, this._m4);
+      pushPoliceStrobes(copC);
+      copC++;
     }
 
     let barrierC = 0;
@@ -1276,7 +1399,9 @@ export class WorldVfxLayer {
           placeItemOnSurface(rc.s, rc.x, 0, originS, originX, originY, pos, this._q, f, rc.yaw);
           this._scale.set(1, 1, 1);
           this._m4.compose(pos, this._q, this._scale);
-          this.interceptorInst.setMatrixAt(copC++, this._m4);
+          this.interceptorInst.setMatrixAt(copC, this._m4);
+          pushPoliceStrobes(copC);
+          copC++;
         }
         for (let i = 0; i < pursuitRoadblock.barriers.length; i++) {
           const b = pursuitRoadblock.barriers[i];
@@ -1292,6 +1417,18 @@ export class WorldVfxLayer {
     if (copC > 0 || this.lastInterceptorCount > 0) {
       this.interceptorInst.instanceMatrix.needsUpdate = true;
       this.lastInterceptorCount = copC;
+    }
+    this.policeLightRedInst.count = redLightC;
+    this.policeGlowRedInst.count = redLightC;
+    this.policeLightBlueInst.count = blueLightC;
+    this.policeGlowBlueInst.count = blueLightC;
+    const totalLights = redLightC + blueLightC;
+    if (totalLights > 0 || this.lastPoliceLightCount > 0) {
+      this.policeLightRedInst.instanceMatrix.needsUpdate = true;
+      this.policeGlowRedInst.instanceMatrix.needsUpdate = true;
+      this.policeLightBlueInst.instanceMatrix.needsUpdate = true;
+      this.policeGlowBlueInst.instanceMatrix.needsUpdate = true;
+      this.lastPoliceLightCount = totalLights;
     }
     this.roadblockBarrierInst.count = barrierC;
     if (barrierC > 0 || this.lastRoadblockBarrierCount > 0) {
@@ -1357,9 +1494,10 @@ export class WorldVfxLayer {
       this.chopperSpotDisc.visible = false;
     }
 
-    // 6. Road spike traps & banana peels
+    // 6. Road spike traps (items + 3-star chopper drops) & banana peels
     let trapC = 0;
     let bananaC = 0;
+    const maxTraps = 16 + PURSUIT_SPIKE_CAPACITY;
     for (let i = 0; i < vis.hazards.length; i++) {
       const h = vis.hazards[i];
       if (!h.active) continue;
@@ -1368,11 +1506,21 @@ export class WorldVfxLayer {
       placeItemOnSurface(h.s, h.x, 0.04, originS, originX, originY, pos, this._q, f);
       this._scale.set(1, 1, 1);
       this._m4.compose(pos, this._q, this._scale);
-      if (h.kind === 'trap' && trapC < 16) {
+      if (h.kind === 'trap' && trapC < maxTraps) {
         this.trapInst.setMatrixAt(trapC++, this._m4);
       } else if (h.kind === 'banana' && bananaC < 16) {
         this.bananaInst.setMatrixAt(bananaC++, this._m4);
       }
+    }
+    for (let i = 0; i < pursuitSpikes.length && trapC < maxTraps; i++) {
+      const sp = pursuitSpikes[i];
+      if (!sp.active) continue;
+      const ds = signedTrackDelta(sp.s, originS);
+      if (ds < -24 || ds > 260) continue;
+      placeItemOnSurface(sp.s, sp.x, 0.04, originS, originX, originY, pos, this._q, f);
+      this._scale.set(1, 1, 1);
+      this._m4.compose(pos, this._q, this._scale);
+      this.trapInst.setMatrixAt(trapC++, this._m4);
     }
     this.trapInst.count = trapC;
     if (trapC > 0 || this.lastTrapCount > 0) {
@@ -1905,6 +2053,10 @@ export class WorldVfxLayer {
       this.bombInst,
       this.warningRingInst,
       this.interceptorInst,
+      this.policeLightRedInst,
+      this.policeLightBlueInst,
+      this.policeGlowRedInst,
+      this.policeGlowBlueInst,
       this.roadblockBarrierInst,
       this.chopperGroup,
       this.chopperBeamMesh,
@@ -1927,6 +2079,12 @@ export class WorldVfxLayer {
     this.pixelCrateMat.dispose();
     this.pixelInterceptorGeo.dispose();
     this.pixelInterceptorMat.dispose();
+    this.policeLightRedInst.geometry.dispose();
+    (this.policeLightRedInst.material as THREE.Material).dispose();
+    (this.policeLightBlueInst.material as THREE.Material).dispose();
+    this.policeGlowRedInst.geometry.dispose();
+    (this.policeGlowRedInst.material as THREE.Material).dispose();
+    (this.policeGlowBlueInst.material as THREE.Material).dispose();
     this.roadblockBarrierInst.geometry.dispose();
     (this.roadblockBarrierInst.material as THREE.Material).dispose();
     this.chopperBodyMesh.geometry.dispose();
