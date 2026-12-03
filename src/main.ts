@@ -676,8 +676,16 @@ ctx.systems.register({
       ctx.actions.applyLocalPoliceDrag(dt * 0.48, ctx.streetPursuit.dragDirection * 4.5);
     }
     if (outcome === 'escaped') {
+      const reward = ctx.streetPursuit.lastEscapeReward;
+      if (reward > 0) {
+        ctx.actions.awardRaceCoins('race', reward);
+      }
       ctx.audio.playLapComplete();
-      ctx.hud.showToast(t('pursuitEscaped'), 'cyan', 'item_police');
+      ctx.hud.showToast(
+        reward > 0 ? t('pursuitEscapedReward', { coins: reward }) : t('pursuitEscaped'),
+        reward > 0 ? 'gold' : 'cyan',
+        reward > 0 ? 'coin' : 'item_police'
+      );
       ctx.events.emit('pursuit:outcome', { outcome: 'escaped' });
     } else if (outcome) {
       if (outcome === 'busted' && !ctx.onFoot.state.active) {

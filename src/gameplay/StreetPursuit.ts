@@ -44,8 +44,14 @@ interface PatrolCar extends PatrolVisual {
 }
 
 export const PURSUIT_PATROL_CAPACITY = 2;
+export const PURSUIT_ESCAPE_COINS = [0, 80, 180, 300] as const;
 export const FOOT_POLICE_GAP = 2.6;
 export const FOOT_POLICE_BOX_RADIUS = 3.8;
+
+export function pursuitEscapeReward(stars: number): number {
+  const clamped = Math.max(0, Math.min(PURSUIT_ESCAPE_COINS.length - 1, Math.floor(stars)));
+  return PURSUIT_ESCAPE_COINS[clamped];
+}
 
 const MAX_STARS = 3;
 const PATROL_SPEED = [0, 49, 54, 60];
@@ -180,6 +186,7 @@ export class StreetPursuit {
   }));
   readonly patrols: readonly PatrolVisual[] = this.cars;
   stars = 0;
+  lastEscapeReward = 0;
   nearestM: number | null = null;
   dragDirection: -1 | 0 | 1 = 0;
   private escapeTime = 0;
@@ -317,6 +324,7 @@ export class StreetPursuit {
 
   reset(): void {
     this.stars = 0;
+    this.lastEscapeReward = 0;
     this.escapeTime = 0;
     this.caughtTime = 0;
     this.leadIndex = 0;
@@ -470,7 +478,13 @@ export class StreetPursuit {
         : this.caughtTime >= BUST_SEC
           ? 'busted'
           : null;
-    if (outcome) this.reset();
+    if (outcome) {
+      const finishedStars = this.stars;
+      this.reset();
+      if (outcome === 'escaped') {
+        this.lastEscapeReward = pursuitEscapeReward(finishedStars);
+      }
+    }
     return outcome;
   }
 }

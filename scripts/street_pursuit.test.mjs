@@ -196,10 +196,19 @@ test('escape must stay clear continuously, including across a lap, and settles o
   assert.equal(advance(pursuit, rider, 1, 24), null);
   assert.equal(pursuit.escapeProgress, 0, 'a pursuer closing the gap resets progress');
   assert.equal(advance(pursuit, rider, 4, 75), 'escaped');
+  assert.equal(pursuit.lastEscapeReward, 80, '1-star escape grants 80 coins');
   assert.equal(advance(pursuit, rider, 0.2), null);
   assert.equal(pursuit.stars, 0);
   assert.equal(pursuit.nearestM, null);
   assert.ok(pursuit.patrols.every((car) => !car.active));
+
+  // Higher star escape scales reward (3-star -> 300 coins)
+  pursuit.registerCounter(rider);
+  pursuit.registerCounter(rider);
+  pursuit.registerCounter(rider);
+  assert.equal(pursuit.stars, 3);
+  assert.equal(advance(pursuit, rider, 6, 85), 'escaped');
+  assert.equal(pursuit.lastEscapeReward, 300, '3-star escape grants 300 coins');
 });
 
 test('continuous boxing can bust the rider; crashes and cancellation clear the chase', () => {
