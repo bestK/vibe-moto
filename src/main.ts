@@ -672,6 +672,21 @@ ctx.systems.register({
       st.currentTraffic
     );
     const outcome = ctx.streetPursuit.update(dt, ctx.player.state);
+    if (ctx.streetPursuit.roadblockHit) {
+      ctx.player.applySpinOut(0.95, 24, ctx.actions.canUseSoloCombatFeel());
+      ctx.player.state.speed = Math.min(ctx.player.state.speed, 16);
+      ctx.actions.spawnParticlePreset(
+        'crash',
+        ctx.player.state.s,
+        ctx.player.state.x,
+        1.0,
+        ctx.player.state.speed * 0.35
+      );
+      ctx.world.triggerShake(0.55, 0.32);
+      ctx.audio.playCrash();
+      ctx.audio.playSiren();
+      ctx.hud.showToast(t('pursuitRoadblockHit'), 'red', 'item_police');
+    }
     if (ctx.streetPursuit.dragDirection) {
       ctx.actions.applyLocalPoliceDrag(dt * 0.48, ctx.streetPursuit.dragDirection * 4.5);
     }
@@ -1193,7 +1208,7 @@ ctx.systems.register({
         st.namedBuildingsBuf,
         st.navTarget,
         hideVoxelGuide,
-        ctx.streetPursuit.patrols,
+        ctx.streetPursuit.visuals,
         !ctx.bootLoader.isLoading()
       );
     }

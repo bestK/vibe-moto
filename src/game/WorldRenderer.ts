@@ -30,7 +30,7 @@ import { BikeVisual } from './BikeModel';
 import { BlueprintManager, BlueprintRenderData } from './BlueprintSystem';
 import { getPeerCustomSkin } from './CustomAvatarSystem';
 import type { ItemVisuals } from './ItemSystem';
-import type { PatrolVisual } from '../gameplay/StreetPursuit';
+import type { PatrolVisual, PursuitRenderSnapshot } from '../gameplay/StreetPursuit';
 import { ON_FOOT_SWING_SEC, type OnFootState } from './OnFootController';
 import type { EmoteId } from './HumanoidAnimLibrary';
 import type { PlayerCharacterVisual } from './PlayerCharacterVisual';
@@ -1207,7 +1207,7 @@ export class WorldRenderer {
     namedBuildings?: readonly NamedBuildingVisual[],
     navTarget?: NavTargetVisual | null,
     hideVoxelGuide = false,
-    pursuitPatrols?: readonly PatrolVisual[],
+    pursuitPatrols?: readonly PatrolVisual[] | PursuitRenderSnapshot,
     trackFramePerformance = true
   ): void {
     this.localRiderId = local.id;

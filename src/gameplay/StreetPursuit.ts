@@ -30,6 +30,38 @@ export interface PatrolVisual extends PatrolPose {
   yaw?: number;
 }
 
+export interface PursuitChopperVisual {
+  active: boolean;
+  wx: number;
+  wy: number;
+  ws: number;
+  yaw: number;
+  spotlightWx: number;
+  spotlightWs: number;
+  locked: boolean;
+}
+
+export interface PursuitRoadblockCar {
+  s: number;
+  x: number;
+  yaw: number;
+}
+
+export interface PursuitRoadblockVisual {
+  active: boolean;
+  s: number;
+  gapX: number;
+  gapHalfWidth: number;
+  cars: [PursuitRoadblockCar, PursuitRoadblockCar];
+  barriers: [PatrolPose, PatrolPose, PatrolPose];
+}
+
+export interface PursuitRenderSnapshot {
+  patrols: readonly PatrolVisual[];
+  chopper: PursuitChopperVisual;
+  roadblock: PursuitRoadblockVisual;
+}
+
 export interface FootCounterAim {
   wx: number;
   wy: number;
@@ -44,9 +76,18 @@ interface PatrolCar extends PatrolVisual {
 }
 
 export const PURSUIT_PATROL_CAPACITY = 2;
+export const PURSUIT_ROADBLOCK_CAR_CAPACITY = 2;
+export const PURSUIT_ROADBLOCK_BARRIER_CAPACITY = 3;
 export const PURSUIT_ESCAPE_COINS = [0, 80, 180, 300] as const;
 export const FOOT_POLICE_GAP = 2.6;
 export const FOOT_POLICE_BOX_RADIUS = 3.8;
+
+const ROADBLOCK_GAP_LANES = [-4.4, 0, 4.4] as const;
+const ROADBLOCK_GAP_HALF_WIDTH = 2.1;
+const ROADBLOCK_SPAWN_AHEAD_M = 115;
+const ROADBLOCK_COOLDOWN_SEC = 11;
+const CHOPPER_MAX_SPEED = 64;
+const CHOPPER_ALTITUDE_M = 18.5;
 
 export function pursuitEscapeReward(stars: number): number {
   const clamped = Math.max(0, Math.min(PURSUIT_ESCAPE_COINS.length - 1, Math.floor(stars)));
@@ -185,8 +226,39 @@ export class StreetPursuit {
     rejoinIn: 0,
   }));
   readonly patrols: readonly PatrolVisual[] = this.cars;
+  readonly chopper: PursuitChopperVisual = {
+    active: false,
+    wx: 0,
+    wy: CHOPPER_ALTITUDE_M,
+    ws: 0,
+    yaw: 0,
+    spotlightWx: 0,
+    spotlightWs: 0,
+    locked: false,
+  };
+  readonly roadblock: PursuitRoadblockVisual = {
+    active: false,
+    s: 0,
+    gapX: 0,
+    gapHalfWidth: ROADBLOCK_GAP_HALF_WIDTH,
+    cars: [
+      { s: 0, x: -4.8, yaw: 0.9 },
+      { s: 0, x: 4.8, yaw: -0.9 },
+    ],
+    barriers: [
+      { s: 0, x: -5.4 },
+      { s: 0, x: -2.9 },
+      { s: 0, x: 5.4 },
+    ],
+  };
+  readonly visuals: PursuitRenderSnapshot = {
+    patrols: this.cars,
+    chopper: this.chopper,
+    roadblock: this.roadblock,
+  };
   stars = 0;
   lastEscapeReward = 0;
+  roadblockHit = false;
   nearestM: number | null = null;
   dragDirection: -1 | 0 | 1 = 0;
   private escapeTime = 0;
@@ -195,6 +267,10 @@ export class StreetPursuit {
   private leadTime = 0;
   private offenseHeat = 0;
   private offenseDecayDelay = 0;
+  private chopperPhase = 0;
+  private roadblockCooldown = 0;
+  private roadblockSeq = 0;
+  private roadblockHitConsumed = false;
 
   get escapeProgress(): number {
     return this.escapeTime / ESCAPE_SEC;
@@ -247,6 +323,85 @@ export class StreetPursuit {
       this.launch(1, rider, 23);
       this.leadIndex = 1;
       this.leadTime = 0;
+    } else if (oldStars === 2 && this.stars === 3) {
+      this.launchChopper(rider);
+      if (!rider.onFoot && !rider.freeRoam) {
+        this.deployRoadblock(rider);
+      } else {
+        this.roadblockCooldown = 1.5;
+      }
+    }
+  }
+
+  private launchChopper(rider: RiderRenderState): void {
+    const rp = getRiderAbs(rider);
+    const yaw = rider.heading ?? roadForwardYaw(rp.ws);
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    this.chopper.active = true;
+    this.chopper.wx = rp.wx + sin * 24;
+    this.chopper.ws = wrapTrackS(rp.ws - cos * 24);
+    this.chopper.wy = openWorldGroundY(this.chopper.wx, this.chopper.ws) + CHOPPER_ALTITUDE_M + 6;
+    this.chopper.yaw = yaw;
+    this.chopper.spotlightWx = rp.wx;
+    this.chopper.spotlightWs = rp.ws;
+    this.chopper.locked = false;
+    this.chopperPhase = 0;
+  }
+
+  private deployRoadblock(rider: RiderRenderState): void {
+    const rbS = wrapTrackS(rider.s + ROADBLOCK_SPAWN_AHEAD_M);
+    const gapX = ROADBLOCK_GAP_LANES[this.roadblockSeq % ROADBLOCK_GAP_LANES.length];
+    this.roadblockSeq++;
+    const baseYaw = roadForwardYaw(rbS);
+    this.roadblock.active = true;
+    this.roadblock.s = rbS;
+    this.roadblock.gapX = gapX;
+    this.roadblock.gapHalfWidth = ROADBLOCK_GAP_HALF_WIDTH;
+    this.roadblockHitConsumed = false;
+
+    if (gapX < -1) {
+      // Left lane open -> block center & right
+      this.roadblock.cars[0].s = rbS;
+      this.roadblock.cars[0].x = 0.8;
+      this.roadblock.cars[0].yaw = baseYaw + 1.08;
+      this.roadblock.cars[1].s = rbS;
+      this.roadblock.cars[1].x = 5.1;
+      this.roadblock.cars[1].yaw = baseYaw - 0.92;
+      this.roadblock.barriers[0].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[0].x = -1.1;
+      this.roadblock.barriers[1].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[1].x = 2.9;
+      this.roadblock.barriers[2].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[2].x = 6.2;
+    } else if (gapX > 1) {
+      // Right lane open -> block left & center
+      this.roadblock.cars[0].s = rbS;
+      this.roadblock.cars[0].x = -5.1;
+      this.roadblock.cars[0].yaw = baseYaw + 0.92;
+      this.roadblock.cars[1].s = rbS;
+      this.roadblock.cars[1].x = -0.8;
+      this.roadblock.cars[1].yaw = baseYaw - 1.08;
+      this.roadblock.barriers[0].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[0].x = -6.2;
+      this.roadblock.barriers[1].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[1].x = -2.9;
+      this.roadblock.barriers[2].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[2].x = 1.1;
+    } else {
+      // Center lane open -> block left & right
+      this.roadblock.cars[0].s = rbS;
+      this.roadblock.cars[0].x = -4.9;
+      this.roadblock.cars[0].yaw = baseYaw + 0.95;
+      this.roadblock.cars[1].s = rbS;
+      this.roadblock.cars[1].x = 4.9;
+      this.roadblock.cars[1].yaw = baseYaw - 0.95;
+      this.roadblock.barriers[0].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[0].x = -5.8;
+      this.roadblock.barriers[1].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[1].x = -3.1;
+      this.roadblock.barriers[2].s = wrapTrackS(rbS - 1.4);
+      this.roadblock.barriers[2].x = 4.8;
     }
   }
 
@@ -325,14 +480,21 @@ export class StreetPursuit {
   reset(): void {
     this.stars = 0;
     this.lastEscapeReward = 0;
+    this.roadblockHit = false;
     this.escapeTime = 0;
     this.caughtTime = 0;
     this.leadIndex = 0;
     this.leadTime = 0;
     this.offenseHeat = 0;
     this.offenseDecayDelay = 0;
+    this.chopperPhase = 0;
+    this.roadblockCooldown = 0;
+    this.roadblockHitConsumed = false;
     this.nearestM = null;
     this.dragDirection = 0;
+    this.chopper.active = false;
+    this.chopper.locked = false;
+    this.roadblock.active = false;
     for (const car of this.cars) {
       car.active = false;
       car.rejoinIn = 0;
@@ -341,6 +503,7 @@ export class StreetPursuit {
   }
 
   update(dt: number, rider: RiderRenderState): PursuitOutcome | null {
+    this.roadblockHit = false;
     if (this.offenseDecayDelay > 0) {
       this.offenseDecayDelay = Math.max(0, this.offenseDecayDelay - dt);
     } else if (this.offenseHeat > 0) {
@@ -468,9 +631,89 @@ export class StreetPursuit {
       }
     }
 
+    // 3-star escalation: Police Helicopter overhead + Highway Police Roadblocks
+    if (this.stars >= 3) {
+      if (!this.chopper.active) {
+        this.launchChopper(rider);
+      }
+      this.chopperPhase += dt * 0.75;
+      const orbitX = Math.sin(this.chopperPhase) * 7.5;
+      const orbitS = (rider.onFoot ? 2.5 : 8.5) + Math.cos(this.chopperPhase * 1.3) * 4.5;
+      const targetWx = rp.wx + orbitX;
+      const targetWs = wrapTrackS(rp.ws + orbitS);
+      const cdx = targetWx - this.chopper.wx;
+      const cds = signedTrackDelta(targetWs, this.chopper.ws);
+      const distToTarget = Math.hypot(cdx, cds);
+      const maxStep = CHOPPER_MAX_SPEED * dt;
+      const moveScale = distToTarget > 1e-4 ? Math.min(1, maxStep / distToTarget) : 0;
+      const vx = cdx * moveScale;
+      const vs = cds * moveScale;
+      this.chopper.wx += vx;
+      this.chopper.ws = wrapTrackS(this.chopper.ws + vs);
+      const targetWy =
+        openWorldGroundY(this.chopper.wx, this.chopper.ws) +
+        CHOPPER_ALTITUDE_M +
+        Math.sin(this.chopperPhase * 2.1) * 1.1;
+      this.chopper.wy += (targetWy - this.chopper.wy) * Math.min(1, dt * 3.5);
+      if (Math.hypot(vx, vs) > 0.02) {
+        this.chopper.yaw = Math.atan2(-vx, vs);
+      }
+      const spotLerp = Math.min(1, dt * 5.2);
+      this.chopper.spotlightWx += (rp.wx - this.chopper.spotlightWx) * spotLerp;
+      this.chopper.spotlightWs = wrapTrackS(
+        this.chopper.spotlightWs + signedTrackDelta(rp.ws, this.chopper.spotlightWs) * spotLerp
+      );
+      const spotDist = Math.hypot(
+        this.chopper.spotlightWx - rp.wx,
+        signedTrackDelta(this.chopper.spotlightWs, rp.ws)
+      );
+      const chopperGroundDist = Math.hypot(
+        this.chopper.wx - rp.wx,
+        signedTrackDelta(this.chopper.ws, rp.ws)
+      );
+      this.chopper.locked = spotDist < 4.5 && chopperGroundDist < 28;
+
+      if (!rider.onFoot && !rider.freeRoam) {
+        if (!this.roadblock.active) {
+          this.roadblockCooldown -= dt;
+          if (this.roadblockCooldown <= 0) {
+            this.deployRoadblock(rider);
+          }
+        } else {
+          const rbDs = signedTrackDelta(this.roadblock.s, rider.s);
+          if (
+            !this.roadblockHitConsumed &&
+            Math.abs(rbDs) < 1.85 &&
+            rider.y < 1.35 &&
+            rider.turboShieldTimer <= 0 &&
+            Math.abs(rider.x - this.roadblock.gapX) > this.roadblock.gapHalfWidth
+          ) {
+            this.roadblockHit = true;
+            this.roadblockHitConsumed = true;
+          }
+          if (rbDs < -18 || rbDs > 220) {
+            this.roadblock.active = false;
+            this.roadblockCooldown = ROADBLOCK_COOLDOWN_SEC;
+          }
+        }
+      } else if (this.roadblock.active) {
+        const rbDs = signedTrackDelta(this.roadblock.s, rp.ws);
+        if (Math.abs(rbDs) > 180) {
+          this.roadblock.active = false;
+          this.roadblockCooldown = 4;
+        }
+      }
+    } else {
+      this.chopper.active = false;
+      this.chopper.locked = false;
+      this.roadblock.active = false;
+    }
+
     this.nearestM = Number.isFinite(nearestSq) ? Math.sqrt(nearestSq) : null;
     this.escapeTime =
-      this.nearestM !== null && this.nearestM >= ESCAPE_DISTANCE ? this.escapeTime + dt : 0;
+      this.nearestM !== null && this.nearestM >= ESCAPE_DISTANCE && !this.chopper.locked
+        ? this.escapeTime + dt
+        : 0;
     this.caughtTime = this.dragDirection ? this.caughtTime + dt : 0;
     const outcome =
       this.escapeTime >= ESCAPE_SEC

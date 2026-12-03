@@ -18,7 +18,13 @@ import { getPixelAtlas } from '../PixelTextures';
 import type { HqAssetBank } from '../HqAssets';
 import { setZeldaToonSpecular } from '../ZeldaToon';
 import { MAX_INTERCEPTORS, type ItemVisuals } from '../ItemSystem';
-import { PURSUIT_PATROL_CAPACITY, type PatrolVisual } from '../../gameplay/StreetPursuit';
+import {
+  PURSUIT_PATROL_CAPACITY,
+  PURSUIT_ROADBLOCK_BARRIER_CAPACITY,
+  PURSUIT_ROADBLOCK_CAR_CAPACITY,
+  type PatrolVisual,
+  type PursuitRenderSnapshot,
+} from '../../gameplay/StreetPursuit';
 import type { OnFootState } from '../OnFootController';
 import type { RiderRenderState } from '../types';
 import type { WeatherRenderSnapshot } from '../WeatherSystem';
@@ -156,6 +162,17 @@ export class WorldVfxLayer {
   private readonly bombInst: THREE.InstancedMesh;
   private readonly warningRingInst: THREE.InstancedMesh;
   private readonly interceptorInst: THREE.InstancedMesh;
+  private readonly roadblockBarrierInst: THREE.InstancedMesh;
+  private readonly chopperGroup: THREE.Group;
+  private readonly chopperBodyMesh: THREE.Mesh;
+  private readonly chopperMainRotor: THREE.Mesh;
+  private readonly chopperTailRotor: THREE.Mesh;
+  private readonly chopperRedStrobe: THREE.Mesh;
+  private readonly chopperBlueStrobe: THREE.Mesh;
+  private readonly chopperBeamMesh: THREE.Mesh;
+  private readonly chopperBeamMat: THREE.MeshBasicMaterial;
+  private readonly chopperSpotDisc: THREE.Mesh;
+  private readonly chopperSpotMat: THREE.MeshBasicMaterial;
   private readonly trapInst: THREE.InstancedMesh;
   private readonly bananaInst: THREE.InstancedMesh;
   private readonly sniperLaserLine: THREE.Line;
@@ -166,6 +183,7 @@ export class WorldVfxLayer {
   private lastJetCount = 0;
   private lastBombCount = 0;
   private lastInterceptorCount = 0;
+  private lastRoadblockBarrierCount = 0;
   private lastTrapCount = 0;
   private lastBananaCount = 0;
 
@@ -337,8 +355,135 @@ export class WorldVfxLayer {
       scene,
       interceptorGeo,
       interceptorMat,
-      MAX_INTERCEPTORS + PURSUIT_PATROL_CAPACITY
+      MAX_INTERCEPTORS + PURSUIT_PATROL_CAPACITY + PURSUIT_ROADBLOCK_CAR_CAPACITY
     );
+
+    const roadblockBarrierGeo = mergeBoxGeometries(
+      [
+        // Sawhorse legs
+        { w: 0.14, h: 1.05, d: 0.6, x: -1.15, y: 0.52, z: 0, colorHex: 0x1e2536 },
+        { w: 0.14, h: 1.05, d: 0.6, x: 1.15, y: 0.52, z: 0, colorHex: 0x1e2536 },
+        // Red & white striped upper barricade board
+        { w: 0.65, h: 0.42, d: 0.14, x: -0.95, y: 0.88, z: 0, colorHex: 0xef233c },
+        { w: 0.65, h: 0.42, d: 0.14, x: -0.32, y: 0.88, z: 0, colorHex: 0xf8fafc },
+        { w: 0.65, h: 0.42, d: 0.14, x: 0.32, y: 0.88, z: 0, colorHex: 0xef233c },
+        { w: 0.65, h: 0.42, d: 0.14, x: 0.95, y: 0.88, z: 0, colorHex: 0xf8fafc },
+        // Flashing police beacons on top
+        { w: 0.24, h: 0.22, d: 0.24, x: -0.95, y: 1.2, z: 0, colorHex: 0xff1e42 },
+        { w: 0.24, h: 0.22, d: 0.24, x: 0.95, y: 1.2, z: 0, colorHex: 0x00b4ff },
+      ],
+      true
+    );
+    this.roadblockBarrierInst = makeInstanced(
+      scene,
+      roadblockBarrierGeo,
+      new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+      PURSUIT_ROADBLOCK_BARRIER_CAPACITY
+    );
+
+    // 3-star Police Helicopter + volumetric searchlight cone (hidden unless 3 stars)
+    this.chopperGroup = new THREE.Group();
+    this.chopperGroup.visible = false;
+    const chopperBodyGeo = mergeBoxGeometries(
+      [
+        // Main fuselage + white police stripe
+        { w: 2.3, h: 1.65, d: 4.8, x: 0, y: 0, z: 0, colorHex: 0x111a2e },
+        { w: 2.36, h: 0.36, d: 4.1, x: 0, y: -0.18, z: -0.1, colorHex: 0xf1f5f9 },
+        // Tinted glass cockpit nose
+        { w: 2.0, h: 1.05, d: 1.75, x: 0, y: 0.08, z: -2.55, colorHex: 0x38bdf8 },
+        // Engine cowling & rotor mast
+        { w: 1.2, h: 0.58, d: 2.0, x: 0, y: 1.06, z: 0.25, colorHex: 0x1e293b },
+        { w: 0.28, h: 0.65, d: 0.28, x: 0, y: 1.56, z: 0.15, colorHex: 0x94a3b8 },
+        // Tail boom & tail fin
+        { w: 0.52, h: 0.56, d: 4.8, x: 0, y: 0.22, z: 4.6, colorHex: 0x111a2e },
+        { w: 0.2, h: 1.8, d: 1.05, x: 0, y: 0.85, z: 6.75, colorHex: 0xef233c },
+        { w: 1.8, h: 0.14, d: 0.6, x: 0, y: 0.25, z: 5.5, colorHex: 0xf1f5f9 },
+        // Landing skids
+        { w: 0.16, h: 0.14, d: 4.4, x: -1.18, y: -1.32, z: -0.1, colorHex: 0x64748b },
+        { w: 0.16, h: 0.14, d: 4.4, x: 1.18, y: -1.32, z: -0.1, colorHex: 0x64748b },
+        { w: 0.14, h: 0.55, d: 0.14, x: -1.18, y: -1.0, z: -1.1, colorHex: 0x475569 },
+        { w: 0.14, h: 0.55, d: 0.14, x: 1.18, y: -1.0, z: -1.1, colorHex: 0x475569 },
+        { w: 0.14, h: 0.55, d: 0.14, x: -1.18, y: -1.0, z: 1.1, colorHex: 0x475569 },
+        { w: 0.14, h: 0.55, d: 0.14, x: 1.18, y: -1.0, z: 1.1, colorHex: 0x475569 },
+      ],
+      true
+    );
+    this.chopperBodyMesh = new THREE.Mesh(
+      chopperBodyGeo,
+      new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })
+    );
+    this.chopperGroup.add(this.chopperBodyMesh);
+
+    const mainRotorGeo = mergeBoxGeometries(
+      [
+        { w: 9.6, h: 0.08, d: 0.32, x: 0, y: 0, z: 0, colorHex: 0xdbeafe },
+        { w: 0.32, h: 0.08, d: 9.6, x: 0, y: 0, z: 0, colorHex: 0x94a3b8 },
+      ],
+      true
+    );
+    this.chopperMainRotor = new THREE.Mesh(
+      mainRotorGeo,
+      new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88 })
+    );
+    this.chopperMainRotor.position.set(0, 1.9, 0.15);
+    this.chopperGroup.add(this.chopperMainRotor);
+
+    const tailRotorGeo = mergeBoxGeometries(
+      [
+        { w: 0.08, h: 1.65, d: 0.16, x: 0, y: 0, z: 0, colorHex: 0xe2e8f0 },
+        { w: 0.08, h: 0.16, d: 1.65, x: 0, y: 0, z: 0, colorHex: 0xe2e8f0 },
+      ],
+      true
+    );
+    this.chopperTailRotor = new THREE.Mesh(
+      tailRotorGeo,
+      new THREE.MeshBasicMaterial({ vertexColors: true })
+    );
+    this.chopperTailRotor.position.set(0.28, 1.15, 6.8);
+    this.chopperGroup.add(this.chopperTailRotor);
+
+    const strobeGeo = new THREE.BoxGeometry(0.42, 0.24, 0.42);
+    this.chopperRedStrobe = new THREE.Mesh(
+      strobeGeo,
+      new THREE.MeshBasicMaterial({ color: 0xff1e42 })
+    );
+    this.chopperRedStrobe.position.set(-0.8, -0.88, -0.5);
+    this.chopperBlueStrobe = new THREE.Mesh(
+      strobeGeo,
+      new THREE.MeshBasicMaterial({ color: 0x00b4ff })
+    );
+    this.chopperBlueStrobe.position.set(0.8, -0.88, -0.5);
+    this.chopperGroup.add(this.chopperRedStrobe, this.chopperBlueStrobe);
+    scene.add(this.chopperGroup);
+
+    const chopperBeamGeo = new THREE.ConeGeometry(4.4, 1, 18, 1, true);
+    chopperBeamGeo.translate(0, -0.5, 0);
+    this.chopperBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xd8f8ff,
+      transparent: true,
+      opacity: 0.18,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.chopperBeamMesh = new THREE.Mesh(chopperBeamGeo, this.chopperBeamMat);
+    this.chopperBeamMesh.frustumCulled = false;
+    this.chopperBeamMesh.visible = false;
+    scene.add(this.chopperBeamMesh);
+
+    const spotGeo = new THREE.CircleGeometry(4.6, 24);
+    spotGeo.rotateX(-Math.PI * 0.5);
+    this.chopperSpotMat = new THREE.MeshBasicMaterial({
+      color: 0xd8f8ff,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.chopperSpotDisc = new THREE.Mesh(spotGeo, this.chopperSpotMat);
+    this.chopperSpotDisc.frustumCulled = false;
+    this.chopperSpotDisc.visible = false;
+    scene.add(this.chopperSpotDisc);
 
     const trapGeo = mergeBoxGeometries(
       [
@@ -1013,8 +1158,15 @@ export class WorldVfxLayer {
     originX: number,
     originY: number,
     timeSec: number,
-    pursuitPatrols: readonly PatrolVisual[] = []
+    pursuitVisuals?: readonly PatrolVisual[] | PursuitRenderSnapshot
   ): void {
+    const isSnapshot = Boolean(pursuitVisuals && !Array.isArray(pursuitVisuals));
+    const snapshot = isSnapshot ? (pursuitVisuals as PursuitRenderSnapshot) : undefined;
+    const pursuitPatrols = snapshot
+      ? snapshot.patrols
+      : ((pursuitVisuals as readonly PatrolVisual[] | undefined) ?? []);
+    const pursuitChopper = snapshot?.chopper;
+    const pursuitRoadblock = snapshot?.roadblock;
     const f = this._f;
     const pos = this._v1;
     const d = this._dummy;
@@ -1101,7 +1253,7 @@ export class WorldVfxLayer {
       this.lastBombCount = bombC;
     }
 
-    // 5. Item interceptors and local pursuit patrols
+    // 5. Item interceptors, local pursuit patrols, and 3-star roadblock cruisers
     let copC = 0;
     const itemCopCount = vis.interceptors.length;
     for (let i = 0; i < itemCopCount + pursuitPatrols.length; i++) {
@@ -1114,10 +1266,95 @@ export class WorldVfxLayer {
       this._m4.compose(pos, this._q, this._scale);
       this.interceptorInst.setMatrixAt(copC++, this._m4);
     }
+
+    let barrierC = 0;
+    if (pursuitRoadblock?.active) {
+      const rbDs = signedTrackDelta(pursuitRoadblock.s, originS);
+      if (rbDs > -35 && rbDs < 290) {
+        for (let i = 0; i < pursuitRoadblock.cars.length; i++) {
+          const rc = pursuitRoadblock.cars[i];
+          placeItemOnSurface(rc.s, rc.x, 0, originS, originX, originY, pos, this._q, f, rc.yaw);
+          this._scale.set(1, 1, 1);
+          this._m4.compose(pos, this._q, this._scale);
+          this.interceptorInst.setMatrixAt(copC++, this._m4);
+        }
+        for (let i = 0; i < pursuitRoadblock.barriers.length; i++) {
+          const b = pursuitRoadblock.barriers[i];
+          placeItemOnSurface(b.s, b.x, 0, originS, originX, originY, pos, this._q, f);
+          this._scale.set(1, 1, 1);
+          this._m4.compose(pos, this._q, this._scale);
+          this.roadblockBarrierInst.setMatrixAt(barrierC++, this._m4);
+        }
+      }
+    }
+
     this.interceptorInst.count = copC;
     if (copC > 0 || this.lastInterceptorCount > 0) {
       this.interceptorInst.instanceMatrix.needsUpdate = true;
       this.lastInterceptorCount = copC;
+    }
+    this.roadblockBarrierInst.count = barrierC;
+    if (barrierC > 0 || this.lastRoadblockBarrierCount > 0) {
+      this.roadblockBarrierInst.instanceMatrix.needsUpdate = true;
+      this.lastRoadblockBarrierCount = barrierC;
+    }
+
+    // 5b. 3-star Police Helicopter + searchlight cone
+    if (pursuitChopper?.active) {
+      worldAbsToLocal(
+        pursuitChopper.wx,
+        pursuitChopper.wy,
+        pursuitChopper.ws,
+        originS,
+        originX,
+        originY,
+        this._vfxTmp
+      );
+      this.chopperGroup.visible = true;
+      this.chopperGroup.position.copy(this._vfxTmp);
+      this.chopperGroup.rotation.set(0.14, pursuitChopper.yaw, Math.sin(timeSec * 1.9) * 0.12);
+      this.chopperMainRotor.rotation.y = timeSec * 26;
+      this.chopperTailRotor.rotation.x = timeSec * 38;
+      const strobePhase = Math.floor(timeSec * 8) % 2 === 0;
+      this.chopperRedStrobe.visible = strobePhase;
+      this.chopperBlueStrobe.visible = !strobePhase;
+
+      const spotGroundY = openWorldGroundY(pursuitChopper.spotlightWx, pursuitChopper.spotlightWs);
+      worldAbsToLocal(
+        pursuitChopper.spotlightWx,
+        spotGroundY + 0.08,
+        pursuitChopper.spotlightWs,
+        originS,
+        originX,
+        originY,
+        this._vfxTmp2
+      );
+      this._vfxDir.subVectors(this._vfxTmp2, this._vfxTmp);
+      const beamLen = Math.max(2, this._vfxDir.length());
+      this._vfxDir.divideScalar(beamLen);
+      this.chopperBeamMesh.visible = true;
+      this.chopperBeamMesh.position.copy(this._vfxTmp);
+      this.chopperBeamMesh.position.y -= 0.7;
+      this._q.setFromUnitVectors(this._scale.set(0, -1, 0), this._vfxDir);
+      this.chopperBeamMesh.quaternion.copy(this._q);
+      this.chopperBeamMesh.scale.set(1, beamLen, 1);
+
+      const lockColor = pursuitChopper.locked ? 0xffc864 : 0xd8f8ff;
+      this.chopperBeamMat.color.setHex(lockColor);
+      this.chopperBeamMat.opacity = pursuitChopper.locked
+        ? 0.24 + 0.06 * Math.sin(timeSec * 12)
+        : 0.16;
+
+      this.chopperSpotDisc.visible = true;
+      this.chopperSpotDisc.position.copy(this._vfxTmp2);
+      const discScale = pursuitChopper.locked ? 0.92 + 0.1 * Math.sin(timeSec * 12) : 1.05;
+      this.chopperSpotDisc.scale.set(discScale, 1, discScale);
+      this.chopperSpotMat.color.setHex(lockColor);
+      this.chopperSpotMat.opacity = pursuitChopper.locked ? 0.44 : 0.28;
+    } else if (this.chopperGroup.visible) {
+      this.chopperGroup.visible = false;
+      this.chopperBeamMesh.visible = false;
+      this.chopperSpotDisc.visible = false;
     }
 
     // 6. Road spike traps & banana peels
@@ -1668,6 +1905,10 @@ export class WorldVfxLayer {
       this.bombInst,
       this.warningRingInst,
       this.interceptorInst,
+      this.roadblockBarrierInst,
+      this.chopperGroup,
+      this.chopperBeamMesh,
+      this.chopperSpotDisc,
       this.trapInst,
       this.bananaInst,
       this.sniperLaserLine,
@@ -1686,6 +1927,21 @@ export class WorldVfxLayer {
     this.pixelCrateMat.dispose();
     this.pixelInterceptorGeo.dispose();
     this.pixelInterceptorMat.dispose();
+    this.roadblockBarrierInst.geometry.dispose();
+    (this.roadblockBarrierInst.material as THREE.Material).dispose();
+    this.chopperBodyMesh.geometry.dispose();
+    (this.chopperBodyMesh.material as THREE.Material).dispose();
+    this.chopperMainRotor.geometry.dispose();
+    (this.chopperMainRotor.material as THREE.Material).dispose();
+    this.chopperTailRotor.geometry.dispose();
+    (this.chopperTailRotor.material as THREE.Material).dispose();
+    this.chopperRedStrobe.geometry.dispose();
+    (this.chopperRedStrobe.material as THREE.Material).dispose();
+    (this.chopperBlueStrobe.material as THREE.Material).dispose();
+    this.chopperBeamMesh.geometry.dispose();
+    this.chopperBeamMat.dispose();
+    this.chopperSpotDisc.geometry.dispose();
+    this.chopperSpotMat.dispose();
     this.rocketInst.geometry.dispose();
     (this.rocketInst.material as THREE.Material).dispose();
     this.jetInst.geometry.dispose();

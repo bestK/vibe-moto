@@ -301,3 +301,39 @@ test('assaulting bots and vandalizing buildings trigger and escalate police purs
   assert.equal(koTrigger.escalated, true);
   assert.equal(koTrigger.stars, 1);
 });
+
+test('3-star pursuit deploys police helicopter and highway roadblock with navigable gap', () => {
+  const rider = riderAt(200, 0, 40).state;
+  const pursuit = new StreetPursuit();
+  pursuit.registerCounter(rider);
+  pursuit.registerCounter(rider);
+  assert.equal(pursuit.chopper.active, false, 'chopper inactive below 3 stars');
+  assert.equal(pursuit.roadblock.active, false, 'roadblock inactive below 3 stars');
+
+  // Escalate to 3 stars -> both chopper and roadblock deploy
+  pursuit.registerCounter(rider);
+  assert.equal(pursuit.stars, 3);
+  assert.equal(pursuit.chopper.active, true, 'chopper spawns at 3 stars');
+  assert.equal(pursuit.roadblock.active, true, 'roadblock deploys ahead at 3 stars');
+  const rbS = pursuit.roadblock.s;
+  const gapX = pursuit.roadblock.gapX;
+
+  // Weaving through the gap does not trigger roadblockHit
+  rider.s = rbS;
+  rider.x = gapX;
+  rider.y = 0;
+  pursuit.update(STEP, rider);
+  assert.equal(pursuit.roadblockHit, false, 'passing through the gap avoids roadblock collision');
+
+  // Hitting a blocked lane triggers roadblockHit once
+  rider.x = gapX === 0 ? 4.8 : 0;
+  pursuit.update(STEP, rider);
+  assert.equal(pursuit.roadblockHit, true, 'colliding with blocked lane hits roadblock');
+  pursuit.update(STEP, rider);
+  assert.equal(pursuit.roadblockHit, false, 'same roadblock hits at most once');
+
+  // Reset cleanly clears chopper and roadblock
+  pursuit.reset();
+  assert.equal(pursuit.chopper.active, false);
+  assert.equal(pursuit.roadblock.active, false);
+});

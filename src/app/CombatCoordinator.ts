@@ -835,7 +835,12 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     const toastMsg =
       res.prevStars === 0
         ? t(kind === 'vandalism' ? 'pursuitVandalismTriggered' : 'pursuitAssaultTriggered')
-        : t('pursuitEscalated', { stars: res.stars });
+        : res.stars === 3
+          ? t('pursuitStar3Deployed')
+          : t('pursuitEscalated', { stars: res.stars });
+    if (res.stars === 3 && res.prevStars < 3) {
+      ctx.audio.playJetFlyby();
+    }
     ctx.hud.showToast(toastMsg, 'red', 'item_police');
   }
 
@@ -852,6 +857,7 @@ export function registerCombatCoordinator(ctx: GameContext): void {
       ctx.streetPursuit.counterPatrol(rider, reach, side, footAim);
     if (!car) return false;
 
+    const prevStars = ctx.streetPursuit.stars;
     ctx.streetPursuit.registerCounter(rider);
     rider.nitro = Math.min(100, rider.nitro + 18);
     const impactX = roadX(car.s) + car.x;
@@ -868,7 +874,12 @@ export function registerCombatCoordinator(ctx: GameContext): void {
       ctx.world.worldAbsToVfxLocal(impactX, impactY, car.s, combatImpactPos)
     );
     ctx.audio.playSiren();
-    ctx.hud.showToast(t('pursuitCounterHit'), 'gold', 'item_police');
+    if (ctx.streetPursuit.stars === 3 && prevStars < 3) {
+      ctx.audio.playJetFlyby();
+      ctx.hud.showToast(t('pursuitStar3Deployed'), 'red', 'item_police');
+    } else {
+      ctx.hud.showToast(t('pursuitCounterHit'), 'gold', 'item_police');
+    }
     return true;
   }
 
