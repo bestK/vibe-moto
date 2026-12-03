@@ -258,3 +258,37 @@ test('on-foot and free-roam police counters respect facing aim and clear line of
   pursuit.registerCounter(local);
   assert.equal(pursuit.stars, 1);
 });
+
+test('assaulting bots and vandalizing buildings trigger and escalate police pursuit with heat decay', () => {
+  const rider = riderAt(150, 0, 28).state;
+  const pursuit = new StreetPursuit();
+
+  // Single minor vandalism decays cleanly after cooldown without triggering pursuit
+  const minor = pursuit.registerOffense(rider, 'vandalism', 0.55);
+  assert.equal(minor.escalated, false);
+  assert.equal(pursuit.stars, 0);
+  for (let i = 0; i < 450; i++) pursuit.update(STEP, rider); // 9s -> cooled down
+  const afterDecay = pursuit.registerOffense(rider, 'vandalism', 0.55);
+  assert.equal(afterDecay.escalated, false, 'decayed heat does not carry over');
+  assert.equal(pursuit.stars, 0);
+
+  // Second vandalism hit within window crosses 1.0 -> 1 star + patrol dispatched
+  const trigger = pursuit.registerOffense(rider, 'vandalism', 0.55);
+  assert.equal(trigger.escalated, true);
+  assert.equal(trigger.prevStars, 0);
+  assert.equal(trigger.stars, 1);
+  assert.equal(pursuit.patrols.filter((c) => c.active).length, 1);
+
+  // Continuing to assault/KO bots escalates to 2 stars and spawns second patrol
+  assert.equal(pursuit.registerOffense(rider, 'assault', 1.1).escalated, false);
+  const star2 = pursuit.registerOffense(rider, 'assault', 1.1);
+  assert.equal(star2.escalated, true);
+  assert.equal(star2.stars, 2);
+  assert.equal(pursuit.patrols.filter((c) => c.active).length, 2);
+
+  // Instant KO from 0 stars triggers 1 star right away
+  pursuit.reset();
+  const koTrigger = pursuit.registerOffense(rider, 'assault', 1.1);
+  assert.equal(koTrigger.escalated, true);
+  assert.equal(koTrigger.stars, 1);
+});

@@ -1458,6 +1458,9 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
         confirmedKo = spinOut
           ? ctx.ai.applySpinOut(target.id, Math.min(1.8, zone.slowDuration ?? 1.2), dmg)
           : ctx.ai.applyHit(target.id, dmg, knockX);
+        if (zone.isLocal) {
+          ctx.actions.reportPursuitOffense('assault', confirmedKo ? 1.1 : 0.45);
+        }
         if (confirmedKo && zone.isLocal) {
           ctx.player.state.kos += 1;
           ctx.player.state.nitro = Math.min(100, ctx.player.state.nitro + 15);

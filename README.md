@@ -44,7 +44,7 @@ Cel-shaded open-world 3D multiplayer Road Rash on a 2400m cyclic Chinese nationa
 - **On-Foot Open-World Building, AI Builder & Roadside Passive Income (`G`)** — Ride off the shoulder into 360° open terrain or press `G` to dismount in 1st/3rd person, mine wild resource nodes, place destructible voxels (glass shatters on impact, asphalt acts as speed ramps), save/rebuild blueprints, generate structures with AI Builder, and earn **automatic passive coins every 60s** from your roadside blocks and named service areas (`+25%` bonus while Build Shield is active).
 - **Chinese National Highway Ecosystem** — Cruise past `中国加油 92# 95#` Gas Stations (`+25% N2O` refill) and `国道饭店` Diners; race alongside `美团·小哥` and `饿了么·骑士` (attack them to trigger **Enraged Revenge Mode**); jump over crossing cows, sheep, dogs, boars, and geese; and blast overloaded freight trucks to scatter dodgeable tumbling cargo crates.
 - **8 Pickable Powerups, World Shop, Marketplace & Intruder Radar** — Smash `?` crates for RPG, Airstrike, Sniper, Police Pull, Turbo Shield, Spike Trap, Magnet, and Banana Peel; stash permanent items in your Item Bag (`T`), trade blocks on the Player Marketplace, protect bases with Build Shields, and track/teleport to building intruders on the World Map (`N`).
-- **Police Pursuit (solo)** — Repel the Police Pull cruiser that boxed you in to start a one-star pursuit, whether riding or on foot. On foot, face the cruiser and use `J`, left-click, or tap Break / Attack on mobile. Mounting and dismounting don't clear your stars. Repel reinforcements to reach three stars, or keep your distance from every patrol to escape.
+- **Police Pursuit (solo)** — Trigger a one-star pursuit by assaulting AI bots, vandalizing buildings, or repelling a Police Pull cruiser that boxed you in (riding or on foot). On foot, face the cruiser and use `J`, left-click, or tap Break / Attack on mobile. Mounting and dismounting don't clear your stars. Keep committing offenses or repel reinforcements to reach three stars, or pull away from every patrol to escape.
 - **10 Modeled 3D Avatars + AI Avatar Studio** — Pick from 10 distinct rigged 3D avatars (including `DOUBAO`), upload a custom portrait, or craft a custom skin/accessory set in the Avatar Studio.
 - **Mobile Dual Virtual Joysticks & Unified Pixel HUD** — Responsive 6-tier layout (`LayoutManager`) with dual multi-touch joysticks, optional `🧭` gyroscope steering, and zero-overlap mobile telemetry.
 
@@ -123,7 +123,7 @@ go run ./cmd/server
 - **360° 自由漫游、下车建造与路边建筑被动金币收益（`G`）** — 冲出路肩自由越野或按 `G` 下车进入第一/第三人称建造，采集野外资源点、放置可破坏物理方块（玻璃可高速撞碎、赛道砖可当加速坡道）、保存/复建蓝图或使用 AI 建造；在路边放置 `≥4` 块自建方块或命名服务区建筑，每 **60 秒自动结算被动金币收益**（开启建筑防护盾收益额外 `+25%`），打通“盖路边服务区 → 买盾护收益 → 赚币改摩托买武器”闭环。
 - **中国国道特色生态** — 途经 `中国加油 92# 95#` 加油站（补给 `+25%` 氮气）与 `国道饭店`；惹毛 `美团·小哥` / `饿了么·骑士` 将触发狂暴追杀；可按 `Space` 跳越横穿牛羊狗猪鹅；全道具可与满载大货车联动（RPG/空袭炸散满地翻滚货箱）。
 - **8 种公路道具 · 世界商店 · 交易行 · 道具袋 · 入侵者追踪** — 撞 `?` 宝箱拾取 RPG、空袭、狙击枪、警车拦截、超级加速、路钉陷阱、磁铁、香蕉皮；按 `T` 存入道具袋防过期，在世界地图（`N`）使用传送卡追击建筑入侵者。
-- **警车通缉（单人）** — 骑车或徒步时，打退实际夹逼你的道具警车才触发一星。骑车用 `J` 向左、`K` 向右；徒步面向警车，按 `J`、鼠标左键或点按手机的「破坏 / 攻击」。上下车不会清除通缉，反击增援可升到三星，持续甩开所有追兵即可解除。
+- **警车通缉（单人）** — 殴打/击倒 AI 车手、破坏建筑或反击夹逼你的道具警车均可触发一星通缉（骑车与徒步通用）。骑车用 `J` 向左、`K` 向右；徒步面向警车，按 `J`、鼠标左键或点按手机的「破坏 / 攻击」。上下车不会清除通缉，持续作案或反击增援可升到三星，甩开所有追兵即可解除。
 - **10 款 3D 角色模型 + AI 头像工坊 + 统一硬朗像素 HUD** — 内置 10 款独立骨骼 3D 角色（含 `DOUBAO`）与自定义皮肤/配饰工坊；全站桌面端与移动端 6 档响应布局统一硬朗像素描边风，零重叠稳跑 60 FPS。
 
 ### 操作按键

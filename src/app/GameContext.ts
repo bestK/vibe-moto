@@ -27,7 +27,13 @@ import type {
   TrafficCar,
   WeaponType,
 } from '../game/types';
-import type { CounterSide, FootCounterAim, PatrolVisual, StreetPursuit } from '../gameplay/StreetPursuit';
+import type {
+  CounterSide,
+  FootCounterAim,
+  PatrolVisual,
+  PursuitOffenseKind,
+  StreetPursuit,
+} from '../gameplay/StreetPursuit';
 import type { RelicLastStandManager } from '../gameplay/relic/RelicLastStandManager';
 import type {
   ConnectionStatus,
@@ -339,6 +345,7 @@ export interface AppActions {
   getFootMeleeReach: (weapon: WeaponType) => number;
   getFootCounterAim: () => FootCounterAim;
   applyLocalPoliceDrag: (dt: number, shoveX: number) => boolean;
+  reportPursuitOffense: (kind: PursuitOffenseKind, weight?: number) => void;
   applyLocalWandHit: (knockX?: number) => ReturnType<PlayerPhysics['applyWandHit']>;
   stashCurrentHeldItem: (heldIndex?: number) => void;
   equipBagItem: (bagIndex: number) => Promise<boolean>;

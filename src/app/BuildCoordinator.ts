@@ -303,8 +303,13 @@ export function registerBuildCoordinator(ctx: GameContext): void {
     if (ctx.player.state.weapon === 7) {
       ctx.audio.playSwing(ctx.player.state.weapon);
     }
+    const existingEntry = ctx.voxels.getBlockEntry(hit.gx, hit.gy, hit.gz);
     const removed = ctx.voxels.removeBlock(hit.gx, hit.gy, hit.gz);
     if (!removed) return false;
+
+    const localOwnerId = getLocalOwnerIdForIncome();
+    const isOwnBlock = Boolean(existingEntry?.ownerId && existingEntry.ownerId === localOwnerId);
+    ctx.actions.reportPursuitOffense('vandalism', isOwnBlock ? 0.2 : 0.55);
 
     ctx.audio.playBlockBreak();
     const nextEco = ctx.serverClient.adjustLocalInventory(removed, 1);
@@ -432,6 +437,9 @@ export function registerBuildCoordinator(ctx: GameContext): void {
       }
       ctx.mqtt.publishVoxelEvent({ op: 'del', gx: ev.gx, gy: ev.gy, gz: ev.gz });
       ctx.serverClient?.sendVoxel('del', ev.gx, ev.gy, ev.gz);
+      if (ev.source === 'player') {
+        ctx.actions.reportPursuitOffense('vandalism', 0.55);
+      }
       if (ctx.onFoot.state.active) {
         ctx.onFoot.refreshAim(ctx.voxels);
       }

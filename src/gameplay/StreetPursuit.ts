@@ -11,6 +11,14 @@ import type { RiderRenderState } from '../game/types';
 
 export type CounterSide = 0 | 1 | 2;
 export type PursuitOutcome = 'escaped' | 'busted' | 'crashed' | 'downed';
+export type PursuitOffenseKind = 'assault' | 'vandalism';
+
+export interface OffenseReportResult {
+  escalated: boolean;
+  stars: number;
+  prevStars: number;
+  kind: PursuitOffenseKind;
+}
 
 export interface PatrolPose {
   s: number;
@@ -41,6 +49,9 @@ export const FOOT_POLICE_BOX_RADIUS = 3.8;
 
 const MAX_STARS = 3;
 const PATROL_SPEED = [0, 49, 54, 60];
+const OFFENSE_THRESHOLDS = [1.0, 2.2, 3.0] as const;
+const OFFENSE_DECAY_DELAY_SEC = 6.0;
+const OFFENSE_DECAY_PER_SEC = 0.35;
 const REINFORCEMENT_DELAY = 1.7;
 const LEAD_TURN_SEC = 5.6;
 const ESCAPE_DISTANCE = 34;
@@ -175,6 +186,8 @@ export class StreetPursuit {
   private caughtTime = 0;
   private leadIndex = 0;
   private leadTime = 0;
+  private offenseHeat = 0;
+  private offenseDecayDelay = 0;
 
   get escapeProgress(): number {
     return this.escapeTime / ESCAPE_SEC;
@@ -217,6 +230,7 @@ export class StreetPursuit {
     this.stars = Math.min(MAX_STARS, this.stars + 1);
     this.escapeTime = 0;
     this.caughtTime = 0;
+    this.offenseHeat = 0;
     if (oldStars === 0) {
       this.launch(0, rider, 16);
       const rp = getRiderAbs(rider);
@@ -227,6 +241,36 @@ export class StreetPursuit {
       this.leadIndex = 1;
       this.leadTime = 0;
     }
+  }
+
+  /**
+   * Accumulate crime heat from assaulting bots or vandalizing buildings.
+   * Escalates wanted stars once the current tier threshold is reached.
+   */
+  registerOffense(
+    rider: RiderRenderState,
+    kind: PursuitOffenseKind,
+    weight = 0.55
+  ): OffenseReportResult {
+    const prevStars = this.stars;
+    if (!canCounterPolice(rider) || weight <= 0) {
+      return { escalated: false, stars: prevStars, prevStars, kind };
+    }
+    this.offenseDecayDelay = OFFENSE_DECAY_DELAY_SEC;
+    if (this.stars > 0) {
+      this.escapeTime = 0;
+    }
+    if (this.stars >= MAX_STARS) {
+      this.offenseHeat = 0;
+      return { escalated: false, stars: this.stars, prevStars, kind };
+    }
+    this.offenseHeat += weight;
+    const threshold = OFFENSE_THRESHOLDS[this.stars] ?? 3.0;
+    if (this.offenseHeat >= threshold) {
+      this.registerCounter(rider);
+      return { escalated: true, stars: this.stars, prevStars, kind };
+    }
+    return { escalated: false, stars: this.stars, prevStars, kind };
   }
 
   findCounter(
@@ -277,6 +321,8 @@ export class StreetPursuit {
     this.caughtTime = 0;
     this.leadIndex = 0;
     this.leadTime = 0;
+    this.offenseHeat = 0;
+    this.offenseDecayDelay = 0;
     this.nearestM = null;
     this.dragDirection = 0;
     for (const car of this.cars) {
@@ -287,6 +333,11 @@ export class StreetPursuit {
   }
 
   update(dt: number, rider: RiderRenderState): PursuitOutcome | null {
+    if (this.offenseDecayDelay > 0) {
+      this.offenseDecayDelay = Math.max(0, this.offenseDecayDelay - dt);
+    } else if (this.offenseHeat > 0) {
+      this.offenseHeat = Math.max(0, this.offenseHeat - OFFENSE_DECAY_PER_SEC * dt);
+    }
     if (!this.stars) return null;
     if (rider.crashed) {
       this.reset();

@@ -34,6 +34,7 @@ import {
   type CounterSide,
   type FootCounterAim,
   type PatrolVisual,
+  type PursuitOffenseKind,
 } from '../gameplay/StreetPursuit';
 import { getLang, itemName, t } from '../i18n';
 import type { PackSpawnTarget } from '../net/MqttSync';
@@ -608,6 +609,16 @@ export function registerCombatCoordinator(ctx: GameContext): void {
           ctx.player.state.nitro = Math.min(100, ctx.player.state.nitro + 32);
           ctx.actions.awardRaceCoins('ko', 60);
         }
+        if (!fromBot) {
+          const assaultWeight = confirmedKo
+            ? target.deliveryRole
+              ? 1.2
+              : 1.1
+            : target.deliveryRole
+              ? 0.7
+              : 0.55;
+          reportPursuitOffense('assault', assaultWeight);
+        }
       } else if (ko && !fromBot) {
         ctx.player.state.kos += 1;
         ctx.player.state.nitro = Math.min(100, ctx.player.state.nitro + 32);
@@ -813,6 +824,21 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     return ctx.onFoot.applyPoliceDrag();
   }
 
+  function reportPursuitOffense(kind: PursuitOffenseKind, weight = 0.55): void {
+    if (ctx.relicManager?.isActive() || ctx.actions.isUiBlockingGameplay()) return;
+    if (ctx.onFoot.state.active) {
+      ctx.actions.syncLocalOnFootToPlayerState();
+    }
+    const res = ctx.streetPursuit.registerOffense(ctx.player.state, kind, weight);
+    if (!res.escalated) return;
+    ctx.audio.playSiren();
+    const toastMsg =
+      res.prevStars === 0
+        ? t(kind === 'vandalism' ? 'pursuitVandalismTriggered' : 'pursuitAssaultTriggered')
+        : t('pursuitEscalated', { stars: res.stars });
+    ctx.hud.showToast(toastMsg, 'red', 'item_police');
+  }
+
   function counterStreetPursuit(
     weapon: WeaponType,
     reach: number,
@@ -937,6 +963,9 @@ export function registerCombatCoordinator(ctx: GameContext): void {
           10,
           target.onFoot ? 0 : target.speed * 0.25
         );
+        if (target.isBot) {
+          reportPursuitOffense('assault', wandRes.triggeredCollapse ? 1.1 : 0.55);
+        }
         return;
       }
 
@@ -951,6 +980,14 @@ export function registerCombatCoordinator(ctx: GameContext): void {
         } else {
           confirmedKo = ctx.ai.applyHit(target.id, dmg, knockX);
         }
+        const assaultWeight = confirmedKo
+          ? target.deliveryRole
+            ? 1.2
+            : 1.1
+          : target.deliveryRole
+            ? 0.7
+            : 0.55;
+        reportPursuitOffense('assault', assaultWeight);
       } else {
         ctx.mqtt.publishHit({
           to: target.id,
@@ -1015,6 +1052,7 @@ export function registerCombatCoordinator(ctx: GameContext): void {
       if (target.isBot) {
         const botKo = ctx.ai.applyHit(target.id, dmg, knockX);
         confirmedKo = ko || botKo;
+        reportPursuitOffense('assault', confirmedKo ? 1.1 : 0.65);
       } else {
         ctx.mqtt.publishHit({
           to: target.id,
@@ -1291,6 +1329,7 @@ export function registerCombatCoordinator(ctx: GameContext): void {
   ctx.actions.getFootMeleeReach = getFootMeleeReach;
   ctx.actions.getFootCounterAim = getFootCounterAim;
   ctx.actions.applyLocalPoliceDrag = applyLocalPoliceDrag;
+  ctx.actions.reportPursuitOffense = reportPursuitOffense;
   ctx.actions.applyLocalWandHit = applyLocalWandHit;
   ctx.actions.stashCurrentHeldItem = stashCurrentHeldItem;
   ctx.actions.equipBagItem = equipBagItem;
