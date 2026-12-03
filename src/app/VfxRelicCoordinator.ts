@@ -1342,8 +1342,8 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
         ctx.hud.setBuildHotbarSkillFocus(ctx.state.skillModeEnabled);
         ctx.hud.showToast(
           ctx.state.skillModeEnabled
-            ? '徒步已切至技能栏 (1-9/0 直接释放 10 个技能)'
-            : '徒步已切回建造栏 (1-9/0 选方块 · G 仍可快捷施法)',
+            ? '已切至攻击模式 (左键攻击 / 1-0 技能 · 按 ` 切建造)'
+            : '已切至建造模式 (左键拆方块 / 右键放方块 · 按 ` 切攻击)',
           ctx.state.skillModeEnabled ? 'cyan' : 'gold',
           ctx.state.skillModeEnabled ? 'bolt' : 'brick'
         );

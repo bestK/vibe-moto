@@ -1359,6 +1359,7 @@ export class WorldRenderer {
         const footCamMode = onFoot.cameraMode ?? (onFoot.firstPerson ? 0 : 1);
         const isFirstPerson = footCamMode === 0;
         this.charVisual.setAvatar(local.avatarIdx, getPeerCustomSkin(local.id));
+        this.charVisual.setBuildMode(!hideVoxelGuide);
         this.charVisual.setHeldBlock(onFoot.selectedBlock);
         this.charVisual.setWeapon(local.weapon);
         this.charVisual.setTacticalStance(onFoot.stance, onFoot.slideTimer > 0, onFoot.rollTimer > 0);

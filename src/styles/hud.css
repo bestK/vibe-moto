@@ -2574,9 +2574,31 @@ html[data-mode='on-foot'] .vm-pc-group--foot,
   letter-spacing: 0.03em;
 }
 
-/* Hide bike-only widgets cleanly when on foot (KEEP .vm-keycaps visible for PUBG PC!) */
+/* On foot: hide bike-only widgets cleanly, but KEEP the HP bar visible! */
 .vm-hud-root.is-on-foot .vm-bottom-right {
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + 108px);
+}
+
+.vm-hud-root.is-on-foot .vm-bottom-right .vm-wheelie-wrap,
+.vm-hud-root.is-on-foot .vm-bottom-right .vm-speed-header,
+.vm-hud-root.is-on-foot .vm-bottom-right .vm-gauge-row-nitro,
+.vm-hud-root.is-on-foot .vm-bottom-right .vm-item-tray,
+.vm-hud-root.is-on-foot .vm-bottom-right .vm-weapon-dock {
   display: none !important;
+}
+
+.vm-hud-root.is-on-foot .vm-bottom-right .vm-hp-val {
+  display: inline-block !important;
+}
+
+html[data-layout-tier='tablet'] .vm-hud-root.is-on-foot .vm-bottom-right,
+html[data-layout-tier='mobile-landscape'] .vm-hud-root.is-on-foot .vm-bottom-right,
+html[data-layout-tier='mobile-portrait'] .vm-hud-root.is-on-foot .vm-bottom-right {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + 48px);
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  right: auto;
+  bottom: auto;
+  align-items: flex-start;
 }
 
 /* Minecraft Crosshair */
@@ -2644,14 +2666,14 @@ html[data-mode='on-foot'] .vm-pc-group--foot,
 }
 
 .vm-build-switch-pill {
-  display: none;
+  display: inline-flex;
   pointer-events: auto;
   appearance: none;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 36px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 10px;
   border-color: var(--vm-gold);
   background: rgba(20, 18, 10, 0.92);
   color: var(--vm-gold);
@@ -2661,6 +2683,16 @@ html[data-mode='on-foot'] .vm-pc-group--foot,
   white-space: nowrap;
   cursor: pointer;
   outline: none;
+}
+
+.vm-build-switch-pill.is-to-combat {
+  border-color: var(--vm-cyan);
+  color: #b4f6ff;
+}
+
+.vm-build-dock.is-skill-focus .vm-build-switch-pill {
+  height: 36px;
+  padding: 0 12px;
 }
 
 .vm-build-switch-pill:hover {

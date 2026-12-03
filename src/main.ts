@@ -253,7 +253,7 @@ const ctx: GameContext = {
     lastBotBlockSfxMs: 0,
     lastBotQuipMs: 0,
 
-    skillModeEnabled: false,
+    skillModeEnabled: true,
     mouseNdcX: Number.NaN,
     mouseNdcY: Number.NaN,
     aimRevealTimer: 0,

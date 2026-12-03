@@ -698,18 +698,26 @@ export class PlayerCharacterVisual {
     this.fpHqWeaponsBuilt = true;
   }
 
+  private buildModeActive = false;
+
+  setBuildMode(active: boolean): void {
+    if (this.buildModeActive === active) return;
+    this.buildModeActive = active;
+    this.syncWeaponVisibility();
+  }
+
   private syncWeaponVisibility(): void {
     const activeHq = this.hqEnabled && this.hqBank !== null;
     const w = this.currentWeapon;
-    const showBlock = w === 0;
+    const showBlock = this.buildModeActive && w === 0;
     const showBat = w === 1;
     const showChain = w === 2;
 
     if (this.hqHumanRig) {
       setHqHumanWeaponVisual(this.hqHumanRig, w, 0, activeHq);
-      // In fist mode on foot, keep the right hand holding the build block while left hand wears the gauntlet
+      // In Build mode with fists, free right hand for the held block; in Attack mode keep both gauntlets visible
       if (w === 0 && this.hqHumanRig.weapons.rightFist) {
-        this.hqHumanRig.weapons.rightFist.visible = false;
+        this.hqHumanRig.weapons.rightFist.visible = activeHq && !this.buildModeActive;
       }
     }
     if (this.hqHeldBlockMesh) {

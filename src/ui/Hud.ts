@@ -1950,10 +1950,8 @@ export class Hud {
       this.hpTrackEl.setAttribute('aria-valuenow', String(hpRound));
       this.hpTrackEl.setAttribute('aria-valuemax', String(maxHpRound));
       this.hpTrackEl.title = `HP ${hpRound} / ${maxHpRound}`;
-      if (hpBoosted) {
-        this.hpValEl.textContent = hpText;
-      }
-    } else if (hpBoosted && this.hpValEl.textContent !== hpText) {
+      this.hpValEl.textContent = hpText;
+    } else if (this.hpValEl.textContent !== hpText) {
       this.hpValEl.textContent = hpText;
     }
 

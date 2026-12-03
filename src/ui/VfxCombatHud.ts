@@ -160,7 +160,7 @@ export class VfxCombatHud {
 
   private selectedAbility: AbilityId | null = null;
   private isArmed = false;
-  private skillModeEnabled = false;
+  private skillModeEnabled = true;
   private onFootElevated = false;
   private currentQuality: QualityLevel = 'high';
   private upgradeOffers: RelicUpgradeCard[] = [];
@@ -384,11 +384,11 @@ export class VfxCombatHud {
             class="vfx-pill-btn vfx-pill-btn--mode"
             data-vfx-skill-mode
             data-hud-action="toggle-skill-mode"
-            aria-label="切换技能/建造快捷键 (Z)"
-            title="徒步时按 Z 切换 1-9/0 为技能栏或建造栏（骑车时 1-9/0 始终直接释放技能）"
+            aria-label="切换攻击/建造模式 (\`)"
+            title="徒步时按 \` 切换攻击模式或建造模式（骑车时 1-9/0 始终直接释放技能）"
           >
             <span class="vfx-pill-icon" data-vfx-skill-mode-icon aria-hidden="true">${getPixelIconSvg('ctl_skill_cast', 'vm-icon-sm')}</span>
-            <kbd>Z</kbd>
+            <kbd>\`</kbd>
           </button>
           <button
             type="button"
@@ -774,10 +774,10 @@ export class VfxCombatHud {
     this.skillBar.classList.toggle('is-keys-inactive', !keysActive);
     this.skillModeBtn.classList.toggle('is-on', keysActive);
     const modeLabel = !this.onFootElevated
-      ? '1-0 技能就绪 (Z)'
+      ? '1-0 技能就绪'
       : this.skillModeEnabled
-        ? '1-0: 技能模式 · 按 Z 切建造'
-        : '1-0: 建造模式 · 按 Z 切技能';
+        ? '当前: 攻击模式 · 按 ` 切换建造'
+        : '当前: 建造模式 · 按 ` 切换攻击';
     this.skillModeIcon.innerHTML = getPixelIconSvg(
       keysActive ? 'ctl_skill_cast' : 'ctl_build_mode',
       'vm-icon-sm'

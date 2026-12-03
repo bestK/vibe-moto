@@ -1245,6 +1245,10 @@ async function main() {
       );
       assert(camAfter === '3P', `Expected on-foot camera to switch 1P -> 3P, got "${camAfter}"`);
 
+      // Dismount starts in on-foot Attack mode with HP bar visible; switch to Build mode (`) before placing a block
+      await cdp.clickSelector('.vm-build-switch-pill');
+      await cdp.waitFrames(6);
+
       // Right-click canvas center to place a block and assert block count increases
       const countBefore = await cdp.eval(`window.__VMOTO_OPENWORLD__.getState().blockCount`);
       const canvasCenter = await cdp.eval(`(() => {

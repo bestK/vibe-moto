@@ -494,8 +494,10 @@ html[data-mode='on-foot'] .vm-pubg-cluster--foot,
    Covers BOTH Riding Mode AND On-Foot Build Mode (vm-hud-root.is-on-foot)
    ========================================================================== */
 
-/* Always guarantee all bike-only widgets stay hidden on foot across all breakpoints */
-.vm-hud-root.is-on-foot .vm-telemetry-cluster,
+/* Always guarantee bike-only widgets stay hidden on foot across all breakpoints (KEEP HP bar visible!) */
+.vm-hud-root.is-on-foot .vm-wheelie-wrap,
+.vm-hud-root.is-on-foot .vm-speed-header,
+.vm-hud-root.is-on-foot .vm-gauge-row-nitro,
 .vm-hud-root.is-on-foot .vm-item-tray,
 .vm-hud-root.is-on-foot .vm-weapons,
 .vm-hud-root.is-on-foot .vm-bottom-dock {
@@ -531,9 +533,10 @@ html[data-pointer='coarse'] .vm-drawer-display-btn {
   display: inline-flex;
 }
 
-/* Always hide bike-only widgets cleanly when on foot (KEEP .vm-keycaps for PUBG PC!) */
-html[data-mode='on-foot'] .vm-bottom-right,
-html[data-mode='on-foot'] .vm-telemetry-cluster,
+/* Always hide bike-only widgets cleanly when on foot (KEEP .vm-keycaps & HP bar!) */
+html[data-mode='on-foot'] .vm-wheelie-wrap,
+html[data-mode='on-foot'] .vm-speed-header,
+html[data-mode='on-foot'] .vm-gauge-row-nitro,
 html[data-mode='on-foot'] .vm-item-tray,
 html[data-mode='on-foot'] .vm-weapons,
 html[data-mode='on-foot'] .vm-bottom-dock {

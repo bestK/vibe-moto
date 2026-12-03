@@ -17,6 +17,8 @@ export class BuildDock {
   private readonly host: BuildDockHost;
   private readonly interactIconEl: HTMLSpanElement;
   private readonly buildSwitchBtnEl: HTMLButtonElement;
+  private readonly buildSwitchIconEl: HTMLSpanElement;
+  private readonly buildSwitchLabelEl: HTMLSpanElement;
   private readonly buildBlockLabelEl: HTMLDivElement;
   private readonly footWeaponBtnEl: HTMLButtonElement;
   private readonly footWeaponIconEl: HTMLSpanElement;
@@ -75,21 +77,20 @@ export class BuildDock {
     this.buildDockEl.className = 'vm-build-dock is-hidden';
     this.buildDockEl.dataset.hudPanel = 'build-dock';
 
-    // Compact icon + [Z] pill shown ONLY when on-foot skill mode owns Bottom-Center (.is-skill-focus)
+    // Always-accessible on-foot Attack <-> Build mode toggle pill
     this.buildSwitchBtnEl = document.createElement('button');
     this.buildSwitchBtnEl.type = 'button';
     this.buildSwitchBtnEl.className = 'vm-slab vm-build-switch-pill';
     this.buildSwitchBtnEl.dataset.hudAction = 'switch-to-build';
-    this.buildSwitchBtnEl.title =
-      getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';
-    this.buildSwitchBtnEl.setAttribute('aria-label', 'Switch to Build Hotbar (Z)');
-    const buildSwitchIcon = document.createElement('span');
-    buildSwitchIcon.className = 'vm-btn-icon';
-    buildSwitchIcon.innerHTML = getPixelIconSvg('ctl_build_mode', 'vm-icon-sm');
+    this.buildSwitchIconEl = document.createElement('span');
+    this.buildSwitchIconEl.className = 'vm-btn-icon';
+    this.buildSwitchLabelEl = document.createElement('span');
+    this.buildSwitchLabelEl.className = 'vm-build-switch-label';
     const buildSwitchKey = document.createElement('span');
     buildSwitchKey.className = 'vm-btn-key-tag';
-    buildSwitchKey.textContent = 'Z';
-    this.buildSwitchBtnEl.append(buildSwitchIcon, buildSwitchKey);
+    buildSwitchKey.textContent = '`';
+    this.buildSwitchBtnEl.append(this.buildSwitchIconEl, this.buildSwitchLabelEl, buildSwitchKey);
+    this.syncModeSwitchButton(true);
     this.buildSwitchBtnEl.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
     this.buildSwitchBtnEl.addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
@@ -282,8 +283,37 @@ export class BuildDock {
     this.crosshairEl.classList.toggle('has-target', hasAimTarget);
   }
 
+  private lastSkillFocus = true;
+
+  private syncModeSwitchButton(skillFocus: boolean): void {
+    const isZh = getLang() === 'zh';
+    this.buildSwitchBtnEl.classList.toggle('is-to-combat', !skillFocus);
+    this.buildSwitchIconEl.innerHTML = getPixelIconSvg(
+      skillFocus ? 'ctl_build_mode' : 'ctl_skill_cast',
+      'vm-icon-sm'
+    );
+    this.buildSwitchLabelEl.textContent = skillFocus
+      ? isZh
+        ? '建造'
+        : 'BUILD'
+      : isZh
+        ? '攻击'
+        : 'COMBAT';
+    const tip = skillFocus
+      ? isZh
+        ? '切换到建造模式 (`)'
+        : 'Switch to Build Mode (`)'
+      : isZh
+        ? '切换到攻击模式 (`)'
+        : 'Switch to Combat Mode (`)';
+    this.buildSwitchBtnEl.title = tip;
+    this.buildSwitchBtnEl.setAttribute('aria-label', tip);
+  }
+
   setSkillFocus(skillFocus: boolean): void {
+    this.lastSkillFocus = skillFocus;
     this.buildDockEl.classList.toggle('is-skill-focus', skillFocus);
+    this.syncModeSwitchButton(skillFocus);
   }
 
   applySelectedBlock(selectedBlock: BlockType): void {
@@ -377,9 +407,7 @@ export class BuildDock {
   }
 
   applyLocale(activeWeapon: WeaponType): void {
-    this.buildSwitchBtnEl.title =
-      getLang() === 'zh' ? '切回方块建造栏 (Z)' : 'Switch to Build Hotbar (Z)';
-    this.buildSwitchBtnEl.setAttribute('aria-label', this.buildSwitchBtnEl.title);
+    this.syncModeSwitchButton(this.lastSkillFocus);
 
     const activeWeaponName = weaponName(activeWeapon);
     this.footWeaponBtnEl.title = `${activeWeaponName} (TAB)`;

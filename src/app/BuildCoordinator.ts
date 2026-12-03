@@ -281,6 +281,11 @@ export function registerBuildCoordinator(ctx: GameContext): void {
   function breakAimedBlock(): boolean {
     if (!ctx.onFoot.state.active || ctx.onFoot.isWandCollapsed()) return false;
     const weapon = ctx.player.state.weapon;
+    // In on-foot Attack/Combat mode (skillModeEnabled), left-click always attacks and never breaks blocks
+    if (ctx.state.skillModeEnabled) {
+      ctx.state.footMeleeBuffer = MELEE_BUFFER_SEC;
+      return true;
+    }
     const hit = ctx.onFoot.state.aimHit;
     if (
       hit?.hitType !== 'block' ||
@@ -329,6 +334,7 @@ export function registerBuildCoordinator(ctx: GameContext): void {
   function placeAimedBlock(): boolean {
     const st = ctx.state;
     if (!ctx.onFoot.state.active || ctx.onFoot.isWandCollapsed()) return false;
+    if (st.skillModeEnabled) return false;
     ctx.onFoot.refreshAim(ctx.voxels);
     const hit = ctx.onFoot.state.aimHit;
     ctx.onFoot.triggerSwing();
