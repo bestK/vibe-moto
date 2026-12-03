@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { EngineEventBus } from '../engine/EventBus';
+import type { SystemRegistry } from '../engine/SystemRegistry';
 import type { RetroAudio } from '../audio/RetroAudio';
 import type { AiOpenWorldContext, AiRivals } from '../game/AiRivals';
 import type { AnimalCallbacks, AnimalSystem, CrossingAnimal } from '../game/AnimalSystem';
@@ -256,6 +258,8 @@ export interface AppRuntimeState {
   perfFrameCount: number;
   initialSpawnS: number;
   isPageHidden: boolean;
+  lastHudMode: HudMode;
+  lastHudModal: HudModalId;
 }
 
 export interface AppActions {
@@ -435,9 +439,37 @@ export interface AppActions {
   syncPerfViewportMetrics: () => void;
 }
 
+export type WebSshModalHandle = Pick<WebSshModal, 'open' | 'close' | 'isOpen' | 'dispose'>;
+export type AiBuilderModalHandle = Pick<
+  AiBuilderModal,
+  'open' | 'updateInventory' | 'close' | 'isOpen' | 'dispose'
+>;
+export type EconomyModalHandle = Pick<
+  EconomyModal,
+  'open' | 'close' | 'isOpen' | 'refreshState' | 'dispose'
+>;
+export type WorldMapModalHandle = Pick<
+  WorldMapModal,
+  'open' | 'close' | 'isOpen' | 'updateData' | 'focusOn' | 'dispose'
+>;
+export type PlayersModalHandle = Pick<
+  PlayersModal,
+  'open' | 'close' | 'isOpen' | 'updateData' | 'dispose'
+>;
+export type ArcadeCityModalHandle = Pick<
+  ArcadeCityModal,
+  'open' | 'openHall' | 'isHallOpen' | 'close' | 'isOpen' | 'destroy'
+>;
+export type AvatarStudioModalHandle = Pick<
+  AvatarStudioModal,
+  'open' | 'close' | 'isOpen' | 'refreshSaved' | 'dispose'
+>;
+
 export interface GameContext {
   readonly canvas: HTMLCanvasElement;
   readonly hudContainer: HTMLElement;
+  readonly events: EngineEventBus;
+  readonly systems: SystemRegistry;
   readonly bootLoader: ReturnType<typeof getBootLoader>;
   readonly arcadeCityLoc: ReturnType<typeof getArcadeCityLocation>;
   readonly initialName: string;
@@ -474,15 +506,15 @@ export interface GameContext {
   aiOpenWorldCtx: AiOpenWorldContext;
   animalCallbacks: AnimalCallbacks;
   serverClient: ServerClient;
-  webSshModal: WebSshModal;
-  aiBuilderModal: AiBuilderModal;
-  economyModal: EconomyModal;
-  worldMapModal: WorldMapModal;
-  playersModal: PlayersModal;
-  arcadeCityModal: ArcadeCityModal;
+  webSshModal: WebSshModalHandle;
+  aiBuilderModal: AiBuilderModalHandle;
+  economyModal: EconomyModalHandle;
+  worldMapModal: WorldMapModalHandle;
+  playersModal: PlayersModalHandle;
+  arcadeCityModal: ArcadeCityModalHandle;
   onboardingGuide: OnboardingGuide;
   emoteWheel: EmoteWheel;
-  avatarStudioModal: AvatarStudioModal;
+  avatarStudioModal: AvatarStudioModalHandle;
   minimapHud: MinimapHud;
   damageNumbers: DamageNumbers;
   abilitySystem: AbilitySystem;

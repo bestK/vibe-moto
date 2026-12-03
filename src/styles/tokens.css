@@ -1,0 +1,448 @@
+/* Vibe Moto — Design Tokens, Base Resets, Keyframes & Glass HUD Variables */
+/* Vibe Moto — Dusk Slate-Navy & Sunset Amber Matte Cardstock UI */
+
+:root {
+  /* Derived from Vibe Moto's 3D dusk-highway world & unified with the Slate-Navy HUD */
+  --vm-page: #181f2e;
+  --vm-page-hi: #222b3f;
+  --vm-bg: #181f2e;
+  --vm-bg-slab: rgba(18, 25, 40, 0.88);
+  --vm-bg-deep: #111724;
+  --vm-core: #f7fafd;
+  --vm-ink: #0a0e18;
+  --vm-edge: #0e1420;
+  --vm-surround: rgba(7, 11, 20, 0.72);
+  --vm-steel: #31405c;
+  --vm-steel-hi: #4d6288;
+  --vm-text: #f0f5fc;
+  --vm-dim: #9eb0cc;
+  --vm-muted: #9eb0cc;
+  --vm-accent: #f28c28;
+  --vm-accent-hi: #ffa347;
+  --vm-accent-ink: #1a1005;
+  --vm-gold: #ffb444;
+  --vm-ochre: #e8962e;
+  --vm-lamp: #ffc96b;
+  --vm-amber: #ff8a2a;
+  --vm-crimson: #f25c66;
+  --vm-cyan: #3cd8f0;
+  --vm-green: #57d996;
+  --vm-sky: #78b4f8;
+
+  /* Subtle matte surface grain (soft 2% tactile sheen, zero clutter) */
+  --vm-paper: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.01) 42%, rgba(0, 0, 0, 0.06) 100%);
+
+  /* Safe-area insets */
+  --vm-safe-top: env(safe-area-inset-top, 0px);
+  --vm-safe-right: env(safe-area-inset-right, 0px);
+  --vm-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --vm-safe-left: env(safe-area-inset-left, 0px);
+
+  /* Layout metrics (single source of truth updated per html[data-layout-tier]) */
+  --vm-edge-gap: 12px;
+  --vm-hud-scale: 1;
+  --vm-top-bar-h: 38px;
+  --vm-bottom-dock-h: 80px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+  --vm-joy-size: 116px;
+  --vm-joy-knob: 46px;
+  --vm-pubg-cluster-h: 164px;
+  --vm-relic-hud-h: 0px;
+
+  /* Modal sizing tokens */
+  --vm-modal-pad: 14px;
+  --vm-modal-max-w-sm: min(440px, calc(100vw - 20px));
+  --vm-modal-max-w-md: min(680px, calc(100vw - 20px));
+  --vm-modal-max-w-lg: min(880px, calc(100vw - 20px));
+  --vm-modal-max-h: calc(100dvh - max(20px, var(--vm-safe-top) + var(--vm-safe-bottom) + 16px));
+
+  /* Unified Z-Index Scale (CRITICAL: #hud uses z-index: auto!) */
+  --vm-z-canvas: 0;
+  --vm-z-weather: 4;
+  --vm-z-damage: 5;
+  --vm-z-hud-base: 15;
+  --vm-z-touch: 18;
+  --vm-z-dock: 25;
+  --vm-z-top-stack: 30;
+  --vm-z-drawer: 45;
+  --vm-z-radial-wheel: 55;
+  --vm-z-announce: 65;
+  --vm-z-modal: 85;
+  --vm-z-modal-critical: 95;
+
+  --vm-font-display: 'Press Start 2P', monospace;
+  --vm-font-ui: 'Silkscreen', monospace;
+
+  /* Crisp matte cut-edge lip + layered slate-navy shadows */
+  --vm-cut: inset 1px 1px 0 rgba(255, 255, 255, 0.1), 0 0 0 1px rgba(10, 14, 24, 0.72);
+  --vm-contact: 0 2px 6px rgba(7, 10, 18, 0.55);
+  --vm-cast: 0 12px 28px rgba(6, 9, 18, 0.48);
+  --vm-shadow: 0 2px 0 var(--vm-edge), 0 6px 18px rgba(6, 9, 18, 0.44);
+  --vm-shadow-sm: 0 2px 0 var(--vm-edge), 0 3px 8px rgba(6, 9, 18, 0.36);
+  --vm-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -1px 0 rgba(0, 0, 0, 0.32);
+}
+
+html[data-layout-tier='wide'] {
+  --vm-edge-gap: 14px;
+  --vm-hud-scale: 1;
+  --vm-top-bar-h: 40px;
+  --vm-bottom-dock-h: 84px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='desktop'] {
+  --vm-edge-gap: 12px;
+  --vm-hud-scale: 1;
+  --vm-top-bar-h: 38px;
+  --vm-bottom-dock-h: 80px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='compact'] {
+  --vm-edge-gap: 10px;
+  --vm-hud-scale: 0.92;
+  --vm-top-bar-h: 34px;
+  --vm-bottom-dock-h: 72px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='tablet'] {
+  --vm-edge-gap: 12px;
+  --vm-hud-scale: 0.95;
+  --vm-top-bar-h: 38px;
+  --vm-bottom-dock-h: 124px;
+  --vm-joy-size: 120px;
+  --vm-joy-knob: 48px;
+  --vm-pubg-cluster-h: 164px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 8px);
+}
+
+html[data-layout-tier='mobile-landscape'] {
+  --vm-edge-gap: 5px;
+  --vm-hud-scale: 0.86;
+  --vm-top-bar-h: 36px;
+  --vm-bottom-dock-h: 66px;
+  --vm-joy-size: 102px;
+  --vm-joy-knob: 40px;
+  --vm-pubg-cluster-h: 148px;
+  --vm-modal-pad: 10px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
+}
+
+html[data-layout-tier='mobile-portrait'] {
+  --vm-edge-gap: 8px;
+  --vm-hud-scale: 0.9;
+  --vm-top-bar-h: 36px;
+  --vm-bottom-dock-h: 128px;
+  --vm-joy-size: clamp(98px, 26vw, 108px);
+  --vm-joy-knob: clamp(38px, 10.2vw, 44px);
+  --vm-pubg-cluster-h: 146px;
+  --vm-modal-pad: 10px;
+  --vm-top-center-y: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  overflow-x: hidden;
+  background: var(--vm-bg);
+  color: var(--vm-text);
+  font-family: var(--vm-font-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+#game-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: auto;
+  z-index: var(--vm-z-canvas);
+}
+
+#hud {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: auto;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.vm-hud-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: auto;
+}
+
+/* Modal cleanliness: suppress interactive gameplay HUD when ANY modal is open */
+html[data-modal]:not([data-modal='none']) .vm-build-dock,
+html[data-modal]:not([data-modal='none']) .vm-touch-layer,
+html[data-modal]:not([data-modal='none']) .vm-touch-layer *,
+html[data-modal]:not([data-modal='none']) .vm-cam-minimap-btn,
+html[data-modal]:not([data-modal='none']) .vm-interact-pill,
+html[data-modal]:not([data-modal='none']) .vm-keycaps,
+html[data-modal]:not([data-modal='none']) .vm-utility-drawer,
+html[data-modal]:not([data-modal='none']) .vm-top-center-stack,
+html[data-modal]:not([data-modal='none']) .vm-radial-wheel-overlay {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Base papercraft cardstock chrome */
+.vm-slab {
+  background: var(--vm-paper), var(--vm-bg-slab);
+  border: 2px solid var(--vm-steel-hi);
+  border-radius: 3px 4px 3px 5px;
+  box-shadow: var(--vm-shadow), var(--vm-bevel);
+}
+
+.vm-icon,
+.vm-px-icon {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  vertical-align: middle;
+  flex-shrink: 0;
+  image-rendering: pixelated;
+  shape-rendering: crispEdges;
+}
+
+.vm-px-icon.vm-tactical-icon {
+  width: 15px;
+  height: 15px;
+  image-rendering: auto;
+  shape-rendering: geometricPrecision;
+}
+
+.vm-px-icon.vm-icon-md {
+  width: 18px;
+  height: 18px;
+}
+
+.vm-px-icon.vm-tactical-icon.vm-icon-md {
+  width: 20px;
+  height: 20px;
+}
+
+.vm-px-icon.vm-icon-sm {
+  width: 13px;
+  height: 13px;
+}
+
+.vm-px-icon.vm-tactical-icon.vm-icon-sm {
+  width: 15px;
+  height: 15px;
+}
+
+.vm-px-icon.vm-icon-xs {
+  width: 11px;
+  height: 11px;
+}
+
+.vm-px-icon.vm-tactical-icon.vm-icon-xs {
+  width: 13px;
+  height: 13px;
+}
+
+.vm-px-icon.vm-joy-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.vm-btn-icon,
+.vm-alert-icon,
+.vm-scope-icon,
+.vm-toast-icon,
+.vm-feed-icon,
+.vm-wheelie-icon,
+.vm-weapon-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vm-toast-icon.is-hidden,
+.vm-feed-icon.is-hidden,
+.vm-wheelie-icon.is-hidden {
+  display: none;
+}
+
+
+/* ==========================================================================
+   KEYFRAMES (Stepped Retro Arcade Motion)
+   ========================================================================== */
+@keyframes vm-pulse-online {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.48;
+  }
+}
+
+@keyframes vm-pulse-fast {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes vm-nitro-flash {
+  0%,
+  100% {
+    background: #38e2d4;
+  }
+  50% {
+    background: #c8faf5;
+  }
+}
+
+@keyframes vm-ko-pop {
+  0% {
+    transform: scale(1.22);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes vm-pop-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vm-item-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.78;
+  }
+}
+
+@keyframes vm-danger-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vm-nav-pill {
+    transition: none !important;
+  }
+
+  .vm-net-dot,
+  .vm-seg,
+  .vm-ko-pill,
+  .vm-avatar-popover,
+  .vm-item-slot,
+  .vm-item-ttl,
+  .vm-danger-lock,
+  .vm-enraged-warn,
+  .vm-btn-map.has-alert,
+  .vm-wheelie-tag,
+  .vm-wheelie-fill {
+    animation: none !important;
+  }
+}
+
+
+/* ==========================================================================
+   AAA TRANSLUCENT SLATE-NAVY GLASS HUD LAYER  (Vibe Moto 100x Visual Overhaul)
+   Minimalist slate-navy glass pills: rgba(15,23,38,.58) + blur(12px) saturate(1.35),
+   hairline white borders, inner top sheen, bold white tabular numerals,
+   safety-orange (#ff7a18) segmented bars and glowing cyan (#38e2ff) accents. Scoped to in-game HUD subtrees ONLY, so
+   modal cards (.vm-home-card) keep their cardstock look. No class/ID renamed.
+   ========================================================================== */
+:root {
+  --vm-font-hud: 'Inter', 'SF Pro Display', 'Segoe UI', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --vm-font-num: 'Barlow Condensed', 'SF Pro Display', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --vm-glass-bg: rgba(15, 23, 38, 0.58);
+  --vm-glass-bg-strong: rgba(15, 23, 38, 0.80);
+  --vm-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.02) 34%, rgba(255, 255, 255, 0) 60%);
+  --vm-glass-border: rgba(255, 255, 255, 0.14);
+  --vm-glass-border-hi: rgba(255, 255, 255, 0.42);
+  --vm-glass-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --vm-glass-blur: blur(12px) saturate(1.35);
+}
+
+/* In-game HUD token scope: flips cardstock tokens to slate-navy glass for descendants */
+.vm-top-left-col,
+.vm-top-center-stack,
+.vm-top-right,
+.vm-bottom-right,
+.vm-build-dock,
+.vm-keycaps,
+.vm-touch-layer,
+.vm-interact-pill,
+.vm-foot-touch-actions,
+.vm-minimap,
+.vfx-combat-root {
+  --vm-bg-slab: rgba(15, 23, 38, 0.58);
+  --vm-bg-deep: rgba(8, 14, 26, 0.52);
+  --vm-page: rgba(15, 23, 38, 0.74);
+  --vm-page-hi: rgba(32, 46, 70, 0.62);
+  --vm-core: #1a0d02;
+  --vm-ink: #0b0e16;
+  --vm-edge: rgba(255, 255, 255, 0.12);
+  --vm-steel: rgba(255, 255, 255, 0.2);
+  --vm-steel-hi: rgba(255, 255, 255, 0.16);
+  --vm-text: #ffffff;
+  --vm-dim: #b8c4d8;
+  --vm-muted: #b8c4d8;
+  --vm-accent: #ff7a18;
+  --vm-accent-hi: #ff9340;
+  --vm-gold: #ff9a3d;
+  --vm-ochre: #ffb25c;
+  --vm-amber: #ff7a18;
+  --vm-cyan: #38e2ff;
+  --vm-green: #5fe3a0;
+  --vm-crimson: #ff6b6b;
+  --vm-sky: #8fc4ff;
+  --vm-paper: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.02) 34%, rgba(255, 255, 255, 0) 60%);
+  --vm-font-ui: var(--vm-font-hud);
+  --vm-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --vm-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --vm-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --vm-cut: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 1px rgba(255, 122, 24, 0.22);
+  --vm-contact: 0 2px 6px rgba(0, 0, 0, 0.3);
+  --vm-cast: 0 10px 28px rgba(0, 0, 0, 0.34);
+  color: var(--vm-text);
+}
+

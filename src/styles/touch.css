@@ -1,0 +1,2727 @@
+/* Vibe Moto — Mobile Touch Controls, Floating Joystick, PUBG Clusters, Radial Wheels & Responsive Tiers */
+/* ==========================================================================
+   PUBG MOBILE TOUCH CONTROL LAYER (ONLY ON COARSE POINTER / TOUCH DEVICES)
+   - Strictly hidden on desktop (fine pointer)
+   - Left-thumb floating virtual analog joystick + sprint-lock badge
+   - Right-thumb ergonomic radial circular icon-only button clusters (Ride & Foot)
+   - Harmonized Dusk Slate-Navy + Sunset Amber-Orange + Sky-Cyan glass aesthetic
+   ========================================================================== */
+.vm-touch-layer {
+  display: none;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--vm-z-touch);
+}
+
+html[data-pointer='fine'] .vm-touch-layer {
+  display: none !important;
+}
+
+/* Left-Thumb Floating Joystick Capture Zone */
+.vm-joy-zone {
+  pointer-events: auto;
+  position: absolute;
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
+  width: 210px;
+  height: 196px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  contain: layout style;
+}
+
+.vm-joy {
+  pointer-events: none;
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: var(--vm-joy-size);
+  height: var(--vm-joy-size);
+  border-radius: 50%;
+  background: rgba(16, 22, 34, 0.44);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 18px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  will-change: transform;
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 140ms ease,
+    background 120ms ease;
+}
+
+.vm-joy-left.is-active {
+  transition: box-shadow 110ms ease, background 110ms ease;
+  border: none;
+  background: rgba(16, 22, 34, 0.52);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 8px 22px rgba(0, 0, 0, 0.34);
+}
+
+.vm-joy-left.is-sprint-lock {
+  border: none;
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    0 8px 24px rgba(0, 0, 0, 0.34);
+}
+
+/* Pure-CSS 4-way cardinal directional ticks + inner deadzone guide ring */
+.vm-joy-ticks {
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0 100%) center top / 2px 7px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0 100%) center bottom / 2px 7px no-repeat,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.32) 0 100%) left center / 7px 2px no-repeat,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.32) 0 100%) right center / 7px 2px no-repeat;
+}
+
+.vm-joy-ticks::before {
+  content: '';
+  position: absolute;
+  inset: 24%;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+.vm-joy-left.is-sprint-lock .vm-joy-ticks {
+  background:
+    linear-gradient(180deg, #ffffff 0 100%) center top / 3px 9px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0 100%) center bottom / 2px 6px no-repeat,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.32) 0 100%) left center / 6px 2px no-repeat,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.32) 0 100%) right center / 6px 2px no-repeat;
+}
+
+/* Sprint / Turbo-Lock Indicator Badge floating above joystick top rim */
+.vm-joy-sprint-badge {
+  position: absolute;
+  top: -30px;
+  left: 50%;
+  transform: translateX(-50%) scale(0.88);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(16, 22, 34, 0.44);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 4px 12px rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.88);
+  opacity: 0.42;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  transition: opacity 130ms ease, transform 130ms ease, background 130ms ease, box-shadow 130ms ease, color 130ms ease;
+}
+
+.vm-joy-left.is-active .vm-joy-sprint-badge {
+  opacity: 0.84;
+  border: none;
+  color: #ffffff;
+}
+
+.vm-joy-left.is-sprint-lock .vm-joy-sprint-badge {
+  opacity: 1;
+  transform: translateX(-50%) scale(1.08);
+  background: rgba(255, 255, 255, 0.28);
+  border: none;
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 4px 14px rgba(0, 0, 0, 0.34);
+}
+
+/* Frosted Translucent Thumb Nub */
+.vm-joy-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--vm-joy-knob);
+  height: var(--vm-joy-knob);
+  margin: calc(var(--vm-joy-knob) * -0.5) 0 0 calc(var(--vm-joy-knob) * -0.5);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.24);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 4px 12px rgba(0, 0, 0, 0.32);
+  -webkit-backdrop-filter: blur(8px) saturate(1.25);
+  backdrop-filter: blur(8px) saturate(1.25);
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 110ms ease-out, background 120ms ease, box-shadow 120ms ease;
+}
+
+.vm-joy-left.is-active .vm-joy-knob-left {
+  transition: background 90ms ease, box-shadow 90ms ease;
+  background: rgba(255, 255, 255, 0.36);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 4px 14px rgba(0, 0, 0, 0.36);
+}
+
+.vm-joy-left.is-sprint-lock .vm-joy-knob-left {
+  background: rgba(255, 255, 255, 0.48);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 0 16px rgba(255, 255, 255, 0.32);
+}
+
+/* ==========================================================================
+   PUBG MOBILE RIGHT-THUMB RADIAL CIRCULAR ICON-ONLY CLUSTERS
+   ========================================================================== */
+.vm-pubg-cluster {
+  position: absolute;
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
+  width: 184px;
+  height: 204px;
+  pointer-events: none;
+  z-index: var(--vm-z-touch);
+  contain: layout style;
+}
+
+/* Mode Switching: Ride Cluster vs Foot Cluster */
+.vm-pubg-cluster--foot {
+  display: none;
+  height: 204px;
+}
+
+html[data-mode='on-foot'] .vm-pubg-cluster--ride,
+.vm-hud-root.is-on-foot .vm-pubg-cluster--ride {
+  display: none !important;
+}
+
+html[data-mode='on-foot'] .vm-pubg-cluster--foot,
+.vm-hud-root.is-on-foot .vm-pubg-cluster--foot {
+  display: block;
+}
+
+/* Circular Unified Translucent Frosted-Glass Action Button (ZERO BORDERS, ZERO TEXT) */
+.vm-pubg-btn {
+  pointer-events: auto;
+  appearance: none;
+  position: absolute;
+  width: 50px;
+  height: 50px;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(16, 22, 34, 0.44);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 18px rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+  outline: none;
+  transition:
+    transform 80ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 110ms ease,
+    box-shadow 110ms ease,
+    color 110ms ease,
+    opacity 120ms ease;
+}
+
+.vm-pubg-btn.is-hidden {
+  display: none !important;
+}
+
+.vm-pubg-btn.is-empty {
+  opacity: 0.42;
+  border: none;
+}
+
+.vm-pubg-btn--primary {
+  width: 66px;
+  height: 66px;
+  border: none;
+  background: rgba(16, 22, 34, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 8px 22px rgba(0, 0, 0, 0.32);
+  color: rgba(255, 255, 255, 0.96);
+}
+
+.vm-pubg-btn--sm {
+  width: 42px;
+  height: 42px;
+  background: rgba(16, 22, 34, 0.44);
+  border: none;
+}
+
+.vm-pubg-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.vm-pubg-icon {
+  width: 24px !important;
+  height: 24px !important;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+}
+
+.vm-pubg-btn--primary .vm-pubg-icon {
+  width: 28px !important;
+  height: 28px !important;
+}
+
+.vm-pubg-btn--sm .vm-pubg-icon {
+  width: 19px !important;
+  height: 19px !important;
+}
+
+/* Pressed tactile scale + bright frosted white glass feedback */
+.vm-pubg-btn.is-pressed,
+.vm-pubg-btn:active {
+  transform: scale(0.92);
+  border: none;
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 2px 10px rgba(0, 0, 0, 0.34);
+  color: #ffffff;
+}
+
+.vm-pubg-btn.is-wheel-open {
+  transform: scale(0.95);
+  border: none;
+  background: rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 0 0 2px rgba(255, 255, 255, 0.28),
+    0 4px 16px rgba(0, 0, 0, 0.38);
+  color: #ffffff;
+}
+
+.vm-pubg-foot-weapon.is-swinging {
+  background: rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 4px 14px rgba(0, 0, 0, 0.34);
+  color: #ffffff;
+}
+
+/* Live material preview swatch + count badge on Place button */
+.vm-pubg-foot-place {
+  overflow: visible;
+}
+
+.vm-pubg-place-swatch {
+  position: absolute;
+  left: -3px;
+  bottom: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  object-fit: cover;
+  image-rendering: pixelated;
+  background: rgba(16, 22, 34, 0.85);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.55),
+    0 0 0 1.5px rgba(16, 22, 34, 0.88),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+}
+
+.vm-pubg-place-swatch:not([src]),
+.vm-pubg-place-swatch[src=''],
+.vm-pubg-place-swatch.is-hidden {
+  display: none;
+}
+
+.vm-pubg-place-count {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.92);
+  border: none;
+  color: #101622;
+  font-family: var(--vm-font-hud, system-ui, sans-serif);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+}
+
+.vm-pubg-place-count.is-zero {
+  background: rgba(255, 107, 107, 0.92);
+  color: #ffffff;
+}
+
+.vm-pubg-place-count.is-hidden {
+  display: none;
+}
+
+.vm-pubg-ride-item:not(.is-empty),
+.vm-pubg-foot-interact {
+  border: none;
+  background: rgba(16, 22, 34, 0.44);
+  color: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+/* Numeric Item Stack Badge (x2..x4) */
+.vm-pubg-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.92);
+  border: none;
+  color: #101622;
+  font-family: var(--vm-font-hud, system-ui, sans-serif);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+}
+
+.vm-pubg-badge.is-hidden {
+  display: none;
+}
+
+/* ---- Radial Arc Positions: RIDING CLUSTER (6 buttons, tablet / default coarse) ---- */
+.vm-pubg-ride-attack {
+  right: 12px;
+  bottom: 16px;
+}
+
+.vm-pubg-ride-nitro {
+  right: 12px;
+  bottom: 96px;
+}
+
+.vm-pubg-ride-wheelie {
+  right: 74px;
+  bottom: 92px;
+}
+
+.vm-pubg-ride-brake {
+  right: 92px;
+  bottom: 26px;
+}
+
+.vm-pubg-ride-item {
+  right: 132px;
+  bottom: 84px;
+}
+
+.vm-pubg-ride-dismount {
+  right: 16px;
+  bottom: 158px;
+}
+
+/* ---- Radial Arc Positions: ON-FOOT CLUSTER (5+1 buttons, tablet / default coarse) ---- */
+.vm-pubg-foot-break {
+  right: 12px;
+  bottom: 14px;
+}
+
+.vm-pubg-foot-jump {
+  right: 10px;
+  bottom: 94px;
+}
+
+.vm-pubg-foot-place {
+  right: 92px;
+  bottom: 22px;
+}
+
+.vm-pubg-foot-mount {
+  right: 76px;
+  bottom: 88px;
+}
+
+.vm-pubg-foot-weapon {
+  right: 136px;
+  bottom: 76px;
+}
+
+.vm-pubg-foot-interact {
+  right: 10px;
+  bottom: 156px;
+}
+
+
+/* ==========================================================================
+   THOROUGH ANTI-OVERLAP MOBILE PORTRAIT (<= 520px) & LANDSCAPE (max-height: 500px)
+   Covers BOTH Riding Mode AND On-Foot Build Mode (vm-hud-root.is-on-foot)
+   ========================================================================== */
+
+/* Always guarantee all bike-only widgets stay hidden on foot across all breakpoints */
+.vm-hud-root.is-on-foot .vm-telemetry-cluster,
+.vm-hud-root.is-on-foot .vm-item-tray,
+.vm-hud-root.is-on-foot .vm-weapons,
+.vm-hud-root.is-on-foot .vm-bottom-dock {
+  display: none !important;
+}
+
+.vm-actions::-webkit-scrollbar,
+.vm-hotbar::-webkit-scrollbar,
+.vm-item-tray::-webkit-scrollbar {
+  display: none;
+}
+
+
+/* ==========================================================================
+   SINGLE-SOURCE-OF-TRUTH RESPONSIVE TIER & POINTER SYSTEM
+   Driven exclusively by LayoutManager (`html[data-layout-tier]` & `html[data-pointer]`)
+   ========================================================================== */
+
+/* Quick Display Pair (CAM / PX) moves into Utility Drawer on compact/touch tiers */
+html[data-layout-tier='compact'] .vm-quick-pair,
+html[data-layout-tier='tablet'] .vm-quick-pair,
+html[data-layout-tier='mobile-landscape'] .vm-quick-pair,
+html[data-layout-tier='mobile-portrait'] .vm-quick-pair,
+html[data-pointer='coarse'] .vm-quick-pair {
+  display: none;
+}
+
+html[data-layout-tier='compact'] .vm-drawer-display-btn,
+html[data-layout-tier='tablet'] .vm-drawer-display-btn,
+html[data-layout-tier='mobile-landscape'] .vm-drawer-display-btn,
+html[data-layout-tier='mobile-portrait'] .vm-drawer-display-btn,
+html[data-pointer='coarse'] .vm-drawer-display-btn {
+  display: inline-flex;
+}
+
+/* Always hide bike-only widgets cleanly when on foot (KEEP .vm-keycaps for PUBG PC!) */
+html[data-mode='on-foot'] .vm-bottom-right,
+html[data-mode='on-foot'] .vm-telemetry-cluster,
+html[data-mode='on-foot'] .vm-item-tray,
+html[data-mode='on-foot'] .vm-weapons,
+html[data-mode='on-foot'] .vm-bottom-dock {
+  display: none !important;
+}
+
+/* Auto-collapse minimap to compact header pill on mobile Relic combat */
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-minimap,
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vm-minimap {
+  width: auto;
+  min-width: 78px;
+}
+
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-minimap .vm-minimap-body,
+html[data-layout-tier='mobile-landscape'][data-combat='relic'] .vm-minimap .vm-minimap-body {
+  display: none;
+}
+
+/* --- COMPACT DESKTOP TIER (fine pointer, narrow/short window) --- */
+html[data-layout-tier='compact'] .vm-top-left-col {
+  max-width: calc(100vw - 224px);
+}
+
+html[data-layout-tier='compact'] .vm-standings {
+  width: 204px;
+  padding: 4px 5px;
+}
+
+html[data-layout-tier='compact'] .vm-row {
+  grid-template-columns: 20px 18px 1fr auto auto;
+  height: 21px;
+  font-size: 10px;
+  gap: 4px;
+}
+
+html[data-layout-tier='compact'] .vm-minimap {
+  width: 116px;
+}
+
+html[data-layout-tier='compact'] .vm-cam-minimap-btn {
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='compact'] .vm-minimap-body {
+  height: 82px;
+}
+
+html[data-layout-tier='compact'] .vm-speed-val {
+  font-size: 30px;
+}
+
+html[data-layout-tier='compact'] .vm-gauges,
+html[data-layout-tier='compact'] .vm-wheelie-wrap {
+  width: 204px;
+  padding: 5px 6px;
+}
+
+html[data-layout-tier='compact'] .vm-weapons-tab-text {
+  display: none;
+}
+
+html[data-layout-tier='compact'] .vm-hotbar-slot {
+  width: 36px;
+  height: 36px;
+  padding: 3px;
+}
+
+html[data-layout-tier='compact'] .vm-hotbar-swatch {
+  width: 24px;
+  height: 24px;
+}
+
+html[data-layout-tier='compact'] .vm-hotbar-clear {
+  width: 32px;
+  height: 36px;
+}
+
+html[data-layout-tier='compact'] .vm-keycaps-row {
+  gap: 5px;
+}
+
+html[data-layout-tier='compact'] .vm-pc-group {
+  gap: 3px;
+}
+
+html[data-layout-tier='compact'] .vm-pc-pill {
+  height: 24px;
+  padding: 0 3px 0 5px;
+  gap: 3px;
+}
+
+/* --- SHARED COARSE-POINTER & MOBILE-TIER LAYOUT (tablet, mobile-landscape, mobile-portrait) --- */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-keycaps,
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-btn-key-tag,
+html[data-pointer='coarse'] .vm-weapon-key,
+html[data-pointer='coarse'] .vm-weapons-tab-key,
+html[data-pointer='coarse'] .vm-item-key,
+html[data-pointer='coarse'] .vm-btn-dismount,
+html[data-pointer='coarse'] .vm-interact-pill {
+  display: none !important;
+}
+
+html[data-pointer='coarse'] .vm-touch-layer {
+  display: block;
+}
+
+html[data-pointer='coarse'] .vm-weapon-cycle-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(16, 22, 34, 0.44);
+  border: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 18px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  color: rgba(255, 255, 255, 0.94);
+  transition: transform 80ms cubic-bezier(0.22, 1, 0.36, 1), background 110ms ease, box-shadow 110ms ease;
+}
+
+html[data-pointer='coarse'] .vm-weapon-cycle-btn:active,
+html[data-pointer='coarse'] .vm-weapon-cycle-btn.is-swinging {
+  transform: scale(0.92);
+  border: none;
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 3px 10px rgba(0, 0, 0, 0.32);
+  color: #ffffff;
+}
+
+html[data-pointer='coarse'] .vm-home-icon-btn[data-hud-action='close-modal'] {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+html[data-pointer='coarse'] .vm-btn-drawer {
+  min-width: 40px;
+  min-height: 36px;
+}
+
+html[data-pointer='coarse'] .vm-avatar-btn {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+html[data-pointer='coarse'] .vm-btn-dismount,
+html[data-pointer='coarse'] .vm-btn-track {
+  min-height: 36px;
+}
+
+/* Detach telemetry, item-tray & weapons independently on touch and mobile tiers (fine OR coarse) */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-bottom-right,
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-bottom-dock {
+  position: static;
+  display: contents;
+  contain: none;
+}
+
+/* Slim single-line translucent Sky Telemetry Strip below 1-row Top-Left bar */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-telemetry-cluster {
+  position: absolute;
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  pointer-events: none;
+  z-index: var(--vm-z-hud-base);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-telemetry-bar {
+  order: 0;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px;
+  background: rgba(14, 18, 28, 0.68);
+  border: 2px solid rgba(95, 116, 158, 0.72);
+  box-shadow: 2px 2px 0 rgba(5, 7, 13, 0.68);
+  pointer-events: none;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauges {
+  order: 0;
+  width: auto;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauge-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauge-row-hp {
+  order: -1;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-gauge-tag {
+  font-size: 8px;
+  letter-spacing: 0.02em;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-seg-track {
+  width: 44px;
+  gap: 1px;
+  padding: 2px;
+  border-width: 1px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-seg {
+  height: 7px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-header {
+  order: 1;
+  align-items: baseline;
+  gap: 3px;
+  padding-left: 5px;
+  border-left: 1px solid rgba(85, 100, 153, 0.65);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-ko-pill {
+  display: none;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-readout {
+  gap: 2px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-val {
+  font-size: 12px;
+  min-width: 3ch;
+  text-shadow: 2px 2px 0 var(--vm-ink);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-speed-unit {
+  font-size: 8px;
+  text-shadow: 1px 1px 0 var(--vm-ink);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-wheelie-wrap {
+  order: 1;
+  width: 164px;
+  height: 16px;
+  padding: 2px 5px;
+  grid-template-columns: 46px 1fr;
+  gap: 4px;
+  background: rgba(11, 14, 24, 0.78);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-wheelie-tag {
+  font-size: 8px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-wheelie-track {
+  height: 6px;
+  border-width: 1px;
+}
+
+/* Contextual held item tray tucked below sky telemetry on touch/mobile riding */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-item-tray {
+  position: absolute;
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 34px);
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  max-width: calc(100vw - 130px);
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 4px;
+  z-index: var(--vm-z-dock);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-item-slot {
+  height: 26px;
+  min-width: 36px;
+  padding: 0 5px 2px 4px;
+  gap: 3px;
+  font-size: 9px;
+  flex-shrink: 0;
+}
+
+/* Collapse 3 melee chips + desktop TAB badge into 1 compact active-weapon cycle button (>=40px) */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-weapons-tab-btn,
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-weapon-chip {
+  display: none;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-weapon-cycle-btn {
+  display: inline-flex;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-hp-val {
+  font-size: 8px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed {
+  margin-top: 30px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']):not([data-mode='on-foot'])[data-has-items='true'] .vm-feed {
+  margin-top: 64px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape'])[data-mode='on-foot'] .vm-feed {
+  margin-top: 4px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed-line {
+  background: rgba(11, 14, 24, 0.8);
+  max-width: 224px;
+  font-size: 9.5px;
+  padding: 2px 6px;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-feed-line:nth-child(n + 3) {
+  display: none;
+}
+
+/* --- TABLET TIER (1024x768, 768x1024, coarse) --- */
+html[data-layout-tier='tablet'] .vm-nameplate {
+  display: none;
+}
+
+html[data-layout-tier='tablet'] .vm-top-left-col {
+  max-width: calc(100vw - 236px);
+}
+
+html[data-layout-tier='tablet'] .vm-avatar-btn {
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='tablet'] .vm-net-badge,
+html[data-layout-tier='tablet'] .vm-coin-pill,
+html[data-layout-tier='tablet'] .vm-shield-pill,
+html[data-layout-tier='tablet'] .vm-btn-dismount,
+html[data-layout-tier='tablet'] .vm-btn-track,
+html[data-layout-tier='tablet'] .vm-btn-drawer {
+  height: 38px;
+}
+
+html[data-layout-tier='tablet'] .vm-standings {
+  width: 202px;
+  padding: 4px 5px;
+}
+
+html[data-layout-tier='tablet'] .vm-row {
+  grid-template-columns: 20px 18px 1fr auto auto;
+  height: 20px;
+  font-size: 10px;
+  gap: 4px;
+}
+
+html[data-layout-tier='tablet'] .vm-minimap {
+  width: 116px;
+}
+
+html[data-layout-tier='tablet'] .vm-cam-minimap-btn {
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='tablet'] .vm-minimap-body {
+  height: 82px;
+}
+
+/* Tablet Riding: weapon cycle button sits cleanly above right PUBG radial cluster */
+html[data-layout-tier='tablet'] .vm-weapons {
+  position: absolute;
+  right: max(var(--vm-edge-gap), var(--vm-safe-right));
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + 208px);
+  z-index: var(--vm-z-dock);
+}
+
+/* Tablet On-Foot: build dock centered between left floating joystick & right PUBG cluster */
+html[data-layout-tier='tablet'] .vm-build-dock {
+  bottom: max(var(--vm-edge-gap), var(--vm-safe-bottom));
+  max-width: calc(100vw - 368px);
+  gap: 3px;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar {
+  max-width: 100%;
+  padding: 4px;
+  gap: 3px;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar-slot {
+  width: 38px;
+  height: 38px;
+  padding: 3px;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar-swatch {
+  width: 24px;
+  height: 24px;
+}
+
+html[data-layout-tier='tablet'] .vm-hotbar-clear {
+  width: 34px;
+  height: 38px;
+}
+
+html[data-layout-tier='tablet'] .vm-build-dock.is-skill-focus {
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  right: auto;
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + var(--vm-joy-size) + 46px);
+  transform: none;
+}
+
+html[data-layout-tier='tablet'] .vm-interact-pill {
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + 74px);
+}
+
+/* --- MOBILE LANDSCAPE TIER (844x390, 667x375) --- */
+html[data-layout-tier='mobile-landscape'] .vm-nameplate {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-top-left-col {
+  max-width: calc(100vw - 150px);
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-top-left {
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-btn {
+  width: 36px;
+  height: 36px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-btn .hud-avatar-img {
+  width: 28px;
+  height: 28px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-net-badge,
+html[data-layout-tier='mobile-landscape'] .vm-coin-pill,
+html[data-layout-tier='mobile-landscape'] .vm-shield-pill,
+html[data-layout-tier='mobile-landscape'] .vm-btn-dismount,
+html[data-layout-tier='mobile-landscape'] .vm-btn-track,
+html[data-layout-tier='mobile-landscape'] .vm-btn-drawer {
+  height: 36px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-btn-drawer {
+  min-width: 40px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-btn-dismount {
+  padding: 0 7px;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-btn-track {
+  min-width: 36px;
+  padding: 0 7px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-track-label {
+  display: none;
+}
+
+/* Ultra-compact Sky Telemetry (<=164px wide -> clears centered Relic HUD on 667x375!) */
+html[data-layout-tier='mobile-landscape'] .vm-telemetry-cluster {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 4px);
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-telemetry-bar {
+  height: 22px;
+  padding: 0 5px;
+  gap: 4px;
+  max-width: 196px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-wheelie-wrap {
+  width: 96px;
+  grid-template-columns: 34px 1fr;
+}
+
+/* Mobile Landscape Held Item Tray & Broadcast Feed: strictly stacked with zero overlap */
+html[data-layout-tier='mobile-landscape'] .vm-item-tray {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 31px);
+  max-width: min(260px, calc(100vw - 130px));
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-feed {
+  margin-top: 29px;
+}
+
+html[data-layout-tier='mobile-landscape']:not([data-mode='on-foot'])[data-has-items='true'] .vm-feed {
+  margin-top: 63px;
+}
+
+html[data-layout-tier='mobile-landscape'][data-mode='on-foot'] .vm-feed {
+  margin-top: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-feed-line {
+  max-width: min(244px, calc(50vw - 96px));
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-seg-track {
+  width: 34px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-speed-unit {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-speed-val {
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-top-right {
+  column-gap: 6px;
+  row-gap: 0;
+}
+
+/* 1-row compact local rank pill on mobile landscape */
+html[data-layout-tier='mobile-landscape'] .vm-standings {
+  width: auto;
+  min-width: 0;
+  padding: 3px 6px;
+  margin-bottom: 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-cam-minimap-btn {
+  width: 36px;
+  height: 36px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-cam-minimap-svg {
+  width: 16px !important;
+  height: 16px !important;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-standings .vm-row {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-standings-mini {
+  display: inline-flex;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap {
+  width: 92px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-head {
+  height: 20px;
+  padding: 0 3px 0 4px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-title {
+  font-size: 9px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-gap {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-body {
+  height: 58px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-minimap-coords {
+  font-size: 8px;
+  padding: 1px 2px;
+}
+
+/* Mobile Landscape PUBG Touch Controls: ergonomic joystick + right radial clusters */
+html[data-layout-tier='mobile-landscape'] .vm-joy-zone {
+  left: max(8px, var(--vm-safe-left));
+  bottom: max(10px, var(--vm-safe-bottom));
+  width: min(30vw, 176px);
+  height: min(50dvh, 158px);
+}
+
+html[data-layout-tier='mobile-landscape']:not([data-pointer='coarse'])[data-mode='on-foot'] .vm-joy-zone,
+html[data-layout-tier='mobile-landscape']:not([data-pointer='coarse']) .vm-hud-root.is-on-foot .vm-joy-zone {
+  width: 118px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-joy {
+  left: 8px;
+  bottom: 8px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-joy-sprint-badge {
+  top: -26px;
+  width: 22px;
+  height: 22px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-cluster {
+  right: max(8px, var(--vm-safe-right));
+  bottom: max(10px, var(--vm-safe-bottom));
+  width: 176px;
+  height: 192px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-cluster--foot {
+  height: 188px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-btn {
+  width: 46px;
+  height: 46px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--primary {
+  width: 60px;
+  height: 60px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--sm {
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-icon {
+  width: 21px !important;
+  height: 21px !important;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--primary .vm-pubg-icon {
+  width: 25px !important;
+  height: 25px !important;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--sm .vm-pubg-icon {
+  width: 17px !important;
+  height: 17px !important;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-ride-attack {
+  right: 10px;
+  bottom: 12px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-ride-nitro {
+  right: 8px;
+  bottom: 86px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-ride-wheelie {
+  right: 64px;
+  bottom: 84px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-ride-brake {
+  right: 82px;
+  bottom: 22px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-ride-item {
+  right: 118px;
+  bottom: 76px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-ride-dismount {
+  right: 12px;
+  bottom: 142px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-break {
+  right: 10px;
+  bottom: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-jump {
+  right: 8px;
+  bottom: 84px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-place {
+  right: 84px;
+  bottom: 18px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-mount {
+  right: 68px;
+  bottom: 80px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-weapon {
+  right: 126px;
+  bottom: 72px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-interact {
+  right: 8px;
+  bottom: 142px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-place-swatch {
+  width: 16px;
+  height: 16px;
+}
+
+/* Mobile Landscape Riding: circular weapon cycle button tucked cleanly beside riding cluster */
+html[data-layout-tier='mobile-landscape'] .vm-weapons {
+  position: absolute;
+  right: calc(max(8px, var(--vm-safe-right)) + 174px);
+  bottom: max(14px, var(--vm-safe-bottom));
+  z-index: var(--vm-z-dock);
+}
+
+html[data-layout-tier='mobile-landscape']:not([data-pointer='coarse'])[data-skill-tray='expanded'] .vm-weapons {
+  bottom: 62px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-weapon-cycle-btn {
+  width: 42px;
+  height: 42px;
+  min-width: 42px;
+  padding: 0;
+}
+
+/* Mobile Landscape On-Foot: centered 1-row build hotbar cleanly clearing joystick, skill-toggle & right cluster */
+html[data-layout-tier='mobile-landscape'] .vm-build-dock {
+  bottom: max(6px, var(--vm-safe-bottom));
+  max-width: calc(100vw - 364px);
+  gap: 2px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-build-block-label {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar {
+  max-width: 100%;
+  padding: 3px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-slot {
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-swatch {
+  width: 22px;
+  height: 22px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-hotbar-clear {
+  width: 32px;
+  height: 36px;
+  font-size: 9px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-build-dock.is-skill-focus {
+  left: calc(max(6px, var(--vm-safe-left)) + var(--vm-joy-size) + 18px);
+  right: auto;
+  bottom: max(6px, var(--vm-safe-bottom));
+  transform: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-interact-pill {
+  bottom: calc(max(var(--vm-edge-gap), var(--vm-safe-bottom)) + 56px);
+  padding: 4px 10px;
+  font-size: 10px;
+}
+
+html[data-layout-tier='mobile-landscape']:not([data-combat='relic']) .vm-top-center-stack {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 2px);
+  gap: 2px;
+  max-width: min(260px, calc(100vw - 360px));
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-danger-lock,
+html[data-layout-tier='mobile-landscape'] .vm-enraged-warn {
+  font-size: 9px;
+  line-height: 1.1;
+  padding: 2px 8px;
+  border-width: 2px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-toast {
+  font-size: 9px;
+  line-height: 1.1;
+  padding: 3px 8px;
+  border-width: 2px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+/* Mobile Landscape Modal Ergonomics (fits 667x375 cleanly with internal scrolling) */
+html[data-layout-tier='mobile-landscape'] .vm-home-card.vm-modal-wide,
+html[data-layout-tier='mobile-landscape'] .vm-modal-wide .vm-home-card {
+  padding: 9px 11px;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-ssh-out {
+  min-height: 150px;
+  max-height: 44dvh;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-eco-grid {
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-ai-box textarea {
+  min-height: 68px;
+  font-size: 16px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-ssh-bar input,
+html[data-layout-tier='mobile-landscape'] .vm-ssh-bar select,
+html[data-layout-tier='mobile-landscape'] .vm-ssh-bar textarea {
+  min-height: 36px;
+  font-size: 16px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-eco-tabs button,
+html[data-layout-tier='mobile-landscape'] .vm-srv-tab {
+  min-height: 36px;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-home-recent-chip,
+html[data-layout-tier='mobile-landscape'] .vm-shop-qty-btn {
+  min-height: 32px;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-home-card.vm-map-modal-card,
+html[data-layout-tier='mobile-landscape'] .vm-modal-wide .vm-home-card.vm-map-modal-card {
+  width: calc(100vw - 12px);
+  max-width: calc(100vw - 12px);
+  height: calc(100dvh - 10px);
+  max-height: calc(100dvh - 10px);
+  padding: 8px;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-mobile-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(9, 14, 24, 0.92);
+  border: 1px solid var(--vm-steel);
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-layout[data-mobile-view='map'] .vm-map-panel {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-layout[data-mobile-view='panel'] .vm-map-canvas-wrap {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-canvas {
+  max-height: none;
+  aspect-ratio: auto;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-legend {
+  display: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-panel {
+  flex: 1 1 auto;
+  max-height: none;
+  padding: 8px;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-map-list {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-studio-grid {
+  grid-template-columns: 164px minmax(0, 1fr);
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-avatar-preview-box {
+  min-height: 120px;
+  padding: 7px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-saved-avatars-grid {
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  max-height: 124px;
+}
+
+/* --- MOBILE PORTRAIT TIER (390x844, 375x667) --- */
+html[data-layout-tier='mobile-portrait'] .vm-nameplate {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-top-left-col {
+  max-width: calc(100vw - 152px);
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-top-left {
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-status-group,
+html[data-layout-tier='mobile-portrait'] .vm-actions {
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-avatar-btn {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-net-badge,
+html[data-layout-tier='mobile-portrait'] .vm-coin-pill,
+html[data-layout-tier='mobile-portrait'] .vm-shield-pill {
+  height: 32px;
+  padding: 0 5px;
+  gap: 3px;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-dismount,
+html[data-layout-tier='mobile-portrait'] .vm-btn-track,
+html[data-layout-tier='mobile-portrait'] .vm-btn-drawer {
+  height: 36px;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-dismount {
+  min-width: 40px;
+  padding: 0 6px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-dismount-label,
+html[data-layout-tier='mobile-portrait'] .vm-track-label {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-track {
+  min-width: 36px;
+  padding: 0 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-btn-drawer {
+  min-width: 40px;
+  padding: 0 6px;
+}
+
+/* Sky Telemetry on Mobile Portrait (clears Minimap + Camera Switch cleanly) */
+html[data-layout-tier='mobile-portrait'] .vm-telemetry-cluster {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 6px);
+  max-width: calc(100vw - 154px);
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-telemetry-bar {
+  height: 22px;
+  padding: 0 5px;
+  gap: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-seg-track {
+  width: 34px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-speed-unit {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-speed-val {
+  font-size: 11px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-top-right {
+  column-gap: 6px;
+  row-gap: 0;
+}
+
+/* 1-row compact local rank pill on mobile portrait */
+html[data-layout-tier='mobile-portrait'] .vm-standings {
+  width: auto;
+  min-width: 0;
+  padding: 3px 6px;
+  margin-bottom: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-cam-minimap-btn {
+  width: 36px;
+  height: 36px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-cam-minimap-svg {
+  width: 16px !important;
+  height: 16px !important;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-standings .vm-row {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-standings-mini {
+  display: inline-flex;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap {
+  width: 94px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-head {
+  height: 20px;
+  padding: 0 3px 0 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-title {
+  font-size: 9px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-gap {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-body {
+  height: 58px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-minimap-coords {
+  font-size: 8px;
+  padding: 1px 2px;
+}
+
+/* Limit mobile portrait broadcast feed to 1 crisp line above top-center stack (zero feed x item-tray x toast overlap) */
+html[data-layout-tier='mobile-portrait'] .vm-item-tray {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 32px);
+  max-width: calc(100vw - 154px);
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-feed {
+  margin-top: 28px;
+}
+
+html[data-layout-tier='mobile-portrait']:not([data-mode='on-foot'])[data-has-items='true'] .vm-feed {
+  margin-top: 60px;
+}
+
+html[data-layout-tier='mobile-portrait'][data-mode='on-foot'] .vm-feed {
+  margin-top: 4px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-feed-line {
+  max-width: 170px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-feed-line:nth-child(n + 2) {
+  display: none;
+}
+
+/* Hide transient feed during Relic combat on mobile portrait */
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-feed {
+  display: none;
+}
+
+/* Top-Center stack clears Sky Telemetry, 1-line Feed & Minimap on mobile portrait (still strictly above 26% safe zone!) */
+html[data-layout-tier='mobile-portrait'] .vm-top-center-stack {
+  top: calc(var(--vm-top-center-y) + 68px);
+  max-width: calc(100vw - 16px);
+}
+
+html[data-layout-tier='mobile-portrait']:not([data-mode='on-foot']):not([data-combat='relic'])[data-has-items='true'] .vm-top-center-stack {
+  top: calc(var(--vm-top-center-y) + 90px);
+}
+
+html[data-layout-tier='mobile-portrait'][data-combat='relic'] .vm-top-center-stack {
+  top: calc(var(--vm-top-center-y) + 34px + var(--vm-relic-hud-h, 0px));
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-toast {
+  font-size: 10px;
+  padding: 5px 10px;
+  max-width: calc(100vw - 20px);
+}
+
+/* Mobile Portrait PUBG Touch Controls: floating left joystick + right radial clusters */
+html[data-layout-tier='mobile-portrait'] .vm-joy-zone {
+  left: max(10px, var(--vm-safe-left));
+  bottom: max(20px, calc(var(--vm-safe-bottom) + 12px));
+  width: 158px;
+  height: 154px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-joy {
+  left: 6px;
+  bottom: 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-joy-sprint-badge {
+  top: -28px;
+  width: 22px;
+  height: 22px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-cluster {
+  right: max(10px, var(--vm-safe-right));
+  bottom: max(20px, calc(var(--vm-safe-bottom) + 12px));
+  width: 170px;
+  height: 196px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-cluster--foot {
+  height: 196px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-btn {
+  width: 46px;
+  height: 46px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--primary {
+  width: 62px;
+  height: 62px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--sm {
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-icon {
+  width: 21px !important;
+  height: 21px !important;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--primary .vm-pubg-icon {
+  width: 26px !important;
+  height: 26px !important;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--sm .vm-pubg-icon {
+  width: 17px !important;
+  height: 17px !important;
+}
+
+/* Riding arc: balanced 6-button fan, clear bottom-center gap for collapsed skill dock */
+html[data-layout-tier='mobile-portrait'] .vm-pubg-ride-attack {
+  right: 6px;
+  bottom: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-ride-nitro {
+  right: 6px;
+  bottom: 84px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-ride-wheelie {
+  right: 62px;
+  bottom: 92px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-ride-brake {
+  right: 78px;
+  bottom: 34px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-ride-item {
+  right: 116px;
+  bottom: 84px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-ride-dismount {
+  right: 10px;
+  bottom: 142px;
+}
+
+/* On-foot arc: 5+1 ergonomic fan (materials & skills live inside radial wheels) */
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-break {
+  right: 6px;
+  bottom: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-jump {
+  right: 6px;
+  bottom: 86px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-place {
+  right: 84px;
+  bottom: 18px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-mount {
+  right: 68px;
+  bottom: 84px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-weapon {
+  right: 126px;
+  bottom: 76px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-interact {
+  right: 6px;
+  bottom: 146px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-place-swatch {
+  width: 16px;
+  height: 16px;
+}
+
+/* Mobile Portrait Riding: circular weapon cycle button above left joystick + sprint badge */
+html[data-layout-tier='mobile-portrait'] .vm-weapons {
+  position: absolute;
+  left: max(14px, var(--vm-safe-left));
+  transform: none;
+  bottom: calc(max(20px, calc(var(--vm-safe-bottom) + 12px)) + 178px);
+  z-index: var(--vm-z-dock);
+}
+
+html[data-layout-tier='mobile-portrait']:not([data-pointer='coarse'])[data-skill-tray='expanded'] .vm-weapons {
+  bottom: calc(max(10px, var(--vm-safe-bottom)) + var(--vm-pubg-cluster-h, 146px) + 68px);
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-weapon-cycle-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
+}
+
+/* Compact build hotbar sits cleanly above left joystick + right PUBG cluster (0px overlap!) */
+html[data-layout-tier='mobile-portrait'] .vm-build-dock {
+  bottom: calc(max(10px, var(--vm-safe-bottom)) + var(--vm-pubg-cluster-h, 146px) + 8px);
+  max-width: calc(100vw - 16px);
+  gap: 2px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-build-block-label {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar {
+  max-width: calc(100vw - 16px);
+  padding: 3px;
+  gap: 3px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-slot {
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-swatch {
+  width: 22px;
+  height: 22px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-hotbar-clear {
+  width: 32px;
+  height: 36px;
+  font-size: 9px;
+}
+
+/* When skill mode active on mobile portrait, icon switch pill sits in bottom-center gap */
+html[data-layout-tier='mobile-portrait'] .vm-build-dock.is-skill-focus {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  bottom: max(10px, var(--vm-safe-bottom));
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-interact-pill {
+  bottom: calc(max(10px, var(--vm-safe-bottom)) + var(--vm-pubg-cluster-h, 146px) + 64px);
+  padding: 5px 10px;
+  font-size: 10px;
+}
+
+/* Mobile Portrait Modal Ergonomics (spacious, thumb-friendly, zero iOS zoom!) */
+html[data-layout-tier='mobile-portrait'] .vm-home-card,
+html[data-layout-tier='mobile-portrait'] .vm-home-card.vm-modal-wide,
+html[data-layout-tier='mobile-portrait'] .vm-modal-wide .vm-home-card {
+  width: calc(100vw - 12px);
+  max-width: calc(100vw - 12px);
+  max-height: calc(100dvh - 14px);
+  padding: 12px;
+  gap: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-title {
+  font-size: 13px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-btn {
+  min-height: 40px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-modal-close-btn {
+  min-width: 40px;
+  min-height: 40px;
+  height: 40px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-input,
+html[data-layout-tier='mobile-portrait'] .vm-ai-box textarea,
+html[data-layout-tier='mobile-portrait'] .vm-ssh-bar input,
+html[data-layout-tier='mobile-portrait'] .vm-ssh-bar select,
+html[data-layout-tier='mobile-portrait'] .vm-ssh-bar textarea {
+  min-height: 40px;
+  font-size: 16px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-ai-box textarea {
+  min-height: 84px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-icon-btn,
+html[data-layout-tier='mobile-portrait'] .vm-home-dice-btn {
+  min-width: 38px;
+  min-height: 38px;
+  width: 38px;
+  height: 38px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-refresh-btn {
+  width: 34px;
+  height: 34px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-recent-chip,
+html[data-layout-tier='mobile-portrait'] .vm-shop-qty-btn {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-room-pill {
+  min-height: 32px;
+  height: auto;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-lobby-list {
+  max-height: min(240px, 36dvh);
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-lobby-item {
+  min-height: 44px;
+  padding: 9px 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-lobby-name {
+  font-size: 13px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-srv-row {
+  flex-wrap: wrap;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-srv-row .vm-home-input {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-srv-row .vm-home-btn {
+  flex: 1 1 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-srv-tab {
+  min-height: 40px;
+  font-size: 13px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-srv-profile {
+  flex-wrap: wrap;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-eco-tabs button {
+  min-height: 40px;
+  padding: 6px 4px;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot-grid,
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot-grid.is-gear {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot {
+  min-height: 96px;
+  padding: 20px 6px 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-shop-block-img {
+  width: 32px;
+  height: 32px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot-name,
+html[data-layout-tier='mobile-portrait'] .vm-shop-slot-price {
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-income-claim-btn,
+html[data-layout-tier='mobile-portrait'] .vm-garage-btn {
+  min-height: 38px;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-eco-grid {
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-eco-card {
+  padding: 10px;
+  font-size: 12px;
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-ssh-out {
+  min-height: 180px;
+  max-height: 44dvh;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-home-card.vm-map-modal-card,
+html[data-layout-tier='mobile-portrait'] .vm-modal-wide .vm-home-card.vm-map-modal-card {
+  width: calc(100vw - 10px);
+  max-width: calc(100vw - 10px);
+  height: calc(100dvh - 12px);
+  max-height: calc(100dvh - 12px);
+  padding: 10px;
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-mobile-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(9, 14, 24, 0.92);
+  border: 1px solid var(--vm-steel);
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-layout[data-mobile-view='map'] .vm-map-panel {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-layout[data-mobile-view='panel'] .vm-map-canvas-wrap {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-canvas {
+  max-height: none;
+  aspect-ratio: auto;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-legend {
+  display: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-bar {
+  padding: 6px;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-inputs,
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-actions {
+  flex: 1 1 100%;
+  gap: 6px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-bar input {
+  flex: 1 1 calc(50% - 4px);
+  height: 38px;
+  font-size: 16px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-coord-bar button {
+  flex: 1 1 0;
+  height: 38px;
+  font-size: 13px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-panel {
+  flex: 1 1 auto;
+  max-height: none;
+  padding: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-map-list {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-avatar-studio-grid {
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-avatar-preview-box {
+  min-height: 150px;
+  padding: 10px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-color-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-color-grid label {
+  min-height: 38px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-color-grid input[type='color'] {
+  width: 34px;
+  height: 28px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-saved-avatars-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-height: none;
+  gap: 8px;
+}
+
+
+/* ==========================================================================
+   MOBILE COARSE-POINTER HOTBAR HIDE & MULTI-LAYER RADIAL FAN WHEEL OVERLAY
+   - On coarse-pointer mobile, material selection lives inside .vm-pubg-foot-place
+     radial wheel and skill casting lives inside Attack/Break radial wheel.
+   - Desktop (fine pointer) retains .vm-build-dock & .vfx-skill-dock untouched.
+   ========================================================================== */
+html[data-pointer='coarse'] .vm-build-dock {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+@keyframes vm-wheel-open {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.vm-radial-wheel-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--vm-z-radial-wheel, 55);
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+}
+
+.vm-radial-wheel-overlay[hidden] {
+  display: none !important;
+}
+
+.vm-radial-wheel-overlay.is-open {
+  animation: vm-wheel-open 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vm-radial-wheel-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.vm-radial-wheel-backdrop {
+  fill: rgba(12, 18, 30, 0.44);
+  stroke: rgba(255, 255, 255, 0.12);
+  stroke-width: 1;
+}
+
+.vm-radial-wheel-layer {
+  transition: opacity 95ms ease;
+}
+
+.vm-radial-wheel-layer.is-active {
+  opacity: 1;
+}
+
+.vm-radial-wheel-layer.is-muted {
+  opacity: 0.56;
+}
+
+.vm-radial-wheel-sector-bg {
+  transition: fill 85ms ease, stroke 85ms ease, stroke-width 85ms ease;
+}
+
+.vm-radial-wheel-layer.is-active .vm-radial-wheel-sector:not(.is-selected) .vm-radial-wheel-sector-bg {
+  fill: rgba(16, 22, 34, 0.78);
+  stroke: rgba(255, 255, 255, 0.15);
+  stroke-width: 1;
+}
+
+.vm-radial-wheel-layer.is-muted .vm-radial-wheel-sector .vm-radial-wheel-sector-bg {
+  fill: rgba(14, 20, 32, 0.6);
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 0.9;
+}
+
+.vm-radial-wheel-layer.is-muted .vm-radial-wheel-sector.is-remembered .vm-radial-wheel-sector-bg {
+  fill: rgba(24, 34, 52, 0.72);
+  stroke: rgba(255, 255, 255, 0.24);
+}
+
+.vm-radial-wheel-sector.is-selected .vm-radial-wheel-sector-bg {
+  fill: rgba(235, 246, 255, 0.3);
+  stroke: rgba(255, 255, 255, 0.86);
+  stroke-width: 1.65;
+}
+
+.vm-radial-wheel-sector-accent {
+  transition: opacity 90ms ease;
+}
+
+.vm-radial-wheel-sector.is-selected .vm-radial-wheel-sector-accent {
+  opacity: 1;
+  filter: drop-shadow(0 0 4px var(--vm-wheel-accent, rgba(120, 180, 248, 0.8)));
+}
+
+.vm-radial-wheel-sector-icon {
+  transition: opacity 90ms ease;
+}
+
+.vm-radial-wheel-sector.is-selected .vm-radial-wheel-sector-icon {
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55));
+}
+
+.vm-radial-wheel-sector-swatch {
+  image-rendering: pixelated;
+}
+
+.vm-radial-wheel-sector-swatch-frame {
+  stroke: rgba(255, 255, 255, 0.44);
+}
+
+.vm-radial-wheel-sector.is-selected .vm-radial-wheel-sector-swatch-frame {
+  stroke: rgba(255, 255, 255, 0.94);
+  stroke-width: 1.4;
+}
+
+.vm-radial-wheel-sector-label {
+  font-family: var(--vm-font-hud, 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif);
+  letter-spacing: 0.01em;
+  fill: rgba(244, 248, 255, 0.94);
+  paint-order: stroke;
+  stroke: rgba(8, 12, 22, 0.76);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+}
+
+.vm-radial-wheel-sector.is-selected .vm-radial-wheel-sector-label {
+  fill: #ffffff;
+  font-weight: 700;
+}
+
+.vm-radial-wheel-sector-badge {
+  font-family: var(--vm-font-hud, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: rgba(8, 12, 22, 0.84);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+}
+
+.vm-radial-wheel-sector.is-disabled .vm-radial-wheel-sector-icon,
+.vm-radial-wheel-sector.is-disabled .vm-radial-wheel-sector-label {
+  opacity: 0.46;
+}
+
+.vm-radial-wheel-center-ring {
+  fill: rgba(16, 22, 34, 0.52);
+  stroke: rgba(255, 255, 255, 0.24);
+  stroke-width: 1.4;
+  transition: fill 90ms ease, stroke 90ms ease;
+}
+
+.vm-radial-wheel-center.is-cancel .vm-radial-wheel-center-ring {
+  fill: rgba(255, 255, 255, 0.18);
+  stroke: rgba(255, 255, 255, 0.62);
+  stroke-width: 1.65;
+}
+
+.vm-radial-wheel-center-dot {
+  fill: rgba(255, 255, 255, 0.8);
+}
+
+.vm-radial-wheel-pointer-ray {
+  stroke: rgba(255, 255, 255, 0.48);
+  transition: opacity 80ms ease;
+}
+
+.vm-radial-wheel-pointer-knob {
+  fill: #ffffff;
+  stroke: rgba(16, 22, 34, 0.82);
+  stroke-width: 1.6;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.48));
+}
+
+/* Floating frosted-glass status pill above the fan */
+.vm-radial-wheel-status {
+  position: fixed;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  max-width: min(340px, calc(100vw - 20px));
+  border-radius: 999px;
+  background: rgba(16, 22, 34, 0.68);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 8px 24px rgba(0, 0, 0, 0.42);
+  -webkit-backdrop-filter: blur(12px) saturate(1.3);
+  backdrop-filter: blur(12px) saturate(1.3);
+  color: rgba(255, 255, 255, 0.96);
+  font-family: var(--vm-font-hud, 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: background 90ms ease, color 90ms ease;
+}
+
+.vm-radial-wheel-status.is-cancel {
+  background: rgba(16, 22, 34, 0.58);
+  color: rgba(226, 234, 246, 0.88);
+}
+
+.vm-radial-wheel-status-layer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.vm-radial-wheel-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px var(--vm-wheel-accent, rgba(120, 180, 248, 0.8));
+}
+
+.vm-radial-wheel-status-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vm-radial-wheel-status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(236, 245, 255, 0.95);
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-status {
+  height: 25px;
+  padding: 0 9px;
+  font-size: 11px;
+  gap: 5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-status-layer,
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-status-badge {
+  height: 16px;
+  font-size: 9.5px;
+}
+
+/* ============================================================================
+   Radial Wheel Outside-Fan 360-deg Directional Aiming (.vm-radial-wheel-aim-*)
+   ============================================================================ */
+
+@keyframes vm-wheel-aim-dash {
+  from {
+    stroke-dashoffset: 34;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vm-wheel-aim-ring-spin {
+  from {
+    stroke-dashoffset: 22;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vm-wheel-aim-reticle-pulse {
+  0%,
+  100% {
+    stroke-opacity: 0.72;
+  }
+  50% {
+    stroke-opacity: 1;
+  }
+}
+
+.vm-radial-wheel-backdrop.is-aiming {
+  fill: rgba(10, 15, 26, 0.24);
+  stroke: rgba(255, 255, 255, 0.08);
+  transition: fill 110ms ease, stroke 110ms ease;
+}
+
+.vm-radial-wheel-layers.is-aiming {
+  opacity: 0.34;
+  transition: opacity 110ms ease;
+}
+
+.vm-radial-wheel-layers.is-aiming .vm-radial-wheel-sector.is-selected .vm-radial-wheel-sector-bg {
+  fill: rgba(235, 246, 255, 0.26);
+  stroke: var(--vm-wheel-accent, rgba(120, 180, 248, 0.92));
+  stroke-width: 1.8;
+}
+
+.vm-radial-wheel-center.is-aiming .vm-radial-wheel-center-ring {
+  fill: rgba(16, 22, 34, 0.42);
+  stroke: var(--vm-wheel-accent, rgba(120, 180, 248, 0.72));
+  stroke-width: 1.6;
+}
+
+.vm-radial-wheel-aim {
+  pointer-events: none;
+  transition: opacity 95ms ease;
+}
+
+.vm-radial-wheel-aim.is-active {
+  opacity: 1;
+}
+
+.vm-radial-wheel-aim-ring {
+  fill: rgba(16, 24, 38, 0.34);
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 8px var(--vm-wheel-accent, rgba(120, 180, 248, 0.65)));
+  transition: stroke 90ms ease, opacity 90ms ease;
+}
+
+.vm-radial-wheel-aim-ring-outer {
+  fill: none;
+  animation: vm-wheel-aim-ring-spin 1.35s linear infinite;
+}
+
+.vm-radial-wheel-aim-arrow {
+  pointer-events: none;
+}
+
+.vm-radial-wheel-aim-shaft-glow {
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 10px var(--vm-wheel-accent, rgba(120, 180, 248, 0.85)));
+}
+
+.vm-radial-wheel-aim-shaft {
+  stroke-linecap: round;
+  animation: vm-wheel-aim-dash 0.62s linear infinite;
+  filter: drop-shadow(0 0 6px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-aim-chevrons {
+  pointer-events: none;
+}
+
+.vm-radial-wheel-aim-chevron {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 4px var(--vm-wheel-accent, rgba(120, 180, 248, 0.85)));
+}
+
+.vm-radial-wheel-aim-head {
+  filter: drop-shadow(0 0 7px var(--vm-wheel-accent, rgba(120, 180, 248, 0.95)));
+}
+
+.vm-radial-wheel-aim-reticle-ring {
+  animation: vm-wheel-aim-reticle-pulse 0.9s ease-in-out infinite;
+  filter: drop-shadow(0 0 6px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-aim-reticle-dot {
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.9));
+}
+
+.vm-radial-wheel-status.is-aiming {
+  background: rgba(14, 22, 36, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 0 0 1.25px var(--vm-wheel-accent, rgba(120, 180, 248, 0.72)),
+    0 0 18px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 38%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.48);
+}
+
+.vm-radial-wheel-aim-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 26%, rgba(255, 255, 255, 0.14));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 55%, rgba(255, 255, 255, 0.25));
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-aim-tag {
+  height: 16px;
+  padding: 0 6px;
+  font-size: 9.5px;
+}
+
+/* ============================================================================
+   Radial Wheel Activation Lock VFX (.is-activated, .vm-radial-wheel-activate-pulse,
+   .vm-radial-wheel-lock-tag)
+   ============================================================================ */
+
+@keyframes vm-wheel-activate-burst {
+  0% {
+    transform: scale(0.62);
+    opacity: 0.96;
+    stroke-width: 3px;
+  }
+  70% {
+    opacity: 0.48;
+  }
+  100% {
+    transform: scale(2.35);
+    opacity: 0;
+    stroke-width: 0.9px;
+  }
+}
+
+@keyframes vm-wheel-activate-burst-center {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.9;
+    stroke-width: 2.6px;
+  }
+  100% {
+    transform: scale(1.62);
+    opacity: 0;
+    stroke-width: 0.8px;
+  }
+}
+
+@keyframes vm-wheel-activate-steady-pulse {
+  0% {
+    transform: scale(0.78);
+    opacity: 0.88;
+  }
+  65% {
+    transform: scale(1.55);
+    opacity: 0.28;
+  }
+  100% {
+    transform: scale(1.88);
+    opacity: 0;
+  }
+}
+
+@keyframes vm-wheel-activate-center-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.68;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.26;
+  }
+}
+
+@keyframes vm-wheel-lock-halo-breathe {
+  0%,
+  100% {
+    stroke-opacity: 0.78;
+  }
+  50% {
+    stroke-opacity: 1;
+  }
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-bg {
+  fill: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 32%, rgba(235, 248, 255, 0.22));
+  stroke: var(--vm-wheel-accent, #78b4f8);
+  stroke-width: 2.15;
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 65%, transparent));
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-accent {
+  opacity: 1;
+  stroke-width: 3.4;
+  filter: drop-shadow(0 0 7px var(--vm-wheel-accent, rgba(120, 180, 248, 0.95)));
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-icon {
+  filter: drop-shadow(0 0 6px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-sector-lock-halo {
+  pointer-events: none;
+  transition: opacity 110ms ease;
+}
+
+.vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-lock-halo {
+  opacity: 1;
+  animation: vm-wheel-lock-halo-breathe 0.95s ease-in-out infinite;
+}
+
+.vm-radial-wheel-layers.is-aiming .vm-radial-wheel-sector.is-activated .vm-radial-wheel-sector-bg {
+  fill: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 34%, rgba(235, 248, 255, 0.2));
+  stroke: var(--vm-wheel-accent, #78b4f8);
+  stroke-width: 2;
+}
+
+.vm-radial-wheel-center-lock-ring {
+  pointer-events: none;
+  transition: opacity 110ms ease, stroke 90ms ease;
+  animation: vm-wheel-aim-ring-spin 1.8s linear infinite;
+}
+
+.vm-radial-wheel-center.is-activated .vm-radial-wheel-center-ring {
+  fill: rgba(16, 24, 38, 0.56);
+  stroke: var(--vm-wheel-accent, rgba(120, 180, 248, 0.88));
+  stroke-width: 1.85;
+}
+
+.vm-radial-wheel-pulse-layer {
+  pointer-events: none;
+}
+
+.vm-radial-wheel-activate-pulse {
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 8px var(--vm-wheel-accent, rgba(120, 180, 248, 0.92)));
+}
+
+.vm-radial-wheel-activate-pulse--steady {
+  animation: vm-wheel-activate-steady-pulse 1.05s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.vm-radial-wheel-activate-pulse--center {
+  animation: vm-wheel-activate-center-pulse 1.05s ease-in-out infinite;
+}
+
+.vm-radial-wheel-activate-burst {
+  animation: vm-wheel-activate-burst 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.vm-radial-wheel-activate-burst--center {
+  animation: vm-wheel-activate-burst-center 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.vm-radial-wheel-status.is-activated {
+  background: rgba(14, 22, 36, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 0 0 1.25px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 82%, rgba(255, 255, 255, 0.25)),
+    0 0 18px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 42%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.46);
+}
+
+.vm-radial-wheel-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 28%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 65%, rgba(255, 255, 255, 0.28)),
+    0 0 10px color-mix(in srgb, var(--vm-wheel-accent, #78b4f8) 32%, transparent);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.vm-radial-wheel-lock-icon {
+  display: block;
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: #ffffff;
+  filter: drop-shadow(0 0 3px var(--vm-wheel-accent, rgba(120, 180, 248, 0.9)));
+}
+
+.vm-radial-wheel-lock-text {
+  line-height: 1;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-lock-tag {
+  height: 16px;
+  padding: 0 6px;
+  gap: 3px;
+  font-size: 9.5px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-lock-icon {
+  width: 10px;
+  height: 10px;
+}
+

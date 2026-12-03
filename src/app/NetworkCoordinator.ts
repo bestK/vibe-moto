@@ -153,6 +153,7 @@ export function initMqttAndPlayer(ctx: GameContext): void {
   const weatherCallbacks: WeatherCallbacks = {
     onWeatherChange(next: WeatherId, manual: boolean) {
       ctx.hud.setWeather(next);
+      ctx.events.emit('weather:changed', { weather: next, manual });
       const accent = next === 'storm' || next === 'fog' || next === 'snow' ? 'cyan' : 'gold';
       const icon = WEATHER_ICON_MAP[next];
       const label = weatherName(next);
@@ -425,6 +426,7 @@ export function initMqttAndPlayer(ctx: GameContext): void {
     if (!snap) return;
     saveSessionState(snap);
     st.lastSessionAutosaveMs = performance.now();
+    ctx.events.emit('session:save', { reason: 'manual' });
   }
 
   function restoreSavedSessionOnBoot(): boolean {
@@ -622,7 +624,14 @@ export function initMqttAndPlayer(ctx: GameContext): void {
           ctx.world.triggerLocalHitReaction(isKo || ev.dmg >= 25);
         }
 
-        ctx.audio.playCombatImpact(ev.weapon, combatImpactTier(ev.dmg, isKo));
+        const impactTier = combatImpactTier(ev.dmg, isKo);
+        ctx.audio.playCombatImpact(ev.weapon, impactTier);
+        ctx.events.emit('combat:hit', {
+          weapon: ev.weapon,
+          tier: impactTier,
+          victimId: ctx.player.state.id,
+          hitCount: 1,
+        });
         ctx.audio.playHurtVoice(isKo, false, getLocalVoiceAvatarIdx());
         if (isKo) {
           ctx.audio.playCrash();

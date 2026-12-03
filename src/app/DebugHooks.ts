@@ -1108,5 +1108,21 @@ export function initDebugHooks(ctx: GameContext): void {
     },
   };
 
+  (
+    window as unknown as {
+      __VMOTO_ENGINE__?: {
+        getSystems: () => ReturnType<GameContext['systems']['getSnapshot']>;
+        getEventEmitCount: () => number;
+        getEventListenerCount: () => number;
+        setSystemEnabled: (name: string, enabled: boolean) => boolean;
+      };
+    }
+  ).__VMOTO_ENGINE__ = {
+    getSystems: () => ctx.systems.getSnapshot(),
+    getEventEmitCount: () => ctx.events.getEmitCount(),
+    getEventListenerCount: () => ctx.events.listenerCount(),
+    setSystemEnabled: (name: string, enabled: boolean) => ctx.systems.setEnabled(name, enabled),
+  };
+
   syncPerfViewportMetrics();
 }

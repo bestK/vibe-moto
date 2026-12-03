@@ -1,0 +1,171 @@
+/* Vibe Moto — Utility Drawer, Quick Settings & Glass Drawer Surfaces */
+/* Utility Drawer Toggle Button [☰] */
+.vm-btn-drawer {
+  position: relative;
+  min-width: 34px;
+  padding: 0 8px;
+  border-color: var(--vm-steel-hi);
+  color: var(--vm-text);
+  flex-shrink: 0;
+}
+
+.vm-btn-drawer:hover,
+.vm-btn-drawer.is-active {
+  border-color: var(--vm-cyan);
+  color: var(--vm-cyan);
+  background: rgba(16, 30, 46, 0.96);
+}
+
+.vm-btn-drawer.has-alert {
+  border-color: var(--vm-crimson);
+}
+
+.vm-drawer-burger {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.vm-drawer-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+}
+
+/* Collapsible Utility Drawer (Closed by default: data-drawer="closed") */
+.vm-utility-drawer {
+  position: absolute;
+  top: calc(var(--vm-top-bar-h) + 6px);
+  left: 0;
+  z-index: var(--vm-z-drawer);
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  width: min(320px, calc(100vw - 20px));
+  max-width: min(320px, calc(100vw - 20px));
+  max-height: calc(100dvh - var(--vm-top-bar-h) - max(var(--vm-edge-gap), var(--vm-safe-top)) - 18px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px;
+  background: rgba(11, 15, 26, 0.96);
+  border: 2px solid var(--vm-cyan);
+  box-shadow: 5px 5px 0 var(--vm-ink), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  pointer-events: auto;
+}
+
+.vm-utility-drawer.is-open {
+  display: flex;
+  animation: vm-pop-in 90ms steps(3, end);
+}
+
+.vm-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vm-drawer-section-title {
+  font-family: var(--vm-font-ui), 'Microsoft YaHei', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--vm-dim);
+  text-transform: uppercase;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(95, 116, 158, 0.35);
+}
+
+.vm-drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.vm-drawer-grid .vm-drawer-item {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  justify-content: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.vm-drawer-grid .vm-drawer-label,
+.vm-drawer-grid .vm-map-label,
+.vm-drawer-grid .vm-shop-label,
+.vm-drawer-grid .vm-avatar-studio-label,
+.vm-drawer-grid .vm-ai-label,
+.vm-drawer-grid .vm-server-btn-label {
+  display: inline !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vm-drawer-grid .vm-btn-key-tag {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.vm-drawer-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vm-drawer-settings .vm-btn {
+  height: 34px;
+  min-width: 38px;
+  padding: 0 8px;
+  font-size: 10px;
+}
+
+.vm-drawer-settings .vm-weather-label {
+  display: inline !important;
+}
+
+.vm-drawer-display-btn {
+  display: none;
+}
+
+.vm-btn-keycaps-toggle.is-active,
+.vm-btn-perf-toggle.is-active {
+  border-color: var(--vm-cyan);
+  color: var(--vm-cyan);
+  background: rgba(56, 226, 212, 0.14);
+}
+
+
+/* Denser glass for control-heavy surfaces so labels stay legible on bright skies */
+.vm-utility-drawer.vm-slab,
+.vm-avatar-popover.vm-slab {
+  background: var(--vm-glass-sheen), var(--vm-glass-bg-strong);
+  border: 1px solid var(--vm-glass-border);
+  border-radius: 14px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+}
+
+.vm-drawer-section-title {
+  color: var(--vm-gold);
+  letter-spacing: 0.14em;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+
+/* Drawer controls: flat tiles (skip nested backdrop blur) */
+.vm-utility-drawer .vm-btn,
+.vm-avatar-popover .vm-btn {
+  border-radius: 10px;
+  border: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.vm-utility-drawer .vm-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+

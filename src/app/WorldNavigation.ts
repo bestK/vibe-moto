@@ -319,6 +319,7 @@ export function registerWorldNavigation(ctx: GameContext): void {
   function startNavigation(wx: number, ws: number, label: string): void {
     const cleanName = label.trim() || `(${Math.round(wx)}, ${Math.round(wrapTrackS(ws))})`;
     ctx.state.navTarget = { name: cleanName, wx, ws: wrapTrackS(ws) };
+    ctx.events.emit('navigation:changed', { active: true, label: cleanName });
     ctx.audio.playUiClick();
     ctx.hud.showToast(t('navStartedToast', { label: cleanName }), 'cyan', 'map');
     if (ctx.worldMapModal?.isOpen() || ctx.playersModal?.isOpen()) {
@@ -331,6 +332,7 @@ export function registerWorldNavigation(ctx: GameContext): void {
   function cancelNavigation(silent = false): void {
     if (!ctx.state.navTarget) return;
     ctx.state.navTarget = null;
+    ctx.events.emit('navigation:changed', { active: false, label: null });
     ctx.hud.setNavigationHud(null);
     if (!silent) {
       ctx.audio.playUiClick();

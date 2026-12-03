@@ -1,5 +1,6 @@
 import { isNearArcadeCity } from '../game/ArcadeCityLandmark';
 import type { SavedBlueprint } from '../game/BlueprintSystem';
+import type { SavedCustomAvatar } from '../game/CustomAvatarSystem';
 import {
   BIKE_MOD_BY_ID,
   MAX_BIKE_MOD_LEVEL,
@@ -19,12 +20,13 @@ import {
 import type { BlockType } from '../game/VoxelWorld';
 import type { CameraMode } from '../game/WorldRenderer';
 import type { WeaponType } from '../game/types';
+import type { ArcadeGameId } from '../gameplay/arcade/arcadeTypes';
 import { getLang, t, weaponName } from '../i18n';
 import { type EconomyState, getShieldRemainingSeconds } from '../net/ServerClient';
-import { type AiBuildBlock, AiBuilderModal } from '../ui/AiBuilderModal';
-import { ArcadeCityModal } from '../ui/ArcadeCityModal';
-import { AvatarStudioModal } from '../ui/AvatarStudioModal';
-import { EconomyModal, type EconomyTab } from '../ui/EconomyModal';
+import type { AiBuildBlock, AiBuilderModal } from '../ui/AiBuilderModal';
+import type { ArcadeCityModal } from '../ui/ArcadeCityModal';
+import type { AvatarStudioModal } from '../ui/AvatarStudioModal';
+import type { EconomyModal, EconomyTab } from '../ui/EconomyModal';
 import { EmoteWheel } from '../ui/EmoteWheel';
 import { Hud, type TouchInputPatch } from '../ui/Hud';
 import type {
@@ -37,10 +39,10 @@ import type {
 import { MinimapHud } from '../ui/MinimapHud';
 import { OnboardingGuide, type OnboardingTelemetry } from '../ui/OnboardingGuide';
 import { WEAPON_ICON_MAP } from '../ui/PixelIcons';
-import { PlayersModal } from '../ui/PlayersModal';
+import type { PlayersModal } from '../ui/PlayersModal';
 import type { RadialWheelAim } from '../ui/RadialWheelOverlay';
-import { WebSshModal } from '../ui/WebSshModal';
-import { WorldMapModal } from '../ui/WorldMapModal';
+import type { WebSshModal } from '../ui/WebSshModal';
+import type { WorldMapModal, WorldMapSnapshot, WorldMapTab } from '../ui/WorldMapModal';
 import { ABILITY_BY_ID } from '../vfx/abilities/AbilitySpecs';
 import type { AbilityId } from '../vfx/types';
 import {
@@ -136,6 +138,22 @@ export function initHudAndCoreModals(ctx: GameContext): void {
     ctx.layoutManager.syncStateAttr('drawer', hudSt.drawer);
     ctx.layoutManager.syncStateAttr('skillTray', hudSt.skillTray);
     ctx.layoutManager.syncStateAttr('modal', hudSt.modal);
+
+    if (hudSt.mode !== st.lastHudMode) {
+      const prevMode = st.lastHudMode;
+      st.lastHudMode = hudSt.mode;
+      ctx.events.emit('mode:changed', { mode: hudSt.mode, prevMode });
+    }
+    if (hudSt.modal !== st.lastHudModal) {
+      const prevModal = st.lastHudModal;
+      st.lastHudModal = hudSt.modal;
+      if (prevModal !== 'none') {
+        ctx.events.emit('modal:state', { modal: prevModal, open: false });
+      }
+      if (hudSt.modal !== 'none') {
+        ctx.events.emit('modal:state', { modal: hudSt.modal, open: true });
+      }
+    }
 
     if (ctx.minimapHud) {
       const tier = ctx.layoutManager.getState().tier;
@@ -301,6 +319,7 @@ export function initHudAndCoreModals(ctx: GameContext): void {
     const shieldSec = getShieldRemainingSeconds(next.shieldUntil);
     ctx.hud.setEconomyHud(next.coins, shieldSec, next.bagCapacity, next.savedItems.length);
     ctx.hud.setInventoryCounts(next.inventory);
+    ctx.events.emit('economy:updated', { coins: next.coins, shieldSec });
     ctx.aiBuilderModal?.updateInventory(next.inventory);
     if (ctx.economyModal?.isOpen()) {
       ctx.economyModal.refreshState(
@@ -995,12 +1014,14 @@ export function initHudAndCoreModals(ctx: GameContext): void {
       if (emote === 'roll') {
         if (ctx.onFoot.triggerRoll()) {
           st.localEmoteSeq++;
+          ctx.events.emit('emote:changed', { emote: 'roll', seq: st.localEmoteSeq });
         }
       } else {
         if (emote !== null) {
           st.localEmoteSeq++;
         }
         ctx.world.playLocalEmote(emote);
+        ctx.events.emit('emote:changed', { emote, seq: st.localEmoteSeq });
       }
     },
     onOpenChange(open) {
@@ -1014,6 +1035,7 @@ export function initHudAndCoreModals(ctx: GameContext): void {
       if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
       if (ctx.onFoot.toggleCrouch()) {
         ctx.audio.playUiClick();
+        ctx.events.emit('stance:changed', { stance: ctx.onFoot.state.stance });
         ctx.actions.saveCurrentSessionState();
       }
     },
@@ -1022,6 +1044,7 @@ export function initHudAndCoreModals(ctx: GameContext): void {
       if (!ctx.onFoot.state.active || isUiBlockingGameplay()) return;
       if (ctx.onFoot.toggleProne()) {
         ctx.audio.playUiClick();
+        ctx.events.emit('stance:changed', { stance: ctx.onFoot.state.stance });
         ctx.actions.saveCurrentSessionState();
       }
     },
@@ -1031,6 +1054,7 @@ export function initHudAndCoreModals(ctx: GameContext): void {
       if (ctx.onFoot.triggerRoll()) {
         st.localEmoteSeq++;
         ctx.audio.playUiClick();
+        ctx.events.emit('emote:changed', { emote: 'roll', seq: st.localEmoteSeq });
       }
     },
   });
@@ -1061,466 +1085,974 @@ export function initHudAndCoreModals(ctx: GameContext): void {
 export function initSecondaryModals(ctx: GameContext): void {
   const st = ctx.state;
 
-  ctx.worldMapModal = new WorldMapModal(ctx.hudContainer, {
-    onToggle(open) {
-      if (open) {
-        ctx.hud.closeDrawer();
-        ctx.actions.exitPointerLockSafe();
-        ctx.actions.clearHeldInputs();
+  function reportModalLoadError(label: string): void {
+    const msg = getLang() === 'zh' ? `${label}加载失败，请重试` : `Failed to load ${label}`;
+    ctx.hud.showToast(msg, 'red', 'warning');
+  }
+
+  // 1. Lazy WorldMapModal (loaded on first open, cached thereafter)
+  {
+    let instance: WorldMapModal | null = null;
+    let loading: Promise<WorldMapModal> | null = null;
+    let pendingOpen = false;
+    let pendingTab: WorldMapTab | undefined;
+    let pendingData: WorldMapSnapshot | null = null;
+    let pendingFocus: { wx: number; ws: number } | null = null;
+
+    const ensureLoaded = (): Promise<WorldMapModal> => {
+      if (instance) return Promise.resolve(instance);
+      if (!loading) {
+        loading = import('../ui/WorldMapModal')
+          .then(({ WorldMapModal: Ctor }) => {
+            instance = new Ctor(ctx.hudContainer, {
+              onToggle(open) {
+                if (open) {
+                  ctx.hud.closeDrawer();
+                  ctx.actions.exitPointerLockSafe();
+                  ctx.actions.clearHeldInputs();
+                }
+                ctx.actions.syncHudState();
+              },
+              onToast(msg, accent) {
+                ctx.hud.showToast(msg, accent ?? 'cyan', 'map');
+              },
+              async onTeleportTo(wx, ws, label, useCard, _intruderId, exact) {
+                if (!useCard && !exact && isNearArcadeCity(wx, ws)) {
+                  await ctx.actions.teleportToArcadeEntrance();
+                  return;
+                }
+                await ctx.actions.teleportPlayerTo(wx, ws, label, useCard);
+              },
+              onNavigateTo(wx, ws, label) {
+                ctx.actions.startNavigation(wx, ws, label);
+                ctx.worldMapModal.close();
+              },
+              onCancelNavigation() {
+                ctx.actions.cancelNavigation(false);
+              },
+              onJoinCoopRelic() {
+                ctx.worldMapModal.close();
+                ctx.actions.joinPendingCoopRelic();
+              },
+              async onAddMarker(name, wx, wy, ws, color) {
+                const res = await ctx.serverClient.saveMapMarker({ name, wx, wy, ws, color });
+                if (res.ok && res.marker) {
+                  ctx.audio.playUiClick();
+                  st.mapMarkers = [
+                    res.marker,
+                    ...st.mapMarkers.filter((m) => m.id !== res.marker!.id),
+                  ];
+                  ctx.worldMapModal.updateData(
+                    ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
+                  );
+                  ctx.hud.showToast(`已标记「${res.marker.name}」`, 'gold', 'pin');
+                } else {
+                  ctx.hud.showToast(res.error || '标记失败', 'red', 'warning');
+                }
+              },
+              async onDeleteMarker(id) {
+                const res = await ctx.serverClient.deleteMapMarker(id);
+                if (res.ok) {
+                  st.mapMarkers = st.mapMarkers.filter((m) => m.id !== id);
+                  ctx.worldMapModal.updateData(
+                    ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
+                  );
+                }
+              },
+              async onNameBuilding(name, gx, gy, gz) {
+                const res = await ctx.serverClient.saveNamedBuilding(
+                  ctx.mqtt.displayRoom,
+                  name,
+                  gx,
+                  gy,
+                  gz
+                );
+                if (res.ok) {
+                  ctx.audio.playUiClick();
+                  if (res.buildings) {
+                    st.namedBuildings = res.buildings;
+                  } else if (res.building) {
+                    st.namedBuildings = [
+                      res.building,
+                      ...st.namedBuildings.filter((b) => b.id !== res.building!.id),
+                    ];
+                  }
+                  ctx.actions.syncNamedBuildingVisuals();
+                  ctx.worldMapModal.updateData(
+                    ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
+                  );
+                  ctx.hud.showToast(`建筑已命名为「${name}」`, 'gold', 'blueprint');
+                } else {
+                  ctx.hud.showToast(res.error || '命名失败', 'red', 'warning');
+                }
+              },
+              async onDeleteNamedBuilding(id) {
+                const res = await ctx.serverClient.deleteNamedBuilding(id, ctx.mqtt.displayRoom);
+                if (res.ok) {
+                  st.namedBuildings = st.namedBuildings.filter((b) => b.id !== id);
+                  ctx.actions.syncNamedBuildingVisuals();
+                  ctx.worldMapModal.updateData(
+                    ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
+                  );
+                }
+              },
+              async onDismissIntruder(id) {
+                const res = await ctx.serverClient.dismissIntruderRecord(id);
+                if (res.ok) {
+                  st.intruderRecords = st.intruderRecords.filter((r) => r.id !== id);
+                  ctx.actions.syncIntruderVisuals();
+                  ctx.worldMapModal.updateData(
+                    ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
+                  );
+                }
+              },
+              onOpenShop() {
+                ctx.worldMapModal.close();
+                ctx.economyModal.open('shop');
+              },
+              onOpenArcadeCity() {
+                ctx.audio.unlock();
+                ctx.audio.playUiClick();
+                ctx.worldMapModal.close();
+                ctx.arcadeCityModal.open();
+              },
+              onCopyRoomLink() {
+                ctx.actions.copyCurrentRoomInviteLink();
+              },
+              onOpenRoomLobby() {
+                ctx.audio.unlock();
+                ctx.audio.playUiClick();
+                ctx.hud.openHomeModal();
+              },
+              onNameChange(name: string) {
+                ctx.actions.applyLocalPlayerName(name, true);
+              },
+            });
+            return instance;
+          })
+          .catch((err) => {
+            loading = null;
+            pendingOpen = false;
+            reportModalLoadError(getLang() === 'zh' ? '世界地图' : 'World Map');
+            throw err;
+          });
       }
-      ctx.actions.syncHudState();
-    },
-    onToast(msg, accent) {
-      ctx.hud.showToast(msg, accent ?? 'cyan', 'map');
-    },
-    async onTeleportTo(wx, ws, label, useCard, _intruderId, exact) {
-      if (!useCard && !exact && isNearArcadeCity(wx, ws)) {
-        await ctx.actions.teleportToArcadeEntrance();
-        return;
-      }
-      await ctx.actions.teleportPlayerTo(wx, ws, label, useCard);
-    },
-    onNavigateTo(wx, ws, label) {
-      ctx.actions.startNavigation(wx, ws, label);
-      ctx.worldMapModal.close();
-    },
-    onCancelNavigation() {
-      ctx.actions.cancelNavigation(false);
-    },
-    onJoinCoopRelic() {
-      ctx.worldMapModal.close();
-      ctx.actions.joinPendingCoopRelic();
-    },
-    async onAddMarker(name, wx, wy, ws, color) {
-      const res = await ctx.serverClient.saveMapMarker({ name, wx, wy, ws, color });
-      if (res.ok && res.marker) {
-        ctx.audio.playUiClick();
-        st.mapMarkers = [res.marker, ...st.mapMarkers.filter((m) => m.id !== res.marker!.id)];
-        ctx.worldMapModal.updateData(
-          ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
-        );
-        ctx.hud.showToast(`已标记「${res.marker.name}」`, 'gold', 'pin');
-      } else {
-        ctx.hud.showToast(res.error || '标记失败', 'red', 'warning');
-      }
-    },
-    async onDeleteMarker(id) {
-      const res = await ctx.serverClient.deleteMapMarker(id);
-      if (res.ok) {
-        st.mapMarkers = st.mapMarkers.filter((m) => m.id !== id);
-        ctx.worldMapModal.updateData(
-          ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
-        );
-      }
-    },
-    async onNameBuilding(name, gx, gy, gz) {
-      const res = await ctx.serverClient.saveNamedBuilding(
-        ctx.mqtt.displayRoom,
-        name,
-        gx,
-        gy,
-        gz
-      );
-      if (res.ok) {
-        ctx.audio.playUiClick();
-        if (res.buildings) {
-          st.namedBuildings = res.buildings;
-        } else if (res.building) {
-          st.namedBuildings = [
-            res.building,
-            ...st.namedBuildings.filter((b) => b.id !== res.building!.id),
-          ];
+      return loading;
+    };
+
+    ctx.worldMapModal = {
+      open(initialTab?: WorldMapTab) {
+        if (instance) {
+          instance.open(initialTab);
+          return;
         }
-        ctx.actions.syncNamedBuildingVisuals();
-        ctx.worldMapModal.updateData(
-          ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
-        );
-        ctx.hud.showToast(`建筑已命名为「${name}」`, 'gold', 'blueprint');
-      } else {
-        ctx.hud.showToast(res.error || '命名失败', 'red', 'warning');
-      }
-    },
-    async onDeleteNamedBuilding(id) {
-      const res = await ctx.serverClient.deleteNamedBuilding(id, ctx.mqtt.displayRoom);
-      if (res.ok) {
-        st.namedBuildings = st.namedBuildings.filter((b) => b.id !== id);
-        ctx.actions.syncNamedBuildingVisuals();
-        ctx.worldMapModal.updateData(
-          ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
-        );
-      }
-    },
-    async onDismissIntruder(id) {
-      const res = await ctx.serverClient.dismissIntruderRecord(id);
-      if (res.ok) {
-        st.intruderRecords = st.intruderRecords.filter((r) => r.id !== id);
-        ctx.actions.syncIntruderVisuals();
-        ctx.worldMapModal.updateData(
-          ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
-        );
-      }
-    },
-    onOpenShop() {
-      ctx.worldMapModal.close();
-      ctx.economyModal.open('shop');
-    },
-    onOpenArcadeCity() {
-      ctx.audio.unlock();
-      ctx.audio.playUiClick();
-      ctx.worldMapModal.close();
-      ctx.arcadeCityModal.open();
-    },
-    onCopyRoomLink() {
-      ctx.actions.copyCurrentRoomInviteLink();
-    },
-    onOpenRoomLobby() {
-      ctx.audio.unlock();
-      ctx.audio.playUiClick();
-      ctx.hud.openHomeModal();
-    },
-    onNameChange(name: string) {
-      ctx.actions.applyLocalPlayerName(name, true);
-    },
-  });
-
-  ctx.playersModal = new PlayersModal(ctx.hudContainer, {
-    onToggle(open) {
-      if (open) {
-        ctx.hud.closeDrawer();
-        ctx.actions.exitPointerLockSafe();
-        ctx.actions.clearHeldInputs();
-      }
-      ctx.actions.syncHudState();
-    },
-    onToast(msg, accent) {
-      ctx.hud.showToast(msg, accent ?? 'cyan', 'user');
-    },
-    async onTeleportTo(wx, ws, label, exact) {
-      if (!exact && isNearArcadeCity(wx, ws)) {
-        await ctx.actions.teleportToArcadeEntrance();
-        return;
-      }
-      await ctx.actions.teleportPlayerTo(wx, ws, label, false);
-    },
-    onNavigateTo(wx, ws, label) {
-      ctx.actions.startNavigation(wx, ws, label);
-    },
-    onLocateOnMap(wx, ws) {
-      ctx.audio.unlock();
-      ctx.audio.playUiClick();
-      ctx.worldMapModal.open('markers');
-      ctx.worldMapModal.updateData(
-        ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
-      );
-      ctx.worldMapModal.focusOn(wx, ws);
-      void ctx.actions.refreshMapAndIntruders();
-    },
-    onCopyRoomLink() {
-      ctx.actions.copyCurrentRoomInviteLink();
-    },
-    onOpenRoomLobby() {
-      ctx.audio.unlock();
-      ctx.audio.playUiClick();
-      ctx.hud.openHomeModal();
-    },
-    onNameChange(name: string) {
-      ctx.actions.applyLocalPlayerName(name, true);
-    },
-  });
-
-  ctx.arcadeCityModal = new ArcadeCityModal(ctx.hudContainer, {
-    onOpenChange(open: boolean) {
-      if (open) {
-        ctx.actions.resetStreetPursuit();
-        ctx.hud.closeDrawer();
-        ctx.actions.exitPointerLockSafe();
-        ctx.actions.clearHeldInputs();
-      }
-      ctx.actions.syncHudState();
-    },
-    onMatchReward(result: { coinsEarned: number }) {
-      if (result.coinsEarned > 0) {
-        ctx.actions.awardRaceCoins('race', result.coinsEarned);
-        ctx.audio.playLapComplete();
-        ctx.hud.showToast(t('arcadeRewardToast', { coins: result.coinsEarned }), 'gold', 'coin');
-      }
-    },
-    getPlayerName: () => ctx.player.state.name,
-    getPlayerId: () => ctx.mqtt.clientId,
-  });
-
-  ctx.avatarStudioModal = new AvatarStudioModal(ctx.hudContainer, {
-    onToggle(open) {
-      if (open) {
-        ctx.hud.closeDrawer();
-        ctx.actions.exitPointerLockSafe();
-        ctx.actions.clearHeldInputs();
-      }
-      ctx.actions.syncHudState();
-    },
-    onToast(msg, accent) {
-      ctx.hud.showToast(msg, accent ?? 'cyan', 'avatarStudio');
-    },
-    async onSaveAvatar(av) {
-      const res = await ctx.serverClient.saveCustomAvatar(av);
-      if (res.ok) {
-        if (res.avatars) {
-          st.savedCustomAvatars = res.avatars;
-        } else if (res.avatar) {
-          st.savedCustomAvatars = [
-            res.avatar,
-            ...st.savedCustomAvatars.filter((a) => a.id !== res.avatar!.id),
-          ];
+        pendingOpen = true;
+        pendingTab = initialTab;
+        void ensureLoaded().then((inst) => {
+          if (!pendingOpen) return;
+          pendingOpen = false;
+          inst.open(pendingTab);
+          if (pendingData) {
+            inst.updateData(pendingData);
+            pendingData = null;
+          }
+          if (pendingFocus) {
+            inst.focusOn(pendingFocus.wx, pendingFocus.ws);
+            pendingFocus = null;
+          }
+        });
+      },
+      close() {
+        pendingOpen = false;
+        pendingFocus = null;
+        instance?.close();
+      },
+      isOpen() {
+        return instance ? instance.isOpen() : false;
+      },
+      updateData(data: WorldMapSnapshot) {
+        if (instance) {
+          instance.updateData(data);
+        } else {
+          pendingData = data;
         }
-        if (res.avatar) {
-          await ctx.serverClient.setActiveCustomAvatar(res.avatar.id);
-          ctx.actions.applyActiveCustomAvatar(res.avatar, true);
+      },
+      focusOn(wx: number, ws: number) {
+        if (instance) {
+          instance.focusOn(wx, ws);
+        } else {
+          pendingFocus = { wx, ws };
         }
-        ctx.avatarStudioModal.refreshSaved(st.savedCustomAvatars, st.activeCustomAvatarId);
-        ctx.hud.showToast(t('avatarSwitchedToast'), 'cyan', 'avatarStudio');
-      } else {
-        ctx.hud.showToast(res.error || '形象保存失败', 'red', 'warning');
+      },
+      dispose() {
+        pendingOpen = false;
+        pendingData = null;
+        pendingFocus = null;
+        instance?.dispose();
+        instance = null;
+        loading = null;
+      },
+    };
+  }
+
+  // 2. Lazy PlayersModal
+  {
+    let instance: PlayersModal | null = null;
+    let loading: Promise<PlayersModal> | null = null;
+    let pendingOpen = false;
+    let pendingSnapshot: WorldMapSnapshot | undefined;
+
+    const ensureLoaded = (): Promise<PlayersModal> => {
+      if (instance) return Promise.resolve(instance);
+      if (!loading) {
+        loading = import('../ui/PlayersModal')
+          .then(({ PlayersModal: Ctor }) => {
+            instance = new Ctor(ctx.hudContainer, {
+              onToggle(open) {
+                if (open) {
+                  ctx.hud.closeDrawer();
+                  ctx.actions.exitPointerLockSafe();
+                  ctx.actions.clearHeldInputs();
+                }
+                ctx.actions.syncHudState();
+              },
+              onToast(msg, accent) {
+                ctx.hud.showToast(msg, accent ?? 'cyan', 'user');
+              },
+              async onTeleportTo(wx, ws, label, exact) {
+                if (!exact && isNearArcadeCity(wx, ws)) {
+                  await ctx.actions.teleportToArcadeEntrance();
+                  return;
+                }
+                await ctx.actions.teleportPlayerTo(wx, ws, label, false);
+              },
+              onNavigateTo(wx, ws, label) {
+                ctx.actions.startNavigation(wx, ws, label);
+              },
+              onLocateOnMap(wx, ws) {
+                ctx.audio.unlock();
+                ctx.audio.playUiClick();
+                ctx.worldMapModal.open('markers');
+                ctx.worldMapModal.updateData(
+                  ctx.actions.buildWorldMapSnapshot(ctx.mqtt.getRemoteRiders())
+                );
+                ctx.worldMapModal.focusOn(wx, ws);
+                void ctx.actions.refreshMapAndIntruders();
+              },
+              onCopyRoomLink() {
+                ctx.actions.copyCurrentRoomInviteLink();
+              },
+              onOpenRoomLobby() {
+                ctx.audio.unlock();
+                ctx.audio.playUiClick();
+                ctx.hud.openHomeModal();
+              },
+              onNameChange(name: string) {
+                ctx.actions.applyLocalPlayerName(name, true);
+              },
+            });
+            return instance;
+          })
+          .catch((err) => {
+            loading = null;
+            pendingOpen = false;
+            reportModalLoadError(getLang() === 'zh' ? '玩家列表' : 'Players');
+            throw err;
+          });
       }
-    },
-    async onSelectAvatar(av) {
-      await ctx.serverClient.setActiveCustomAvatar(av?.id ?? '');
-      ctx.actions.applyActiveCustomAvatar(av, true);
-      ctx.avatarStudioModal.refreshSaved(
-        st.savedCustomAvatars,
-        st.activeCustomAvatarId,
-        ctx.player.state.avatarIdx
-      );
-      ctx.hud.showToast(
-        av ? t('avatarSwitchedToast') : t('avatarResetToast'),
-        av ? 'cyan' : 'gold',
-        'avatarStudio'
-      );
-    },
-    async onSelectBuiltInAvatar(avatarIdx) {
-      const safeIdx = ((Math.trunc(avatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
-      writeStorage(STORAGE_AVATAR_KEY, String(safeIdx));
-      removeStorage(STORAGE_CUSTOM_AVATAR_KEY);
-      if (st.activeCustomAvatarId) {
-        await ctx.serverClient.setActiveCustomAvatar('');
-        ctx.actions.applyActiveCustomAvatar(null, true);
-      } else {
-        setCustomAvatar(ctx.mqtt.clientId, null);
-        ctx.mqtt.setCustomAvatar(null);
-      }
-      ctx.player.state.avatarIdx = safeIdx;
-      ctx.mqtt.setAvatar(safeIdx);
-      void ctx.serverClient.syncProfile({ avatarIdx: safeIdx });
-      ctx.hud.refreshLocalAvatar();
-      ctx.avatarStudioModal.refreshSaved(st.savedCustomAvatars, st.activeCustomAvatarId, safeIdx);
-      ctx.audio.unlock();
-      ctx.audio.playSelectVoice(safeIdx);
-      const meta = PIXEL_AVATARS[safeIdx];
-      if (meta) {
-        ctx.hud.showToast(
-          getLang() === 'zh' ? meta.zhName : meta.name,
-          'gold',
-          'avatarStudio'
-        );
-      }
-    },
-    async onDeleteAvatar(id) {
-      const res = await ctx.serverClient.deleteCustomAvatar(id);
-      if (res.ok) {
-        st.savedCustomAvatars = res.avatars ?? st.savedCustomAvatars.filter((a) => a.id !== id);
-        if (st.activeCustomAvatarId === id) {
-          ctx.actions.applyActiveCustomAvatar(null, true);
+      return loading;
+    };
+
+    ctx.playersModal = {
+      isOpen() {
+        return instance ? instance.isOpen() : false;
+      },
+      open(initialSnapshot?: WorldMapSnapshot) {
+        if (instance) {
+          instance.open(initialSnapshot);
+          return;
         }
-        ctx.avatarStudioModal.refreshSaved(st.savedCustomAvatars, st.activeCustomAvatarId);
-      }
-    },
-  });
+        pendingOpen = true;
+        pendingSnapshot = initialSnapshot;
+        void ensureLoaded().then((inst) => {
+          if (!pendingOpen) return;
+          pendingOpen = false;
+          const snap = pendingSnapshot;
+          pendingSnapshot = undefined;
+          inst.open(snap);
+        });
+      },
+      close() {
+        pendingOpen = false;
+        instance?.close();
+      },
+      updateData(data: WorldMapSnapshot) {
+        if (instance) {
+          instance.updateData(data);
+        } else if (pendingOpen) {
+          pendingSnapshot = data;
+        }
+      },
+      dispose() {
+        pendingOpen = false;
+        pendingSnapshot = undefined;
+        instance?.dispose();
+        instance = null;
+        loading = null;
+      },
+    };
+  }
 
-  ctx.webSshModal = new WebSshModal(ctx.hudContainer, ctx.serverClient, {
-    onToggle(open) {
-      if (open) {
-        ctx.hud.closeDrawer();
-        ctx.actions.exitPointerLockSafe();
-        ctx.actions.clearHeldInputs();
-      }
-      ctx.actions.syncHudState();
-    },
-    onToast(msg, accent) {
-      ctx.hud.showToast(msg, accent ?? 'cyan', 'terminal');
-    },
-  });
+  // 3. Lazy ArcadeCityModal (+ Cs16ArenaGame, SnowballArenaGame, ArcadeHall, ArcadeMqttSync)
+  {
+    let instance: ArcadeCityModal | null = null;
+    let loading: Promise<ArcadeCityModal> | null = null;
+    let pendingAction:
+      | { kind: 'open'; initialGame?: ArcadeGameId; entry?: 'lobby' | 'hall' }
+      | { kind: 'openHall' }
+      | null = null;
 
-  ctx.aiBuilderModal = new AiBuilderModal(ctx.hudContainer, {
-    onToggle(open) {
-      if (open) {
-        ctx.hud.closeDrawer();
-        ctx.actions.exitPointerLockSafe();
-        ctx.actions.clearHeldInputs();
+    const ensureLoaded = (): Promise<ArcadeCityModal> => {
+      if (instance) return Promise.resolve(instance);
+      if (!loading) {
+        loading = import('../ui/ArcadeCityModal')
+          .then(({ ArcadeCityModal: Ctor }) => {
+            instance = new Ctor(ctx.hudContainer, {
+              onOpenChange(open: boolean) {
+                if (open) {
+                  ctx.actions.resetStreetPursuit();
+                  ctx.hud.closeDrawer();
+                  ctx.actions.exitPointerLockSafe();
+                  ctx.actions.clearHeldInputs();
+                }
+                ctx.actions.syncHudState();
+              },
+              onMatchReward(result: { coinsEarned: number }) {
+                if (result.coinsEarned > 0) {
+                  ctx.actions.awardRaceCoins('race', result.coinsEarned);
+                  ctx.audio.playLapComplete();
+                  ctx.hud.showToast(
+                    t('arcadeRewardToast', { coins: result.coinsEarned }),
+                    'gold',
+                    'coin'
+                  );
+                }
+              },
+              getPlayerName: () => ctx.player.state.name,
+              getPlayerId: () => ctx.mqtt.clientId,
+            });
+            return instance;
+          })
+          .catch((err) => {
+            loading = null;
+            pendingAction = null;
+            reportModalLoadError(getLang() === 'zh' ? '电玩城' : 'Arcade City');
+            throw err;
+          });
       }
-      ctx.actions.syncHudState();
-    },
-    onToast(msg, accent) {
-      ctx.hud.showToast(msg, accent ?? 'cyan', 'sparkle');
-    },
-    onBuildBlocks(name: string, blocks: AiBuildBlock[]) {
-      ctx.aiBuilderModal.close();
-      ctx.actions.enqueueBlockBuildPlan(name, blocks);
-    },
-  });
+      return loading;
+    };
 
-  ctx.economyModal = new EconomyModal(ctx.hudContainer, ctx.serverClient, {
-    onToggle(open) {
-      if (open) {
-        ctx.hud.closeDrawer();
-        ctx.actions.exitPointerLockSafe();
-        ctx.actions.clearHeldInputs();
-        ctx.economyModal.refreshState(
-          st.economyState,
-          ctx.player.state.heldItems,
-          st.savedBlueprints,
-          ctx.actions.getBlueprintSelectionInfo(),
-          st.garageState,
-          ctx.player.state.weapon,
-          ctx.actions.getBuildingIncomeSummary()
-        );
-        void ctx.actions.refreshEconomyAndBlueprints();
+    ctx.arcadeCityModal = {
+      open(initialGame?: ArcadeGameId, entry: 'lobby' | 'hall' = 'lobby') {
+        if (instance) {
+          instance.open(initialGame, entry);
+          return;
+        }
+        pendingAction = { kind: 'open', initialGame, entry };
+        void ensureLoaded().then((inst) => {
+          if (!pendingAction) return;
+          const act = pendingAction;
+          pendingAction = null;
+          if (act.kind === 'openHall') {
+            inst.openHall();
+          } else {
+            inst.open(act.initialGame, act.entry);
+          }
+        });
+      },
+      openHall() {
+        if (instance) {
+          instance.openHall();
+          return;
+        }
+        pendingAction = { kind: 'openHall' };
+        void ensureLoaded().then((inst) => {
+          if (!pendingAction) return;
+          const act = pendingAction;
+          pendingAction = null;
+          if (act.kind === 'openHall') {
+            inst.openHall();
+          } else {
+            inst.open(act.initialGame, act.entry);
+          }
+        });
+      },
+      isHallOpen() {
+        return instance ? instance.isHallOpen() : false;
+      },
+      close() {
+        pendingAction = null;
+        instance?.close();
+      },
+      isOpen() {
+        return instance ? instance.isOpen() : false;
+      },
+      destroy() {
+        pendingAction = null;
+        instance?.destroy();
+        instance = null;
+        loading = null;
+      },
+    };
+  }
+
+  // 4. Lazy AvatarStudioModal
+  {
+    let instance: AvatarStudioModal | null = null;
+    let loading: Promise<AvatarStudioModal> | null = null;
+    let pendingOpen = false;
+    let pendingArgs: [SavedCustomAvatar[], string, number | undefined] | null = null;
+
+    const ensureLoaded = (): Promise<AvatarStudioModal> => {
+      if (instance) return Promise.resolve(instance);
+      if (!loading) {
+        loading = import('../ui/AvatarStudioModal')
+          .then(({ AvatarStudioModal: Ctor }) => {
+            instance = new Ctor(ctx.hudContainer, {
+              onToggle(open) {
+                if (open) {
+                  ctx.hud.closeDrawer();
+                  ctx.actions.exitPointerLockSafe();
+                  ctx.actions.clearHeldInputs();
+                }
+                ctx.actions.syncHudState();
+              },
+              onToast(msg, accent) {
+                ctx.hud.showToast(msg, accent ?? 'cyan', 'avatarStudio');
+              },
+              async onSaveAvatar(av) {
+                const res = await ctx.serverClient.saveCustomAvatar(av);
+                if (res.ok) {
+                  if (res.avatars) {
+                    st.savedCustomAvatars = res.avatars;
+                  } else if (res.avatar) {
+                    st.savedCustomAvatars = [
+                      res.avatar,
+                      ...st.savedCustomAvatars.filter((a) => a.id !== res.avatar!.id),
+                    ];
+                  }
+                  if (res.avatar) {
+                    await ctx.serverClient.setActiveCustomAvatar(res.avatar.id);
+                    ctx.actions.applyActiveCustomAvatar(res.avatar, true);
+                  }
+                  ctx.avatarStudioModal.refreshSaved(st.savedCustomAvatars, st.activeCustomAvatarId);
+                  ctx.hud.showToast(t('avatarSwitchedToast'), 'cyan', 'avatarStudio');
+                } else {
+                  ctx.hud.showToast(res.error || '形象保存失败', 'red', 'warning');
+                }
+              },
+              async onSelectAvatar(av) {
+                await ctx.serverClient.setActiveCustomAvatar(av?.id ?? '');
+                ctx.actions.applyActiveCustomAvatar(av, true);
+                ctx.avatarStudioModal.refreshSaved(
+                  st.savedCustomAvatars,
+                  st.activeCustomAvatarId,
+                  ctx.player.state.avatarIdx
+                );
+                ctx.hud.showToast(
+                  av ? t('avatarSwitchedToast') : t('avatarResetToast'),
+                  av ? 'cyan' : 'gold',
+                  'avatarStudio'
+                );
+              },
+              async onSelectBuiltInAvatar(avatarIdx) {
+                const safeIdx =
+                  ((Math.trunc(avatarIdx) % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
+                writeStorage(STORAGE_AVATAR_KEY, String(safeIdx));
+                removeStorage(STORAGE_CUSTOM_AVATAR_KEY);
+                if (st.activeCustomAvatarId) {
+                  await ctx.serverClient.setActiveCustomAvatar('');
+                  ctx.actions.applyActiveCustomAvatar(null, true);
+                } else {
+                  setCustomAvatar(ctx.mqtt.clientId, null);
+                  ctx.mqtt.setCustomAvatar(null);
+                }
+                ctx.player.state.avatarIdx = safeIdx;
+                ctx.mqtt.setAvatar(safeIdx);
+                void ctx.serverClient.syncProfile({ avatarIdx: safeIdx });
+                ctx.hud.refreshLocalAvatar();
+                ctx.avatarStudioModal.refreshSaved(
+                  st.savedCustomAvatars,
+                  st.activeCustomAvatarId,
+                  safeIdx
+                );
+                ctx.audio.unlock();
+                ctx.audio.playSelectVoice(safeIdx);
+                const meta = PIXEL_AVATARS[safeIdx];
+                if (meta) {
+                  ctx.hud.showToast(
+                    getLang() === 'zh' ? meta.zhName : meta.name,
+                    'gold',
+                    'avatarStudio'
+                  );
+                }
+              },
+              async onDeleteAvatar(id) {
+                const res = await ctx.serverClient.deleteCustomAvatar(id);
+                if (res.ok) {
+                  st.savedCustomAvatars =
+                    res.avatars ?? st.savedCustomAvatars.filter((a) => a.id !== id);
+                  if (st.activeCustomAvatarId === id) {
+                    ctx.actions.applyActiveCustomAvatar(null, true);
+                  }
+                  ctx.avatarStudioModal.refreshSaved(st.savedCustomAvatars, st.activeCustomAvatarId);
+                }
+              },
+            });
+            return instance;
+          })
+          .catch((err) => {
+            loading = null;
+            pendingOpen = false;
+            reportModalLoadError(getLang() === 'zh' ? '形象工坊' : 'Avatar Studio');
+            throw err;
+          });
       }
-      ctx.actions.syncHudState();
-    },
-    onToast(msg, accent) {
-      ctx.hud.showToast(msg, accent ?? 'gold', 'shop');
-    },
-    onEconomyUpdated(state) {
-      ctx.actions.syncEconomyUi(state);
-    },
-    onShopPurchased(kind) {
-      if (kind === 'shield') {
-        ctx.audio.playShieldActivate();
-      } else {
-        ctx.audio.playShopBuy();
+      return loading;
+    };
+
+    ctx.avatarStudioModal = {
+      open(saved: SavedCustomAvatar[], activeId: string, builtInAvatarIdx?: number) {
+        if (instance) {
+          instance.open(saved, activeId, builtInAvatarIdx);
+          return;
+        }
+        pendingOpen = true;
+        pendingArgs = [saved, activeId, builtInAvatarIdx];
+        void ensureLoaded().then((inst) => {
+          if (!pendingOpen || !pendingArgs) return;
+          pendingOpen = false;
+          const args = pendingArgs;
+          pendingArgs = null;
+          inst.open(args[0], args[1], args[2]);
+        });
+      },
+      close() {
+        pendingOpen = false;
+        pendingArgs = null;
+        instance?.close();
+      },
+      isOpen() {
+        return instance ? instance.isOpen() : false;
+      },
+      refreshSaved(saved: SavedCustomAvatar[], activeId: string, builtInAvatarIdx?: number) {
+        if (instance) {
+          instance.refreshSaved(saved, activeId, builtInAvatarIdx);
+        } else if (pendingOpen) {
+          pendingArgs = [saved, activeId, builtInAvatarIdx];
+        }
+      },
+      dispose() {
+        pendingOpen = false;
+        pendingArgs = null;
+        instance?.dispose();
+        instance = null;
+        loading = null;
+      },
+    };
+  }
+
+  // 5. Lazy WebSshModal
+  {
+    let instance: WebSshModal | null = null;
+    let loading: Promise<WebSshModal> | null = null;
+    let pendingOpen = false;
+
+    const ensureLoaded = (): Promise<WebSshModal> => {
+      if (instance) return Promise.resolve(instance);
+      if (!loading) {
+        loading = import('../ui/WebSshModal')
+          .then(({ WebSshModal: Ctor }) => {
+            instance = new Ctor(ctx.hudContainer, ctx.serverClient, {
+              onToggle(open) {
+                if (open) {
+                  ctx.hud.closeDrawer();
+                  ctx.actions.exitPointerLockSafe();
+                  ctx.actions.clearHeldInputs();
+                }
+                ctx.actions.syncHudState();
+              },
+              onToast(msg, accent) {
+                ctx.hud.showToast(msg, accent ?? 'cyan', 'terminal');
+              },
+            });
+            return instance;
+          })
+          .catch((err) => {
+            loading = null;
+            pendingOpen = false;
+            reportModalLoadError('WebSSH');
+            throw err;
+          });
       }
-    },
-    async onUpgradeBikeMod(modId) {
-      await ctx.actions.handleUpgradeBikeMod(modId);
-    },
-    async onBuyOrEquipWeapon(weaponId) {
-      await ctx.actions.handleBuyOrEquipWeapon(weaponId);
-    },
-    async onClaimBuildingIncome() {
-      await ctx.actions.handleClaimBuildingIncome(false);
-    },
-    onStashHeldItem(_heldIdx, _item) {
-      ctx.actions.stashCurrentHeldItem();
-    },
-    onUseBagItem(bagIndex) {
-      ctx.actions.fireBagItem(bagIndex);
-    },
-    onSetBlueprintCornerA() {
-      const p = ctx.actions.getBuildOriginForPlayer();
-      ctx.blueprints.setPos1(p.gx, p.gy, p.gz);
-      ctx.hud.showToast(`蓝图角点 A 已设 (${p.gx}, ${p.gy}, ${p.gz})`, 'gold', 'blueprint');
-      ctx.economyModal.refreshState(
-        st.economyState,
-        ctx.player.state.heldItems,
-        st.savedBlueprints,
-        ctx.actions.getBlueprintSelectionInfo()
-      );
-    },
-    onSetBlueprintCornerB() {
-      const p = ctx.actions.getBuildOriginForPlayer();
-      ctx.blueprints.setPos2(p.gx, p.gy, p.gz);
-      ctx.hud.showToast(`蓝图角点 B 已设 (${p.gx}, ${p.gy}, ${p.gz})`, 'gold', 'blueprint');
-      ctx.economyModal.refreshState(
-        st.economyState,
-        ctx.player.state.heldItems,
-        st.savedBlueprints,
-        ctx.actions.getBlueprintSelectionInfo()
-      );
-    },
-    onClearBlueprintSelection() {
-      ctx.blueprints.clearSelection();
-      ctx.blueprints.setActivePreview(null);
-      ctx.economyModal.refreshState(
-        st.economyState,
-        ctx.player.state.heldItems,
-        st.savedBlueprints,
-        ctx.actions.getBlueprintSelectionInfo()
-      );
-    },
-    async onSaveBlueprint(name: string) {
-      const cap = ctx.blueprints.captureFromWorld(ctx.voxels, name);
-      if (!cap.ok || !cap.blueprint) {
-        ctx.hud.showToast(cap.error || '请先在地图中选择建筑角点 A 和 B', 'red', 'warning');
-        return;
+      return loading;
+    };
+
+    ctx.webSshModal = {
+      open() {
+        if (instance) {
+          instance.open();
+          return;
+        }
+        pendingOpen = true;
+        void ensureLoaded().then((inst) => {
+          if (!pendingOpen) return;
+          pendingOpen = false;
+          inst.open();
+        });
+      },
+      close() {
+        pendingOpen = false;
+        instance?.close();
+      },
+      isOpen() {
+        return instance ? instance.isOpen() : false;
+      },
+      dispose() {
+        pendingOpen = false;
+        instance?.dispose();
+        instance = null;
+        loading = null;
+      },
+    };
+  }
+
+  // 6. Lazy AiBuilderModal
+  {
+    let instance: AiBuilderModal | null = null;
+    let loading: Promise<AiBuilderModal> | null = null;
+    let pendingOpen = false;
+    let pendingInventory: Record<number, number> | null = null;
+
+    const ensureLoaded = (): Promise<AiBuilderModal> => {
+      if (instance) return Promise.resolve(instance);
+      if (!loading) {
+        loading = import('../ui/AiBuilderModal')
+          .then(({ AiBuilderModal: Ctor }) => {
+            instance = new Ctor(ctx.hudContainer, {
+              onToggle(open) {
+                if (open) {
+                  ctx.hud.closeDrawer();
+                  ctx.actions.exitPointerLockSafe();
+                  ctx.actions.clearHeldInputs();
+                }
+                ctx.actions.syncHudState();
+              },
+              onToast(msg, accent) {
+                ctx.hud.showToast(msg, accent ?? 'cyan', 'sparkle');
+              },
+              onBuildBlocks(name: string, blocks: AiBuildBlock[]) {
+                ctx.aiBuilderModal.close();
+                ctx.actions.enqueueBlockBuildPlan(name, blocks);
+              },
+            });
+            return instance;
+          })
+          .catch((err) => {
+            loading = null;
+            pendingOpen = false;
+            reportModalLoadError(getLang() === 'zh' ? 'AI 建造师' : 'AI Builder');
+            throw err;
+          });
       }
-      const res = await ctx.serverClient.saveBlueprint({
-        name: cap.blueprint.name,
-        sizeX: cap.blueprint.sizeX,
-        sizeY: cap.blueprint.sizeY,
-        sizeZ: cap.blueprint.sizeZ,
-        blocks: cap.blueprint.blocks,
-      });
-      if (res.ok && res.blueprint) {
-        st.savedBlueprints = [
-          res.blueprint,
-          ...st.savedBlueprints.filter((b) => b.id !== res.blueprint!.id),
-        ];
-        ctx.blueprints.clearSelection();
-        ctx.hud.showToast(t('bpSavedToast', { name: cap.blueprint.name }), 'cyan', 'blueprint');
-        ctx.economyModal.refreshState(
-          st.economyState,
-          ctx.player.state.heldItems,
-          st.savedBlueprints,
-          ctx.actions.getBlueprintSelectionInfo()
-        );
-      } else {
-        ctx.hud.showToast(res.error || '蓝图保存失败', 'red', 'warning');
+      return loading;
+    };
+
+    ctx.aiBuilderModal = {
+      open(inventory: Record<number, number>) {
+        if (instance) {
+          instance.open(inventory);
+          return;
+        }
+        pendingOpen = true;
+        pendingInventory = inventory;
+        void ensureLoaded().then((inst) => {
+          if (!pendingOpen) return;
+          pendingOpen = false;
+          const inv = pendingInventory ?? st.economyState.inventory;
+          pendingInventory = null;
+          inst.open(inv);
+        });
+      },
+      updateInventory(inventory: Record<number, number>) {
+        if (instance) {
+          instance.updateInventory(inventory);
+        } else if (pendingOpen) {
+          pendingInventory = inventory;
+        }
+      },
+      close() {
+        pendingOpen = false;
+        pendingInventory = null;
+        instance?.close();
+      },
+      isOpen() {
+        return instance ? instance.isOpen() : false;
+      },
+      dispose() {
+        pendingOpen = false;
+        pendingInventory = null;
+        instance?.dispose();
+        instance = null;
+        loading = null;
+      },
+    };
+  }
+
+  // 7. Lazy EconomyModal
+  {
+    let instance: EconomyModal | null = null;
+    let loading: Promise<EconomyModal> | null = null;
+    let pendingOpen = false;
+    let pendingTab: EconomyTab = 'shop';
+    let pendingRefreshArgs: Parameters<EconomyModal['refreshState']> | null = null;
+
+    const ensureLoaded = (): Promise<EconomyModal> => {
+      if (instance) return Promise.resolve(instance);
+      if (!loading) {
+        loading = import('../ui/EconomyModal')
+          .then(({ EconomyModal: Ctor }) => {
+            instance = new Ctor(ctx.hudContainer, ctx.serverClient, {
+              onToggle(open) {
+                if (open) {
+                  ctx.hud.closeDrawer();
+                  ctx.actions.exitPointerLockSafe();
+                  ctx.actions.clearHeldInputs();
+                  ctx.economyModal.refreshState(
+                    st.economyState,
+                    ctx.player.state.heldItems,
+                    st.savedBlueprints,
+                    ctx.actions.getBlueprintSelectionInfo(),
+                    st.garageState,
+                    ctx.player.state.weapon,
+                    ctx.actions.getBuildingIncomeSummary()
+                  );
+                  void ctx.actions.refreshEconomyAndBlueprints();
+                }
+                ctx.actions.syncHudState();
+              },
+              onToast(msg, accent) {
+                ctx.hud.showToast(msg, accent ?? 'gold', 'shop');
+              },
+              onEconomyUpdated(state) {
+                ctx.actions.syncEconomyUi(state);
+              },
+              onShopPurchased(kind) {
+                if (kind === 'shield') {
+                  ctx.audio.playShieldActivate();
+                } else {
+                  ctx.audio.playShopBuy();
+                }
+              },
+              async onUpgradeBikeMod(modId) {
+                await ctx.actions.handleUpgradeBikeMod(modId);
+              },
+              async onBuyOrEquipWeapon(weaponId) {
+                await ctx.actions.handleBuyOrEquipWeapon(weaponId);
+              },
+              async onClaimBuildingIncome() {
+                await ctx.actions.handleClaimBuildingIncome(false);
+              },
+              onStashHeldItem(_heldIdx, _item) {
+                ctx.actions.stashCurrentHeldItem();
+              },
+              onUseBagItem(bagIndex) {
+                ctx.actions.fireBagItem(bagIndex);
+              },
+              onSetBlueprintCornerA() {
+                const p = ctx.actions.getBuildOriginForPlayer();
+                ctx.blueprints.setPos1(p.gx, p.gy, p.gz);
+                ctx.hud.showToast(`蓝图角点 A 已设 (${p.gx}, ${p.gy}, ${p.gz})`, 'gold', 'blueprint');
+                ctx.economyModal.refreshState(
+                  st.economyState,
+                  ctx.player.state.heldItems,
+                  st.savedBlueprints,
+                  ctx.actions.getBlueprintSelectionInfo()
+                );
+              },
+              onSetBlueprintCornerB() {
+                const p = ctx.actions.getBuildOriginForPlayer();
+                ctx.blueprints.setPos2(p.gx, p.gy, p.gz);
+                ctx.hud.showToast(`蓝图角点 B 已设 (${p.gx}, ${p.gy}, ${p.gz})`, 'gold', 'blueprint');
+                ctx.economyModal.refreshState(
+                  st.economyState,
+                  ctx.player.state.heldItems,
+                  st.savedBlueprints,
+                  ctx.actions.getBlueprintSelectionInfo()
+                );
+              },
+              onClearBlueprintSelection() {
+                ctx.blueprints.clearSelection();
+                ctx.blueprints.setActivePreview(null);
+                ctx.economyModal.refreshState(
+                  st.economyState,
+                  ctx.player.state.heldItems,
+                  st.savedBlueprints,
+                  ctx.actions.getBlueprintSelectionInfo()
+                );
+              },
+              async onSaveBlueprint(name: string) {
+                const cap = ctx.blueprints.captureFromWorld(ctx.voxels, name);
+                if (!cap.ok || !cap.blueprint) {
+                  ctx.hud.showToast(
+                    cap.error || '请先在地图中选择建筑角点 A 和 B',
+                    'red',
+                    'warning'
+                  );
+                  return;
+                }
+                const res = await ctx.serverClient.saveBlueprint({
+                  name: cap.blueprint.name,
+                  sizeX: cap.blueprint.sizeX,
+                  sizeY: cap.blueprint.sizeY,
+                  sizeZ: cap.blueprint.sizeZ,
+                  blocks: cap.blueprint.blocks,
+                });
+                if (res.ok && res.blueprint) {
+                  st.savedBlueprints = [
+                    res.blueprint,
+                    ...st.savedBlueprints.filter((b) => b.id !== res.blueprint!.id),
+                  ];
+                  ctx.blueprints.clearSelection();
+                  ctx.hud.showToast(
+                    t('bpSavedToast', { name: cap.blueprint.name }),
+                    'cyan',
+                    'blueprint'
+                  );
+                  ctx.economyModal.refreshState(
+                    st.economyState,
+                    ctx.player.state.heldItems,
+                    st.savedBlueprints,
+                    ctx.actions.getBlueprintSelectionInfo()
+                  );
+                } else {
+                  ctx.hud.showToast(res.error || '蓝图保存失败', 'red', 'warning');
+                }
+              },
+              onPreviewBlueprint(bp) {
+                if (!bp) {
+                  ctx.blueprints.setActivePreview(null);
+                  return;
+                }
+                const converted: SavedBlueprint = {
+                  id: bp.id,
+                  name: bp.name,
+                  sizeX: bp.sizeX,
+                  sizeY: bp.sizeY,
+                  sizeZ: bp.sizeZ,
+                  blocks: bp.blocks.map((b) => ({
+                    dx: b.dx,
+                    dy: b.dy,
+                    dz: b.dz,
+                    b: Math.min(10, Math.max(1, b.b)) as BlockType,
+                  })),
+                  createdAt: bp.createdAt,
+                };
+                ctx.blueprints.setActivePreview(converted);
+                ctx.economyModal.close();
+                ctx.hud.showToast(
+                  st.touchModeActive
+                    ? '蓝图预览已开启，走到目标位置点击交互重建'
+                    : '蓝图预览已开启，走到目标位置按 F 或点重建',
+                  'cyan',
+                  'blueprint'
+                );
+              },
+              onRebuildBlueprint(bp) {
+                ctx.economyModal.close();
+                ctx.blueprints.setActivePreview(null);
+                ctx.actions.enqueueBlockBuildPlan(bp.name, bp.blocks);
+              },
+              async onDeleteBlueprint(id: string) {
+                const res = await ctx.serverClient.deleteBlueprint(id);
+                if (res.ok) {
+                  st.savedBlueprints = st.savedBlueprints.filter((b) => b.id !== id);
+                  ctx.economyModal.refreshState(
+                    st.economyState,
+                    ctx.player.state.heldItems,
+                    st.savedBlueprints,
+                    ctx.actions.getBlueprintSelectionInfo()
+                  );
+                }
+              },
+            });
+            return instance;
+          })
+          .catch((err) => {
+            loading = null;
+            pendingOpen = false;
+            reportModalLoadError(getLang() === 'zh' ? '商店' : 'Shop');
+            throw err;
+          });
       }
-    },
-    onPreviewBlueprint(bp) {
-      if (!bp) {
-        ctx.blueprints.setActivePreview(null);
-        return;
-      }
-      const converted: SavedBlueprint = {
-        id: bp.id,
-        name: bp.name,
-        sizeX: bp.sizeX,
-        sizeY: bp.sizeY,
-        sizeZ: bp.sizeZ,
-        blocks: bp.blocks.map((b) => ({
-          dx: b.dx,
-          dy: b.dy,
-          dz: b.dz,
-          b: Math.min(10, Math.max(1, b.b)) as BlockType,
-        })),
-        createdAt: bp.createdAt,
-      };
-      ctx.blueprints.setActivePreview(converted);
-      ctx.economyModal.close();
-      ctx.hud.showToast(
-        st.touchModeActive
-          ? '蓝图预览已开启，走到目标位置点击交互重建'
-          : '蓝图预览已开启，走到目标位置按 F 或点重建',
-        'cyan',
-        'blueprint'
-      );
-    },
-    onRebuildBlueprint(bp) {
-      ctx.economyModal.close();
-      ctx.blueprints.setActivePreview(null);
-      ctx.actions.enqueueBlockBuildPlan(bp.name, bp.blocks);
-    },
-    async onDeleteBlueprint(id: string) {
-      const res = await ctx.serverClient.deleteBlueprint(id);
-      if (res.ok) {
-        st.savedBlueprints = st.savedBlueprints.filter((b) => b.id !== id);
-        ctx.economyModal.refreshState(
-          st.economyState,
-          ctx.player.state.heldItems,
-          st.savedBlueprints,
-          ctx.actions.getBlueprintSelectionInfo()
-        );
-      }
+      return loading;
+    };
+
+    ctx.economyModal = {
+      open(initialTab: EconomyTab = 'shop') {
+        if (instance) {
+          instance.open(initialTab);
+          return;
+        }
+        pendingOpen = true;
+        pendingTab = initialTab;
+        void ensureLoaded().then((inst) => {
+          if (!pendingOpen) return;
+          pendingOpen = false;
+          inst.open(pendingTab);
+          if (pendingRefreshArgs) {
+            inst.refreshState(...pendingRefreshArgs);
+            pendingRefreshArgs = null;
+          }
+        });
+      },
+      close() {
+        pendingOpen = false;
+        pendingRefreshArgs = null;
+        instance?.close();
+      },
+      isOpen() {
+        return instance ? instance.isOpen() : false;
+      },
+      refreshState(...args: Parameters<EconomyModal['refreshState']>) {
+        if (instance) {
+          instance.refreshState(...args);
+        } else if (pendingOpen) {
+          pendingRefreshArgs = args;
+        }
+      },
+      dispose() {
+        pendingOpen = false;
+        pendingRefreshArgs = null;
+        instance?.dispose();
+        instance = null;
+        loading = null;
+      },
+    };
+  }
+
+  ctx.systems.register({
+    name: 'secondary-modals',
+    order: 200,
+    dispose() {
+      ctx.worldMapModal.dispose();
+      ctx.playersModal.dispose();
+      ctx.arcadeCityModal.destroy();
+      ctx.avatarStudioModal.dispose();
+      ctx.webSshModal.dispose();
+      ctx.aiBuilderModal.dispose();
+      ctx.economyModal.dispose();
     },
   });
 }
