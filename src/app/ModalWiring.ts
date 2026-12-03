@@ -920,13 +920,25 @@ export function initHudAndCoreModals(ctx: GameContext): void {
     },
     onToggleSkillMode() {
       if (!ctx.onFoot.state.active) return;
+      ctx.audio.unlock();
+      ctx.audio.playUiClick();
       st.skillModeEnabled = !st.skillModeEnabled;
       ctx.vfxHud.setSkillModeEnabled(st.skillModeEnabled);
       ctx.hud.setBuildHotbarSkillFocus(st.skillModeEnabled);
+      const isTouchUi =
+        st.touchModeActive || document.documentElement.dataset.pointer === 'coarse';
       ctx.hud.showToast(
         st.skillModeEnabled
-          ? '已切至攻击模式 (左键攻击 / 1-0 技能 · 按 ` 切建造)'
-          : '已切至建造模式 (左键拆方块 / 右键放方块 · 按 ` 切攻击)',
+          ? isTouchUi
+            ? getLang() === 'zh'
+              ? '已切至攻击模式（主位攻击 · 长按放技能）'
+              : 'Attack mode (Primary: Attack · Hold: Skills)'
+            : '已切至攻击模式 (左键攻击 / 1-0 技能 · 按 ` 切建造)'
+          : isTouchUi
+            ? getLang() === 'zh'
+              ? '已切至建造模式（主位放方块 · 副位拆方块）'
+              : 'Build mode (Primary: Place · Side: Break)'
+            : '已切至建造模式 (左键拆方块 / 右键放方块 · 按 ` 切攻击)',
         st.skillModeEnabled ? 'cyan' : 'gold',
         st.skillModeEnabled ? 'bolt' : 'brick'
       );

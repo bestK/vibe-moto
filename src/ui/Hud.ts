@@ -1270,6 +1270,9 @@ export class Hud {
 
   setBuildHotbarSkillFocus(skillFocus: boolean): void {
     this.buildDock.setSkillFocus(skillFocus);
+    if (this.isOnFoot) {
+      this.touchControls.syncFootSkillMode(skillFocus);
+    }
   }
 
   getFootJumpButton(): HTMLButtonElement | null {

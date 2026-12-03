@@ -274,6 +274,23 @@ html[data-mode='on-foot'] .vm-pubg-cluster--foot,
   border: none;
 }
 
+.vm-pubg-btn--xs {
+  width: 28px;
+  height: 28px;
+  background: rgba(16, 22, 34, 0.56);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 4px 12px rgba(0, 0, 0, 0.34);
+}
+
+.vm-pubg-btn--xs::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+}
+
 .vm-pubg-icon-wrap {
   display: inline-flex;
   align-items: center;
@@ -295,6 +312,11 @@ html[data-mode='on-foot'] .vm-pubg-cluster--foot,
 .vm-pubg-btn--sm .vm-pubg-icon {
   width: 19px !important;
   height: 19px !important;
+}
+
+.vm-pubg-btn--xs .vm-pubg-icon {
+  width: 15px !important;
+  height: 15px !important;
 }
 
 /* Pressed tactile scale + bright frosted white glass feedback */
@@ -329,8 +351,58 @@ html[data-mode='on-foot'] .vm-pubg-cluster--foot,
 }
 
 /* Live material preview swatch + count badge on Place button */
+.vm-pubg-foot-break,
+.vm-pubg-foot-place {
+  transition:
+    right 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    bottom 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 80ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease,
+    opacity 120ms ease;
+}
+
 .vm-pubg-foot-place {
   overflow: visible;
+}
+
+.vm-pubg-cluster--foot.is-build-mode .vm-pubg-foot-place {
+  background: rgba(46, 36, 18, 0.56);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 168, 0.34),
+    0 0 0 1.5px rgba(255, 206, 92, 0.44),
+    0 8px 22px rgba(0, 0, 0, 0.34);
+  color: #fff8e1;
+}
+
+.vm-pubg-foot-place.vm-pubg-btn--primary .vm-pubg-place-swatch {
+  width: 20px;
+  height: 20px;
+}
+
+.vm-pubg-foot-mode-swap {
+  z-index: 2;
+  color: rgba(226, 240, 255, 0.94);
+}
+
+.vm-pubg-foot-mode-swap .vm-pubg-icon-wrap {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vm-pubg-foot-mode-swap.is-build-mode {
+  background: rgba(54, 41, 18, 0.68);
+  color: #ffd875;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 168, 0.36),
+    0 0 0 1.2px rgba(255, 206, 92, 0.46),
+    0 4px 12px rgba(0, 0, 0, 0.36);
+}
+
+.vm-pubg-foot-mode-swap.is-build-mode .vm-pubg-icon-wrap {
+  transform: rotate(180deg);
 }
 
 .vm-pubg-place-swatch {
@@ -457,7 +529,7 @@ html[data-mode='on-foot'] .vm-pubg-cluster--foot,
   bottom: 158px;
 }
 
-/* ---- Radial Arc Positions: ON-FOOT CLUSTER (5+1 buttons, tablet / default coarse) ---- */
+/* ---- Radial Arc Positions: ON-FOOT CLUSTER (6+1 buttons, tablet / default coarse) ---- */
 .vm-pubg-foot-break {
   right: 12px;
   bottom: 14px;
@@ -469,18 +541,33 @@ html[data-mode='on-foot'] .vm-pubg-cluster--foot,
 }
 
 .vm-pubg-foot-place {
-  right: 92px;
-  bottom: 22px;
+  right: 112px;
+  bottom: 20px;
+}
+
+.vm-pubg-cluster--foot.is-build-mode .vm-pubg-foot-place {
+  right: 12px;
+  bottom: 14px;
+}
+
+.vm-pubg-cluster--foot.is-build-mode .vm-pubg-foot-break {
+  right: 112px;
+  bottom: 20px;
+}
+
+.vm-pubg-foot-mode-swap {
+  right: 76px;
+  bottom: 58px;
 }
 
 .vm-pubg-foot-mount {
-  right: 76px;
-  bottom: 88px;
+  right: 74px;
+  bottom: 100px;
 }
 
 .vm-pubg-foot-weapon {
   right: 136px;
-  bottom: 76px;
+  bottom: 84px;
 }
 
 .vm-pubg-foot-interact {
@@ -1176,6 +1263,11 @@ html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--sm {
   height: 38px;
 }
 
+html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--xs {
+  width: 28px;
+  height: 28px;
+}
+
 html[data-layout-tier='mobile-landscape'] .vm-pubg-icon {
   width: 21px !important;
   height: 21px !important;
@@ -1189,6 +1281,11 @@ html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--primary .vm-pubg-icon {
 html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--sm .vm-pubg-icon {
   width: 17px !important;
   height: 17px !important;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-btn--xs .vm-pubg-icon {
+  width: 15px !important;
+  height: 15px !important;
 }
 
 html[data-layout-tier='mobile-landscape'] .vm-pubg-ride-attack {
@@ -1232,18 +1329,33 @@ html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-jump {
 }
 
 html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-place {
-  right: 84px;
-  bottom: 18px;
+  right: 106px;
+  bottom: 15px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-cluster--foot.is-build-mode .vm-pubg-foot-place {
+  right: 10px;
+  bottom: 10px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-cluster--foot.is-build-mode .vm-pubg-foot-break {
+  right: 106px;
+  bottom: 15px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-mode-swap {
+  right: 70px;
+  bottom: 50px;
 }
 
 html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-mount {
-  right: 68px;
-  bottom: 80px;
+  right: 69px;
+  bottom: 92px;
 }
 
 html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-weapon {
-  right: 126px;
-  bottom: 72px;
+  right: 128px;
+  bottom: 78px;
 }
 
 html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-interact {
@@ -1254,6 +1366,11 @@ html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-interact {
 html[data-layout-tier='mobile-landscape'] .vm-pubg-place-swatch {
   width: 16px;
   height: 16px;
+}
+
+html[data-layout-tier='mobile-landscape'] .vm-pubg-foot-place.vm-pubg-btn--primary .vm-pubg-place-swatch {
+  width: 18px;
+  height: 18px;
 }
 
 /* Mobile Landscape Riding: circular weapon cycle button tucked cleanly beside riding cluster */
@@ -1703,6 +1820,11 @@ html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--sm {
   height: 38px;
 }
 
+html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--xs {
+  width: 28px;
+  height: 28px;
+}
+
 html[data-layout-tier='mobile-portrait'] .vm-pubg-icon {
   width: 21px !important;
   height: 21px !important;
@@ -1716,6 +1838,11 @@ html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--primary .vm-pubg-icon {
 html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--sm .vm-pubg-icon {
   width: 17px !important;
   height: 17px !important;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-btn--xs .vm-pubg-icon {
+  width: 15px !important;
+  height: 15px !important;
 }
 
 /* Riding arc: balanced 6-button fan, clear bottom-center gap for collapsed skill dock */
@@ -1749,7 +1876,7 @@ html[data-layout-tier='mobile-portrait'] .vm-pubg-ride-dismount {
   bottom: 142px;
 }
 
-/* On-foot arc: 5+1 ergonomic fan (materials & skills live inside radial wheels) */
+/* On-foot arc: 6+1 ergonomic fan (Attack <-> Build primary slot swap + radial wheels) */
 html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-break {
   right: 6px;
   bottom: 8px;
@@ -1761,18 +1888,33 @@ html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-jump {
 }
 
 html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-place {
-  right: 84px;
-  bottom: 18px;
+  right: 102px;
+  bottom: 14px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-cluster--foot.is-build-mode .vm-pubg-foot-place {
+  right: 6px;
+  bottom: 8px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-cluster--foot.is-build-mode .vm-pubg-foot-break {
+  right: 102px;
+  bottom: 14px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-mode-swap {
+  right: 66px;
+  bottom: 54px;
 }
 
 html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-mount {
-  right: 68px;
-  bottom: 84px;
+  right: 66px;
+  bottom: 94px;
 }
 
 html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-weapon {
   right: 126px;
-  bottom: 76px;
+  bottom: 80px;
 }
 
 html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-interact {
@@ -1783,6 +1925,11 @@ html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-interact {
 html[data-layout-tier='mobile-portrait'] .vm-pubg-place-swatch {
   width: 16px;
   height: 16px;
+}
+
+html[data-layout-tier='mobile-portrait'] .vm-pubg-foot-place.vm-pubg-btn--primary .vm-pubg-place-swatch {
+  width: 18px;
+  height: 18px;
 }
 
 /* Mobile Portrait Riding: circular weapon cycle button above left joystick + sprint badge */

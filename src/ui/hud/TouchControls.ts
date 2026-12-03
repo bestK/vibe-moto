@@ -64,18 +64,22 @@ export class TouchControls {
   private pubgRideItemIconEl: HTMLSpanElement | null = null;
   private pubgRideItemBadgeEl: HTMLSpanElement | null = null;
   private pubgRideDismountBtnEl: HTMLButtonElement | null = null;
+  private pubgFootClusterEl: HTMLDivElement | null = null;
   private pubgFootBreakBtnEl: HTMLButtonElement | null = null;
+  private pubgFootBreakIconEl: HTMLSpanElement | null = null;
   private pubgFootJumpBtnEl: HTMLButtonElement | null = null;
   private footJumpWheelBound = false;
   private resetLeftStickFn: (() => void) | null = null;
   private pubgFootPlaceBtnEl: HTMLButtonElement | null = null;
   private pubgFootPlaceSwatchEl: HTMLImageElement | null = null;
   private pubgFootPlaceCountEl: HTMLSpanElement | null = null;
+  private pubgFootModeSwapBtnEl: HTMLButtonElement | null = null;
   private pubgFootWeaponBtnEl: HTMLButtonElement | null = null;
   private pubgFootWeaponIconEl: HTMLSpanElement | null = null;
   private pubgFootInteractBtnEl: HTMLButtonElement | null = null;
   private pubgFootInteractIconEl: HTMLSpanElement | null = null;
   private pubgFootMountBtnEl: HTMLButtonElement | null = null;
+  private footSkillMode = true;
 
   private radialWheelCtor:
     | (typeof import('../RadialWheelOverlay'))['RadialWheelOverlay']
@@ -175,6 +179,7 @@ export class TouchControls {
     this.host = host;
 
     this.layerEl = this.buildTouchControls();
+    this.syncFootSkillMode(true, true);
 
     this.tapFlashLeftEl = document.createElement('div');
     this.tapFlashLeftEl.className = 'vm-tap-flash vm-tap-flash-left';
@@ -227,6 +232,94 @@ export class TouchControls {
     }
   }
 
+  syncFootSkillMode(skillMode: boolean, force = false): void {
+    if (!force && skillMode === this.footSkillMode) return;
+    this.footSkillMode = skillMode;
+    const isBuildMode = !skillMode;
+    const isZh = getLang() === 'zh';
+
+    if (this.pubgFootClusterEl) {
+      this.pubgFootClusterEl.classList.toggle('is-build-mode', isBuildMode);
+      this.pubgFootClusterEl.dataset.footMode = isBuildMode ? 'build' : 'attack';
+    }
+
+    if (this.pubgFootBreakBtnEl) {
+      this.pubgFootBreakBtnEl.classList.toggle('vm-pubg-btn--primary', !isBuildMode);
+      const breakLabel = isBuildMode
+        ? isZh
+          ? '拆方块 · 长按放技能'
+          : 'Break Block · Hold for Skills'
+        : isZh
+          ? '攻击 · 长按放技能'
+          : 'Attack · Hold for Skills';
+      this.pubgFootBreakBtnEl.title = breakLabel;
+      this.pubgFootBreakBtnEl.setAttribute('aria-label', breakLabel);
+    }
+
+    if (this.pubgFootBreakIconEl) {
+      this.pubgFootBreakIconEl.innerHTML = getPixelIconSvg(
+        isBuildMode ? 'ctl_break' : 'ctl_attack',
+        'vm-pubg-icon'
+      );
+    }
+
+    if (this.pubgFootPlaceBtnEl) {
+      this.pubgFootPlaceBtnEl.classList.toggle('vm-pubg-btn--primary', isBuildMode);
+      this.lastPlaceSwatchBlock = null;
+      this.syncPlaceButtonMaterial();
+    }
+
+    if (this.pubgFootModeSwapBtnEl) {
+      this.pubgFootModeSwapBtnEl.classList.toggle('is-build-mode', isBuildMode);
+      this.pubgFootModeSwapBtnEl.setAttribute('aria-pressed', isBuildMode ? 'true' : 'false');
+      const swapLabel = isBuildMode
+        ? isZh
+          ? '交换位置切回攻击模式'
+          : 'Swap to Attack Mode'
+        : isZh
+          ? '交换位置切至建造模式'
+          : 'Swap to Build Mode';
+      this.pubgFootModeSwapBtnEl.title = swapLabel;
+      this.pubgFootModeSwapBtnEl.setAttribute('aria-label', swapLabel);
+    }
+  }
+
+  private isPointInsideButton(
+    btn: HTMLButtonElement | null,
+    point?: { clientX: number; clientY: number },
+    padPx = 14
+  ): boolean {
+    if (!btn || !point) return false;
+    const rect = btn.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    return (
+      point.clientX >= rect.left - padPx &&
+      point.clientX <= rect.right + padPx &&
+      point.clientY >= rect.top - padPx &&
+      point.clientY <= rect.bottom + padPx
+    );
+  }
+
+  private handleFootBreakTap(releasePoint?: { clientX: number; clientY: number }): void {
+    if (this.isPointInsideButton(this.pubgFootPlaceBtnEl, releasePoint)) {
+      this.callbacks.onToggleSkillMode?.();
+      return;
+    }
+    this.callbacks.onBreakBlock?.();
+  }
+
+  private handleFootPlaceTap(releasePoint?: { clientX: number; clientY: number }): void {
+    if (this.isPointInsideButton(this.pubgFootBreakBtnEl, releasePoint)) {
+      this.callbacks.onToggleSkillMode?.();
+      return;
+    }
+    if (this.footSkillMode) {
+      this.callbacks.onToggleSkillMode?.();
+      return;
+    }
+    this.callbacks.onPlaceBlock?.();
+  }
+
   syncPlaceButtonMaterial(): void {
     const btn = this.pubgFootPlaceBtnEl;
     const swatch = this.pubgFootPlaceSwatchEl;
@@ -238,11 +331,19 @@ export class TouchControls {
     if (spec && blockId !== this.lastPlaceSwatchBlock) {
       this.lastPlaceSwatchBlock = blockId;
       swatch.src = getBlockSwatchUrl(blockId);
-      const label = getLang() === 'zh' ? spec.zhName : spec.enName;
+      const isZh = getLang() === 'zh';
+      const label = isZh ? spec.zhName : spec.enName;
       swatch.alt = label;
       btn.dataset.blockId = String(blockId);
-      btn.title = label;
-      btn.setAttribute('aria-label', `${getLang() === 'zh' ? '放置' : 'Place'} ${label}`);
+      const actionLabel = this.footSkillMode
+        ? isZh
+          ? `切至建造 · ${label}`
+          : `Build · ${label}`
+        : isZh
+          ? `放置 ${label}`
+          : `Place ${label}`;
+      btn.title = actionLabel;
+      btn.setAttribute('aria-label', actionLabel);
     }
 
     const inv = this.host.getInventoryState();
@@ -340,7 +441,7 @@ export class TouchControls {
 
     const bindLazyTrigger = (
       btn: HTMLButtonElement | null,
-      onTap: () => void,
+      onTap: (releasePoint?: { clientX: number; clientY: number }) => void,
       isKeyboardCycle = false
     ): void => {
       if (!btn) return;
@@ -365,7 +466,7 @@ export class TouchControls {
         ev.preventDefault();
         ev.stopPropagation();
         cleanupActive();
-        onTap();
+        onTap({ clientX: ev.clientX, clientY: ev.clientY });
       };
       const onCancel = (ev: PointerEvent): void => {
         if (ev.pointerId !== activePid) return;
@@ -433,14 +534,14 @@ export class TouchControls {
       );
     }
 
-    bindLazyTrigger(this.pubgFootPlaceBtnEl, () => {
-      this.callbacks.onPlaceBlock?.();
+    bindLazyTrigger(this.pubgFootPlaceBtnEl, (releasePoint) => {
+      this.handleFootPlaceTap(releasePoint);
     });
     bindLazyTrigger(this.pubgRideAttackBtnEl, () => {
       this.callbacks.onTouchInput?.({ attackAuto: true });
     });
-    bindLazyTrigger(this.pubgFootBreakBtnEl, () => {
-      this.callbacks.onBreakBlock?.();
+    bindLazyTrigger(this.pubgFootBreakBtnEl, (releasePoint) => {
+      this.handleFootBreakTap(releasePoint);
     });
   }
 
@@ -522,13 +623,16 @@ export class TouchControls {
               if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) return;
               const blockId = parsed as BlockType;
               this.host.onSelectBlockFromWheel(blockId);
+              if (this.footSkillMode) {
+                this.callbacks.onToggleSkillMode?.();
+              }
             },
           });
 
           if (this.pubgFootPlaceBtnEl) {
             this.materialWheel.bindTrigger(this.pubgFootPlaceBtnEl, {
-              onTap: () => {
-                this.callbacks.onPlaceBlock?.();
+              onTap: (_heldMs, releasePoint) => {
+                this.handleFootPlaceTap(releasePoint);
               },
               canOpenWheel: () => this.host.isOnFoot() && !this.isWeaponWheelOpen(),
             });
@@ -582,8 +686,8 @@ export class TouchControls {
 
           if (this.pubgFootBreakBtnEl) {
             this.skillWheel.bindTrigger(this.pubgFootBreakBtnEl, {
-              onTap: () => {
-                this.callbacks.onBreakBlock?.();
+              onTap: (_heldMs, releasePoint) => {
+                this.handleFootBreakTap(releasePoint);
               },
               canOpenWheel: () => this.host.isOnFoot() && !this.isWeaponWheelOpen(),
             });
@@ -704,7 +808,7 @@ export class TouchControls {
       this.pubgFootMountBtnEl.setAttribute('aria-label', dismountText);
     }
     this.lastPlaceSwatchBlock = null;
-    this.syncPlaceButtonMaterial();
+    this.syncFootSkillMode(this.footSkillMode, true);
     this.materialWheel?.refresh();
     this.skillWheel?.refresh();
   }
@@ -1247,14 +1351,17 @@ export class TouchControls {
     const footCluster = document.createElement('div');
     footCluster.className = 'vm-pubg-cluster vm-pubg-cluster--foot';
     footCluster.dataset.hudPanel = 'pubg-foot';
+    footCluster.dataset.footMode = 'attack';
+    this.pubgFootClusterEl = footCluster;
 
     const footBreak = makePubgBtn(
       'vm-pubg-btn vm-pubg-btn--primary vm-pubg-foot-break',
       'pubg-foot-break',
-      'ctl_break',
-      'Break / Attack · Hold for Skills'
+      'ctl_attack',
+      'Attack · Hold for Skills'
     );
     this.pubgFootBreakBtnEl = footBreak.btn;
+    this.pubgFootBreakIconEl = footBreak.iconWrap;
 
     const footJump = makePubgBtn(
       'vm-pubg-btn vm-pubg-foot-jump',
@@ -1320,10 +1427,28 @@ export class TouchControls {
       this.callbacks.onToggleDismount?.();
     });
 
+    const footModeSwap = makePubgBtn(
+      'vm-pubg-btn vm-pubg-btn--xs vm-pubg-foot-mode-swap',
+      'pubg-foot-mode-swap',
+      'ctl_mode_swap',
+      'Swap Attack / Build Mode'
+    );
+    this.pubgFootModeSwapBtnEl = footModeSwap.btn;
+    bindTapBtn(footModeSwap.btn, () => {
+      this.callbacks.onToggleSkillMode?.();
+    });
+    footModeSwap.btn.addEventListener('click', (event: MouseEvent) => {
+      event.stopPropagation();
+      if (event.detail === 0) {
+        this.callbacks.onToggleSkillMode?.();
+      }
+    });
+
     footCluster.append(
       footBreak.btn,
       footJump.btn,
       footPlace.btn,
+      footModeSwap.btn,
       footWeapon.btn,
       footInteract.btn,
       footMount.btn

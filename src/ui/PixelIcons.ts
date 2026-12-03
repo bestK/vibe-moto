@@ -22,6 +22,7 @@ export type TacticalIconId =
   | 'ctl_weapon_swap'
   | 'ctl_skill_cast'
   | 'ctl_build_mode'
+  | 'ctl_mode_swap'
   | 'ctl_clear'
   | 'weapon_wand'
   | 'weapon_feather_duster'
@@ -271,6 +272,11 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
     '<polygon points="12.5,10 7.5,12.8 7.5,18.4 12.5,15.6" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>' +
     '<path d="M15.8 4.2v2.8h4V4.2a3.3 3.3 0 1 1-4 0Z" fill="currentColor"/>' +
     '<path d="M17.8 10v9.6" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/>',
+
+  // Opposing horizontal swap arrows (Swap Attack / Build Primary Slot)
+  ctl_mode_swap:
+    '<path d="M4.5 8.5h14.2M14.8 4.8l4.2 3.7-4.2 3.7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M19.5 15.5H5.3M9.2 11.8L5 15.5l4.2 3.7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
 
   // Trash bin with clear-X silhouette (Clear Built Blocks)
   ctl_clear:
