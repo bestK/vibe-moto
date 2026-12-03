@@ -25,17 +25,58 @@ def clear_scene() -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def resize_packed_images(max_dim: int = 512) -> None:
-    for img in bpy.data.images:
-        if img.size[0] <= 0 or img.size[1] <= 0:
+def sanitize_and_resize_images(max_dim: int = 512) -> None:
+    """Normalize indexed/8-bit images to 32-bit RGBA (prevents WebP encoder failures) and cap dimensions."""
+    replacements: dict[bpy.types.Image, bpy.types.Image] = {}
+    for img in list(bpy.data.images):
+        if img.type in ("RENDER_RESULT", "COMPOSITING") or img.size[0] <= 0 or img.size[1] <= 0:
             continue
         w, h = img.size[0], img.size[1]
+        needs_rgba_copy = img.depth not in (24, 32)
+        if needs_rgba_copy:
+            fresh = bpy.data.images.new(name=img.name + "_rgba", width=w, height=h, alpha=True)
+            fresh.pixels.foreach_set(list(img.pixels))
+            fresh.colorspace_settings.name = img.colorspace_settings.name or "sRGB"
+            fresh.pack()
+            replacements[img] = fresh
+            target = fresh
+        else:
+            target = img
         if max(w, h) > max_dim:
             scale = max_dim / float(max(w, h))
             nw = max(64, int(round(w * scale)))
             nh = max(64, int(round(h * scale)))
-            img.scale(nw, nh)
-            img.pack()
+            target.scale(nw, nh)
+            target.pack()
+
+    if replacements:
+        for mat in bpy.data.materials:
+            if not mat.use_nodes or not mat.node_tree:
+                continue
+            for node in mat.node_tree.nodes:
+                if node.type == "TEX_IMAGE" and node.image in replacements:
+                    node.image = replacements[node.image]
+        for old_img in replacements:
+            bpy.data.images.remove(old_img)
+
+
+def assert_glb_textures_valid(path: Path) -> None:
+    import json
+    import struct
+
+    b = path.read_bytes()
+    ln = struct.unpack("<I", b[12:16])[0]
+    g = json.loads(b[20 : 20 + ln])
+    imgs = g.get("images", [])
+    texs = g.get("textures", [])
+    for i, im in enumerate(imgs):
+        assert "bufferView" in im or "uri" in im, f"{path.name}: image {i} missing bufferView/uri"
+    for i, t in enumerate(texs):
+        src = t.get("source")
+        wsrc = (t.get("extensions") or {}).get("EXT_texture_webp", {}).get("source")
+        idx = src if src is not None else wsrc
+        assert isinstance(idx, int) and 0 <= idx < len(imgs), f"{path.name}: texture {i} has invalid source {t}"
+    print(f"  GLB texture audit OK: {path.name} ({len(imgs)} images, {len(texs)} textures)")
 
 
 def world_bbox(objs: list[bpy.types.Object]) -> tuple[Vector, Vector]:
@@ -243,7 +284,7 @@ def process_police_chopper() -> None:
     tr_obj = join_objects(tail_rotor_objs, "TailRotor", tr_pivot)
 
     decimate_if_heavy(mr_obj, 3600)
-    resize_packed_images(512)
+    sanitize_and_resize_images(512)
 
     render_preview([body_obj, mr_obj, tr_obj], QA_DIR / "police_chopper_qa.png", (1.2, 0.9, 0.55))
 
@@ -259,6 +300,7 @@ def process_police_chopper() -> None:
         export_image_quality=82,
         export_animations=False,
     )
+    assert_glb_textures_valid(out_path)
     print(f"Exported {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")
 
 
@@ -366,7 +408,7 @@ def process_ducati_superbike() -> None:
     decimate_if_heavy(fk_obj, 6500)
     decimate_if_heavy(fw_obj, 3400)
     decimate_if_heavy(rw_obj, 3400)
-    resize_packed_images(256)
+    sanitize_and_resize_images(256)
 
     # Remove unused duplicate materials/images before export
     bpy.ops.outliner.orphans_purge(do_recursive=True)
@@ -390,6 +432,7 @@ def process_ducati_superbike() -> None:
         export_image_quality=80,
         export_animations=False,
     )
+    assert_glb_textures_valid(out_path)
     print(f"Exported {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")
 
 

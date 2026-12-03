@@ -1856,7 +1856,10 @@ export function ensureHqPoliceChopperLoaded(bank: HqAssetBank): THREE.Group | nu
   if (!_policeChopperLoadPromise) {
     const loader = _sharedAvatarLoader ?? (_sharedAvatarLoader = new GLTFLoader());
     _policeChopperLoadPromise = loadOptionalGlbScene(loader, 'police_chopper.glb').then((raw) => {
-      if (!raw) return null;
+      if (!raw) {
+        _policeChopperLoadPromise = null;
+        return null;
+      }
       const prepared = preparePoliceChopperMaster(raw);
       bank.policeChopperScene = prepared;
       return prepared;
@@ -1897,7 +1900,10 @@ export function ensureHqAvatarLoaded(
   if (!_avatarLoadPromises.has(idx)) {
     const loader = _sharedAvatarLoader ?? (_sharedAvatarLoader = new GLTFLoader());
     const p = loadOptionalGlbScene(loader, `avatar_${idx}.glb`).then((raw) => {
-      if (!raw) return null;
+      if (!raw) {
+        _avatarLoadPromises.delete(idx);
+        return null;
+      }
       const prepared = prepareRiggedAvatarMaster(raw);
       bank.avatarScenes[idx] = prepared;
       return prepared;
@@ -2258,9 +2264,11 @@ export function cloneHqSuperbike(
 
   clone.traverse((obj) => {
     const nl = obj.name.toLowerCase();
-    if (nl.includes('fork')) forkNode = obj;
-    else if (nl.includes('wheel-front') || nl.includes('wheel_front')) frontWheelNode = obj;
-    else if (nl.includes('wheel-back') || nl.includes('wheel_back')) rearWheelNode = obj;
+    // Multi-material GLTF nodes contain meshes with similar names; animate the
+    // authored parent, not whichever individual material mesh is visited last.
+    if (nl === 'fork') forkNode = obj;
+    else if (nl === 'wheel-front' || nl === 'wheel_front') frontWheelNode = obj;
+    else if (nl === 'wheel-back' || nl === 'wheel_back') rearWheelNode = obj;
 
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -2278,6 +2286,15 @@ export function cloneHqSuperbike(
       }
     }
   });
+
+  // The authored Ducati has sibling fork and wheel nodes. Preserve their rest
+  // transforms while making steering carry the entire front wheel with the fork.
+  const steeringFork = forkNode as THREE.Object3D | null;
+  const steeringWheel = frontWheelNode as THREE.Object3D | null;
+  if (steeringFork && steeringWheel && steeringWheel.parent !== steeringFork) {
+    clone.updateMatrixWorld(true);
+    steeringFork.attach(steeringWheel);
+  }
 
   if (primaryMat) clone.userData.primaryMat = primaryMat;
   if (accentMat) clone.userData.accentMat = accentMat;
