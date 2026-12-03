@@ -318,7 +318,13 @@ export function initHudAndCoreModals(ctx: GameContext): void {
       syncGarageToControllers(false);
     }
     const shieldSec = getShieldRemainingSeconds(next.shieldUntil);
-    ctx.hud.setEconomyHud(next.coins, shieldSec, next.bagCapacity, next.savedItems.length);
+    ctx.hud.setEconomyHud(
+      next.coins,
+      shieldSec,
+      next.bagCapacity,
+      next.savedItems.length,
+      next.savedItems
+    );
     ctx.hud.setInventoryCounts(next.inventory);
     ctx.events.emit('economy:updated', { coins: next.coins, shieldSec });
     ctx.aiBuilderModal?.updateInventory(next.inventory);
@@ -862,6 +868,12 @@ export function initHudAndCoreModals(ctx: GameContext): void {
     },
     onStashItem() {
       ctx.actions.stashCurrentHeldItem();
+    },
+    onFireBagItem(bagIndex: number) {
+      ctx.actions.fireBagItem(bagIndex);
+    },
+    onEquipBagItem(bagIndex: number) {
+      void ctx.actions.equipBagItem(bagIndex);
     },
     onOpenWorldMap() {
       ctx.audio.unlock();
@@ -2058,11 +2070,11 @@ export function initSecondaryModals(ctx: GameContext): void {
               async onClaimBuildingIncome() {
                 await ctx.actions.handleClaimBuildingIncome(false);
               },
-              onStashHeldItem(_heldIdx, _item) {
-                ctx.actions.stashCurrentHeldItem();
+              onStashHeldItem(heldIdx) {
+                ctx.actions.stashCurrentHeldItem(heldIdx);
               },
               onUseBagItem(bagIndex) {
-                ctx.actions.fireBagItem(bagIndex);
+                return ctx.actions.equipBagItem(bagIndex);
               },
               onSetBlueprintCornerA() {
                 const p = ctx.actions.getBuildOriginForPlayer();

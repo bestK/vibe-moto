@@ -52,6 +52,7 @@ export type TacticalIconId =
   | 'emote_sit'
   | 'emote_yes'
   | 'emote_no'
+  | 'close'
   | 'emote_roll'
   | 'emote_zombie'
   | 'stance_crouch'
@@ -463,6 +464,10 @@ const TACTICAL_ICON_BODIES: Readonly<Record<TacticalIconId, string>> = {
   emote_no:
     '<circle cx="12" cy="12" r="8.6" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/>' +
     '<path d="M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+
+  // Crisp close X
+  close:
+    '<path d="M6.4 6.4l11.2 11.2M17.6 6.4L6.4 17.6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
 
   // Circular dodge-roll tumble arrow + ground streak (Roll action)
   emote_roll:

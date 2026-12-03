@@ -329,6 +329,26 @@ export function initInputCoordinator(ctx: GameContext): void {
         ctx.actions.stashCurrentHeldItem();
         return;
       }
+      case 'KeyI': {
+        ctx.audio.unlock();
+        if (ctx.state.economyState.savedItems.length === 0) {
+          ctx.hud.showToast(t('bagQuickEmpty'), 'gold', 'bag');
+          return;
+        }
+        const opened = ctx.hud.toggleQuickBag();
+        if (opened && ctx.onFoot.state.active) {
+          ctx.actions.exitPointerLockSafe();
+        }
+        ctx.audio.playUiClick();
+        return;
+      }
+      case 'Escape': {
+        if (ctx.hud.isQuickBagOpen()) {
+          ctx.hud.closeQuickBag();
+          return;
+        }
+        break;
+      }
     }
 
     // On-Foot building & tactical shortcuts

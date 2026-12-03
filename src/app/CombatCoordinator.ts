@@ -21,6 +21,8 @@ import type { CarItemEffectKind } from '../game/TrafficSystem';
 import { BLOCK_SPEC_BY_ID } from '../game/VoxelWorld';
 import {
   type ItemType,
+  MAX_HELD_ITEMS,
+  MULTI_ITEM_TTL,
   PALM_FAN_WEAPON_ID,
   type RiderRenderState,
   type TrafficCar,
@@ -148,7 +150,7 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     return res;
   }
 
-  function stashCurrentHeldItem(): void {
+  function stashCurrentHeldItem(heldIndex = 0): void {
     ctx.audio.unlock();
     if (ctx.state.economyState.bagCapacity <= 0) {
       ctx.hud.showToast(t('bagFullToast'), 'gold', 'bag');
@@ -160,13 +162,22 @@ export function registerCombatCoordinator(ctx: GameContext): void {
       ctx.hud.showToast(t('bagEmpty'), 'gold', 'bag');
       return;
     }
-    const slot = list[0];
+    const safeIdx = Math.max(0, Math.min(list.length - 1, heldIndex));
+    const slot = list[safeIdx];
     void ctx.serverClient.stashBagItem(slot.type).then((res) => {
       if (!res.ok) {
         ctx.hud.showToast(res.error || t('bagFullToast'), 'red', 'warning');
         return;
       }
-      list.shift();
+      const removeIdx = list.indexOf(slot);
+      if (removeIdx >= 0) {
+        list.splice(removeIdx, 1);
+      } else if (list.length > 0) {
+        list.shift();
+      }
+      if (list.length === 1) {
+        list[0].ttl = MULTI_ITEM_TTL;
+      }
       ctx.player.state.heldItem = list.length > 0 ? list[0].type : null;
       if (res.state) ctx.actions.syncEconomyUi(res.state);
       ctx.audio.playPickup();
@@ -174,7 +185,37 @@ export function registerCombatCoordinator(ctx: GameContext): void {
     });
   }
 
+  async function equipBagItem(bagIndex: number): Promise<boolean> {
+    ctx.audio.unlock();
+    const list = ctx.player.state.heldItems;
+    if (list.length >= MAX_HELD_ITEMS) {
+      ctx.hud.showToast(t('bagHeldFullToast'), 'gold', 'bag');
+      return false;
+    }
+    const res = await ctx.serverClient.useBagItem(bagIndex);
+    if (!res.ok || !res.item) {
+      ctx.hud.showToast(res.error || '取出失败', 'red', 'warning');
+      return false;
+    }
+    if (list.length === 1) {
+      list[0].ttl = MULTI_ITEM_TTL;
+    }
+    list.unshift({ type: res.item, ttl: MULTI_ITEM_TTL });
+    ctx.player.state.heldItem = list[0].type;
+    if (res.state) ctx.actions.syncEconomyUi(res.state);
+    ctx.audio.playPickup();
+    ctx.hud.showToast(
+      t(ctx.state.touchModeActive ? 'bagEquippedTouchToast' : 'bagEquippedToast', {
+        item: itemName(res.item),
+      }),
+      'cyan',
+      'bag'
+    );
+    return true;
+  }
+
   function fireBagItem(bagIndex: number): void {
+    ctx.audio.unlock();
     void ctx.serverClient.useBagItem(bagIndex).then((res) => {
       if (!res.ok || !res.item) {
         ctx.hud.showToast(res.error || '使用失败', 'red', 'warning');
@@ -183,7 +224,11 @@ export function registerCombatCoordinator(ctx: GameContext): void {
       if (res.state) ctx.actions.syncEconomyUi(res.state);
       ctx.economyModal.close();
 
-      // Support using bagged items both on highway AND on foot at resource nodes
+      if (ctx.onFoot.state.active) {
+        ctx.actions.syncLocalOnFootToPlayerState();
+      }
+
+      // Support using bagged items both on highway AND on foot while watching the live 3D view
       const shooter: RiderRenderState = ctx.onFoot.state.active
         ? {
             ...ctx.player.state,
@@ -195,16 +240,21 @@ export function registerCombatCoordinator(ctx: GameContext): void {
             ),
             speed: Math.max(24, ctx.onFoot.state.moveSpeed),
             heldItem: res.item,
-            heldItems: [{ type: res.item, ttl: 30 }],
+            heldItems: [{ type: res.item, ttl: MULTI_ITEM_TTL }],
           }
         : ctx.player.state;
 
       if (!ctx.onFoot.state.active) {
-        ctx.player.state.heldItems.unshift({ type: res.item, ttl: 30 });
+        ctx.player.state.heldItems.unshift({ type: res.item, ttl: MULTI_ITEM_TTL });
         ctx.player.state.heldItem = res.item;
       }
-      ctx.items.useHeldItem(shooter, ctx.state.combatTargets, ctx.itemCallbacks, 0);
-      ctx.state.guideNitroOrItemCount++;
+      const used = ctx.items.useHeldItem(shooter, ctx.state.combatTargets, ctx.itemCallbacks, 0);
+      if (used) {
+        ctx.state.guideNitroOrItemCount++;
+      }
+      if (used && ctx.onFoot.state.active && ctx.items.isSniperSelecting()) {
+        ctx.actions.exitPointerLockSafe();
+      }
     });
   }
 
@@ -1243,6 +1293,7 @@ export function registerCombatCoordinator(ctx: GameContext): void {
   ctx.actions.applyLocalPoliceDrag = applyLocalPoliceDrag;
   ctx.actions.applyLocalWandHit = applyLocalWandHit;
   ctx.actions.stashCurrentHeldItem = stashCurrentHeldItem;
+  ctx.actions.equipBagItem = equipBagItem;
   ctx.actions.fireBagItem = fireBagItem;
   ctx.actions.useLocalHeldItem = useLocalHeldItem;
   ctx.actions.findFootMeleeTarget = findFootMeleeTarget;

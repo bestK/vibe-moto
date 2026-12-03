@@ -96,6 +96,8 @@ export interface HudCallbacks {
   onOpenArcadeCity?(): void;
   onInteract?(): void;
   onStashItem?(): void;
+  onFireBagItem?(bagIndex: number): void;
+  onEquipBagItem?(bagIndex: number): void;
   onCancelNavigation?(): void;
   onDrawerToggle?(open: boolean): void;
   onTogglePerf?(): boolean;

@@ -340,7 +340,8 @@ export interface AppActions {
   getFootCounterAim: () => FootCounterAim;
   applyLocalPoliceDrag: (dt: number, shoveX: number) => boolean;
   applyLocalWandHit: (knockX?: number) => ReturnType<PlayerPhysics['applyWandHit']>;
-  stashCurrentHeldItem: () => void;
+  stashCurrentHeldItem: (heldIndex?: number) => void;
+  equipBagItem: (bagIndex: number) => Promise<boolean>;
   fireBagItem: (bagIndex: number) => void;
   useLocalHeldItem: (slotIndex?: number) => boolean;
   findFootMeleeTarget: (weapon: WeaponType, includeProtected?: boolean) => RiderRenderState | null;

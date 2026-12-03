@@ -2725,3 +2725,25 @@ html[data-layout-tier='mobile-landscape'] .vm-radial-wheel-lock-icon {
   height: 10px;
 }
 
+/* Live HUD Quick-Bag Bar on touch/mobile tiers: tucked cleanly top-left away from joysticks */
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-quick-bag-wrap {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 34px);
+  left: max(var(--vm-edge-gap), var(--vm-safe-left));
+  right: auto;
+  bottom: auto;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']):not([data-mode='on-foot'])[data-has-items='true'] .vm-quick-bag-wrap {
+  top: calc(max(var(--vm-edge-gap), var(--vm-safe-top)) + var(--vm-top-bar-h) + 64px);
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-quick-bag-toggle .vm-btn-key-tag {
+  display: none;
+}
+
+:is(html[data-pointer='coarse'], html[data-layout-tier='mobile-portrait'], html[data-layout-tier='mobile-landscape']) .vm-quick-bag-grid {
+  justify-content: flex-start;
+}
+

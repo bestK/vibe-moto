@@ -2,6 +2,7 @@ import { getAvatarVersion, getRiderAvatarDataUrl } from '../game/PixelAvatars';
 import { getLapNumber, signedTrackDelta } from '../game/RoadMath';
 import type { BlockType } from '../game/VoxelWorld';
 import {
+  ITEM_BY_ID,
   type HeldItemSlot,
   type ItemType,
   MAX_HELD_ITEMS,
@@ -171,6 +172,12 @@ export class Hud {
   private readonly itemTrayEl: HTMLDivElement;
   private readonly itemSlots: ItemSlotRefs[] = [];
   private readonly bagStashBtnEl: HTMLButtonElement;
+  private readonly quickBagWrapEl: HTMLDivElement;
+  private readonly quickBagToggleEl: HTMLButtonElement;
+  private readonly quickBagCountEl: HTMLSpanElement;
+  private readonly quickBagTrayEl: HTMLDivElement;
+  private readonly quickBagHintEl: HTMLSpanElement;
+  private readonly quickBagGridEl: HTMLDivElement;
   private readonly weaponTabBtnEl: HTMLButtonElement;
   private readonly weaponChips: HTMLButtonElement[] = [];
   private readonly weaponCycleBtnEl: HTMLButtonElement;
@@ -194,6 +201,9 @@ export class Hud {
   private lastShieldSec = -1;
   private bagCapacity = 0;
   private savedItemCount = 0;
+  private savedItems: ItemType[] = [];
+  private lastSavedItemsKey = '';
+  private quickBagOpen = false;
   private lastHeldItemCount = 0;
   private lastStashBtnVisible = false;
 
@@ -893,6 +903,68 @@ export class Hud {
     this.weatherFxEl.className = 'vm-weather-fx';
     this.weatherFxEl.dataset.weather = this.currentWeather;
 
+    // -----------------------------------------------------------------------
+    // 5b. UNOBSTRUCTED LIVE HUD QUICK-BAG BAR (fire/equip while watching 3D view)
+    // -----------------------------------------------------------------------
+    this.quickBagWrapEl = document.createElement('div');
+    this.quickBagWrapEl.className = 'vm-quick-bag-wrap is-hidden';
+    this.quickBagWrapEl.dataset.hudPanel = 'quick-bag';
+
+    this.quickBagTrayEl = document.createElement('div');
+    this.quickBagTrayEl.className = 'vm-quick-bag-tray is-hidden';
+
+    const quickBagHead = document.createElement('div');
+    quickBagHead.className = 'vm-quick-bag-head';
+    this.quickBagHintEl = document.createElement('span');
+    this.quickBagHintEl.className = 'vm-quick-bag-hint';
+    const quickBagClose = document.createElement('button');
+    quickBagClose.type = 'button';
+    quickBagClose.className = 'vm-quick-bag-close';
+    quickBagClose.setAttribute('aria-label', 'Close quick bag');
+    quickBagClose.innerHTML = getPixelIconSvg('close', 'vm-icon-xs');
+    quickBagClose.addEventListener('click', (e: MouseEvent) => {
+      e.stopPropagation();
+      this.closeQuickBag();
+    });
+    quickBagHead.append(this.quickBagHintEl, quickBagClose);
+
+    this.quickBagGridEl = document.createElement('div');
+    this.quickBagGridEl.className = 'vm-quick-bag-grid';
+    this.quickBagTrayEl.append(quickBagHead, this.quickBagGridEl);
+
+    this.quickBagToggleEl = document.createElement('button');
+    this.quickBagToggleEl.type = 'button';
+    this.quickBagToggleEl.className = 'vm-quick-bag-toggle';
+    this.quickBagToggleEl.dataset.hudAction = 'toggle-quick-bag';
+    this.quickBagToggleEl.title = t('bagQuickBtnTitle');
+    this.quickBagToggleEl.setAttribute('aria-label', 'Toggle live HUD item bag (I)');
+    const qbIcon = document.createElement('span');
+    qbIcon.className = 'vm-btn-icon';
+    qbIcon.innerHTML = getPixelIconSvg('bag', 'vm-icon-sm');
+    this.quickBagCountEl = document.createElement('span');
+    this.quickBagCountEl.className = 'vm-quick-bag-count';
+    this.quickBagCountEl.textContent = '0';
+    const qbKey = document.createElement('span');
+    qbKey.className = 'vm-btn-key-tag';
+    qbKey.textContent = 'I';
+    this.quickBagToggleEl.append(qbIcon, this.quickBagCountEl, qbKey);
+    this.quickBagToggleEl.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
+    this.quickBagToggleEl.addEventListener('click', (e: MouseEvent) => {
+      e.stopPropagation();
+      this.toggleQuickBag();
+      this.quickBagToggleEl.blur();
+    });
+    this.quickBagTrayEl.addEventListener('pointerdown', (e: PointerEvent) => e.stopPropagation());
+    this.quickBagWrapEl.append(this.quickBagTrayEl, this.quickBagToggleEl);
+
+    document.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (!this.quickBagOpen) return;
+      const target = e.target as Node | null;
+      if (target && !this.quickBagWrapEl.contains(target)) {
+        this.closeQuickBag();
+      }
+    });
+
     this.root.append(
       this.weatherFxEl,
       this.touchControls.tapFlashLeftEl,
@@ -902,6 +974,7 @@ export class Hud {
       this.toastBroadcast.scopeLayerEl,
       topRight,
       bottomRight,
+      this.quickBagWrapEl,
       this.toastBroadcast.keycapsEl,
       this.touchControls.layerEl,
       this.buildDock.crosshairEl,
@@ -1285,7 +1358,8 @@ export class Hud {
     coins: number,
     shieldRemainingSec: number,
     bagCapacity: number,
-    savedItemCount: number
+    savedItemCount: number,
+    savedItems?: readonly ItemType[]
   ): void {
     const safeCoins = Math.max(0, Math.floor(Number.isFinite(coins) ? coins : 0));
     if (safeCoins !== this.lastCoins) {
@@ -1314,6 +1388,89 @@ export class Hud {
       this.savedItemCount = safeSaved;
       this.utilityDrawer.setBagBadge(safeSaved, safeCap);
       this.syncBagStashBtn();
+    }
+
+    if (savedItems !== undefined) {
+      const key = `${getLang()}:${savedItems.join(',')}`;
+      if (key !== this.lastSavedItemsKey) {
+        this.lastSavedItemsKey = key;
+        this.savedItems = [...savedItems];
+        this.renderQuickBag();
+      }
+    }
+  }
+
+  isQuickBagOpen(): boolean {
+    return this.quickBagOpen;
+  }
+
+  closeQuickBag(): void {
+    if (!this.quickBagOpen) return;
+    this.quickBagOpen = false;
+    this.quickBagTrayEl.classList.add('is-hidden');
+    this.quickBagToggleEl.classList.remove('is-open');
+  }
+
+  toggleQuickBag(): boolean {
+    if (this.savedItems.length === 0) {
+      this.closeQuickBag();
+      return false;
+    }
+    this.quickBagOpen = !this.quickBagOpen;
+    this.quickBagTrayEl.classList.toggle('is-hidden', !this.quickBagOpen);
+    this.quickBagToggleEl.classList.toggle('is-open', this.quickBagOpen);
+    if (this.quickBagOpen) {
+      this.renderQuickBag();
+    }
+    return this.quickBagOpen;
+  }
+
+  private renderQuickBag(): void {
+    const count = this.savedItems.length;
+    this.quickBagCountEl.textContent = String(count);
+    this.quickBagToggleEl.title = t('bagQuickBtnTitle');
+    this.quickBagWrapEl.classList.toggle('is-hidden', count === 0);
+    if (count === 0) {
+      this.closeQuickBag();
+      this.quickBagGridEl.textContent = '';
+      return;
+    }
+
+    const isTouch = document.documentElement.dataset.pointer === 'coarse';
+    this.quickBagHintEl.textContent = t(isTouch ? 'bagQuickHintTouch' : 'bagQuickHint');
+    this.quickBagGridEl.textContent = '';
+    for (let i = 0; i < count; i++) {
+      const itemType = this.savedItems[i];
+      const spec = ITEM_BY_ID[itemType];
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'vm-quick-bag-chip';
+      chip.style.borderColor = spec.color;
+      const label = itemName(itemType);
+      chip.title = isTouch ? label : `${label} (${t('bagQuickHint')})`;
+
+      const iconEl = document.createElement('span');
+      iconEl.className = 'vm-btn-icon';
+      iconEl.innerHTML = getPixelIconSvg(ITEM_ICON_MAP[itemType], 'vm-icon-sm');
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'vm-quick-bag-name';
+      nameEl.textContent = label;
+
+      chip.append(iconEl, nameEl);
+      const bagIndex = i;
+      chip.addEventListener('click', (e: MouseEvent) => {
+        e.stopPropagation();
+        this.closeQuickBag();
+        this.callbacks.onFireBagItem?.(bagIndex);
+      });
+      chip.addEventListener('contextmenu', (e: MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeQuickBag();
+        this.callbacks.onEquipBagItem?.(bagIndex);
+      });
+      this.quickBagGridEl.appendChild(chip);
     }
   }
 
@@ -1413,6 +1570,8 @@ export class Hud {
     this.toastBroadcast.applyLocale();
     this.avatarPopover.applyLocale();
     this.buildDock.applyLocale(this.lastWeapon);
+    this.lastSavedItemsKey = '';
+    this.renderQuickBag();
 
     for (let i = 0; i < WEAPONS.length; i++) {
       const wName = weaponName(WEAPONS[i].id);

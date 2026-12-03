@@ -11,7 +11,7 @@ import {
   type GarageState,
 } from '../game/GarageSystem';
 import { getBlockSwatchUrl, type BlockType } from '../game/VoxelWorld';
-import { getLang, itemName, weaponName } from '../i18n';
+import { getLang, itemName, t, weaponName } from '../i18n';
 import {
   BLOCK_CATALOG,
   createDefaultEconomyState,
@@ -64,7 +64,7 @@ export interface EconomyModalCallbacks {
   onBuyOrEquipWeapon?(weaponId: WeaponType): Promise<void> | void;
   onClaimBuildingIncome?(): Promise<void> | void;
   onStashHeldItem?(heldIndex: number, item: ItemType): Promise<void> | void;
-  onUseBagItem?(bagIndex: number, item: ItemType): Promise<void> | void;
+  onUseBagItem?(bagIndex: number, item: ItemType): Promise<boolean | void> | boolean | void;
   onSetBlueprintCornerA?(): void;
   onSetBlueprintCornerB?(): void;
   onClearBlueprintSelection?(): void;
@@ -1235,7 +1235,8 @@ export class EconomyModal {
     savedTitle.style.fontSize = '11px';
     savedTitle.style.fontWeight = '700';
     savedTitle.style.color = 'var(--vm-green)';
-    savedTitle.textContent = '已永久保存的道具（点击立即释放）';
+    savedTitle.textContent =
+      '已永久保存的道具（取出到主画面道具栏按 R 释放，或在游戏内按 I 悬浮直放）';
     this.bodyEl.appendChild(savedTitle);
 
     if (this.state.savedItems.length === 0) {
@@ -1247,6 +1248,7 @@ export class EconomyModal {
           : '道具袋为空，拾取赛道道具后即可存入';
       this.bodyEl.appendChild(empty);
     } else {
+      const heldFull = this.heldItems.length >= 3;
       const grid = document.createElement('div');
       grid.className = 'vm-eco-grid';
       grid.style.display = 'grid';
@@ -1279,8 +1281,8 @@ export class EconomyModal {
         useBtn.type = 'button';
         useBtn.className = 'vm-home-btn vm-home-btn-primary';
         useBtn.style.height = '28px';
-        useBtn.disabled = this.busy;
-        useBtn.textContent = '立即使用';
+        useBtn.disabled = this.busy || heldFull;
+        useBtn.textContent = heldFull ? t('bagHeldFullBtn') : t('bagUseNow');
         useBtn.addEventListener('click', () => {
           void this.handleUseBagItem(idx, itemType);
         });
@@ -1648,8 +1650,8 @@ export class EconomyModal {
     this.busy = true;
     try {
       if (this.cb.onUseBagItem) {
-        await this.cb.onUseBagItem(bagIndex, item);
-        this.close();
+        const ok = await this.cb.onUseBagItem(bagIndex, item);
+        if (ok !== false) this.close();
       } else {
         const res = await this.serverClient.useBagItem(bagIndex);
         if (!res.ok) {
