@@ -15,6 +15,7 @@ interface BootStateSnapshot {
 declare global {
   interface Window {
     __VMOTO_BOOT_TIMER__?: number;
+    __VMOTO_CAST_TIMER__?: number;
     __VMOTO_BOOT__?: BootStateSnapshot;
   }
 }
@@ -213,8 +214,12 @@ class BootLoaderController {
     const doHide = () => {
       if (this.dismissed) return;
       this.dismissed = true;
-      if (typeof window !== 'undefined' && window.__VMOTO_BOOT__) {
-        window.__VMOTO_BOOT__.done = true;
+      if (typeof window !== 'undefined') {
+        if (window.__VMOTO_BOOT__) window.__VMOTO_BOOT__.done = true;
+        if (window.__VMOTO_CAST_TIMER__) {
+          window.clearInterval(window.__VMOTO_CAST_TIMER__);
+          window.__VMOTO_CAST_TIMER__ = undefined;
+        }
       }
       const root = this.getEl('vm-boot-loader');
       if (!root) return;

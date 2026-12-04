@@ -12,6 +12,7 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' fill='%2310131c'/%3E%3Crect x='3' y='2' width='10' height='2' fill='%23ef3e56'/%3E%3Crect x='2' y='4' width='12' height='7' fill='%23ef3e56'/%3E%3Crect x='6' y='2' width='4' height='4' fill='%23ffbe3b'/%3E%3Crect x='4' y='6' width='9' height='4' fill='%2338e2d4'/%3E%3Crect x='5' y='7' width='3' height='1' fill='%23ffffff'/%3E%3Crect x='3' y='11' width='10' height='3' fill='%231c202e'/%3E%3C/svg%3E"
     />
     <link rel="preload" as="image" href="./boot-bg.webp" fetchpriority="high" />
+    <link rel="preload" as="image" href="./boot-cast-atlas.webp" fetchpriority="high" />
     <style>
       #vm-boot-loader {
         position: fixed;
@@ -31,15 +32,20 @@
         opacity: 0;
         pointer-events: none;
       }
+      #vm-boot-loader.is-done .vm-cast-stage {
+        transform: translateX(-50%) scale(1.07);
+        opacity: 0;
+        transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease;
+      }
       .vm-boot-bg {
         position: absolute;
         inset: 0;
         width: 100%;
         height: 100%;
         object-fit: cover;
-        object-position: 42% 48%;
+        object-position: 34% 48%;
         transform: scale(1.04);
-        animation: vmBootKenBurns 7s ease-out forwards;
+        animation: vmBootKenBurns 8s ease-out forwards;
         user-select: none;
         pointer-events: none;
       }
@@ -49,13 +55,264 @@
         background:
           linear-gradient(
             to top,
-            rgba(6, 9, 15, 0.9) 0%,
-            rgba(6, 9, 15, 0.56) 22%,
-            rgba(6, 9, 15, 0.12) 44%,
-            rgba(6, 9, 15, 0) 64%
+            rgba(6, 9, 15, 0.94) 0%,
+            rgba(6, 9, 15, 0.64) 22%,
+            rgba(6, 9, 15, 0.16) 48%,
+            rgba(6, 9, 15, 0.06) 76%,
+            rgba(6, 9, 15, 0.32) 100%
           ),
-          radial-gradient(ellipse at 50% 42%, transparent 56%, rgba(4, 7, 12, 0.42) 100%);
+          radial-gradient(ellipse at 60% 56%, rgba(255, 190, 82, 0.16) 0%, transparent 52%),
+          radial-gradient(ellipse at 50% 42%, transparent 52%, rgba(4, 7, 12, 0.48) 100%);
         pointer-events: none;
+      }
+      /* === All-Star 14-Character Cast Group Photo Stage === */
+      .vm-cast-stage {
+        position: absolute;
+        left: 58%;
+        bottom: clamp(92px, 12.5vh, 132px);
+        transform: translateX(-50%);
+        width: min(76vw, 940px);
+        height: clamp(235px, 45vh, 390px);
+        z-index: 2;
+        pointer-events: none;
+        user-select: none;
+      }
+      .vm-cast-flare {
+        position: absolute;
+        left: 6%;
+        right: 6%;
+        bottom: 16%;
+        height: 44%;
+        border-radius: 50%;
+        background: radial-gradient(
+          ellipse at 50% 55%,
+          rgba(255, 190, 59, 0.34) 0%,
+          rgba(239, 62, 86, 0.18) 38%,
+          rgba(56, 226, 212, 0.12) 64%,
+          transparent 82%
+        );
+        filter: blur(22px);
+        animation: vmCastFlarePulse 2.8s ease-in-out infinite;
+      }
+      .vm-cast-speedlines {
+        position: absolute;
+        inset: 4% -6% 12% -6%;
+        overflow: hidden;
+        mask-image: radial-gradient(ellipse at 50% 56%, rgba(0, 0, 0, 0.9) 18%, transparent 74%);
+        -webkit-mask-image: radial-gradient(ellipse at 50% 56%, rgba(0, 0, 0, 0.9) 18%, transparent 74%);
+      }
+      .vm-cast-speedlines::before,
+      .vm-cast-speedlines::after {
+        content: "";
+        position: absolute;
+        inset: -20% -30%;
+        background: repeating-linear-gradient(
+          -14deg,
+          transparent 0px,
+          transparent 26px,
+          rgba(255, 214, 102, 0.09) 26px,
+          rgba(255, 214, 102, 0.09) 28px,
+          transparent 28px,
+          transparent 62px,
+          rgba(56, 226, 212, 0.08) 62px,
+          rgba(56, 226, 212, 0.08) 64px
+        );
+        animation: vmCastSpeedSweep 3.2s linear infinite;
+      }
+      .vm-cast-speedlines::after {
+        background: linear-gradient(
+          105deg,
+          transparent 34%,
+          rgba(255, 240, 190, 0.22) 48%,
+          rgba(56, 226, 212, 0.18) 52%,
+          transparent 64%
+        );
+        animation: vmCastLightSweep 3.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      .vm-cast-floor {
+        position: absolute;
+        left: 3%;
+        right: 3%;
+        bottom: -6px;
+        height: 28px;
+        border-radius: 50%;
+        background: radial-gradient(
+          ellipse at 50% 50%,
+          rgba(4, 7, 14, 0.86) 0%,
+          rgba(4, 7, 14, 0.56) 52%,
+          transparent 78%
+        );
+      }
+      .vm-cast-floor::after {
+        content: "";
+        position: absolute;
+        left: 14%;
+        right: 14%;
+        bottom: 6px;
+        height: 2px;
+        border-radius: 999px;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          rgba(56, 226, 212, 0.72) 22%,
+          rgba(255, 209, 102, 0.92) 50%,
+          rgba(239, 62, 86, 0.72) 78%,
+          transparent 100%
+        );
+        box-shadow: 0 0 14px rgba(255, 190, 59, 0.65);
+      }
+      .vm-cast-member {
+        position: absolute;
+        left: var(--x);
+        bottom: var(--y, 0px);
+        height: var(--h, clamp(175px, 32vh, 286px));
+        aspect-ratio: 2 / 3;
+        z-index: var(--z, 10);
+        transform-origin: 50% 94%;
+        transform: translateX(-50%);
+        opacity: 0;
+        animation: vmCastSlamIn 0.62s cubic-bezier(0.18, 1.26, 0.34, 1) var(--delay, 0s) forwards;
+        will-change: transform, opacity;
+      }
+      .vm-cast-sprite {
+        width: 100%;
+        height: 100%;
+        background-image: url('./boot-cast-atlas.webp');
+        background-repeat: no-repeat;
+        background-size: 700% 200%;
+        background-position: var(--bx) var(--by);
+        transform-origin: 50% 94%;
+        filter: drop-shadow(0 12px 14px rgba(3, 6, 14, 0.72)) brightness(var(--dim, 1));
+        transition: transform 0.28s cubic-bezier(0.22, 1.32, 0.36, 1), filter 0.28s ease;
+        animation: vmCastBob var(--bob-dur, 2.6s) ease-in-out var(--bob-delay, 0s) infinite;
+        will-change: transform, filter;
+      }
+      .vm-cast-member.is-back .vm-cast-sprite {
+        --dim: 0.90;
+      }
+      .vm-cast-member.is-mid .vm-cast-sprite {
+        --dim: 0.96;
+      }
+      .vm-cast-member.is-spotlight {
+        z-index: calc(var(--z, 10) + 4);
+      }
+      .vm-cast-member.is-spotlight .vm-cast-sprite {
+        transform: translateY(-9px) scale(1.07);
+        filter:
+          drop-shadow(0 0 20px var(--accent, #ffd166))
+          drop-shadow(0 14px 16px rgba(3, 6, 14, 0.85))
+          brightness(1.14)
+          saturate(1.10);
+      }
+      .vm-cast-banner {
+        position: absolute;
+        top: max(18px, calc(env(safe-area-inset-top) + 12px));
+        right: clamp(18px, 3.6vw, 48px);
+        z-index: 3;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 8px;
+        pointer-events: none;
+      }
+      .vm-cast-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 7px 14px 7px 11px;
+        border-radius: 999px;
+        background: rgba(11, 16, 28, 0.68);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+      }
+      .vm-cast-pill-bar {
+        width: 4px;
+        height: 22px;
+        border-radius: 2px;
+        background: var(--pill-accent, #ffd166);
+        box-shadow: 0 0 12px var(--pill-accent, #ffd166);
+        transform: skewX(-12deg);
+        transition: background 0.25s ease, box-shadow 0.25s ease;
+      }
+      .vm-cast-pill-text {
+        display: flex;
+        flex-direction: column;
+        line-height: 1.15;
+      }
+      .vm-cast-pill-kicker {
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: rgba(255, 220, 150, 0.82);
+      }
+      .vm-cast-pill-name {
+        margin-top: 2px;
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+        color: #ffffff;
+        white-space: nowrap;
+      }
+      .vm-cast-dots {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 0 4px;
+      }
+      .vm-cast-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.24);
+        transition: width 0.24s ease, background 0.24s ease, box-shadow 0.24s ease;
+      }
+      .vm-cast-dot.is-active {
+        width: 16px;
+        background: var(--pill-accent, #ffd166);
+        box-shadow: 0 0 10px var(--pill-accent, #ffd166);
+      }
+      @keyframes vmCastSlamIn {
+        0% {
+          opacity: 0;
+          transform: translateX(-50%) translateY(38px) scale(0.76);
+        }
+        62% {
+          opacity: 1;
+          transform: translateX(-50%) translateY(-6px) scale(1.04);
+        }
+        82% {
+          opacity: 1;
+          transform: translateX(-50%) translateY(2px) scale(0.985);
+        }
+        100% {
+          opacity: 1;
+          transform: translateX(-50%) translateY(0) scale(1);
+        }
+      }
+      @keyframes vmCastBob {
+        0%, 100% {
+          transform: translateY(0px) rotate(var(--tilt-a, -0.8deg));
+        }
+        50% {
+          transform: translateY(-6px) rotate(var(--tilt-b, 0.8deg));
+        }
+      }
+      @keyframes vmCastFlarePulse {
+        0%, 100% { opacity: 0.72; transform: scale(0.98); }
+        50% { opacity: 1; transform: scale(1.05); }
+      }
+      @keyframes vmCastSpeedSweep {
+        from { transform: translateX(-64px); }
+        to { transform: translateX(64px); }
+      }
+      @keyframes vmCastLightSweep {
+        0% { transform: translateX(-115%); opacity: 0; }
+        25% { opacity: 0.95; }
+        60% { opacity: 0.95; }
+        100% { transform: translateX(115%); opacity: 0; }
       }
       .vm-boot-hud {
         position: relative;
@@ -174,9 +431,35 @@
         from { transform: scale(1.05); }
         to { transform: scale(1); }
       }
-      @media (max-width: 640px) {
+      @media (max-width: 768px) {
         .vm-boot-bg {
           object-position: 31% 46%;
+        }
+        .vm-cast-stage {
+          left: 50%;
+          width: 98vw;
+          bottom: clamp(128px, 18vh, 170px);
+          height: clamp(200px, 38vh, 300px);
+        }
+        .vm-cast-member.is-front {
+          --h: clamp(138px, 27vh, 210px);
+        }
+        .vm-cast-member.is-mid {
+          --h: clamp(124px, 24vh, 188px);
+        }
+        .vm-cast-member.is-back {
+          --h: clamp(110px, 21vh, 168px);
+        }
+        .vm-cast-banner {
+          right: 14px;
+          top: max(12px, calc(env(safe-area-inset-top) + 8px));
+        }
+        .vm-cast-pill {
+          padding: 5px 11px 5px 9px;
+          gap: 8px;
+        }
+        .vm-cast-pill-name {
+          font-size: 11px;
         }
         .vm-boot-hud {
           flex-direction: column;
@@ -209,6 +492,21 @@
     <div id="vm-boot-loader" role="status" aria-live="polite" aria-label="Loading Vibe Moto">
       <img class="vm-boot-bg" src="./boot-bg.webp" alt="" decoding="async" fetchpriority="high" />
       <div class="vm-boot-scrim" aria-hidden="true"></div>
+      <div class="vm-cast-banner" aria-hidden="true">
+        <div class="vm-cast-pill" id="vm-cast-pill">
+          <span class="vm-cast-pill-bar"></span>
+          <div class="vm-cast-pill-text">
+            <span class="vm-cast-pill-kicker" id="vm-cast-kicker">ALL-STAR CREW · 14 HEROES</span>
+            <span class="vm-cast-pill-name" id="vm-cast-name">范德彪 · FAN DEBIAO</span>
+          </div>
+        </div>
+        <div class="vm-cast-dots" id="vm-cast-dots"></div>
+      </div>
+      <div class="vm-cast-stage" id="vm-cast-stage" aria-hidden="true">
+        <div class="vm-cast-flare"></div>
+        <div class="vm-cast-speedlines"></div>
+        <div class="vm-cast-floor"></div>
+      </div>
       <div class="vm-boot-hud">
         <div class="vm-boot-brand">
           <div class="vm-boot-slash" aria-hidden="true"></div>
@@ -240,6 +538,109 @@
           if (sub) sub.textContent = 'HIGHWAY BRAWLER · OPEN WORLD';
           if (st) st.textContent = 'Loading game engine...';
         }
+        // Populate animated 14-character all-star group photo stage
+        (function initBootCastStage() {
+          var stage = document.getElementById('vm-cast-stage');
+          var dotsWrap = document.getElementById('vm-cast-dots');
+          var pill = document.getElementById('vm-cast-pill');
+          var nameEl = document.getElementById('vm-cast-name');
+          var kickerEl = document.getElementById('vm-cast-kicker');
+          if (!stage) return;
+          if (kickerEl) {
+            kickerEl.textContent = lang === 'en' ? 'ALL-STAR CREW · 14 HEROES' : '全明星车手集结 · 14 位角色';
+          }
+          // [id, rowClass, x%, yCss, hCss, z, delayS, zh, en, accent]
+          var roster = [
+            // Back row (5 tall/iconic characters framing the skyline in clean gaps)
+            [2,  'is-back',  7,  'clamp(44px, 7.6vh, 74px)',  'clamp(152px, 27.5vh, 248px)', 10, 0.36, '震惊橘猫', 'SHOCK CAT',   '#ff881a'],
+            [3,  'is-back',  28, 'clamp(52px, 8.8vh, 84px)',  'clamp(154px, 28vh, 252px)',   11, 0.32, '拉面头',   'NOODLE',      '#f7c931'],
+            [4,  'is-back',  46, 'clamp(64px, 10.6vh, 100px)','clamp(162px, 29.5vh, 266px)', 12, 0.28, '木头人',   'LOG',         '#d4843e'],
+            [7,  'is-back',  73, 'clamp(52px, 8.8vh, 84px)',  'clamp(156px, 28.5vh, 256px)', 11, 0.34, '外星猫',   'ALIEN CAT',   '#ffea00'],
+            [8,  'is-back',  92, 'clamp(44px, 7.6vh, 74px)',  'clamp(154px, 28vh, 252px)',   10, 0.40, '牛仔猫',   'COWBOY',      '#f59e0b'],
+            // Mid row (5 fan-favorites bridging depth)
+            [1,  'is-mid',   15, 'clamp(20px, 3.6vh, 36px)',  'clamp(172px, 31vh, 278px)',   20, 0.22, '滑稽',     'LAUGH',       '#ffe014'],
+            [5,  'is-mid',   34, 'clamp(24px, 4.0vh, 42px)',  'clamp(176px, 32vh, 284px)',   21, 0.18, '问号君',   'WHAT?',       '#38e2d4'],
+            [6,  'is-mid',   52, 'clamp(22px, 3.8vh, 38px)',  'clamp(172px, 31.5vh, 280px)', 22, 0.15, '奶娃',     'NAIWA',       '#facc15'],
+            [11, 'is-mid',   68, 'clamp(24px, 4.0vh, 42px)',  'clamp(176px, 32vh, 286px)',   21, 0.20, '马大帅',   'MA DASHUAI',  '#94a3b8'],
+            [12, 'is-mid',   86, 'clamp(20px, 3.6vh, 36px)',  'clamp(178px, 32.5vh, 288px)', 20, 0.24, '赛博猫耳', 'CYBER NEKO',  '#7cff6b'],
+            // Front hero row (4 foreground stars)
+            [0,  'is-front', 22, '0px',                       'clamp(196px, 35.5vh, 318px)', 31, 0.10, '企鹅',     'PENGUIN',     '#00a8ff'],
+            [9,  'is-front', 41, '0px',                       'clamp(198px, 36vh, 324px)',   33, 0.04, '豆包',     'DOUBAO',      '#37e1be'],
+            [10, 'is-front', 60, '0px',                       'clamp(202px, 36.5vh, 328px)', 34, 0.00, '范德彪',   'FAN DEBIAO',  '#eda72b'],
+            [13, 'is-front', 78, '0px',                       'clamp(196px, 35.5vh, 318px)', 32, 0.08, '酷飒女警', 'OFFICER',     '#38bdf8']
+          ];
+          var frag = document.createDocumentFragment();
+          var dotFrag = document.createDocumentFragment();
+          var memberEls = {};
+          var dotEls = [];
+          // Spotlight sweep order: center stars first, then full crew wave
+          var spotlightOrder = [10, 9, 13, 0, 12, 11, 6, 5, 1, 4, 3, 7, 2, 8];
+          var metaById = {};
+          for (var i = 0; i < roster.length; i++) {
+            var r = roster[i];
+            var id = r[0];
+            metaById[id] = r;
+            var col = id % 7;
+            var row = Math.floor(id / 7);
+            var bx = (col * 100 / 6).toFixed(4) + '%';
+            var by = (row * 100) + '%';
+            var el = document.createElement('div');
+            el.className = 'vm-cast-member ' + r[1];
+            el.style.setProperty('--x', r[2] + '%');
+            el.style.setProperty('--y', r[3]);
+            el.style.setProperty('--h', r[4]);
+            el.style.setProperty('--z', String(r[5]));
+            el.style.setProperty('--delay', r[6] + 's');
+            el.style.setProperty('--accent', r[9]);
+            var sp = document.createElement('div');
+            sp.className = 'vm-cast-sprite';
+            sp.style.setProperty('--bx', bx);
+            sp.style.setProperty('--by', by);
+            sp.style.setProperty('--bob-dur', (2.3 + (i % 5) * 0.24).toFixed(2) + 's');
+            sp.style.setProperty('--bob-delay', ((i * 0.19) % 2.1).toFixed(2) + 's');
+            sp.style.setProperty('--tilt-a', (i % 2 === 0 ? '-1.1deg' : '1.1deg'));
+            sp.style.setProperty('--tilt-b', (i % 2 === 0 ? '1.1deg' : '-1.1deg'));
+            el.appendChild(sp);
+            frag.appendChild(el);
+            memberEls[id] = el;
+          }
+          stage.appendChild(frag);
+          if (dotsWrap) {
+            for (var d = 0; d < spotlightOrder.length; d++) {
+              var dot = document.createElement('span');
+              dot.className = 'vm-cast-dot';
+              dotFrag.appendChild(dot);
+              dotEls.push(dot);
+            }
+            dotsWrap.appendChild(dotFrag);
+          }
+          var curIdx = 0;
+          function applySpotlight(orderIdx) {
+            var prevId = spotlightOrder[(orderIdx - 1 + spotlightOrder.length) % spotlightOrder.length];
+            var activeId = spotlightOrder[orderIdx];
+            if (memberEls[prevId]) memberEls[prevId].classList.remove('is-spotlight');
+            if (memberEls[activeId]) memberEls[activeId].classList.add('is-spotlight');
+            var m = metaById[activeId];
+            if (m && pill && nameEl) {
+              pill.style.setProperty('--pill-accent', m[9]);
+              if (dotsWrap) dotsWrap.style.setProperty('--pill-accent', m[9]);
+              nameEl.textContent = lang === 'en' ? (m[8] + ' · ' + m[7]) : (m[7] + ' · ' + m[8]);
+            }
+            for (var k = 0; k < dotEls.length; k++) {
+              dotEls[k].classList.toggle('is-active', k === orderIdx);
+            }
+          }
+          applySpotlight(0);
+          window.__VMOTO_CAST_TIMER__ = window.setInterval(function () {
+            if (window.__VMOTO_BOOT__ && window.__VMOTO_BOOT__.done) {
+              window.clearInterval(window.__VMOTO_CAST_TIMER__);
+              window.__VMOTO_CAST_TIMER__ = undefined;
+              return;
+            }
+            curIdx = (curIdx + 1) % spotlightOrder.length;
+            applySpotlight(curIdx);
+          }, 560);
+        })();
         var pct = 4;
         var fill = document.getElementById('vm-boot-bar-fill');
         var pctEl = document.getElementById('vm-boot-pct');
