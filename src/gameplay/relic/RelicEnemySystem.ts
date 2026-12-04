@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { createZeldaToonMaterial } from '../../game/ZeldaToon';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { convertMaterialToZeldaToon, createZeldaToonMaterial } from '../../game/ZeldaToon';
 import { SpatialHashGrid, type SpatialHashItem } from './SpatialHashGrid';
 
 export type EnemyArchetype = 'runner' | 'tank' | 'elite';
@@ -101,16 +103,37 @@ export interface RelicEnemyCallbacks {
   onVolatileExplode?: (enemy: RelicEnemy, radius: number, damage: number) => void;
 }
 
+interface SkinnedEnemyVisual {
+  root: THREE.Object3D;
+  materials: THREE.MeshStandardMaterial[];
+  mixer: THREE.AnimationMixer;
+  idleAction: THREE.AnimationAction | null;
+  runAction: THREE.AnimationAction | null;
+  attackAction: THREE.AnimationAction | null;
+  currentState: 'idle' | 'run' | 'attack';
+}
+
+interface EnemyGlbTemplate {
+  scene: THREE.Group;
+  idleClip: THREE.AnimationClip | null;
+  runClip: THREE.AnimationClip | null;
+  attackClip: THREE.AnimationClip | null;
+}
+
 interface PooledVisualRig {
   runnerGroup: THREE.Group;
+  runnerFallbackGroup: THREE.Group;
   runnerLeftArm: THREE.Object3D;
   runnerRightArm: THREE.Object3D;
   runnerLeftLeg: THREE.Object3D;
   runnerRightLeg: THREE.Object3D;
+  runnerGlb: SkinnedEnemyVisual | null;
   tankGroup: THREE.Group;
+  tankFallbackGroup: THREE.Group;
   tankLeftArm: THREE.Object3D;
   tankRightArm: THREE.Object3D;
   tankCore: THREE.Mesh;
+  tankGlb: SkinnedEnemyVisual | null;
   eliteGroup: THREE.Group;
   eliteRuneOrbit: THREE.Group;
   eliteAuraRing: THREE.Mesh;
@@ -170,6 +193,201 @@ const COLOR_HP_LOW = new THREE.Color(0xff3b5c);
 
 const _tmpVec = new THREE.Vector3();
 const _sepNeighbors: RelicEnemy[] = [];
+
+const ENEMY_GLB_FILES: Record<'runner' | 'tank', string> = {
+  runner: 'enemy_goblin.glb',
+  tank: 'enemy_golem.glb',
+};
+
+const _enemyGlbCache: Partial<Record<'runner' | 'tank', EnemyGlbTemplate>> = {};
+const _enemyGlbPromises: Partial<Record<'runner' | 'tank', Promise<EnemyGlbTemplate | null>>> = {};
+let _enemyGltfLoader: GLTFLoader | null = null;
+
+function resolveEnemyModelUrl(filename: string): string {
+  const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
+  return `${base.endsWith('/') ? base : `${base}/`}models/${filename}`;
+}
+
+function loadEnemyGlbTemplate(kind: 'runner' | 'tank'): Promise<EnemyGlbTemplate | null> {
+  if (_enemyGlbCache[kind]) return Promise.resolve(_enemyGlbCache[kind]!);
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+  const existing = _enemyGlbPromises[kind];
+  if (existing) return existing;
+
+  const loader = _enemyGltfLoader ?? (_enemyGltfLoader = new GLTFLoader());
+  const url = resolveEnemyModelUrl(ENEMY_GLB_FILES[kind]);
+  const promise = loader
+    .loadAsync(url)
+    .then((gltf) => {
+      const scene = gltf.scene;
+      scene.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
+        }
+      });
+      const findClip = (name: string): THREE.AnimationClip | null => {
+        const lower = name.toLowerCase();
+        return (
+          gltf.animations.find((c) => c.name.toLowerCase() === lower) ??
+          gltf.animations.find((c) => c.name.toLowerCase().startsWith(lower)) ??
+          null
+        );
+      };
+      const template: EnemyGlbTemplate = {
+        scene,
+        idleClip: findClip('Idle'),
+        runClip: findClip('Run'),
+        attackClip: findClip('Attack'),
+      };
+      _enemyGlbCache[kind] = template;
+      return template;
+    })
+    .catch((err) => {
+      console.warn(`[RelicEnemySystem] Optional GLB ${url} failed to load, keeping procedural fallback:`, err);
+      delete _enemyGlbPromises[kind];
+      return null;
+    });
+
+  _enemyGlbPromises[kind] = promise;
+  return promise;
+}
+
+function instantiateEnemyGlbVisual(
+  template: EnemyGlbTemplate,
+  disposables: Array<{ dispose(): void }>
+): SkinnedEnemyVisual {
+  const cloned = cloneSkinned(template.scene);
+  const materials: THREE.MeshStandardMaterial[] = [];
+
+  cloned.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+
+    const convertOne = (src: THREE.Material): THREE.MeshStandardMaterial => {
+      const srcStd = src as THREE.MeshStandardMaterial;
+      const mat = convertMaterialToZeldaToon(src, false, {
+        surfaceKind: 'fabric',
+        roughness: srcStd.roughnessMap ? 1.0 : 0.78,
+        metalness: srcStd.metalnessMap ? 1.0 : 0.12,
+        envMapIntensity: 0.45,
+        microDetailStrength: 0,
+      });
+      if (srcStd.map && !mat.map) mat.map = srcStd.map;
+      if (srcStd.normalMap && !mat.normalMap) {
+        mat.normalMap = srcStd.normalMap;
+        if (srcStd.normalScale) mat.normalScale.copy(srcStd.normalScale);
+      }
+      if (srcStd.roughnessMap && !mat.roughnessMap) mat.roughnessMap = srcStd.roughnessMap;
+      if (srcStd.metalnessMap && !mat.metalnessMap) mat.metalnessMap = srcStd.metalnessMap;
+      mat.color.setHex(0xffffff);
+      mat.emissive.setHex(0x000000);
+      mat.emissiveIntensity = 0;
+      disposables.push(mat);
+      materials.push(mat);
+      return mat;
+    };
+
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(convertOne);
+    } else if (mesh.material) {
+      mesh.material = convertOne(mesh.material);
+    }
+  });
+
+  const mixer = new THREE.AnimationMixer(cloned);
+  const idleAction = template.idleClip ? mixer.clipAction(template.idleClip) : null;
+  const runAction = template.runClip ? mixer.clipAction(template.runClip) : null;
+  const attackAction = template.attackClip ? mixer.clipAction(template.attackClip) : null;
+  if (attackAction) {
+    attackAction.setLoop(THREE.LoopOnce, 1);
+    attackAction.clampWhenFinished = false;
+  }
+  if (runAction) {
+    runAction.play();
+  } else if (idleAction) {
+    idleAction.play();
+  }
+
+  return {
+    root: cloned,
+    materials,
+    mixer,
+    idleAction,
+    runAction,
+    attackAction,
+    currentState: runAction ? 'run' : 'idle',
+  };
+}
+
+function setSkinnedEnemyAnimState(
+  visual: SkinnedEnemyVisual,
+  nextState: 'idle' | 'run' | 'attack',
+  timeScale = 1
+): void {
+  if (nextState === 'attack') {
+    if (visual.attackAction) {
+      if (visual.currentState !== 'attack') {
+        visual.idleAction?.fadeOut(0.08);
+        visual.runAction?.fadeOut(0.08);
+        visual.attackAction.reset().setEffectiveTimeScale(timeScale).setEffectiveWeight(1).fadeIn(0.06).play();
+        visual.currentState = 'attack';
+      } else {
+        visual.attackAction.setEffectiveTimeScale(timeScale);
+      }
+    }
+    return;
+  }
+
+  if (nextState === 'run') {
+    if (visual.runAction) {
+      visual.runAction.setEffectiveTimeScale(timeScale);
+      if (visual.currentState !== 'run') {
+        visual.idleAction?.fadeOut(0.12);
+        visual.attackAction?.fadeOut(0.12);
+        visual.runAction.reset().setEffectiveWeight(1).fadeIn(0.12).play();
+        visual.currentState = 'run';
+      }
+    }
+    return;
+  }
+
+  if (visual.idleAction) {
+    visual.idleAction.setEffectiveTimeScale(timeScale);
+    if (visual.currentState !== 'idle') {
+      visual.runAction?.fadeOut(0.14);
+      visual.attackAction?.fadeOut(0.14);
+      visual.idleAction.reset().setEffectiveWeight(1).fadeIn(0.14).play();
+      visual.currentState = 'idle';
+    }
+  }
+}
+
+function syncSkinnedEnemyMaterialVisuals(
+  visual: SkinnedEnemyVisual | null,
+  isFrosted: boolean,
+  emissiveColor: THREE.Color,
+  emissiveIntensity: number
+): void {
+  if (!visual) return;
+  for (let i = 0; i < visual.materials.length; i++) {
+    const mat = visual.materials[i];
+    if (isFrosted) {
+      mat.color.setHex(0xffffff).lerp(COLOR_FROST, 0.54);
+    } else {
+      mat.color.setHex(0xffffff);
+    }
+    mat.emissive.copy(emissiveColor);
+    mat.emissiveIntensity = emissiveIntensity;
+  }
+}
 
 interface SharedAssets {
   // Geometries
@@ -358,6 +576,7 @@ export class RelicEnemySystem {
   private readonly activeList: RelicEnemy[] = [];
   private readonly perSlotDisposables: Array<{ dispose(): void }> = [];
   private readonly rootContainer: THREE.Group;
+  private disposed = false;
 
   constructor(scene: THREE.Scene, callbacks: RelicEnemyCallbacks = {}) {
     this.scene = scene;
@@ -374,6 +593,30 @@ export class RelicEnemySystem {
       this.pool.push(enemy);
       this.rootContainer.add(enemy.root);
     }
+
+    // Asynchronously load rigged Goblin (runner) & Golem (tank) GLBs and hot-swap into pool slots
+    this.loadAndAttachEnemyGlb('runner');
+    this.loadAndAttachEnemyGlb('tank');
+  }
+
+  private loadAndAttachEnemyGlb(kind: 'runner' | 'tank'): void {
+    void loadEnemyGlbTemplate(kind).then((template) => {
+      if (!template || this.disposed) return;
+      for (let i = 0; i < this.pool.length; i++) {
+        const enemy = this.pool[i];
+        if (kind === 'runner' && !enemy.rig.runnerGlb) {
+          const visual = instantiateEnemyGlbVisual(template, this.perSlotDisposables);
+          enemy.rig.runnerGlb = visual;
+          enemy.rig.runnerGroup.add(visual.root);
+          enemy.rig.runnerFallbackGroup.visible = false;
+        } else if (kind === 'tank' && !enemy.rig.tankGlb) {
+          const visual = instantiateEnemyGlbVisual(template, this.perSlotDisposables);
+          enemy.rig.tankGlb = visual;
+          enemy.rig.tankGroup.add(visual.root);
+          enemy.rig.tankFallbackGroup.visible = false;
+        }
+      }
+    });
   }
 
   private createPooledEnemy(id: number): RelicEnemy {
@@ -389,16 +632,17 @@ export class RelicEnemySystem {
     });
     this.perSlotDisposables.push(bodyMat);
 
-    // 1) Runner (Bokoblin-style horned sprinter)
+    // 1) Runner (Goblin GLB hot-swapped over procedural fallback)
     const runnerGroup = new THREE.Group();
+    const runnerFallbackGroup = new THREE.Group();
     const rTorso = new THREE.Mesh(this.shared.runnerTorsoGeo, bodyMat);
     rTorso.position.set(0, 0.92, 0.08);
     rTorso.rotation.x = 0.28;
-    runnerGroup.add(rTorso);
+    runnerFallbackGroup.add(rTorso);
 
     const rHead = new THREE.Mesh(this.shared.runnerHeadGeo, bodyMat);
     rHead.position.set(0, 1.48, 0.26);
-    runnerGroup.add(rHead);
+    runnerFallbackGroup.add(rHead);
 
     const rEarL = new THREE.Mesh(this.shared.runnerEarGeo, bodyMat);
     rEarL.position.set(-0.34, 1.56, 0.16);
@@ -406,18 +650,18 @@ export class RelicEnemySystem {
     const rEarR = new THREE.Mesh(this.shared.runnerEarGeo, bodyMat);
     rEarR.position.set(0.34, 1.56, 0.16);
     rEarR.rotation.set(-0.2, 0, -1.15);
-    runnerGroup.add(rEarL, rEarR);
+    runnerFallbackGroup.add(rEarL, rEarR);
 
     const rHorn = new THREE.Mesh(this.shared.runnerHornGeo, this.shared.boneMat);
     rHorn.position.set(0, 1.84, 0.34);
     rHorn.rotation.x = 0.35;
-    runnerGroup.add(rHorn);
+    runnerFallbackGroup.add(rHorn);
 
     const rEyeL = new THREE.Mesh(this.shared.runnerEyeGeo, this.shared.amberEyeMat);
     rEyeL.position.set(-0.14, 1.52, 0.56);
     const rEyeR = new THREE.Mesh(this.shared.runnerEyeGeo, this.shared.amberEyeMat);
     rEyeR.position.set(0.14, 1.52, 0.56);
-    runnerGroup.add(rEyeL, rEyeR);
+    runnerFallbackGroup.add(rEyeL, rEyeR);
 
     const runnerLeftArm = new THREE.Group();
     runnerLeftArm.position.set(-0.44, 1.16, 0.12);
@@ -435,7 +679,7 @@ export class RelicEnemySystem {
     rClub.position.set(0.05, -0.35, 0.5);
     rClub.rotation.x = Math.PI * 0.35;
     runnerRightArm.add(rArmRMesh, rClub);
-    runnerGroup.add(runnerLeftArm, runnerRightArm);
+    runnerFallbackGroup.add(runnerLeftArm, runnerRightArm);
 
     const runnerLeftLeg = new THREE.Group();
     runnerLeftLeg.position.set(-0.22, 0.52, 0);
@@ -448,35 +692,37 @@ export class RelicEnemySystem {
     const rLegRMesh = new THREE.Mesh(this.shared.runnerLimbGeo, bodyMat);
     rLegRMesh.position.y = -0.24;
     runnerRightLeg.add(rLegRMesh);
-    runnerGroup.add(runnerLeftLeg, runnerRightLeg);
+    runnerFallbackGroup.add(runnerLeftLeg, runnerRightLeg);
+    runnerGroup.add(runnerFallbackGroup);
     root.add(runnerGroup);
 
-    // 2) Tank (Armored stone-golem brute with glowing magma core)
+    // 2) Tank (Golem GLB hot-swapped over procedural fallback)
     const tankGroup = new THREE.Group();
+    const tankFallbackGroup = new THREE.Group();
     const tTorso = new THREE.Mesh(this.shared.tankTorsoGeo, bodyMat);
     tTorso.position.set(0, 1.55, 0);
     tTorso.scale.set(1.12, 1.05, 0.92);
-    tankGroup.add(tTorso);
+    tankFallbackGroup.add(tTorso);
 
     const tShoulderL = new THREE.Mesh(this.shared.tankShoulderGeo, this.shared.darkArmorMat);
     tShoulderL.position.set(-1.02, 2.08, 0);
     const tShoulderR = new THREE.Mesh(this.shared.tankShoulderGeo, this.shared.darkArmorMat);
     tShoulderR.position.set(1.02, 2.08, 0);
-    tankGroup.add(tShoulderL, tShoulderR);
+    tankFallbackGroup.add(tShoulderL, tShoulderR);
 
     const tHead = new THREE.Mesh(this.shared.tankHeadGeo, this.shared.darkArmorMat);
     tHead.position.set(0, 2.52, 0.25);
-    tankGroup.add(tHead);
+    tankFallbackGroup.add(tHead);
 
     const tEyeL = new THREE.Mesh(this.shared.runnerEyeGeo, this.shared.magmaCoreMat);
     tEyeL.position.set(-0.15, 2.54, 0.56);
     const tEyeR = new THREE.Mesh(this.shared.runnerEyeGeo, this.shared.magmaCoreMat);
     tEyeR.position.set(0.15, 2.54, 0.56);
-    tankGroup.add(tEyeL, tEyeR);
+    tankFallbackGroup.add(tEyeL, tEyeR);
 
     const tankCore = new THREE.Mesh(this.shared.tankCoreGeo, this.shared.magmaCoreMat);
     tankCore.position.set(0, 1.62, 0.8);
-    tankGroup.add(tankCore);
+    tankFallbackGroup.add(tankCore);
 
     const tankLeftArm = new THREE.Group();
     tankLeftArm.position.set(-1.12, 1.75, 0.08);
@@ -489,13 +735,14 @@ export class RelicEnemySystem {
     const tArmR = new THREE.Mesh(this.shared.tankArmGeo, bodyMat);
     tArmR.position.set(0, -0.52, 0.12);
     tankRightArm.add(tArmR);
-    tankGroup.add(tankLeftArm, tankRightArm);
+    tankFallbackGroup.add(tankLeftArm, tankRightArm);
 
     const tLegL = new THREE.Mesh(this.shared.tankLegGeo, this.shared.darkArmorMat);
     tLegL.position.set(-0.46, 0.44, 0);
     const tLegR = new THREE.Mesh(this.shared.tankLegGeo, this.shared.darkArmorMat);
     tLegR.position.set(0.46, 0.44, 0);
-    tankGroup.add(tLegL, tLegR);
+    tankFallbackGroup.add(tLegL, tLegR);
+    tankGroup.add(tankFallbackGroup);
     tankGroup.visible = false;
     root.add(tankGroup);
 
@@ -615,14 +862,18 @@ export class RelicEnemySystem {
       baseColor: new THREE.Color(0xd9483b),
       rig: {
         runnerGroup,
+        runnerFallbackGroup,
         runnerLeftArm,
         runnerRightArm,
         runnerLeftLeg,
         runnerRightLeg,
+        runnerGlb: null,
         tankGroup,
+        tankFallbackGroup,
         tankLeftArm,
         tankRightArm,
         tankCore,
+        tankGlb: null,
         eliteGroup,
         eliteRuneOrbit,
         eliteAuraRing,
@@ -718,6 +969,13 @@ export class RelicEnemySystem {
     slot.rig.runnerGroup.visible = archetype === 'runner';
     slot.rig.tankGroup.visible = archetype === 'tank';
     slot.rig.eliteGroup.visible = archetype === 'elite';
+    syncSkinnedEnemyMaterialVisuals(slot.rig.runnerGlb, false, COLOR_BLACK, 0);
+    syncSkinnedEnemyMaterialVisuals(slot.rig.tankGlb, false, COLOR_BLACK, 0);
+    if (archetype === 'runner' && slot.rig.runnerGlb) {
+      setSkinnedEnemyAnimState(slot.rig.runnerGlb, 'run', 1.15);
+    } else if (archetype === 'tank' && slot.rig.tankGlb) {
+      setSkinnedEnemyAnimState(slot.rig.tankGlb, 'run', 1.0);
+    }
 
     slot.rig.hpBarGroup.position.set(0, cfg.hpBarHeight, 0);
     slot.rig.hpBarGroup.visible = false;
@@ -877,6 +1135,8 @@ export class RelicEnemySystem {
         enemy.root.rotation.y += clampedDt * 8;
         enemy.bodyMat.emissive.copy(COLOR_WHITE);
         enemy.bodyMat.emissiveIntensity = progress * 1.4;
+        const activeGlb = enemy.archetype === 'runner' ? enemy.rig.runnerGlb : enemy.archetype === 'tank' ? enemy.rig.tankGlb : null;
+        syncSkinnedEnemyMaterialVisuals(activeGlb, false, COLOR_WHITE, progress * 1.4);
         if (enemy.deathTimer <= 0) {
           enemy.isDying = false;
           enemy.root.visible = false;
@@ -927,6 +1187,14 @@ export class RelicEnemySystem {
         enemy.bodyMat.emissive.copy(COLOR_BLACK);
         enemy.bodyMat.emissiveIntensity = 0;
       }
+      const activeGlbForMat =
+        enemy.archetype === 'runner' ? enemy.rig.runnerGlb : enemy.archetype === 'tank' ? enemy.rig.tankGlb : null;
+      syncSkinnedEnemyMaterialVisuals(
+        activeGlbForMat,
+        enemy.slowTimer > 0,
+        enemy.bodyMat.emissive,
+        enemy.bodyMat.emissiveIntensity
+      );
 
       // Target AI: prioritize living player within aggro range, else central Relic
       const dPlayerX = playerPos.x - enemy.position.x;
@@ -952,7 +1220,7 @@ export class RelicEnemySystem {
       } else if (enemy.attackTimer <= 0) {
         // Execute melee/cast strike
         enemy.attackTimer = enemy.attackCooldown;
-        enemy.lungeTimer = 0.24;
+        enemy.lungeTimer = enemy.archetype === 'tank' ? 0.65 : 0.52;
         if (targetingPlayer) {
           this.callbacks.onAttackPlayer?.(enemy.attackDamage, enemy);
         } else {
@@ -1015,25 +1283,52 @@ export class RelicEnemySystem {
         enemy.root.rotation.y = enemy.facingYaw;
       }
 
-      // Procedural archetype animations
+      // Skeletal GLB animations (or procedural fallback before GLB loads)
       const strideRate = enemy.archetype === 'runner' ? 11.5 : enemy.archetype === 'tank' ? 5.2 : 3.8;
       const isMoving = distToTarget > stopRange;
       enemy.animPhase += clampedDt * strideRate * enemy.slowFactor * (isMoving ? 1 : 0.35);
       const swing = Math.sin(enemy.animPhase);
-      const lunge = enemy.lungeTimer > 0 ? Math.sin((enemy.lungeTimer / 0.24) * Math.PI) : 0;
+      const lungeDur = enemy.archetype === 'tank' ? 0.65 : 0.52;
+      const lunge = enemy.lungeTimer > 0 ? Math.sin((enemy.lungeTimer / lungeDur) * Math.PI) : 0;
 
       if (enemy.archetype === 'runner') {
-        enemy.rig.runnerLeftLeg.rotation.x = swing * 0.72;
-        enemy.rig.runnerRightLeg.rotation.x = -swing * 0.72;
-        enemy.rig.runnerLeftArm.rotation.x = -swing * 0.65 - lunge * 1.1;
-        enemy.rig.runnerRightArm.rotation.x = swing * 0.65 - lunge * 1.45;
-        enemy.rig.runnerGroup.position.y = Math.abs(swing) * 0.14;
+        if (enemy.rig.runnerGlb) {
+          const speedScale = Math.max(0.55, (effSpeed / ENEMY_ARCHETYPES.runner.baseSpeed) * 1.25);
+          if (enemy.lungeTimer > 0) {
+            setSkinnedEnemyAnimState(enemy.rig.runnerGlb, 'attack', 1.45 * enemy.slowFactor);
+          } else if (isMoving) {
+            setSkinnedEnemyAnimState(enemy.rig.runnerGlb, 'run', speedScale);
+          } else {
+            setSkinnedEnemyAnimState(enemy.rig.runnerGlb, 'idle', 1.0);
+          }
+          enemy.rig.runnerGlb.mixer.update(clampedDt);
+          enemy.rig.runnerGroup.position.y = 0;
+        } else {
+          enemy.rig.runnerLeftLeg.rotation.x = swing * 0.72;
+          enemy.rig.runnerRightLeg.rotation.x = -swing * 0.72;
+          enemy.rig.runnerLeftArm.rotation.x = -swing * 0.65 - lunge * 1.1;
+          enemy.rig.runnerRightArm.rotation.x = swing * 0.65 - lunge * 1.45;
+          enemy.rig.runnerGroup.position.y = Math.abs(swing) * 0.14;
+        }
       } else if (enemy.archetype === 'tank') {
-        enemy.rig.tankLeftArm.rotation.x = -swing * 0.45 - lunge * 1.15;
-        enemy.rig.tankRightArm.rotation.x = swing * 0.45 - lunge * 1.15;
-        enemy.rig.tankGroup.position.y = Math.abs(swing) * 0.08;
-        enemy.rig.tankCore.rotation.y = elapsed * 2.4 + enemy.id;
-        enemy.rig.tankCore.scale.setScalar(0.95 + Math.sin(elapsed * 6 + enemy.id) * 0.14);
+        if (enemy.rig.tankGlb) {
+          const speedScale = Math.max(0.55, (effSpeed / ENEMY_ARCHETYPES.tank.baseSpeed) * 1.1);
+          if (enemy.lungeTimer > 0) {
+            setSkinnedEnemyAnimState(enemy.rig.tankGlb, 'attack', 1.4 * enemy.slowFactor);
+          } else if (isMoving) {
+            setSkinnedEnemyAnimState(enemy.rig.tankGlb, 'run', speedScale);
+          } else {
+            setSkinnedEnemyAnimState(enemy.rig.tankGlb, 'idle', 1.0);
+          }
+          enemy.rig.tankGlb.mixer.update(clampedDt);
+          enemy.rig.tankGroup.position.y = 0;
+        } else {
+          enemy.rig.tankLeftArm.rotation.x = -swing * 0.45 - lunge * 1.15;
+          enemy.rig.tankRightArm.rotation.x = swing * 0.45 - lunge * 1.15;
+          enemy.rig.tankGroup.position.y = Math.abs(swing) * 0.08;
+          enemy.rig.tankCore.rotation.y = elapsed * 2.4 + enemy.id;
+          enemy.rig.tankCore.scale.setScalar(0.95 + Math.sin(elapsed * 6 + enemy.id) * 0.14);
+        }
       } else {
         enemy.rig.eliteGroup.position.y = 0.24 + Math.sin(elapsed * 3.1 + enemy.id) * 0.16 + lunge * 0.25;
         enemy.rig.eliteRuneOrbit.rotation.y = elapsed * 2.2 + enemy.id;
@@ -1218,20 +1513,35 @@ export class RelicEnemySystem {
         enemy.bodyMat.emissive.copy(COLOR_BLACK);
         enemy.bodyMat.emissiveIntensity = 0;
       }
+      const clientGlb =
+        enemy.archetype === 'runner' ? enemy.rig.runnerGlb : enemy.archetype === 'tank' ? enemy.rig.tankGlb : null;
+      syncSkinnedEnemyMaterialVisuals(clientGlb, false, enemy.bodyMat.emissive, enemy.bodyMat.emissiveIntensity);
 
       const strideRate = enemy.archetype === 'runner' ? 11 : enemy.archetype === 'tank' ? 5 : 3.6;
       enemy.animPhase += clampedDt * strideRate;
       const swing = Math.sin(enemy.animPhase);
       if (enemy.archetype === 'runner') {
-        enemy.rig.runnerLeftLeg.rotation.x = swing * 0.72;
-        enemy.rig.runnerRightLeg.rotation.x = -swing * 0.72;
-        enemy.rig.runnerLeftArm.rotation.x = -swing * 0.65;
-        enemy.rig.runnerRightArm.rotation.x = swing * 0.65;
-        enemy.rig.runnerGroup.position.y = Math.abs(swing) * 0.14;
+        if (enemy.rig.runnerGlb) {
+          setSkinnedEnemyAnimState(enemy.rig.runnerGlb, 'run', 1.2);
+          enemy.rig.runnerGlb.mixer.update(clampedDt);
+          enemy.rig.runnerGroup.position.y = 0;
+        } else {
+          enemy.rig.runnerLeftLeg.rotation.x = swing * 0.72;
+          enemy.rig.runnerRightLeg.rotation.x = -swing * 0.72;
+          enemy.rig.runnerLeftArm.rotation.x = -swing * 0.65;
+          enemy.rig.runnerRightArm.rotation.x = swing * 0.65;
+          enemy.rig.runnerGroup.position.y = Math.abs(swing) * 0.14;
+        }
       } else if (enemy.archetype === 'tank') {
-        enemy.rig.tankLeftArm.rotation.x = -swing * 0.45;
-        enemy.rig.tankRightArm.rotation.x = swing * 0.45;
-        enemy.rig.tankCore.rotation.y = elapsed * 2.4 + enemy.id;
+        if (enemy.rig.tankGlb) {
+          setSkinnedEnemyAnimState(enemy.rig.tankGlb, 'run', 1.0);
+          enemy.rig.tankGlb.mixer.update(clampedDt);
+          enemy.rig.tankGroup.position.y = 0;
+        } else {
+          enemy.rig.tankLeftArm.rotation.x = -swing * 0.45;
+          enemy.rig.tankRightArm.rotation.x = swing * 0.45;
+          enemy.rig.tankCore.rotation.y = elapsed * 2.4 + enemy.id;
+        }
       } else {
         enemy.rig.eliteGroup.position.y = 0.24 + Math.sin(elapsed * 3.1 + enemy.id) * 0.16;
         enemy.rig.eliteRuneOrbit.rotation.y = elapsed * 2.2 + enemy.id;
@@ -1261,7 +1571,12 @@ export class RelicEnemySystem {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.clearAll();
+    for (let i = 0; i < this.pool.length; i++) {
+      this.pool[i].rig.runnerGlb?.mixer.stopAllAction();
+      this.pool[i].rig.tankGlb?.mixer.stopAllAction();
+    }
     this.rootContainer.parent?.remove(this.rootContainer);
     for (let i = 0; i < this.perSlotDisposables.length; i++) {
       this.perSlotDisposables[i].dispose();
