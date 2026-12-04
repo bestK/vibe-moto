@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { combatImpactTier } from '../game/CombatFeel';
+import {
+  RELIC_ARENA_PLAYER_SPAWN,
+  clampToRelicArenaWalkable,
+  sampleRelicArenaFloorY,
+} from '../gameplay/relic/relicArenaHeightmap';
 import { computeGarageModifiers } from '../game/GarageSystem';
 import { getRiderWorldPos } from '../game/ItemSystem';
 import {
@@ -68,6 +73,112 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
   let relicLoading: Promise<RelicLastStandManager | null> | null = null;
   let relicStartPending = false;
   let relicJoinPending = false;
+  let relicDimensionActive = false;
+  let savedPreRelicReturn: {
+    wasOnFoot: boolean;
+    prevCameraMode: 0 | 1 | 2;
+    wx: number;
+    wy: number;
+    ws: number;
+    yaw: number;
+  } | null = null;
+
+  function exitRelicArenaDimension(): void {
+    if (!relicDimensionActive) return;
+    relicDimensionActive = false;
+    ctx.onFoot.setArenaFloorOverride(null);
+    ctx.world.setRelicArenaGroundOverride(null);
+    ctx.world.setRelicArenaSceneMode(false);
+
+    const ret = savedPreRelicReturn;
+    savedPreRelicReturn = null;
+    if (ret) {
+      if (ret.wasOnFoot) {
+        if (!ctx.onFoot.state.active) {
+          ctx.actions.toggleDismount();
+        }
+        ctx.onFoot.teleportTo(ret.wx, ret.ws, ctx.voxels);
+        ctx.onFoot.state.yaw = ret.yaw;
+        ctx.onFoot.setCameraMode(ret.prevCameraMode);
+        ctx.hud.setOnFootCameraMode(ctx.onFoot.state.cameraMode);
+      } else {
+        if (ctx.onFoot.state.active) {
+          ctx.actions.toggleDismount();
+        }
+        ctx.player.remountAt(ret.wx, ret.wy, ret.ws, ret.yaw);
+      }
+      ctx.world.recenterVfxAnchor(ret.wx, ret.wy, ret.ws);
+    }
+  }
+
+  function enterRelicArenaDimension(
+    relicWx: number,
+    relicWy: number,
+    relicWs: number,
+    spawnOffsetDx: number = RELIC_ARENA_PLAYER_SPAWN.dx,
+    spawnOffsetDz: number = RELIC_ARENA_PLAYER_SPAWN.dz
+  ): void {
+    if (!savedPreRelicReturn) {
+      const prePose = getLocalPoseForVfx();
+      savedPreRelicReturn = {
+        wasOnFoot: ctx.onFoot.state.active,
+        prevCameraMode: ctx.onFoot.state.cameraMode,
+        wx: prePose.wx,
+        wy: prePose.wy,
+        ws: prePose.ws,
+        yaw: prePose.yaw,
+      };
+    }
+
+    // Switch to on-foot third-person guardian stance on the floating ancient temple
+    if (!ctx.onFoot.state.active) {
+      ctx.player.clearWandEffects();
+      ctx.onFoot.clearWandEffects();
+      ctx.actions.toggleDismount();
+    }
+
+    // Bind exact baked 96x96 stone heightmap + cliff guardrails for both player and VFX/enemies
+    const clampTmp = { dx: 0, dz: 0 };
+    ctx.onFoot.setArenaFloorOverride({
+      sampleFloorY: (wx: number, ws: number) => {
+        const dx = wx - relicWx;
+        const dz = -signedTrackDelta(ws, relicWs);
+        const localY = sampleRelicArenaFloorY(dx, dz);
+        return relicWy + (localY ?? 0);
+      },
+      clampWalkable: (wx, ws, prevWx, prevWs, out) => {
+        const dx = wx - relicWx;
+        const dz = -signedTrackDelta(ws, relicWs);
+        const prevDx = prevWx - relicWx;
+        const prevDz = -signedTrackDelta(prevWs, relicWs);
+        const hitEdge = clampToRelicArenaWalkable(dx, dz, prevDx, prevDz, clampTmp);
+        out.wx = relicWx + clampTmp.dx;
+        out.ws = wrapTrackS(relicWs - clampTmp.dz);
+        return hitEdge;
+      },
+    });
+
+    // Anchor VFX coordinate space right at the Ancient Relic Altar center (0, 0, 0)
+    ctx.world.recenterVfxAnchor(relicWx, relicWy, relicWs);
+    ctx.world.setRelicArenaGroundOverride((vx: number, vz: number) => {
+      const localY = sampleRelicArenaFloorY(vx, vz);
+      return localY ?? 0;
+    });
+
+    // Place player on the upper temple plaza facing the 3 incoming stone bridges (+Z -> yaw = Math.PI)
+    const pWx = relicWx + spawnOffsetDx;
+    const pWs = wrapTrackS(relicWs - spawnOffsetDz);
+    ctx.onFoot.teleportTo(pWx, pWs, ctx.voxels);
+    ctx.onFoot.state.yaw = Math.PI;
+    ctx.onFoot.state.facingYaw = Math.PI;
+    ctx.onFoot.state.pitch = -0.14;
+    ctx.onFoot.setCameraMode(1);
+    ctx.hud.setOnFootCameraMode(1);
+
+    relicDimensionActive = true;
+    ctx.world.setRelicArenaSceneMode(true, 0);
+    ctx.world.triggerShake(0.24, 0.45);
+  }
 
   const IDLE_RELIC_POS = new THREE.Vector3();
   const EMPTY_HIT_REPORT: AbilityHitReport = {
@@ -329,6 +440,11 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
                 syncUpgradeModifiersToControllers(mods);
               },
               onAnnouncement(payload) {
+                if (/^multikill-/.test(payload.key)) {
+                  const text = payload.zh ? `${payload.main} · ${payload.zh}` : payload.main;
+                  ctx.vfxHud.showCombatNotice(text, payload.icon ?? 'ctl_skill_cast');
+                  return;
+                }
                 if (!/^(wave-clear|coop-clear|upgrade)-/.test(payload.key)) {
                   ctx.vfxHud.announce(payload);
                 }
@@ -337,8 +453,8 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
                 ctx.audio.playSkillSfx('relic_wave_clear');
                 ctx.vfxHud.showCombatNotice(
                   getLang() === 'zh'
-                    ? `第 ${wave} 波肃清 · +${coins} 金币`
-                    : `Wave ${wave} cleared · +${coins} coins`,
+                    ? `第 ${wave} 波已清空 · +${coins} 金币 · 可选强化`
+                    : `Wave ${wave} cleared · +${coins}G · Pick upgrade`,
                   'trophy'
                 );
                 ctx.world
@@ -423,6 +539,9 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
               },
               onStateChange(snapshot: RelicStateSnapshot) {
                 ctx.vfxHud.syncRelicState(snapshot);
+                if (snapshot.phase === 'idle' && relicDimensionActive) {
+                  exitRelicArenaDimension();
+                }
               },
               onCoopEmit(ev) {
                 ctx.mqtt.publishRelicEvent(ev);
@@ -820,23 +939,20 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
       return true;
     }
     ctx.actions.resetStreetPursuit();
+    ctx.actions.resetCombatFlow();
 
-    // Warp player smoothly right beside the shared Relic crystal (10m away facing it)
-    const spawnWx = inv.wx - 10;
-    const spawnWs = wrapTrackS(inv.ws);
-    const spawnWy = openWorldGroundY(spawnWx, spawnWs);
-    if (ctx.onFoot.state.active) {
-      ctx.onFoot.state.wx = spawnWx;
-      ctx.onFoot.state.wy = spawnWy;
-      ctx.onFoot.state.ws = spawnWs;
-      ctx.onFoot.state.vy = 0;
-      ctx.onFoot.state.yaw = -Math.PI * 0.5;
-    } else {
-      ctx.player.remountAt(spawnWx, spawnWy, spawnWs, -Math.PI * 0.5);
-    }
+    const relicWx = inv.wx;
+    const relicWs = wrapTrackS(inv.ws);
+    const relicWy = inv.wy;
 
-    // Anchor VFX floating-origin right on the shared Relic absolute world position
-    ctx.world.recenterVfxAnchor(inv.wx, inv.wy, spawnWs);
+    // Enter dedicated Floating Ancient Relic Arena dimension beside the host on the altar plaza
+    enterRelicArenaDimension(
+      relicWx,
+      relicWy,
+      relicWs,
+      RELIC_ARENA_PLAYER_SPAWN.dx + 2.4,
+      RELIC_ARENA_PLAYER_SPAWN.dz
+    );
     ctx.damageNumbers.clear();
     ctx.relicManager.joinCoop(
       inv.runId,
@@ -849,6 +965,11 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
       inv.relicHp,
       inv.relicMaxHp
     );
+    if (ctx.onFoot.state.active && !ctx.state.skillModeEnabled) {
+      ctx.state.skillModeEnabled = true;
+      ctx.vfxHud.setSkillModeEnabled(true);
+      ctx.hud.setBuildHotbarSkillFocus(true);
+    }
     if (ctx.onFoot.state.active && !ctx.state.skillModeEnabled) {
       ctx.state.skillModeEnabled = true;
       ctx.vfxHud.setSkillModeEnabled(true);
@@ -979,20 +1100,8 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
     const pose = getLocalPoseForVfx();
     const site = findOffRoadMeadowRelicSite(pose.wx, pose.ws);
 
-    if (ctx.onFoot.state.active) {
-      const curLat = Math.abs(ctx.onFoot.state.wx - roadX(ctx.onFoot.state.ws));
-      if (curLat < SHOULDER_HALF_WIDTH + 2.5) {
-        ctx.onFoot.teleportTo(site.playerWx, site.playerWs, ctx.voxels);
-      }
-      const dxToRelic = site.relicWx - ctx.onFoot.state.wx;
-      const dsToRelic = signedTrackDelta(site.relicWs, ctx.onFoot.state.ws);
-      ctx.onFoot.state.yaw = Math.atan2(-dxToRelic, dsToRelic);
-    } else {
-      ctx.player.remountAt(site.playerWx, site.playerWy, site.playerWs, site.playerYaw);
-    }
-
-    const activePose = getLocalPoseForVfx();
-    ctx.world.recenterVfxAnchor(activePose.wx, activePose.wy, activePose.ws);
+    // Switch into the dedicated Floating Ancient Relic Arena dimension with LOL Fog-of-War reveal!
+    enterRelicArenaDimension(site.relicWx, site.relicWy, site.relicWs);
     ctx.damageNumbers.clear();
 
     const relicAbs = {
@@ -1000,16 +1109,10 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
       wy: site.relicWy,
       ws: site.relicWs,
     };
-    const relicVfx = ctx.world.worldAbsToVfxLocal(
-      relicAbs.wx,
-      relicAbs.wy,
-      relicAbs.ws,
-      new THREE.Vector3()
-    );
 
     ctx.relicManager.start(
-      relicVfx.x,
-      relicVfx.z,
+      0,
+      0,
       (vx, vz) => ctx.world.getVfxGroundY(vx, vz),
       {
         hostId: ctx.mqtt.clientId,
@@ -1025,17 +1128,20 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
     if (!ctx.audio.playSkillSfx('relic_start')) {
       ctx.audio.playSpawnChime();
     }
-    const sideText = site.side > 0 ? '右侧草地空地' : '左侧草地空地';
-    ctx.hud.showToast(`遗迹水晶已召唤至路外${sideText} · 队友可协防 · L 退出`, 'cyan', 'temple');
+    ctx.hud.showToast('迷雾散开 · 已降临浮空古遗迹 · 守卫中央圣物 · L 退出', 'cyan', 'temple');
     ctx.actions.syncHudState();
   }
 
   function stopRelicMode(): void {
-    if (!ctx.relicManager.isActive()) return;
+    if (!ctx.relicManager.isActive()) {
+      exitRelicArenaDimension();
+      return;
+    }
     ctx.relicManager.stop();
+    exitRelicArenaDimension();
     ctx.vfxHud.closeModals();
     ctx.vfxHud.syncRelicState(ctx.relicManager.getSnapshot());
-    ctx.hud.showToast('已退出遗迹守卫模式', 'gold');
+    ctx.hud.showToast('已离开古遗迹，返回公路世界', 'gold');
     ctx.actions.syncHudState();
   }
 
@@ -1200,6 +1306,9 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
     },
     getRelicPosition(): THREE.Vector3 {
       return relicInstance ? relicInstance.getRelicPosition() : IDLE_RELIC_POS;
+    },
+    getFogRevealProgress(): number {
+      return relicInstance ? relicInstance.getFogRevealProgress() : 1;
     },
     start(
       x: number,
@@ -1466,13 +1575,15 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
           ctx.player.state.nitro = Math.min(100, ctx.player.state.nitro + 15);
           ctx.actions.awardRaceCoins('ko', 60);
           ctx.hud.showToast(`${spec?.zhName ?? '技能'} 击倒 ${target.name}!`, 'gold', 'skull');
+          const zh = getLang() === 'zh';
           ctx.vfxHud.announce({
             key: `skill-ko-${target.id}`,
-            eyebrow: spec?.enName.toUpperCase() ?? 'ABILITY KO',
-            main: `KO · ${target.name}`,
-            zh: `${spec?.zhName ?? '技能'} 瞬杀对手！`,
+            icon: 'skull',
+            eyebrow: zh ? (spec?.zhName ?? '技能') : (spec?.enName ?? 'Skill'),
+            main: zh ? `击倒 ${target.name}` : `KO · ${target.name}`,
+            zh: zh ? '+60 金币 · 氮气 +15%' : '+60G · +15% Nitro',
             tone: 'pvp',
-            duration: 1250,
+            duration: 1600,
             priority: 4,
           });
         }
@@ -1496,13 +1607,15 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
           ctx.player.state.kos += 1;
           ctx.player.state.nitro = Math.min(100, ctx.player.state.nitro + 15);
           ctx.actions.awardRaceCoins('ko', 60);
+          const zh = getLang() === 'zh';
           ctx.vfxHud.announce({
             key: `pvp-ko-${target.id}`,
-            eyebrow: 'PVP ELIMINATION',
-            main: `KO · ${target.name}`,
-            zh: `${spec?.zhName ?? '技能'} 击倒玩家 ${target.name}！`,
+            icon: 'skull',
+            eyebrow: zh ? `PvP · ${spec?.zhName ?? '技能'}` : `PvP · ${spec?.enName ?? 'Skill'}`,
+            main: zh ? `击倒玩家 ${target.name}` : `KO · ${target.name}`,
+            zh: zh ? '+60 金币 · 氮气 +15%' : '+60G · +15% Nitro',
             tone: 'pvp',
-            duration: 1500,
+            duration: 1800,
             priority: 5,
           });
         }
@@ -1603,11 +1716,9 @@ export function initVfxRelicCoordinator(ctx: GameContext): void {
         seenAtMs: performance.now(),
       };
       if (!ctx.relicManager.isActive() && ctx.state.dismissedCoopRunId !== ev.runId) {
-        ctx.vfxHud.showCoopInvite(
-          ctx.state.pendingCoopInvite.hostName,
-          ctx.state.pendingCoopInvite.wave,
-          ctx.state.pendingCoopInvite.coopCount
-        );
+        const inv = ctx.state.pendingCoopInvite;
+        const hpRatio = inv.relicMaxHp > 0 ? inv.relicHp / inv.relicMaxHp : 1;
+        ctx.vfxHud.showCoopInvite(inv.hostName, inv.wave, inv.coopCount, hpRatio);
       }
     }
 

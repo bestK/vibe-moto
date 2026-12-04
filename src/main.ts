@@ -440,6 +440,11 @@ ctx.systems.register({
     stepHpBefore = ctx.player.state.hp;
     stepCuesBefore = st.localDamageCueCount;
     ctx.actions.syncInputState();
+    if (ctx.relicManager.isActive()) {
+      // Isolated Floating Ancient Relic Arena dimension: pause highway traffic & AI bots
+      syncRiderLists(frameRemoteRiders);
+      return;
+    }
     const simOriginS = ctx.onFoot.state.active ? ctx.onFoot.state.ws : ctx.player.state.s;
 
     // Collect pedestrian & slow-rider hazards for highway car horns & caution braking
@@ -662,6 +667,7 @@ ctx.systems.register({
   name: 'sim-items-pursuit',
   order: 30,
   fixedUpdate(step) {
+    if (ctx.relicManager.isActive()) return;
     const dt = step.dt;
     ctx.items.update(
       dt,
@@ -794,6 +800,9 @@ ctx.systems.register({
       (vx, vz) => ctx.world.getVfxGroundY(vx, vz),
       _vfxCamTmp
     );
+    if (ctx.relicManager.isActive()) {
+      ctx.world.updateRelicArenaFog(ctx.relicManager.getFogRevealProgress());
+    }
 
     ctx.resourceNodes.update(dt, vfxPose.wx, vfxPose.ws);
     if (step.solo && stepHpBefore > 0 && ctx.player.state.hp <= 0) {

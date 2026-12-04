@@ -203,6 +203,17 @@ const BOT_PERSONALITY_ACCENTS: Record<BotPersonality, string> = {
   builder: '#ffbe3b',
 };
 
+const RELIC_ARENA_BG_COLOR = new THREE.Color('#070716');
+const RELIC_ARENA_FOG_COLOR = new THREE.Color('#120e28');
+const RELIC_ARENA_SUN_COLOR = new THREE.Color('#d8e6ff');
+const RELIC_ARENA_HEMI_SKY = new THREE.Color('#5b7be8');
+const RELIC_ARENA_HEMI_GROUND = new THREE.Color('#191230');
+const RELIC_ARENA_RIM_COLOR = new THREE.Color('#7c6cff');
+
+const RELIC_INTRO_HOLD_SEC = 1.95;
+const RELIC_INTRO_RETURN_SEC = 1.35;
+const RELIC_INTRO_TOTAL_SEC = RELIC_INTRO_HOLD_SEC + RELIC_INTRO_RETURN_SEC;
+
 export class WorldRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
@@ -210,6 +221,11 @@ export class WorldRenderer {
   readonly vfxWorldRoot: THREE.Group;
 
   // Modular rendering subsystems
+  private readonly openWorldRoot = new THREE.Group();
+  private relicArenaSceneActive = false;
+  private relicFogRevealProgress = 1;
+  private relicIntroCamActive = false;
+  private relicIntroCamElapsed = 0;
   private readonly cameraRig = new CameraRig();
   private readonly terrainRoad: TerrainRoadLayer;
   private readonly scenery: SceneryLayer;
@@ -330,6 +346,12 @@ export class WorldRenderer {
   private readonly _shadowL = new THREE.Vector3();
   private readonly _shadowR = new THREE.Vector3();
   private readonly _shadowU = new THREE.Vector3();
+  private readonly _introBasePos = new THREE.Vector3();
+  private readonly _introBaseQuat = new THREE.Quaternion();
+  private readonly _introCamPos = new THREE.Vector3();
+  private readonly _introLookPos = new THREE.Vector3();
+  private readonly _introCamQuat = new THREE.Quaternion();
+  private readonly _introLookMat = new THREE.Matrix4();
 
   get cameraMode(): CameraMode {
     return this.cameraRig.cameraMode;
@@ -416,8 +438,12 @@ export class WorldRenderer {
     this.zeldaSky = new ZeldaSkySystem();
     this.scene.add(this.zeldaSky.group);
 
+    this.openWorldRoot.name = 'OpenWorldSceneRoot';
+    this.scene.add(this.openWorldRoot);
+    const openWorldScene = this.openWorldRoot as unknown as THREE.Scene;
+
     this.zeldaGrass = new ZeldaGrassSystem();
-    this.scene.add(this.zeldaGrass.group);
+    this.openWorldRoot.add(this.zeldaGrass.group);
 
     // Physically balanced coastal outdoor lighting
     this.hemiLight = new THREE.HemisphereLight('#8cc5fa', '#3a4236', 0.56);
@@ -447,11 +473,11 @@ export class WorldRenderer {
     this.scene.add(this.rimLight);
     this.scene.add(this.rimLight.target);
 
-    // Initialize modular scene layers
-    this.terrainRoad = new TerrainRoadLayer(this.scene, this.renderer, this.smoothTerrainTint);
+    // Initialize modular scene layers inside openWorldRoot so Relic Arena can cleanly swap dimensions
+    this.terrainRoad = new TerrainRoadLayer(openWorldScene, this.renderer, this.smoothTerrainTint);
 
     this.voxelVisual = new VoxelWorldVisual();
-    this.scene.add(this.voxelVisual.group);
+    this.openWorldRoot.add(this.voxelVisual.group);
 
     const beaconGeo = new THREE.OctahedronGeometry(0.42, 0);
     this.bikeBeaconMesh = new THREE.Mesh(
@@ -459,11 +485,11 @@ export class WorldRenderer {
       new THREE.MeshBasicMaterial({ color: 0x00f5d4 })
     );
     this.bikeBeaconMesh.visible = false;
-    this.scene.add(this.bikeBeaconMesh);
+    this.openWorldRoot.add(this.bikeBeaconMesh);
 
-    this.worldOverlays = new WorldOverlayLayer(this.scene);
-    this.scenery = new SceneryLayer(this.scene, this.renderer);
-    this.trafficAnimals = new TrafficAnimalLayer(this.scene);
+    this.worldOverlays = new WorldOverlayLayer(openWorldScene);
+    this.scenery = new SceneryLayer(openWorldScene, this.renderer);
+    this.trafficAnimals = new TrafficAnimalLayer(openWorldScene);
 
     const initialVfxQuality: QualityLevel = tierToQualityLevel(initialTier);
     this.worldVfx = new WorldVfxLayer(
@@ -872,6 +898,54 @@ export class WorldRenderer {
     return this.worldVfx.getVfxGroundY(vx, vz);
   }
 
+  setRelicArenaGroundOverride(fn: ((vx: number, vz: number) => number) | null): void {
+    this.worldVfx.setRelicArenaGroundOverride(fn);
+  }
+
+  /**
+   * Switches between the open-world highway dimension and the dedicated Floating Ancient Relic Arena
+   * dimension, synchronizing scene visibility, mystic twilight atmosphere, and LOL Fog-of-War distance.
+   */
+  setRelicArenaSceneMode(active: boolean, fogRevealProgress = 0): void {
+    this.relicArenaSceneActive = active;
+    this.relicFogRevealProgress = active ? Math.max(0, Math.min(1, fogRevealProgress)) : 1;
+    this.openWorldRoot.visible = !active;
+
+    if (active) {
+      this.zeldaSky.group.visible = false;
+      this.skyDome.visible = false;
+      this.skyDomeBlend.visible = false;
+      this.scene.background = RELIC_ARENA_BG_COLOR;
+      this.sunLight.color.copy(RELIC_ARENA_SUN_COLOR);
+      this.sunLight.intensity = 1.65;
+      this.hemiLight.color.copy(RELIC_ARENA_HEMI_SKY);
+      this.hemiLight.groundColor.copy(RELIC_ARENA_HEMI_GROUND);
+      this.hemiLight.intensity = 0.98;
+      this.rimLight.color.copy(RELIC_ARENA_RIM_COLOR);
+      this.rimLight.intensity = 0.55;
+      this.relicIntroCamActive = true;
+      this.relicIntroCamElapsed = 0;
+      this.updateRelicArenaFog(this.relicFogRevealProgress);
+      this.renderer.shadowMap.needsUpdate = true;
+    } else {
+      this.relicIntroCamActive = false;
+      this.relicIntroCamElapsed = 0;
+      this.scene.background = null;
+      this.applyVisualStyle();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  updateRelicArenaFog(revealProgress: number): void {
+    if (!this.relicArenaSceneActive) return;
+    const p = Math.max(0, Math.min(1, revealProgress));
+    this.relicFogRevealProgress = p;
+    this.fog.color.copy(RELIC_ARENA_FOG_COLOR);
+    // Keep aerial reveal view crisp so the 3D volumetric mist & lightning front lead the atmosphere
+    this.fog.near = 18.0 + (72.0 - 18.0) * p;
+    this.fog.far = 68.0 + (235.0 - 68.0) * p;
+  }
+
   raycastVfxGround(
     ndcX: number,
     ndcY: number,
@@ -1254,99 +1328,104 @@ export class WorldRenderer {
     // Smooth biome + weather atmosphere blending
     const isHq = this.visualStyle === 'hq';
     const biome = getBiomeAt(originS);
-    const daylight = this.computeDaylightFactor(biome, weather);
+    const daylight = this.relicArenaSceneActive ? 0.45 : this.computeDaylightFactor(biome, weather);
     this.worldVfx.setDaylightFactor(daylight);
-    this.scenery.updateLampGlow(isHq, daylight, this.lastWeatherLampBoost, dt);
 
-    if (weather) {
-      this.applyWeatherAtmosphere(biome, weather, dt);
+    if (this.relicArenaSceneActive) {
+      this.updateRelicArenaFog(this.relicFogRevealProgress);
     } else {
-      const atmoRate = Math.min(1, dt * 1.8);
-      this.smoothFogColor.lerp(isHq ? BIOME_FOG_HQ[biome] : BIOME_FOG[biome], atmoRate);
-      this.fog.color.copy(this.smoothFogColor);
-      this.smoothTerrainTint.lerp(isHq ? BIOME_TERRAIN_HQ[biome] : BIOME_TERRAIN_TINT[biome], atmoRate);
-      this.terrainRoad.setTerrainTint(this.smoothTerrainTint);
-      if (isHq) {
-        const preset = biome === 3 ? HQ_NIGHT_ATMO : HQ_ATMO_PRESETS.clear;
-        this.sunLight.color.lerp(preset.sunColor, atmoRate);
-        this.sunLight.intensity += (preset.sunIntensity - this.sunLight.intensity) * atmoRate;
-        this.hemiLight.color.lerp(preset.hemiSky, atmoRate);
-        this.hemiLight.groundColor.lerp(preset.hemiGround, atmoRate);
-        this.hemiLight.intensity += (preset.hemiIntensity - this.hemiLight.intensity) * atmoRate;
-        this.rimLight.color.lerp(preset.rimColor, atmoRate);
-        this.rimLight.intensity += (preset.rimIntensity - this.rimLight.intensity) * atmoRate;
+      this.scenery.updateLampGlow(isHq, daylight, this.lastWeatherLampBoost, dt);
+
+      if (weather) {
+        this.applyWeatherAtmosphere(biome, weather, dt);
+      } else {
+        const atmoRate = Math.min(1, dt * 1.8);
+        this.smoothFogColor.lerp(isHq ? BIOME_FOG_HQ[biome] : BIOME_FOG[biome], atmoRate);
+        this.fog.color.copy(this.smoothFogColor);
+        this.smoothTerrainTint.lerp(isHq ? BIOME_TERRAIN_HQ[biome] : BIOME_TERRAIN_TINT[biome], atmoRate);
+        this.terrainRoad.setTerrainTint(this.smoothTerrainTint);
+        if (isHq) {
+          const preset = biome === 3 ? HQ_NIGHT_ATMO : HQ_ATMO_PRESETS.clear;
+          this.sunLight.color.lerp(preset.sunColor, atmoRate);
+          this.sunLight.intensity += (preset.sunIntensity - this.sunLight.intensity) * atmoRate;
+          this.hemiLight.color.lerp(preset.hemiSky, atmoRate);
+          this.hemiLight.groundColor.lerp(preset.hemiGround, atmoRate);
+          this.hemiLight.intensity += (preset.hemiIntensity - this.hemiLight.intensity) * atmoRate;
+          this.rimLight.color.lerp(preset.rimColor, atmoRate);
+          this.rimLight.intensity += (preset.rimIntensity - this.rimLight.intensity) * atmoRate;
+        }
       }
-    }
 
-    // 1. Infinite open-world terrain + sliding highway ribbons
-    this.terrainRoad.update(originS, originX, originY, this.qualityTier);
+      // 1. Infinite open-world terrain + sliding highway ribbons
+      this.terrainRoad.update(originS, originX, originY, this.qualityTier);
 
-    // 2. Roadside props + infinite wilderness props + landmarks + arcade city
-    this.scenery.update(
-      originS,
-      originX,
-      originY,
-      timeSec,
-      this.qualityTier,
-      this.lastWeatherLampBoost,
-      local,
-      onFoot
-    );
+      // 2. Roadside props + infinite wilderness props + landmarks + arcade city
+      this.scenery.update(
+        originS,
+        originX,
+        originY,
+        timeSec,
+        this.qualityTier,
+        this.lastWeatherLampBoost,
+        local,
+        onFoot
+      );
 
-    // 2b. Voxel world blocks & aim highlight (coarse 12m floating anchor)
-    if (voxels) {
-      if (
-        !Number.isFinite(this.voxelAnchorX) ||
-        !Number.isFinite(this.voxelAnchorS) ||
-        Math.abs(originX - this.voxelAnchorX) > 12 ||
-        Math.abs(originY - this.voxelAnchorY) > 12 ||
-        Math.abs(signedTrackDelta(originS, this.voxelAnchorS)) > 12
-      ) {
-        this.voxelAnchorX = Math.round(originX);
-        this.voxelAnchorY = Math.round(originY);
-        this.voxelAnchorS = wrapTrackS(Math.round(originS));
+      // 2b. Voxel world blocks & aim highlight (coarse 12m floating anchor)
+      if (voxels) {
+        if (
+          !Number.isFinite(this.voxelAnchorX) ||
+          !Number.isFinite(this.voxelAnchorS) ||
+          Math.abs(originX - this.voxelAnchorX) > 12 ||
+          Math.abs(originY - this.voxelAnchorY) > 12 ||
+          Math.abs(signedTrackDelta(originS, this.voxelAnchorS)) > 12
+        ) {
+          this.voxelAnchorX = Math.round(originX);
+          this.voxelAnchorY = Math.round(originY);
+          this.voxelAnchorS = wrapTrackS(Math.round(originS));
+        }
+        this.voxelVisual.update(
+          voxels,
+          this.voxelAnchorS,
+          this.voxelAnchorX,
+          this.voxelAnchorY,
+          onFoot?.aimHit ?? null,
+          onFoot?.selectedBlock ?? 3,
+          Boolean(onFoot?.active) && !hideVoxelGuide,
+          onFoot?.canPlaceAim ?? true
+        );
+        this.voxelVisual.group.position.set(
+          this.voxelAnchorX - originX,
+          this.voxelAnchorY - originY,
+          -signedTrackDelta(this.voxelAnchorS, originS)
+        );
       }
-      this.voxelVisual.update(
-        voxels,
-        this.voxelAnchorS,
-        this.voxelAnchorX,
-        this.voxelAnchorY,
-        onFoot?.aimHit ?? null,
-        onFoot?.selectedBlock ?? 3,
-        Boolean(onFoot?.active) && !hideVoxelGuide,
-        onFoot?.canPlaceAim ?? true
-      );
-      this.voxelVisual.group.position.set(
-        this.voxelAnchorX - originX,
-        this.voxelAnchorY - originY,
-        -signedTrackDelta(this.voxelAnchorS, originS)
-      );
-    }
 
-    // 2c. Natural world resource nodes, blueprint overlays, intruder beacons, building signs & nav pillar
-    this.worldOverlays.update(
-      resourceNodes,
-      blueprint,
-      intruderSites,
-      namedBuildings,
-      navTarget,
-      onFoot,
-      originS,
-      originX,
-      originY,
-      timeSec
-    );
+      // 2c. Natural world resource nodes, blueprint overlays, intruder beacons, building signs & nav pillar
+      this.worldOverlays.update(
+        resourceNodes,
+        blueprint,
+        intruderSites,
+        namedBuildings,
+        navTarget,
+        onFoot,
+        originS,
+        originX,
+        originY,
+        timeSec
+      );
 
-    // 3. Traffic vehicles, fallen cargo & crossing animals
-    this.trafficAnimals.updateTraffic(traffic, originS, originX, originY, timeSec);
-    if (itemVisuals) {
-      this.worldVfx.updateItemVisuals(itemVisuals, originS, originX, originY, timeSec, pursuitPatrols);
-    }
-    if (fallenCargo) {
-      this.trafficAnimals.updateFallenCargo(fallenCargo, originS, originX, originY, timeSec);
-    }
-    if (animals) {
-      this.trafficAnimals.updateAnimals(animals, originS, originX, originY);
+      // 3. Traffic vehicles, fallen cargo & crossing animals
+      this.trafficAnimals.updateTraffic(traffic, originS, originX, originY, timeSec);
+      if (itemVisuals) {
+        this.worldVfx.updateItemVisuals(itemVisuals, originS, originX, originY, timeSec, pursuitPatrols);
+      }
+      if (fallenCargo) {
+        this.trafficAnimals.updateFallenCargo(fallenCargo, originS, originX, originY, timeSec);
+      }
+      if (animals) {
+        this.trafficAnimals.updateAnimals(animals, originS, originX, originY);
+      }
     }
 
     // 4. Sync & update all motorcycles + remote on-foot walking characters
@@ -1436,6 +1515,11 @@ export class WorldRenderer {
       localBikeVis
     );
 
+    // 6b. Brief ceremonial overhead reveal flyover when entering the Ancient Relic Arena
+    if (this.relicArenaSceneActive && this.relicIntroCamActive) {
+      this.applyRelicIntroCamera(dt, onFoot);
+    }
+
     // 7. Shared PBR world uniforms, grass, sky & texel-snapped sun shadow frustum
     if (isHq) {
       const targetZ = onFoot?.active ? 0 : -14;
@@ -1482,57 +1566,59 @@ export class WorldRenderer {
       const windX = weather?.windX ?? 0;
       updateZeldaWorldUniforms(originX, originY, originS, timeSec, cloudShadowStrength, 4.2 + windX * 0.45, 2.6);
 
-      const grassDistMoved =
-        Number.isFinite(this.grassAnchorX) && Number.isFinite(this.grassAnchorS)
-          ? Math.hypot(originX - this.grassAnchorX, signedTrackDelta(originS, this.grassAnchorS))
-          : Infinity;
-      const needGrassRebuild =
-        grassDistMoved >= 5.25 ||
-        biome !== this.grassLastBiome ||
-        this.qualityTier !== this.grassLastTier ||
-        timeSec - this.grassLastUpdateSec >= 0.45;
-      if (needGrassRebuild) {
-        this.zeldaGrass.update(
-          originS,
+      if (!this.relicArenaSceneActive) {
+        const grassDistMoved =
+          Number.isFinite(this.grassAnchorX) && Number.isFinite(this.grassAnchorS)
+            ? Math.hypot(originX - this.grassAnchorX, signedTrackDelta(originS, this.grassAnchorS))
+            : Infinity;
+        const needGrassRebuild =
+          grassDistMoved >= 5.25 ||
+          biome !== this.grassLastBiome ||
+          this.qualityTier !== this.grassLastTier ||
+          timeSec - this.grassLastUpdateSec >= 0.45;
+        if (needGrassRebuild) {
+          this.zeldaGrass.update(
+            originS,
+            originX,
+            originY,
+            this.camera,
+            this.qualityTier,
+            biome,
+            this.smoothTerrainTint,
+            this.fog,
+            this.sunLight,
+            this.hemiLight,
+            daylight,
+            windX
+          );
+          this.grassAnchorX = originX;
+          this.grassAnchorS = originS;
+          this.grassBaseSnapX = this.zeldaGrass.group.position.x + originX;
+          this.grassBaseSnapS = wrapTrackS(originS - this.zeldaGrass.group.position.z);
+          this.grassLastBiome = biome;
+          this.grassLastTier = this.qualityTier;
+          this.grassLastUpdateSec = timeSec;
+        } else {
+          this.zeldaGrass.group.position.set(
+            this.grassBaseSnapX - originX,
+            -originY,
+            -signedTrackDelta(this.grassBaseSnapS, originS)
+          );
+        }
+
+        this.zeldaSky.update(
+          this.camera.position,
           originX,
-          originY,
-          this.camera,
-          this.qualityTier,
+          originS,
           biome,
-          this.smoothTerrainTint,
-          this.fog,
-          this.sunLight,
-          this.hemiLight,
-          daylight,
-          windX
-        );
-        this.grassAnchorX = originX;
-        this.grassAnchorS = originS;
-        this.grassBaseSnapX = this.zeldaGrass.group.position.x + originX;
-        this.grassBaseSnapS = wrapTrackS(originS - this.zeldaGrass.group.position.z);
-        this.grassLastBiome = biome;
-        this.grassLastTier = this.qualityTier;
-        this.grassLastUpdateSec = timeSec;
-      } else {
-        this.zeldaGrass.group.position.set(
-          this.grassBaseSnapX - originX,
-          -originY,
-          -signedTrackDelta(this.grassBaseSnapS, originS)
+          weather,
+          this.fog.color,
+          dt,
+          timeSec,
+          this.qualityTier,
+          this._syncedSunDir
         );
       }
-
-      this.zeldaSky.update(
-        this.camera.position,
-        originX,
-        originS,
-        biome,
-        weather,
-        this.fog.color,
-        dt,
-        timeSec,
-        this.qualityTier,
-        this._syncedSunDir
-      );
     } else {
       this.skyDome.position.copy(this.camera.position);
       if (this.skyDomeBlend.visible) {
@@ -1596,6 +1682,60 @@ export class WorldRenderer {
     }
   }
 
+  private applyRelicIntroCamera(dt: number, onFoot?: OnFootState): void {
+    const stepMul =
+      this.relicIntroCamElapsed > 0.45 && onFoot?.active && onFoot.moveSpeed > 1.2 ? 2.6 : 1.0;
+    this.relicIntroCamElapsed += Math.min(dt, 0.08) * stepMul;
+
+    const baseFov = this.camera.fov;
+    if (this.relicIntroCamElapsed >= RELIC_INTRO_TOTAL_SEC) {
+      this.relicIntroCamActive = false;
+      return;
+    }
+
+    this._introBasePos.copy(this.camera.position);
+    this._introBaseQuat.copy(this.camera.quaternion);
+
+    // Slow ceremonial isometric-tilt orbital glide high above the altar & 3 stone bridges
+    const arcRaw = Math.min(1, this.relicIntroCamElapsed / (RELIC_INTRO_HOLD_SEC + RELIC_INTRO_RETURN_SEC * 0.45));
+    const arcT = arcRaw * arcRaw * (3 - 2 * arcRaw);
+
+    const anchor = this.vfxWorldRoot.position;
+    this._introCamPos.set(
+      anchor.x + THREE.MathUtils.lerp(-14.5, -5.5, arcT),
+      anchor.y + THREE.MathUtils.lerp(17.5, 14.2, arcT),
+      anchor.z + THREE.MathUtils.lerp(-10.5, -3.5, arcT)
+    );
+    this._introLookPos.set(
+      anchor.x + THREE.MathUtils.lerp(0.6, 0.0, arcT),
+      anchor.y + THREE.MathUtils.lerp(0.2, 0.9, arcT),
+      anchor.z + THREE.MathUtils.lerp(12.0, 10.2, arcT)
+    );
+
+    this._introLookMat.lookAt(this._introCamPos, this._introLookPos, this.camera.up);
+    this._introCamQuat.setFromRotationMatrix(this._introLookMat);
+
+    // Hold overhead during the reveal climax, then quintic-glide seamlessly back to 3rd-person
+    let blend = 1.0;
+    let returnArcLift = 0;
+    if (this.relicIntroCamElapsed > RELIC_INTRO_HOLD_SEC) {
+      const r = Math.min(1, (this.relicIntroCamElapsed - RELIC_INTRO_HOLD_SEC) / RELIC_INTRO_RETURN_SEC);
+      const ease = r * r * r * (r * (r * 6 - 15) + 10);
+      blend = 1.0 - ease;
+      returnArcLift = Math.sin(r * Math.PI) * 1.4;
+    }
+
+    this.camera.position.lerpVectors(this._introBasePos, this._introCamPos, blend);
+    this.camera.position.y += returnArcLift;
+    this.camera.quaternion.copy(this._introBaseQuat).slerp(this._introCamQuat, blend);
+
+    const targetFov = baseFov + 5.5 * blend;
+    if (Math.abs(this.camera.fov - targetFov) > 0.02) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   private updateRiders(
     riders: RiderRenderState[],
     originS: number,
@@ -1635,7 +1775,7 @@ export class WorldRenderer {
       const bikeS = useWorldBikePos ? r.worldS! : r.s;
       const bikeDs = signedTrackDelta(bikeS, originS);
       const bikeDx = useWorldBikePos ? Math.abs(r.worldX! - originX) : 0;
-      if (bikeDs < -140 || bikeDs > 320 || bikeDx > 320) {
+      if (this.relicArenaSceneActive || bikeDs < -140 || bikeDs > 320 || bikeDx > 320) {
         vis.root.visible = false;
         vis.root.matrixWorldAutoUpdate = false;
       } else {
@@ -1851,10 +1991,11 @@ export class WorldRenderer {
     this.canvasResizeObserver?.disconnect();
     this.canvasResizeObserver = null;
 
-    this.terrainRoad.dispose(this.scene);
-    this.scenery.dispose(this.scene);
-    this.worldOverlays.dispose(this.scene);
-    this.trafficAnimals.dispose(this.scene);
+    const openWorldScene = this.openWorldRoot as unknown as THREE.Scene;
+    this.terrainRoad.dispose(openWorldScene);
+    this.scenery.dispose(openWorldScene);
+    this.worldOverlays.dispose(openWorldScene);
+    this.trafficAnimals.dispose(openWorldScene);
     this.worldVfx.dispose(this.scene);
 
     for (const vis of this.bikeMap.values()) {
@@ -1871,12 +2012,10 @@ export class WorldRenderer {
 
     this.disposed = true;
     this.scene.remove(
+      this.openWorldRoot,
       this.skyDome,
       this.skyDomeBlend,
-      this.zeldaSky.group,
-      this.zeldaGrass.group,
-      this.voxelVisual.group,
-      this.bikeBeaconMesh
+      this.zeldaSky.group
     );
     if (this.charVisual) {
       this.scene.remove(this.charVisual.root);

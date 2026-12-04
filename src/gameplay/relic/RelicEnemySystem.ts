@@ -3,6 +3,11 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { convertMaterialToZeldaToon, createZeldaToonMaterial } from '../../game/ZeldaToon';
 import { SpatialHashGrid, type SpatialHashItem } from './SpatialHashGrid';
+import {
+  RELIC_ARENA_LANES,
+  clampToRelicArenaWalkable,
+  isRelicArenaWalkable,
+} from './relicArenaHeightmap';
 
 export type EnemyArchetype = 'runner' | 'tank' | 'elite';
 export type EnemyTrait = 'haste' | 'armored' | 'volatile' | 'siphon';
@@ -169,6 +174,8 @@ export interface RelicEnemy extends SpatialHashItem {
   position: THREE.Vector3;
   knockbackVel: THREE.Vector3;
   facingYaw: number;
+  laneIndex: number;
+  waypointIndex: number;
   root: THREE.Group;
   bodyMat: THREE.MeshStandardMaterial;
   baseColor: THREE.Color;
@@ -867,6 +874,8 @@ export class RelicEnemySystem {
       position: root.position,
       knockbackVel: new THREE.Vector3(),
       facingYaw: 0,
+      laneIndex: -1,
+      waypointIndex: 0,
       root,
       bodyMat,
       baseColor: new THREE.Color(0xd9483b),
@@ -913,7 +922,8 @@ export class RelicEnemySystem {
     y: number,
     z: number,
     wave: number,
-    traits: EnemyTrait[] = []
+    traits: EnemyTrait[] = [],
+    laneIndex = -1
   ): RelicEnemy | null {
     let slot: RelicEnemy | null = null;
     for (let i = 0; i < this.pool.length; i++) {
@@ -963,6 +973,8 @@ export class RelicEnemySystem {
     slot.animPhase = Math.random() * Math.PI * 2;
     slot.knockbackVel.set(0, 0, 0);
     slot.position.set(x, y, z);
+    slot.laneIndex = laneIndex;
+    slot.waypointIndex = laneIndex >= 0 ? 1 : 0;
     slot.root.scale.setScalar(1);
     slot.root.visible = true;
 
@@ -1206,18 +1218,43 @@ export class RelicEnemySystem {
         enemy.bodyMat.emissiveIntensity
       );
 
-      // Target AI: prioritize living player within aggro range, else central Relic
+      // Target AI: prioritize living player within aggro range, else follow temple bridge lane waypoints to Relic
       const dPlayerX = playerPos.x - enemy.position.x;
       const dPlayerZ = playerPos.z - enemy.position.z;
       const distPlayerSq = dPlayerX * dPlayerX + dPlayerZ * dPlayerZ;
       const targetingPlayer = playerAlive && distPlayerSq <= enemy.aggroRange * enemy.aggroRange;
 
-      const targetX = targetingPlayer ? playerPos.x : relicPos.x;
-      const targetZ = targetingPlayer ? playerPos.z : relicPos.z;
+      let targetX = targetingPlayer ? playerPos.x : relicPos.x;
+      let targetZ = targetingPlayer ? playerPos.z : relicPos.z;
+      let followingWaypoint = false;
+      if (!targetingPlayer && enemy.laneIndex >= 0 && enemy.laneIndex < RELIC_ARENA_LANES.length) {
+        const lane = RELIC_ARENA_LANES[enemy.laneIndex];
+        while (enemy.waypointIndex < lane.length - 1) {
+          const wp = lane[enemy.waypointIndex];
+          const wdx = relicPos.x + wp[0] - enemy.position.x;
+          const wdz = relicPos.z + wp[1] - enemy.position.z;
+          if (wdx * wdx + wdz * wdz < 6.25) {
+            enemy.waypointIndex += 1;
+          } else {
+            break;
+          }
+        }
+        if (enemy.waypointIndex < lane.length - 1) {
+          const wp = lane[enemy.waypointIndex];
+          targetX = relicPos.x + wp[0];
+          targetZ = relicPos.z + wp[1];
+          followingWaypoint = true;
+        }
+      }
+
       const toX = targetX - enemy.position.x;
       const toZ = targetZ - enemy.position.z;
       const distToTarget = Math.hypot(toX, toZ);
-      const stopRange = targetingPlayer ? Math.max(0, enemy.attackRange - playerAttackRangeMargin) : enemy.attackRange + 1.45;
+      const stopRange = followingWaypoint
+        ? 0.4
+        : targetingPlayer
+          ? Math.max(0, enemy.attackRange - playerAttackRangeMargin)
+          : enemy.attackRange + 1.85;
 
       let moveX = 0;
       let moveZ = 0;
@@ -1261,8 +1298,22 @@ export class RelicEnemySystem {
       }
 
       // Integrate velocity + knockback/singularity pull
+      const prevDx = enemy.position.x - relicPos.x;
+      const prevDz = enemy.position.z - relicPos.z;
       enemy.position.x += (moveX + sepX + enemy.knockbackVel.x) * clampedDt;
       enemy.position.z += (moveZ + sepZ + enemy.knockbackVel.z) * clampedDt;
+
+      // Keep lane-bound temple enemies safely on stone bridges/plaza (prevent chasm fall)
+      if (enemy.laneIndex >= 0) {
+        const candDx = enemy.position.x - relicPos.x;
+        const candDz = enemy.position.z - relicPos.z;
+        if (!isRelicArenaWalkable(candDx, candDz)) {
+          const clamped = { dx: candDx, dz: candDz };
+          clampToRelicArenaWalkable(candDx, candDz, prevDx, prevDz, clamped);
+          enemy.position.x = relicPos.x + clamped.dx;
+          enemy.position.z = relicPos.z + clamped.dz;
+        }
+      }
 
       // Keep enemies outside the solid Relic plinth core
       const fromRelicX = enemy.position.x - relicPos.x;

@@ -36,6 +36,17 @@ export interface OnFootCollisionContext {
   onHitByCar?: (car: TrafficCar, impactSpeed: number, dirX: number, dirS: number) => void;
 }
 
+export interface OnFootArenaFloorOverride {
+  sampleFloorY: (wx: number, ws: number) => number;
+  clampWalkable: (
+    wx: number,
+    ws: number,
+    prevWx: number,
+    prevWs: number,
+    out: { wx: number; ws: number }
+  ) => boolean;
+}
+
 export interface OnFootInput {
   forward: number; // -1..1
   strafe: number; // -1..1 (right positive)
@@ -934,11 +945,35 @@ export class OnFootController {
     return this.state.firstPerson;
   }
 
+  private arenaFloorOverride: OnFootArenaFloorOverride | null = null;
+  private readonly _arenaClampOut = { wx: 0, ws: 0 };
+
+  setArenaFloorOverride(override: OnFootArenaFloorOverride | null): void {
+    this.arenaFloorOverride = override;
+  }
+
+  private sampleBaseGroundY(wx: number, ws: number): number {
+    return this.arenaFloorOverride
+      ? this.arenaFloorOverride.sampleFloorY(wx, ws)
+      : openWorldGroundY(wx, ws);
+  }
+
   teleportTo(wx: number, ws: number, voxels: VoxelWorld): void {
     if (!Number.isFinite(wx) || !Number.isFinite(ws)) return;
     const targetWs = wrapTrackS(ws);
     const st = this.state;
-    const groundY = openWorldGroundY(wx, targetWs);
+    const groundY = this.sampleBaseGroundY(wx, targetWs);
+    if (this.arenaFloorOverride) {
+      st.wx = wx;
+      st.ws = targetWs;
+      st.wy = groundY;
+      st.vx = 0;
+      st.vy = 0;
+      st.vs = 0;
+      st.grounded = true;
+      st.supportY = groundY;
+      return;
+    }
     let safeY = Math.max(
       groundY,
       voxels.getSupportHeight(wx, targetWs, PLAYER_HALF_W, PLAYER_HALF_W, groundY + 64)
@@ -1425,35 +1460,55 @@ export class OnFootController {
     const prevWx = st.wx;
     const prevWs = st.ws;
     const prevWy = st.wy;
-    const nextWx = st.wx + st.vx * step;
-    if (
-      !voxels.overlapsBox(nextWx, st.wy + 0.08, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT - 0.08, PLAYER_HALF_W) &&
-      !this.overlapsStaticObstacles(nextWx, st.wy, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT, extraStaticObs)
-    ) {
-      st.wx = nextWx;
+    if (this.arenaFloorOverride) {
+      // Ancient Relic Floating Temple mode: smooth horizontal movement with cliff railing clamp,
+      // ignoring open-world highway voxels/obstacles/traffic cars!
+      const candWx = st.wx + st.vx * step;
+      const candWs = st.ws + st.vs * step;
+      const clamped = this.arenaFloorOverride.clampWalkable(
+        candWx,
+        candWs,
+        prevWx,
+        prevWs,
+        this._arenaClampOut
+      );
+      st.wx = this._arenaClampOut.wx;
+      st.ws = this._arenaClampOut.ws;
+      if (clamped) {
+        if (Math.abs(st.wx - prevWx) < 1e-4) st.vx = 0;
+        if (Math.abs(st.ws - prevWs) < 1e-4) st.vs = 0;
+      }
     } else {
-      st.vx = 0;
+      const nextWx = st.wx + st.vx * step;
+      if (
+        !voxels.overlapsBox(nextWx, st.wy + 0.08, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT - 0.08, PLAYER_HALF_W) &&
+        !this.overlapsStaticObstacles(nextWx, st.wy, st.ws, PLAYER_HALF_W, PLAYER_HEIGHT, extraStaticObs)
+      ) {
+        st.wx = nextWx;
+      } else {
+        st.vx = 0;
+      }
+
+      const nextWs = st.ws + st.vs * step;
+      if (
+        !voxels.overlapsBox(st.wx, st.wy + 0.08, nextWs, PLAYER_HALF_W, PLAYER_HEIGHT - 0.08, PLAYER_HALF_W) &&
+        !this.overlapsStaticObstacles(st.wx, st.wy, nextWs, PLAYER_HALF_W, PLAYER_HEIGHT, extraStaticObs)
+      ) {
+        st.ws = nextWs;
+      } else {
+        st.vs = 0;
+      }
+
+      // Safety push-out if already overlapping a static obstacle (e.g. after dismount/teleport)
+      this.pushOutOfStaticObstacles(extraStaticObs);
+
+      // Solid collisions against parked bike & other riders (bikes and on-foot players)
+      this.resolveBikeAndRiderCollisions(collisions?.otherRiders);
     }
 
-    const nextWs = st.ws + st.vs * step;
-    if (
-      !voxels.overlapsBox(st.wx, st.wy + 0.08, nextWs, PLAYER_HALF_W, PLAYER_HEIGHT - 0.08, PLAYER_HALF_W) &&
-      !this.overlapsStaticObstacles(st.wx, st.wy, nextWs, PLAYER_HALF_W, PLAYER_HEIGHT, extraStaticObs)
-    ) {
-      st.ws = nextWs;
-    } else {
-      st.vs = 0;
-    }
-
-    // Safety push-out if already overlapping a static obstacle (e.g. after dismount/teleport)
-    this.pushOutOfStaticObstacles(extraStaticObs);
-
-    // Solid collisions against parked bike & other riders (bikes and on-foot players)
-    this.resolveBikeAndRiderCollisions(collisions?.otherRiders);
-
-    // Moving & stopped highway traffic car collisions (knockback launch + solid push-out + walkable roof)
+    // Moving & stopped highway traffic car collisions (skipped inside Ancient Relic Arena)
     let carRoofSupport = -Infinity;
-    if (collisions?.trafficCars && collisions.trafficCars.length > 0) {
+    if (!this.arenaFloorOverride && collisions?.trafficCars && collisions.trafficCars.length > 0) {
       carRoofSupport = this.resolveTrafficCarCollisions(
         collisions.trafficCars,
         prevWy,
@@ -1461,10 +1516,9 @@ export class OnFootController {
       );
     }
 
-    // Infinite open world: zero lateral walls!
-    // Vertical resolution (blocks + static obstacle tops + stopped car roofs + natural open-world ground)
+    // Vertical resolution (blocks + static obstacle tops + stopped car roofs + natural/arena ground)
     let nextWy = st.wy + st.vy * step;
-    const groundY = openWorldGroundY(st.wx, st.ws);
+    const groundY = this.sampleBaseGroundY(st.wx, st.ws);
     const horizStep = Math.hypot(st.wx - prevWx, signedTrackDelta(st.ws, prevWs));
 
     let staticSupport = Math.max(groundY, carRoofSupport);
@@ -1484,14 +1538,18 @@ export class OnFootController {
         }
       }
     };
-    checkSupportList(this._nearbyObs);
-    if (extraStaticObs && extraStaticObs !== this._nearbyObs && extraStaticObs.length > 0) {
-      checkSupportList(extraStaticObs);
+    if (!this.arenaFloorOverride) {
+      checkSupportList(this._nearbyObs);
+      if (extraStaticObs && extraStaticObs !== this._nearbyObs && extraStaticObs.length > 0) {
+        checkSupportList(extraStaticObs);
+      }
     }
-    const supportY = Math.max(
-      staticSupport,
-      voxels.getSupportHeight(st.wx, st.ws, PLAYER_HALF_W, PLAYER_HALF_W, prevWy + 0.25)
-    );
+    const supportY = this.arenaFloorOverride
+      ? groundY
+      : Math.max(
+          staticSupport,
+          voxels.getSupportHeight(st.wx, st.ws, PLAYER_HALF_W, PLAYER_HALF_W, prevWy + 0.25)
+        );
 
     if (st.vy > 0) {
       // Head bump check against ceiling blocks

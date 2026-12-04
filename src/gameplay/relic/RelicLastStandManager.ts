@@ -1,11 +1,14 @@
 import * as THREE from 'three';
-import { createZeldaToonMaterial } from '../../game/ZeldaToon';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { convertMaterialToZeldaToon, createZeldaToonMaterial } from '../../game/ZeldaToon';
 import type {
   AbilityHitZone,
   AbilityUpgradeModifiers,
   RelicNetEvent,
 } from '../../vfx/types';
+import { getLang } from '../../i18n';
 import type { DamageNumbers } from '../../ui/DamageNumbers';
+import type { PixelIconId } from '../../ui/PixelIcons';
 import {
   RelicEnemySystem,
   type EnemyArchetype,
@@ -18,6 +21,8 @@ import {
   type RelicUpgradeCard,
   type UpgradeApplyResult,
 } from './RelicUpgradeSystem';
+import { RelicFogReveal } from './RelicFogReveal';
+import { RELIC_ARENA_LANES } from './relicArenaHeightmap';
 
 export type RelicGamePhase =
   | 'idle'
@@ -40,6 +45,7 @@ export interface CombatAnnouncement {
   eyebrow?: string;
   main: string;
   zh?: string;
+  icon?: PixelIconId;
   tone?: AnnouncementTone;
   duration?: number;
   priority?: number;
@@ -154,8 +160,68 @@ function saveRecords(records: StoredRecords): void {
   }
 }
 
+let _arenaGlbCache: THREE.Group | null = null;
+let _arenaGlbPromise: Promise<THREE.Group | null> | null = null;
+
+function loadRelicArenaGlb(): Promise<THREE.Group | null> {
+  if (_arenaGlbCache) return Promise.resolve(_arenaGlbCache);
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+  if (_arenaGlbPromise) return _arenaGlbPromise;
+
+  const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
+  const url = `${base.endsWith('/') ? base : `${base}/`}models/relic_arena.glb`;
+  const loader = new GLTFLoader();
+  _arenaGlbPromise = loader
+    .loadAsync(url)
+    .then((gltf) => {
+      const root = gltf.scene;
+      root.traverse((obj) => {
+        if (!(obj as THREE.Mesh).isMesh) return;
+        const mesh = obj as THREE.Mesh;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        const convertMat = (src: THREE.Material): THREE.MeshStandardMaterial => {
+          const srcStd = src as THREE.MeshStandardMaterial;
+          const mat = convertMaterialToZeldaToon(src, false, {
+            surfaceKind: 'matte',
+            roughness: srcStd.roughnessMap ? 1.0 : 0.86,
+            metalness: srcStd.metalnessMap ? 1.0 : 0.06,
+            envMapIntensity: 0.42,
+            microDetailStrength: 0,
+          });
+          if (srcStd.map && !mat.map) mat.map = srcStd.map;
+          if (srcStd.normalMap && !mat.normalMap) {
+            mat.normalMap = srcStd.normalMap;
+            if (srcStd.normalScale) mat.normalScale.copy(srcStd.normalScale);
+          }
+          if (srcStd.roughnessMap && !mat.roughnessMap) mat.roughnessMap = srcStd.roughnessMap;
+          if (srcStd.metalnessMap && !mat.metalnessMap) mat.metalnessMap = srcStd.metalnessMap;
+          return mat;
+        };
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(convertMat);
+        } else if (mesh.material) {
+          mesh.material = convertMat(mesh.material);
+        }
+      });
+      _arenaGlbCache = root;
+      return root;
+    })
+    .catch((err) => {
+      console.warn(`[RelicLastStandManager] Optional GLB ${url} failed to load:`, err);
+      _arenaGlbPromise = null;
+      return null;
+    });
+  return _arenaGlbPromise;
+}
+
 interface RelicPedestalMeshes {
   root: THREE.Group;
+  fallbackBaseGroup: THREE.Group;
+  arenaModel: THREE.Object3D | null;
   crystal: THREE.Mesh;
   crystalMat: THREE.MeshStandardMaterial;
   innerGlow: THREE.Mesh;
@@ -198,13 +264,14 @@ function buildAncientRelicPedestal(): RelicPedestalMeshes {
   });
   const gemAccentMat = new THREE.MeshBasicMaterial({ color: 0x4cecff });
 
+  const fallbackBaseGroup = new THREE.Group();
   const baseMesh = new THREE.Mesh(stoneBaseGeo, stoneMat);
   baseMesh.position.y = 0.26;
   const midMesh = new THREE.Mesh(stoneMidGeo, trimStoneMat);
   midMesh.position.y = 0.72;
   const capMesh = new THREE.Mesh(stoneCapGeo, stoneMat);
   capMesh.position.y = 1.04;
-  root.add(baseMesh, midMesh, capMesh);
+  fallbackBaseGroup.add(baseMesh, midMesh, capMesh);
 
   for (let i = 0; i < 4; i++) {
     const angle = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
@@ -215,8 +282,9 @@ function buildAncientRelicPedestal(): RelicPedestalMeshes {
     pillar.rotation.y = -angle;
     const gem = new THREE.Mesh(pillarGemGeo, gemAccentMat);
     gem.position.set(px, 1.66, pz);
-    root.add(pillar, gem);
+    fallbackBaseGroup.add(pillar, gem);
   }
+  root.add(fallbackBaseGroup);
 
   // Floating rotating Ancient Zelda Octahedron Crystal
   const crystalGeo = new THREE.OctahedronGeometry(0.88, 0);
@@ -316,6 +384,8 @@ function buildAncientRelicPedestal(): RelicPedestalMeshes {
 
   return {
     root,
+    fallbackBaseGroup,
+    arenaModel: null,
     crystal,
     crystalMat,
     innerGlow,
@@ -340,7 +410,10 @@ export class RelicLastStandManager {
   private readonly upgrades: RelicUpgradeSystem;
   private readonly enemies: RelicEnemySystem;
   private readonly pedestal: RelicPedestalMeshes;
+  private readonly fogReveal: RelicFogReveal;
   private damageNumbers: DamageNumbers | null = null;
+  private nextSpawnLaneCursor = 0;
+  private disposed = false;
 
   private phase: RelicGamePhase = 'idle';
   private wave = 0;
@@ -404,7 +477,22 @@ export class RelicLastStandManager {
 
     this.upgrades = new RelicUpgradeSystem();
     this.pedestal = buildAncientRelicPedestal();
+    this.fogReveal = new RelicFogReveal();
+    this.pedestal.root.add(this.fogReveal.group);
     this.scene.add(this.pedestal.root);
+
+    // Asynchronously load the sculpted floating ancient temple island GLB
+    void loadRelicArenaGlb().then((tpl) => {
+      if (!tpl || this.disposed || this.pedestal.arenaModel) return;
+      const arenaInstance = tpl.clone(true);
+      this.pedestal.arenaModel = arenaInstance;
+      this.pedestal.root.add(arenaInstance);
+      this.pedestal.fallbackBaseGroup.visible = false;
+      this.pedestal.groundCircle.position.y = 1.98;
+      if (this.phase !== 'idle' && this.anchorX === 0 && this.anchorZ === 0) {
+        this.pedestal.root.position.y = 0;
+      }
+    });
 
     this.enemies = new RelicEnemySystem(scene, {
       onAttackPlayer: (dmg, enemy) => {
@@ -451,6 +539,11 @@ export class RelicLastStandManager {
     return this.pedestal.root.position;
   }
 
+  /** Returns 0..1 progress of the LOL-style Fog-of-War reveal when entering the Ancient Relic Arena. */
+  public getFogRevealProgress(): number {
+    return this.phase === 'idle' ? 1 : this.fogReveal.getRevealProgress();
+  }
+
   public start(
     anchorX: number,
     anchorZ: number,
@@ -461,10 +554,12 @@ export class RelicLastStandManager {
     this.anchorZ = anchorZ;
     this.lastGroundFn = getGroundY;
 
-    const groundY = getGroundY(anchorX, anchorZ);
+    const groundY = anchorX === 0 && anchorZ === 0 ? 0 : getGroundY(anchorX, anchorZ);
     this.pedestal.root.position.set(anchorX, groundY, anchorZ);
     this.pedestal.root.visible = true;
     this.pedestal.crystal.scale.setScalar(1);
+    this.fogReveal.triggerReveal();
+    this.nextSpawnLaneCursor = 0;
 
     this.enemies.clearAll();
     this.upgrades.reset();
@@ -513,16 +608,22 @@ export class RelicLastStandManager {
 
     this.beginNextWave();
 
+    const zh = getLang() === 'zh';
+    const isCoopHost = this.coopRole === 'host';
     this.callbacks.onAnnouncement?.({
       key: 'relic-start',
-      eyebrow: this.coopRole === 'host' ? 'CO-OP RELIC: LAST STAND' : 'RELIC: LAST STAND',
-      main: 'DEFEND THE RELIC',
-      zh:
-        this.coopRole === 'host'
-          ? '遗迹水晶已降临路外草地 · 房间队友可一键传送协防！'
-          : '遗迹水晶已降临路外草地 · 守住古代圣物水晶！',
+      icon: 'temple',
+      eyebrow: isCoopHost ? (zh ? '联机' : 'CO-OP') : zh ? `W${this.wave}` : `W${this.wave}`,
+      main: zh ? '守卫遗迹核心' : 'Defend the Relic',
+      zh: isCoopHost
+        ? zh
+          ? `共 ${this.waveTotalEnemies} 只魔物 · 护住水晶清波选强化 · 队友可传送协防`
+          : `${this.waveTotalEnemies} foes · Protect crystal · Allies can warp in`
+        : zh
+          ? `共 ${this.waveTotalEnemies} 只魔物 · 护住水晶不被击破 · 清波选强化`
+          : `${this.waveTotalEnemies} foes · Protect crystal · Clear for upgrades`,
       tone: 'wave',
-      duration: 1700,
+      duration: 3200,
       priority: 5,
     });
 
@@ -560,10 +661,11 @@ export class RelicLastStandManager {
     this.anchorZ = anchorZ;
     this.lastGroundFn = getGroundY;
 
-    const groundY = getGroundY(anchorX, anchorZ);
+    const groundY = anchorX === 0 && anchorZ === 0 ? 0 : getGroundY(anchorX, anchorZ);
     this.pedestal.root.position.set(anchorX, groundY, anchorZ);
     this.pedestal.root.visible = true;
     this.pedestal.crystal.scale.setScalar(1);
+    this.fogReveal.triggerReveal();
 
     this.enemies.clearAll();
     this.upgrades.reset();
@@ -598,13 +700,15 @@ export class RelicLastStandManager {
       hostId: this.coopHostId,
     });
 
+    const zh = getLang() === 'zh';
     this.callbacks.onAnnouncement?.({
       key: `coop-join-${runId}`,
-      eyebrow: 'CO-OP JOINED',
-      main: 'ALLY DEPLOYED',
-      zh: `已加入 ${hostName} 的联机遗迹协防 (WAVE ${this.wave})！`,
+      icon: 'handshake',
+      eyebrow: `W${this.wave}`,
+      main: zh ? `已加入 ${hostName} 协防` : `Joined ${hostName}`,
+      zh: zh ? '共守中央水晶，清波各自选强化' : 'Protect the crystal together · Clear for upgrades',
       tone: 'wave',
-      duration: 1700,
+      duration: 2400,
       priority: 6,
     });
 
@@ -653,13 +757,15 @@ export class RelicLastStandManager {
         this.coopPeers.set(ev.from, { name: ev.fromName, lastSeenMs: performance.now() });
         this.coopPlayerCount = 1 + this.coopPeers.size;
         if (isNew) {
+          const zh = getLang() === 'zh';
           this.callbacks.onAnnouncement?.({
             key: `ally-join-${ev.from}`,
-            eyebrow: 'CO-OP SQUAD',
-            main: `${ev.fromName} JOINED!`,
-            zh: `队友 ${ev.fromName} 已传送前来协防遗迹！`,
+            icon: 'handshake',
+            eyebrow: zh ? `${this.coopPlayerCount}人` : `${this.coopPlayerCount}P`,
+            main: zh ? `${ev.fromName} 加入守卫` : `${ev.fromName} joined`,
+            zh: zh ? '已传送到场协防' : 'Warped in to defend',
             tone: 'clear',
-            duration: 1500,
+            duration: 2000,
             priority: 5,
           });
         }
@@ -708,13 +814,15 @@ export class RelicLastStandManager {
 
     if (this.coopRole === 'client') {
       if (ev.t === 'relic_stop') {
+        const zh = getLang() === 'zh';
         this.callbacks.onAnnouncement?.({
           key: 'coop-host-stopped',
-          eyebrow: 'CO-OP ENDED',
-          main: 'SESSION ENDED',
-          zh: `房主 ${this.coopHostName} 结束了本场遗迹守卫`,
+          icon: 'temple',
+          eyebrow: zh ? '联机结束' : 'CO-OP ENDED',
+          main: zh ? '房主已结束遗迹守卫' : 'Host ended Relic defense',
+          zh: zh ? `${this.coopHostName} 退出了遗迹，正在返回公路` : `${this.coopHostName} left the arena`,
           tone: 'danger',
-          duration: 1600,
+          duration: 2200,
           priority: 6,
         });
         this.stop();
@@ -733,13 +841,15 @@ export class RelicLastStandManager {
         if (typeof ev.kills === 'number') this.kills = ev.kills;
         this.phase = 'upgrading';
         this.upgradeChoices = this.upgrades.rollChoices(3, clearedWave);
+        const zh = getLang() === 'zh';
         this.callbacks.onAnnouncement?.({
           key: `coop-clear-${clearedWave}`,
-          eyebrow: `+${bonus}G CO-OP BONUS`,
-          main: 'WAVE CLEARED',
-          zh: `联机第 ${clearedWave} 波肃清 · 请选择你的强化卡牌！`,
+          icon: 'trophy',
+          eyebrow: `+${bonus}G`,
+          main: zh ? `第 ${clearedWave} 波已清空` : `Wave ${clearedWave} Cleared`,
+          zh: zh ? '请在左侧选择一项强化继续迎敌' : 'Pick an upgrade on the left for the next wave',
           tone: 'clear',
-          duration: 1500,
+          duration: 2000,
           priority: 6,
         });
         this.emitStateChange();
@@ -775,13 +885,21 @@ export class RelicLastStandManager {
           this.phase = ev.phase === 'upgrading' ? 'countdown' : ev.phase;
         }
         if (this.wave > prevWave && this.phase !== 'upgrading') {
+          const zh = getLang() === 'zh';
           this.callbacks.onAnnouncement?.({
             key: `coop-wave-${this.wave}`,
-            eyebrow: this.isEliteWave ? 'CO-OP ELITE WAVE' : 'CO-OP WAVE',
-            main: `WAVE ${this.wave}`,
-            zh: `联机第 ${this.wave} 波来袭！`,
+            icon: this.isEliteWave ? 'crown' : 'temple',
+            eyebrow: this.isEliteWave
+              ? zh ? `精英波 W${this.wave}` : `ELITE W${this.wave}`
+              : zh ? `联机 W${this.wave}` : `CO-OP W${this.wave}`,
+            main: this.isEliteWave
+              ? zh ? '精英波次来袭' : `Elite Wave ${this.wave}`
+              : zh ? `第 ${this.wave} 波来袭` : `Wave ${this.wave} Incoming`,
+            zh: this.isEliteWave
+              ? zh ? '含暗影统领，优先集火保护水晶' : 'Elite boss incoming — focus fire to protect the relic'
+              : zh ? '与队友配合拦住靠近水晶的魔物' : 'Hold the perimeter and stop foes reaching the crystal',
             tone: this.isEliteWave ? 'elite' : 'wave',
-            duration: 1400,
+            duration: 2000,
             priority: 5,
           });
         }
@@ -856,6 +974,7 @@ export class RelicLastStandManager {
     this.upgradeChoices = [];
     this.enemies.clearAll();
     this.pedestal.root.visible = false;
+    this.fogReveal.hide();
     this.upgrades.reset();
     this.callbacks.onModifiersChanged?.(this.upgrades.getModifiers());
     this.emitStateChange();
@@ -898,13 +1017,15 @@ export class RelicLastStandManager {
       this.awardCoins(result.instantBonusCoins, `强化奖励: ${result.card.titleZh}`);
     }
 
+    const zh = getLang() === 'zh';
     this.callbacks.onAnnouncement?.({
       key: `upgrade-${result.card.id}`,
-      eyebrow: 'POWER AWAKENED',
-      main: result.card.titleZh,
-      zh: `${result.card.titleEn} · ${result.card.descriptionZh}`,
+      icon: result.card.icon,
+      eyebrow: zh ? '强化生效' : 'UPGRADED',
+      main: zh ? result.card.titleZh : result.card.titleEn,
+      zh: zh ? result.card.descriptionZh : result.card.descriptionEn,
       tone: 'clear',
-      duration: 1350,
+      duration: 1800,
       priority: 4,
     });
 
@@ -1165,8 +1286,9 @@ export class RelicLastStandManager {
     const clampedDt = Math.min(dt, 0.08);
     this.lastGroundFn = getGroundY;
 
-    // Always animate the Ancient Relic Crystal Pedestal while active
+    // Always animate the Ancient Relic Crystal Pedestal + LOL Fog-of-War reveal while active
     this.updatePedestalVisuals(clampedDt, elapsed);
+    this.fogReveal.update(clampedDt, elapsed);
 
     if (this.multiKillTimer > 0) {
       this.multiKillTimer = Math.max(0, this.multiKillTimer - clampedDt);
@@ -1201,13 +1323,15 @@ export class RelicLastStandManager {
         });
       }
       if (performance.now() - this.coopLastHostPacketMs > 9500) {
+        const zh = getLang() === 'zh';
         this.callbacks.onAnnouncement?.({
           key: 'coop-timeout',
-          eyebrow: 'CO-OP DISCONNECTED',
-          main: 'HOST OFFLINE',
-          zh: '房主已离开，联机遗迹守卫已结束',
+          icon: 'warning',
+          eyebrow: zh ? '连接断开' : 'OFFLINE',
+          main: zh ? '联机遗迹已结束' : 'Host disconnected',
+          zh: zh ? '房主已离开，当前协防自动结束' : 'Host left the session; co-op defense ended',
           tone: 'danger',
-          duration: 1600,
+          duration: 2200,
           priority: 6,
         });
         this.stop();
@@ -1229,15 +1353,25 @@ export class RelicLastStandManager {
       if (this.countdownRemaining <= 0) {
         this.countdownRemaining = 0;
         this.phase = 'fighting';
+        const zh = getLang() === 'zh';
         this.callbacks.onAnnouncement?.({
           key: `wave-start-${this.wave}`,
-          eyebrow: this.isEliteWave ? 'ELITE BOSS WAVE' : 'HORDE APPROACHING',
-          main: `WAVE ${this.wave}`,
+          icon: this.isEliteWave ? 'crown' : 'temple',
+          eyebrow: this.isEliteWave
+            ? zh ? `精英 W${this.wave}` : `ELITE W${this.wave}`
+            : `W${this.wave}`,
+          main: this.isEliteWave
+            ? zh ? '精英波来袭' : `Elite Wave ${this.wave}`
+            : zh ? `第 ${this.wave} 波来袭` : `Wave ${this.wave}`,
           zh: this.isEliteWave
-            ? `第 ${this.wave} 波 · 暗影统领降临！`
-            : `第 ${this.wave} 波 · 魔物潮来袭`,
+            ? zh
+              ? `共 ${this.waveTotalEnemies} 只含暗影统领，优先集火`
+              : `${this.waveTotalEnemies} foes with Elite — focus fire`
+            : zh
+              ? `共 ${this.waveTotalEnemies} 只魔物，拦住靠近水晶`
+              : `${this.waveTotalEnemies} foes — keep off crystal`,
           tone: this.isEliteWave ? 'elite' : 'wave',
-          duration: this.isEliteWave ? 1850 : 1350,
+          duration: this.isEliteWave ? 2400 : 1900,
           priority: this.isEliteWave ? 6 : 4,
         });
         this.emitStateChange();
@@ -1337,6 +1471,8 @@ export class RelicLastStandManager {
   public dispose(): void {
     this.stop();
     this.enemies.dispose();
+    this.disposed = true;
+    this.fogReveal.dispose();
     this.pedestal.root.parent?.remove(this.pedestal.root);
     for (let i = 0; i < this.pedestal.disposables.length; i++) {
       this.pedestal.disposables[i].dispose();
@@ -1417,10 +1553,15 @@ export class RelicLastStandManager {
     spec: PendingSpawn,
     getGroundY: (x: number, z: number) => number
   ): void {
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 22 + Math.random() * 12;
-    const sx = this.anchorX + Math.cos(angle) * dist;
-    const sz = this.anchorZ + Math.sin(angle) * dist;
+    // Distribute spawns across the 3 ancient temple assault lanes (Center bridge, Left & Right rune terraces)
+    const laneIdx = this.nextSpawnLaneCursor % RELIC_ARENA_LANES.length;
+    this.nextSpawnLaneCursor += 1;
+    const lane = RELIC_ARENA_LANES[laneIdx];
+    const origin = lane[0];
+    const jitterX = (Math.random() - 0.5) * 2.2;
+    const jitterZ = (Math.random() - 0.5) * 2.0;
+    const sx = this.anchorX + origin[0] + jitterX;
+    const sz = this.anchorZ + origin[1] + jitterZ;
     const sy = getGroundY(sx, sz);
 
     const spawned = this.enemies.spawn(
@@ -1429,16 +1570,19 @@ export class RelicLastStandManager {
       sy,
       sz,
       this.wave,
-      spec.traits
+      spec.traits,
+      laneIdx
     );
     if (spawned && spec.archetype === 'elite') {
+      const zh = getLang() === 'zh';
       this.callbacks.onAnnouncement?.({
         key: `elite-spawn-${this.wave}`,
-        eyebrow: 'HIGH THREAT',
-        main: 'ELITE INCOMING',
-        zh: '暗影统领已现身 · 优先集火！',
+        icon: 'crown',
+        eyebrow: zh ? '高威胁' : 'ELITE',
+        main: zh ? '暗影统领入场' : 'Elite Spawned',
+        zh: zh ? '高血高伤，优先集火防破防' : 'High HP & DMG — focus fire',
         tone: 'elite',
-        duration: 1600,
+        duration: 2200,
         priority: 7,
       });
     }
@@ -1464,33 +1608,39 @@ export class RelicLastStandManager {
     this.multiKillCount += 1;
     this.multiKillTimer = MULTI_KILL_WINDOW;
     if (this.multiKillCount === 3) {
+      const zh = getLang() === 'zh';
       this.callbacks.onAnnouncement?.({
         key: 'multikill-3',
-        eyebrow: 'COMBO STREAK',
-        main: 'TRIPLE KILL!',
-        zh: '三连击杀！',
+        icon: 'ctl_skill_cast',
+        eyebrow: zh ? '3连击' : '3x',
+        main: zh ? '三连击杀' : 'Triple Kill',
+        zh: zh ? '连续击败魔物，保持火力压制' : 'Keep the pressure on the wave',
         tone: 'combo',
-        duration: 1100,
+        duration: 1500,
         priority: 3,
       });
     } else if (this.multiKillCount === 6) {
+      const zh = getLang() === 'zh';
       this.callbacks.onAnnouncement?.({
         key: 'multikill-6',
-        eyebrow: 'UNSTOPPABLE',
-        main: 'MEGA KILL!',
-        zh: '六连狂暴清场！',
+        icon: 'ctl_skill_cast',
+        eyebrow: zh ? '6连击' : '6x',
+        main: zh ? '六连清场' : 'Mega Kill',
+        zh: zh ? '范围清怪势头正盛' : 'Cutting straight through the horde',
         tone: 'combo',
-        duration: 1250,
+        duration: 1650,
         priority: 4,
       });
     } else if (this.multiKillCount === 10) {
+      const zh = getLang() === 'zh';
       this.callbacks.onAnnouncement?.({
         key: 'multikill-10',
-        eyebrow: 'LEGENDARY',
-        main: 'RAMPAGE!',
-        zh: '十连暴走 · 毁天灭地！',
+        icon: 'crown',
+        eyebrow: zh ? '10连击' : '10x',
+        main: zh ? '十连暴走' : 'Rampage',
+        zh: zh ? '全场主宰，魔物防线崩溃' : 'Total battlefield dominance',
         tone: 'elite',
-        duration: 1500,
+        duration: 1850,
         priority: 5,
       });
     }
@@ -1543,13 +1693,15 @@ export class RelicLastStandManager {
     this.phase = 'upgrading';
     this.upgradeChoices = this.upgrades.rollChoices(3, this.wave);
 
+    const zh = getLang() === 'zh';
     this.callbacks.onAnnouncement?.({
       key: `wave-clear-${this.wave}`,
-      eyebrow: `+${clearBonusCoins}G BONUS`,
-      main: 'WAVE CLEARED',
-      zh: `第 ${this.wave} 波肃清 · 请选择强化卡牌`,
+      icon: 'trophy',
+      eyebrow: `+${clearBonusCoins}G`,
+      main: zh ? `第 ${this.wave} 波已清空` : `Wave ${this.wave} Cleared`,
+      zh: zh ? '请在左侧选择一项强化继续迎敌' : 'Pick an upgrade on the left for the next wave',
       tone: 'clear',
-      duration: 1400,
+      duration: 2000,
       priority: 6,
     });
 
@@ -1577,7 +1729,7 @@ export class RelicLastStandManager {
     this.relicFlashTimer = 0.22;
 
     _tmpPos.copy(this.pedestal.root.position);
-    _tmpPos.y += 2.6;
+    _tmpPos.y += this.pedestal.arenaModel ? 3.8 : 2.6;
     this.damageNumbers?.spawnDamage(_tmpPos, applied, {
       targetId: 'relic-core',
       color: '#ff4d6d',
@@ -1590,25 +1742,29 @@ export class RelicLastStandManager {
 
     if (!(this.relicWarningMask & 1) && prevRatio > 0.5 && ratio <= 0.5) {
       this.relicWarningMask |= 1;
+      const zh = getLang() === 'zh';
       this.callbacks.onAnnouncement?.({
         key: 'relic-warn-50',
-        eyebrow: 'RELIC UNDER ATTACK',
-        main: 'RELIC DAMAGED',
-        zh: '遗迹水晶血量低于 50%！',
+        icon: 'warning',
+        eyebrow: '< 50%',
+        main: zh ? '核心受损过半' : 'Relic < 50% HP',
+        zh: zh ? '魔物正在攻击水晶，尽快回防' : 'Crystal under attack — fall back',
         tone: 'danger',
-        duration: 1500,
+        duration: 2400,
         priority: 7,
       });
     }
     if (!(this.relicWarningMask & 2) && prevRatio > 0.22 && ratio <= 0.22) {
       this.relicWarningMask |= 2;
+      const zh = getLang() === 'zh';
       this.callbacks.onAnnouncement?.({
         key: 'relic-warn-crit',
-        eyebrow: 'CRITICAL WARNING',
-        main: 'RELIC CRITICAL!',
-        zh: '遗迹濒临破碎 · 立即回防！',
+        icon: 'warning',
+        eyebrow: zh ? '危急' : 'CRIT',
+        main: zh ? '核心即将破碎' : 'Relic Critical!',
+        zh: zh ? '归零即失败，立刻回防或治疗' : 'Defend or heal now',
         tone: 'critical',
-        duration: 2100,
+        duration: 2800,
         priority: 10,
       });
     }
@@ -1625,7 +1781,7 @@ export class RelicLastStandManager {
     this.relicHp += applied;
     this.relicHealFlashTimer = 0.45;
     _tmpPos.copy(this.pedestal.root.position);
-    _tmpPos.y += 2.8;
+    _tmpPos.y += this.pedestal.arenaModel ? 4.0 : 2.8;
     this.damageNumbers?.spawnHeal(_tmpPos, applied, '圣物修复');
     return applied;
   }
@@ -1637,13 +1793,15 @@ export class RelicLastStandManager {
     this.checkScoreRecord();
     saveRecords({ bestWave: this.bestWave, bestScore: this.bestScore });
 
+    const zh = getLang() === 'zh';
     this.callbacks.onAnnouncement?.({
       key: 'relic-lost',
-      eyebrow: 'LAST STAND ENDED',
-      main: 'RELIC SHATTERED',
-      zh: '古代遗迹已失守',
+      icon: 'skull',
+      eyebrow: `W${this.wave}`,
+      main: zh ? '遗迹核心破碎' : 'Relic Shattered',
+      zh: zh ? '守卫结束，正在结算奖励' : 'Defense ended — tallying rewards',
       tone: 'critical',
-      duration: 2200,
+      duration: 2400,
       priority: 15,
     });
 
@@ -1694,7 +1852,8 @@ export class RelicLastStandManager {
     }
 
     const pulse = 1 + Math.sin(elapsed * pulseFreq) * (ratio <= 0.22 ? 0.13 : 0.055);
-    const hoverY = 2.75 + Math.sin(elapsed * 2.1) * 0.18;
+    const baseHoverY = this.pedestal.arenaModel ? 3.85 : 2.75;
+    const hoverY = baseHoverY + Math.sin(elapsed * 2.1) * 0.18;
 
     this.pedestal.crystal.position.y = hoverY;
     this.pedestal.crystal.rotation.y += dt * (ratio <= 0.22 ? 2.6 : 0.85);

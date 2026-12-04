@@ -951,7 +951,16 @@ export class WorldVfxLayer {
     this.vfxWorldRoot.matrixWorldNeedsUpdate = true;
   }
 
+  private relicArenaGroundOverride: ((vx: number, vz: number) => number) | null = null;
+
+  setRelicArenaGroundOverride(fn: ((vx: number, vz: number) => number) | null): void {
+    this.relicArenaGroundOverride = fn;
+  }
+
   getVfxGroundY(vx: number, vz: number): number {
+    if (this.relicArenaGroundOverride) {
+      return this.relicArenaGroundOverride(vx, vz);
+    }
     const wx = this.vfxAnchorX + vx;
     const ws = wrapTrackS(this.vfxAnchorS - vz);
     return openWorldGroundY(wx, ws) - this.vfxAnchorY;

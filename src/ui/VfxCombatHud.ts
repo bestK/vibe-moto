@@ -7,6 +7,7 @@ import type {
   VfxStatsSnapshot,
 } from '../vfx/types';
 import type {
+  AnnouncementTone,
   CombatAnnouncement,
   RelicStateSnapshot,
 } from '../gameplay/relic/RelicLastStandManager';
@@ -61,6 +62,24 @@ function rarityLabelZh(rarity: RelicUpgradeCard['rarity']): string {
   if (rarity === 'epic') return '史诗 EPIC';
   if (rarity === 'rare') return '稀有 RARE';
   return '普通 COMMON';
+}
+
+function defaultAnnouncementIcon(tone: AnnouncementTone): PixelIconId {
+  switch (tone) {
+    case 'elite':
+      return 'crown';
+    case 'clear':
+      return 'trophy';
+    case 'danger':
+    case 'critical':
+      return 'warning';
+    case 'pvp':
+      return 'skull';
+    case 'combo':
+      return 'ctl_skill_cast';
+    default:
+      return 'temple';
+  }
 }
 
 function setIconLabel(
@@ -125,11 +144,14 @@ export class VfxCombatHud {
   // Co-op invite banner refs
   private readonly coopInviteEl: HTMLDivElement;
   private readonly coopInviteLabelEl: HTMLElement;
+  private readonly coopInviteWaveEl: HTMLElement;
+  private readonly coopInviteMetaEl: HTMLElement;
   private readonly coopJoinBtn: HTMLButtonElement;
   private readonly coopDismissBtn: HTMLButtonElement;
 
   // Announcement refs
   private readonly announceRoot: HTMLDivElement;
+  private readonly announceIcon: HTMLElement;
   private readonly announceEyebrow: HTMLElement;
   private readonly announceMain: HTMLElement;
   private readonly announceZh: HTMLElement;
@@ -226,10 +248,13 @@ export class VfxCombatHud {
 
     this.coopInviteEl = this.q<HTMLDivElement>('[data-vfx-coop-invite]');
     this.coopInviteLabelEl = this.q<HTMLElement>('[data-vfx-coop-invite-label]');
+    this.coopInviteWaveEl = this.q<HTMLElement>('[data-vfx-coop-invite-wave]');
+    this.coopInviteMetaEl = this.q<HTMLElement>('[data-vfx-coop-invite-meta]');
     this.coopJoinBtn = this.q<HTMLButtonElement>('[data-vfx-coop-join]');
     this.coopDismissBtn = this.q<HTMLButtonElement>('[data-vfx-coop-dismiss]');
 
     this.announceRoot = this.q<HTMLDivElement>('[data-vfx-announcement]');
+    this.announceIcon = this.q<HTMLElement>('[data-vfx-ann-icon]');
     this.announceEyebrow = this.q<HTMLElement>('[data-vfx-ann-eyebrow]');
     this.announceMain = this.q<HTMLElement>('[data-vfx-ann-main]');
     this.announceZh = this.q<HTMLElement>('[data-vfx-ann-zh]');
@@ -338,17 +363,29 @@ export class VfxCombatHud {
       </section>
 
       <!-- Co-op Relic Join Invite Banner -->
-      <div class="vfx-coop-invite" data-vfx-coop-invite data-hud-panel="coop-invite">
-        <span class="vfx-coop-invite__text" data-vfx-coop-invite-text>${getPixelIconSvg('temple', 'vm-icon-sm')}<span class="vfx-coop-invite__label" data-vfx-coop-invite-label>队友开启了联机遗迹守卫</span></span>
+      <div class="vfx-coop-invite" data-vfx-coop-invite data-hud-panel="coop-invite" role="status">
+        <span class="vfx-coop-invite__icon" aria-hidden="true">${getPixelIconSvg('temple', 'vm-icon-sm')}</span>
+        <div class="vfx-coop-invite__body">
+          <div class="vfx-coop-invite__head">
+            <span class="vfx-coop-invite__label" data-vfx-coop-invite-label>队友发起遗迹守卫</span>
+            <span class="vfx-coop-invite__badge" data-vfx-coop-invite-wave>W1</span>
+          </div>
+          <div class="vfx-coop-invite__meta" data-vfx-coop-invite-meta>1人协防 · 点击直接传送参战</div>
+        </div>
         <button type="button" class="vfx-coop-invite__join" data-vfx-coop-join>${getPixelIconSvg('bolt', 'vm-icon-xs')}<span>传送协防</span></button>
-        <button type="button" class="vfx-coop-invite__dismiss" data-vfx-coop-dismiss aria-label="关闭">✕</button>
+        <button type="button" class="vfx-coop-invite__dismiss" data-vfx-coop-dismiss aria-label="关闭">${getPixelIconSvg('close', 'vm-icon-xs')}</button>
       </div>
 
-      <!-- Center-Top Event Announcement Banner -->
-      <div class="vfx-announcement" data-vfx-announcement aria-live="assertive">
-        <div class="vfx-announcement__eyebrow" data-vfx-ann-eyebrow></div>
-        <div class="vfx-announcement__main" data-vfx-ann-main></div>
-        <div class="vfx-announcement__zh" data-vfx-ann-zh></div>
+      <!-- Center-Top Compact Glass Event Notification -->
+      <div class="vfx-announcement" data-vfx-announcement aria-live="assertive" role="status">
+        <span class="vfx-announcement__icon" data-vfx-ann-icon aria-hidden="true">${getPixelIconSvg('temple', 'vm-icon-sm')}</span>
+        <div class="vfx-announcement__body">
+          <div class="vfx-announcement__head">
+            <span class="vfx-announcement__main" data-vfx-ann-main></span>
+            <span class="vfx-announcement__eyebrow" data-vfx-ann-eyebrow></span>
+          </div>
+          <div class="vfx-announcement__zh" data-vfx-ann-zh></div>
+        </div>
       </div>
 
       <button type="button" class="vfx-pill-btn vfx-mobile-relic-entry" data-vfx-mobile-relic-toggle data-hud-action="toggle-relic" aria-label="遗迹守卫">
@@ -416,12 +453,14 @@ export class VfxCombatHud {
         </div>
       </div>
 
-      <!-- 3-Card Roguelike Upgrade Picker Modal -->
+      <!-- 3-Card Roguelike Upgrade Picker Panel -->
       <div class="vfx-upgrade-panel" data-vfx-upgrade-modal aria-label="选择强化卡牌">
         <div class="vfx-upgrade-header">
-          <div class="vfx-upgrade-kicker">WAVE CLEARED · 波次肃清</div>
-          <h2>选择你的力量</h2>
-          <p>按 Alt + 1 / 2 / 3 或点击领取强化</p>
+          <div class="vfx-upgrade-header__row">
+            <span class="vfx-upgrade-kicker">波次清空</span>
+            <h2>选择一项强化</h2>
+          </div>
+          <p>点击或按 Alt + 1 / 2 / 3 立即生效</p>
         </div>
         <div class="vfx-upgrade-grid" data-vfx-upgrade-grid></div>
       </div>
@@ -864,8 +903,25 @@ export class VfxCombatHud {
     }
   }
 
-  public showCoopInvite(hostName: string, wave: number, playerCount: number): void {
-    this.coopInviteLabelEl.textContent = `${hostName} 开启了联机遗迹守卫 (W${wave} · ${playerCount}人协防)`;
+  public showCoopInvite(
+    hostName: string,
+    wave: number,
+    playerCount: number,
+    relicHpRatio?: number
+  ): void {
+    const zh = getLang() === 'zh';
+    const hpPct =
+      typeof relicHpRatio === 'number' && Number.isFinite(relicHpRatio)
+        ? Math.max(0, Math.min(100, Math.round(relicHpRatio * 100)))
+        : null;
+    this.coopInviteLabelEl.textContent = zh
+      ? `${hostName} 守卫遗迹`
+      : `${hostName} Relic`;
+    this.coopInviteWaveEl.textContent = zh ? `W${wave}` : `W${wave}`;
+    this.coopInviteMetaEl.textContent = zh
+      ? `${playerCount}人${hpPct !== null ? ` · 核心${hpPct}%` : ''} · 传送协防`
+      : `${playerCount}P${hpPct !== null ? ` · ${hpPct}% HP` : ''} · Warp in`;
+    setIconLabel(this.coopJoinBtn, 'bolt', zh ? '传送协防' : 'Join', 'vm-icon-xs');
     this.coopInviteEl.classList.add('is-visible');
   }
 
@@ -993,8 +1049,17 @@ export class VfxCombatHud {
     const stackMap = new Map(applied.map((e) => [e.card.id, e.stacks]));
     this.upgradeGrid.replaceChildren();
 
+    const zh = getLang() === 'zh';
+    const kickerEl = this.upgradeModal.querySelector<HTMLElement>('.vfx-upgrade-kicker');
+    const titleEl = this.upgradeModal.querySelector<HTMLElement>('.vfx-upgrade-header h2');
+    const hintEl = this.upgradeModal.querySelector<HTMLElement>('.vfx-upgrade-header p');
+    if (kickerEl) kickerEl.textContent = zh ? '波次清空' : 'WAVE CLEARED';
+    if (titleEl) titleEl.textContent = zh ? '选择一项强化' : 'Choose an Upgrade';
+    if (hintEl) hintEl.textContent = zh ? '点击或按 Alt + 1 / 2 / 3 立即生效' : 'Click or press Alt + 1 / 2 / 3';
+
     offers.forEach((card, index) => {
       const currentStacks = stackMap.get(card.id) ?? 0;
+      const stackTag = currentStacks > 0 ? `<span class="vfx-upgrade-stack">Lv.${currentStacks + 1}</span>` : '';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'vfx-upgrade-card';
@@ -1005,11 +1070,11 @@ export class VfxCombatHud {
           <span class="vfx-upgrade-key"><span class="vfx-desktop-key">Alt ${index + 1}</span><span class="vfx-mobile-key">${index + 1}</span></span>
           <span class="vfx-upgrade-rarity">${rarityLabelZh(card.rarity)}</span>
         </div>
-        <div class="vfx-upgrade-icon">${getPixelIconSvg(card.icon, 'vm-icon-md')}</div>
-        <h3>${card.titleZh}</h3>
+        <div class="vfx-upgrade-icon">${getPixelIconSvg(card.icon, 'vm-icon-sm')}</div>
+        <h3><span>${zh ? card.titleZh : card.titleEn}</span>${stackTag}</h3>
         <h4>${card.titleEn}</h4>
-        <p>${card.descriptionZh}</p>
-        <small>${currentStacks > 0 ? `当前已叠加 Lv.${currentStacks} → Lv.${currentStacks + 1}` : card.descriptionEn}</small>
+        <p>${zh ? card.descriptionZh : card.descriptionEn}</p>
+        <small>${currentStacks > 0 ? `Lv.${currentStacks} → Lv.${currentStacks + 1}` : card.descriptionEn}</small>
       `;
       btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
       btn.addEventListener(
@@ -1073,7 +1138,8 @@ export class VfxCombatHud {
   public announce(payload: CombatAnnouncement): boolean {
     const now = performance.now();
     const priority = payload.priority ?? 2;
-    const duration = payload.duration ?? 1400;
+    const duration = payload.duration ?? 2000;
+    const tone: AnnouncementTone = payload.tone ?? 'wave';
 
     if ((this.announceCooldowns.get(payload.key) ?? 0) > now) {
       return false;
@@ -1085,11 +1151,13 @@ export class VfxCombatHud {
       return false;
     }
 
+    const iconId = payload.icon ?? defaultAnnouncementIcon(tone);
     this.announcePriority = priority;
+    this.announceIcon.innerHTML = getPixelIconSvg(iconId, 'vm-icon-sm');
     this.announceEyebrow.textContent = payload.eyebrow ?? '';
     this.announceMain.textContent = payload.main;
     this.announceZh.textContent = payload.zh ?? '';
-    this.announceRoot.dataset.tone = payload.tone ?? 'wave';
+    this.announceRoot.dataset.tone = tone;
 
     this.announceRoot.classList.remove('is-visible');
     void this.announceRoot.offsetWidth;

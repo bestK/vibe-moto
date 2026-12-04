@@ -227,6 +227,10 @@ export function initHudAndCoreModals(ctx: GameContext): void {
   function toggleDismount(): void {
     ctx.audio.unlock();
     if (isUiBlockingGameplay()) return;
+    if (ctx.onFoot.state.active && ctx.relicManager.isActive()) {
+      ctx.hud.showToast('浮空遗迹守卫中请步行作战 · 按 L 退出返回公路', 'cyan', 'temple');
+      return;
+    }
     if (ctx.onFoot.isWandCollapsed() || ctx.player.isWandCollapsed()) return;
     ctx.hud.cancelRadialWheels();
     ctx.motionInterpolation.reset();
