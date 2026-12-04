@@ -37,8 +37,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyArchetype, EnemyArchetypeConfig> = {
     attackRange: 2.35,
     attackCooldown: 1.05,
     aggroRange: 16.5,
-    hitRadius: 0.95,
-    hpBarHeight: 2.35,
+    hitRadius: 0.78,
+    hpBarHeight: 1.65,
     scoreValue: 100,
     coinReward: 12,
     baseColor: 0xd9483b,
@@ -199,6 +199,11 @@ const ENEMY_GLB_FILES: Record<'runner' | 'tank', string> = {
   tank: 'enemy_golem.glb',
 };
 
+const ENEMY_GLB_SCALES: Record<'runner' | 'tank', number> = {
+  runner: 0.62,
+  tank: 1.0,
+};
+
 const _enemyGlbCache: Partial<Record<'runner' | 'tank', EnemyGlbTemplate>> = {};
 const _enemyGlbPromises: Partial<Record<'runner' | 'tank', Promise<EnemyGlbTemplate | null>>> = {};
 let _enemyGltfLoader: GLTFLoader | null = null;
@@ -259,9 +264,13 @@ function loadEnemyGlbTemplate(kind: 'runner' | 'tank'): Promise<EnemyGlbTemplate
 
 function instantiateEnemyGlbVisual(
   template: EnemyGlbTemplate,
+  scale: number,
   disposables: Array<{ dispose(): void }>
 ): SkinnedEnemyVisual {
   const cloned = cloneSkinned(template.scene);
+  if (scale !== 1) {
+    cloned.scale.setScalar(scale);
+  }
   const materials: THREE.MeshStandardMaterial[] = [];
 
   cloned.traverse((obj) => {
@@ -602,15 +611,16 @@ export class RelicEnemySystem {
   private loadAndAttachEnemyGlb(kind: 'runner' | 'tank'): void {
     void loadEnemyGlbTemplate(kind).then((template) => {
       if (!template || this.disposed) return;
+      const modelScale = ENEMY_GLB_SCALES[kind];
       for (let i = 0; i < this.pool.length; i++) {
         const enemy = this.pool[i];
         if (kind === 'runner' && !enemy.rig.runnerGlb) {
-          const visual = instantiateEnemyGlbVisual(template, this.perSlotDisposables);
+          const visual = instantiateEnemyGlbVisual(template, modelScale, this.perSlotDisposables);
           enemy.rig.runnerGlb = visual;
           enemy.rig.runnerGroup.add(visual.root);
           enemy.rig.runnerFallbackGroup.visible = false;
         } else if (kind === 'tank' && !enemy.rig.tankGlb) {
-          const visual = instantiateEnemyGlbVisual(template, this.perSlotDisposables);
+          const visual = instantiateEnemyGlbVisual(template, modelScale, this.perSlotDisposables);
           enemy.rig.tankGlb = visual;
           enemy.rig.tankGroup.add(visual.root);
           enemy.rig.tankFallbackGroup.visible = false;
