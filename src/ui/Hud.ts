@@ -1958,6 +1958,8 @@ export class Hud {
       this.hpValEl.textContent = hpText;
     }
 
+    this.avatarPopover.syncVitalsRing(hpRatio, hpTier, nitroClamped / 100, local.nitroActive);
+
     const swinging = local.attackSide !== 0;
     if (local.weapon !== this.lastWeapon || swinging !== this.lastSwinging) {
       this.applyWeaponHighlight(local.weapon, swinging);

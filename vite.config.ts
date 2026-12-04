@@ -1,4 +1,5 @@
 import { defineConfig, loadEnv } from 'vite';
+import Icons from 'unplugin-icons/vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
@@ -6,6 +7,11 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: './',
+    plugins: [
+      Icons({
+        compiler: 'raw',
+      }),
+    ],
     resolve: {
       dedupe: ['three'],
     },
@@ -107,6 +113,7 @@ export default defineConfig(({ mode }) => {
               normalized.includes('/src/i18n.ts') ||
               normalized.includes('/src/ui/PixelIcons.ts') ||
               normalized.includes('/src/ui/BootLoader.ts') ||
+              normalized.includes('~icons/') ||
               normalized.includes('/src/net/') ||
               normalized.includes('/src/game/')
             ) {

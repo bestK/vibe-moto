@@ -23,6 +23,8 @@ export class AvatarPopover {
   private readonly host: AvatarPopoverHost;
   private readonly avatarBtnEl: HTMLButtonElement;
   private readonly avatarImgEl: HTMLImageElement;
+  private readonly ringHpArcEl: SVGPathElement;
+  private readonly ringNitroArcEl: SVGPathElement;
   private readonly avatarPopoverEl: HTMLDivElement;
   private readonly avatarOptEls: HTMLButtonElement[] = [];
   private avatarUploadLabelEl: HTMLSpanElement | null = null;
@@ -37,6 +39,10 @@ export class AvatarPopover {
   private currentAvatarIdx: number;
   private localRiderId = '';
   private lastLocalAvatarVer = -1;
+  private lastRingHpPct = -1;
+  private lastRingHpTier = '';
+  private lastRingNitroPct = -1;
+  private lastRingNitroActive = false;
   private editingName = false;
   private open = false;
   private built = false;
@@ -73,7 +79,40 @@ export class AvatarPopover {
     this.avatarImgEl.alt = '';
     this.avatarImgEl.draggable = false;
     this.avatarImgEl.src = getAvatarDataUrl(this.currentAvatarIdx, 1);
-    this.avatarBtnEl.appendChild(this.avatarImgEl);
+
+    // Mobile circular dual-arc ring border: Left half = HP (red), Right half = Nitro (cyan-blue)
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const ringSvg = document.createElementNS(SVG_NS, 'svg');
+    ringSvg.setAttribute('class', 'vm-avatar-ring');
+    ringSvg.setAttribute('viewBox', '0 0 44 44');
+    ringSvg.setAttribute('aria-hidden', 'true');
+
+    const hpPathD = 'M 17.95 41.07 A 19.5 19.5 0 0 1 17.95 2.93';
+    const nitroPathD = 'M 26.05 41.07 A 19.5 19.5 0 0 0 26.05 2.93';
+
+    const makeArc = (cls: string, d: string, pathLen?: string): SVGPathElement => {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('class', cls);
+      p.setAttribute('d', d);
+      if (pathLen) p.setAttribute('pathLength', pathLen);
+      return p;
+    };
+
+    const hpTrack = makeArc('vm-avatar-ring-track vm-avatar-ring-track--hp', hpPathD);
+    const nitroTrack = makeArc('vm-avatar-ring-track vm-avatar-ring-track--nitro', nitroPathD);
+    this.ringHpArcEl = makeArc('vm-avatar-ring-fill vm-avatar-ring-fill--hp', hpPathD, '100');
+    this.ringHpArcEl.style.strokeDasharray = '100';
+    this.ringHpArcEl.style.strokeDashoffset = '0';
+    this.ringNitroArcEl = makeArc(
+      'vm-avatar-ring-fill vm-avatar-ring-fill--nitro',
+      nitroPathD,
+      '100'
+    );
+    this.ringNitroArcEl.style.strokeDasharray = '100';
+    this.ringNitroArcEl.style.strokeDashoffset = '0';
+
+    ringSvg.append(hpTrack, nitroTrack, this.ringHpArcEl, this.ringNitroArcEl);
+    this.avatarBtnEl.append(this.avatarImgEl, ringSvg);
 
     this.avatarBtnEl.addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
@@ -147,6 +186,36 @@ export class AvatarPopover {
       ? getRiderAvatarDataUrl(this.localRiderId, this.currentAvatarIdx, 1)
       : getAvatarDataUrl(this.currentAvatarIdx, 1);
     this.syncCustomResetBtn();
+  }
+
+  syncVitalsRing(
+    hpRatio: number,
+    hpTier: 'ok' | 'mid' | 'low',
+    nitroRatio: number,
+    nitroActive: boolean
+  ): void {
+    const hpPct = Math.round(Math.max(0, Math.min(1, hpRatio)) * 100);
+    if (hpPct !== this.lastRingHpPct) {
+      this.lastRingHpPct = hpPct;
+      this.ringHpArcEl.style.strokeDashoffset = String(100 - hpPct);
+      this.ringHpArcEl.classList.toggle('is-empty', hpPct <= 0);
+    }
+    if (hpTier !== this.lastRingHpTier) {
+      this.lastRingHpTier = hpTier;
+      this.ringHpArcEl.dataset.tier = hpTier;
+      this.avatarBtnEl.classList.toggle('is-hp-low', hpTier === 'low');
+    }
+
+    const nitroPct = Math.round(Math.max(0, Math.min(1, nitroRatio)) * 100);
+    if (nitroPct !== this.lastRingNitroPct) {
+      this.lastRingNitroPct = nitroPct;
+      this.ringNitroArcEl.style.strokeDashoffset = String(100 - nitroPct);
+      this.ringNitroArcEl.classList.toggle('is-empty', nitroPct <= 0);
+    }
+    if (nitroActive !== this.lastRingNitroActive) {
+      this.lastRingNitroActive = nitroActive;
+      this.ringNitroArcEl.classList.toggle('is-nitro-active', nitroActive);
+    }
   }
 
   syncFromLocalState(local: RiderRenderState): void {
